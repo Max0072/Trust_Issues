@@ -24,6 +24,10 @@
 - **Платёж на несуществующий счёт BoC исполняется.** `execute` вернул `CPLT`, статус
   `COMPLETED`, в выписке плательщика появился `DEBIT`, доступный остаток уменьшился.
   Возврата нет. Это поведение песочницы, а не настоящего банка.
+- **Платёж на иностранный IBAN тоже исполняется** (€2 на `DE89…3000`, DEUTDEFF): `CPLT`,
+  `COMPLETED`, `DEBIT` на €2 в выписке. Комиссия `Transfer_charges: 10` в выписке не списана.
+- **Данные песочницы изолированы по приложению:** в выписках всех шести счетов только наши
+  операции, чужих нет.
 
 ## Сервисные
 
@@ -97,7 +101,8 @@
 | `POST /v1/payments/fundAvailability` | 200 с пустым телом, если денег хватает; 400 код `011`, если нет |
 | `GET /v1/payments/utilityBillCompanies` | 200, справочник: CYTA (18), Cablenet (1), EPIC (21) и др. |
 | `POST /v1/payments/standingOrder/initiate` | 201, статус `PDNG`, `transType: STANDING_ORDER`. Тело подписанное |
-| `POST /v1/payments/massPaymentsXML`, `/groupPayments/initiate` | не проверяли: нужен файл |
+| `POST /v1/payments/massPaymentsXML` | 200, `paymentId`, `numberOfPayments`, статус `PENDING`, `transType: MASS_PAYMENT`. Подписанное тело `{"uploadedFile": {"fileName", "fileData"}}`, где `fileData` — файл pain.001.001.03 в base64. Файл не в формате XML тоже принимается, но `numberOfPayments: 0` |
+| `POST /v1/payments/groupPayments/initiate` | 201, `paymentId`, статус `PENDING`, `transType: PAYROLL`. Подписанное тело `{"uploadedFile": {"fileName", "fileData"}, "total": {"amount", "currency"}, "companyCode", "type"}`. Содержимое файла не проверяется |
 | `POST /v1/payments/{id}/authorize`, `POST /v1/payments`, `GET /dev/psd2/v1/bank/branches` | 404 `No resources match requested URI`: в песочнице таких маршрутов нет. Они из старой коллекции Postman организаторов (`PSD2-PROD-SAMPLES`) |
 
 Исполнить обычный платёж без браузера нельзя: `execute` с токеном приложения даёт 403,
@@ -153,6 +158,6 @@
 
 ## Что осталось в песочнице после прогона
 
-Счёт `351012345671`: один исполненный платёж €1,23, девять `PENDING` (не отменяются),
+Счёт `351012345671`: три исполненных платежа (€1,23, €2 на несуществующий счёт BoC, €2 на иностранный IBAN), десять `PENDING` (не отменяются, включая два файловых),
 строки массовых (€1,11, €2,22, €3,33) и группового (€9) платежей в выписке. Подписка
 `Subid000001-1795801775748` отозвана, ещё три висят в `INPROGRESS`.
