@@ -121,9 +121,65 @@ curl -s "$B/v1/accounts/351012345671/statement?$Q&startDate=01/01/2015&endDate=2
 Вывод: профили клиентов, получатели и фрод строятся на синтетике. Из живого API берём
 список счетов, баланс и сам платёж.
 
+## 7. Платёж
+
+Проверено платежом €1,23 со счёта `351012345671` на `351012345673`.
+
+**Подпись** (только в песочнице; в проде приложение подписывает своим сертификатом).
+Заголовков ровно два: с лишними (в том числе вторым `tppid`) ответ `500`.
+
+```bash
+curl -s -X POST "https://sandbox-apis.bankofcyprus.com/df-boc-org-sb/sb/jwssignverifyapi/sign?$Q" \
+  -H "Content-Type: application/json" -H "tppId: singpaymentdata" -d '{
+  "debtor":   {"bankId": "", "accountId": "351012345671"},
+  "creditor": {"bankId": "BCYPCY2N", "accountId": "351012345673"},
+  "transactionAmount": {"amount": 1.23, "currency": "EUR"},
+  "paymentDetails": "Trust Issues test"
+}' > signed.json      # {"payload": "...", "signatures": [...]}
+```
+
+**Инициация**: токен приложения, заголовок `subscriptionId` и четыре заголовка о клиенте.
+
+```bash
+curl -s -X POST "$B/v1/payments/initiate?$Q" $(hdr "$APP_TOKEN") -H "subscriptionId: $SUB" \
+  -H "customerDevice: laptop" -H "customerIP: 10.0.0.1" \
+  -H "customerSessionId: 1232545908" -H "loginTimeStamp: $(date +%s)" -d @signed.json
+```
+
+Ответ `201`: `payment.paymentId`, `payment.charges`, `authCodeNeeded: true`.
+
+**Согласие клиента**: та же ссылка, что в шаге 3, но вместо `subscriptionid` параметр
+`paymentid=<paymentId>`. `redirect_uri` так же без кодирования.
+
+**Исполнение**: код обменять на токен клиента (шаг 4), затем:
+
+```bash
+curl -s -X POST "$B/v1/payments/$PAYMENT_ID/execute?$Q" $(hdr "$USER_TOKEN") \
+  -H "subscriptionId: $SUB" -d '{}'
+```
+
+Ответ: `{"code": "CPLT", ..., "refNumber": "..."}`.
+
+**Чтение платежей** (токен приложения + `subscriptionId`):
+
+- `GET /v1/payments/{paymentId}`: платёж целиком, с `debtor` и `creditor`.
+- `GET /v1/payments/{paymentId}/status`: статус (`COMPLETED`) и списанная сумма.
+- `GET /v1/payments/accounts/{accountId}`: все платежи со счёта.
+
+**Что меняется после платежа:**
+
+- В выписке плательщика появляется `DEBIT`, в выписке получателя `CREDIT`, с нашим
+  `paymentDetails` в `description` и сегодняшней датой.
+- Баланс не меняется: на обоих счетах осталось €50 000.
+- Контрагента в выписке по-прежнему нет, но он есть в `GET /v1/payments/accounts/{accountId}`.
+
+Итог: свои операции в песочницу добавлять можно, но по одной, с согласием в браузере на
+каждую и только сегодняшней датой. Для истории и профилей это не годится, для демо
+(«платёж после `ALLOW` действительно ушёл в банк») годится.
+
 ## Не проверено
 
-- Инициация платежа: подпись через `jws_sign_verify_api`, `POST /v1/payments/initiate`,
-  согласие в браузере, `POST /v1/payments/{id}/execute`.
+- Изолированы ли данные песочницы по приложению или общие для всех разработчиков.
+- Платёж на счёт вне BoC и на несуществующий счёт.
 - Продукт `psd2-customer-information-product`.
 - Проверки получателя (VoP), SEPA Instant и API Jinius в каталоге песочницы нет.
