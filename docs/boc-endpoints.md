@@ -98,6 +98,10 @@
 | `GET /v1/payments/utilityBillCompanies` | 200, справочник: CYTA (18), Cablenet (1), EPIC (21) и др. |
 | `POST /v1/payments/standingOrder/initiate` | 201, статус `PDNG`, `transType: STANDING_ORDER`. Тело подписанное |
 | `POST /v1/payments/massPaymentsXML`, `/groupPayments/initiate` | не проверяли: нужен файл |
+| `POST /v1/payments/{id}/authorize`, `POST /v1/payments`, `GET /dev/psd2/v1/bank/branches` | 404 `No resources match requested URI`: в песочнице таких маршрутов нет. Они из старой коллекции Postman организаторов (`PSD2-PROD-SAMPLES`) |
+
+Исполнить обычный платёж без браузера нельзя: `execute` с токеном приложения даёт 403,
+а `authorize` из старой коллекции не существует.
 
 Варианты инициации (все на €2, не исполнялись):
 
@@ -149,6 +153,6 @@
 
 ## Что осталось в песочнице после прогона
 
-Счёт `351012345671`: один исполненный платёж €1,23, восемь `PENDING` (не отменяются),
+Счёт `351012345671`: один исполненный платёж €1,23, девять `PENDING` (не отменяются),
 строки массовых (€1,11, €2,22, €3,33) и группового (€9) платежей в выписке. Подписка
 `Subid000001-1795801775748` отозвана, ещё три висят в `INPROGRESS`.
