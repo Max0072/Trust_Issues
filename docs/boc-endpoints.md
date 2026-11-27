@@ -60,11 +60,22 @@
 | Вызов | Результат |
 | --- | --- |
 | `GET /v1/customers?maxCount=N` (Customer API, B2B) | 200, список `{clientBusinessId, customerName}`: CLW123 Andreas Michael, CLW124 George Andereou, CLW125… Savva. Только имена и идентификаторы |
-| `GET /v1/customer-information/{userId}` (PSD2-CustomerAccountInfo) | 401 `Not registered to plan`: приложение не подписано на `psd2-customer-information-product` |
+| `GET /v1/customer-information/{userId}` (PSD2-CustomerAccountInfo) | 404 с пустым телом на любой `userId` (см. ниже) |
 
 `customer-information` по спецификации отдаёт то, что нам нужно для KYC: `dateOfBirth`,
-адреса, документы, телефоны, признак PEP. Чтобы проверить, надо подписать приложение на
-этот продукт в портале.
+адреса, документы, телефоны, признак PEP. Получить данные не удалось. Что проверено:
+
+- Без подписки приложения на `psd2-customer-information-product`: 401 `Not registered to plan`.
+- Подписке на счета нужен блок `customerInformation` в теле `POST /v1/subscriptions`
+  (`address`, `identification`, `pepinformation`, `personalInformation`, `telephone`,
+  `reviewInformation`), иначе он пустой. Подписка с этим блоком:
+  `Subid000001-1795803654232`, статус `ACTV`.
+- С неактивной подпиской: 400 `Status Not Active`. С токеном клиента: 403.
+- С активной подпиской и токеном приложения: 404 с пустым телом для `999999`, `CLW123`,
+  номеров счетов и произвольных строк.
+
+Похоже, шлюз пускает запрос, а данных клиентов в песочнице нет, либо `userId` имеет формат,
+которого мы не знаем. Вопрос к менторам BoC: какой `userId` передавать в песочнице.
 
 ## Платежи (PSD2-Payments-API)
 
@@ -126,7 +137,8 @@
 - **Сигнал «доля баланса»:** брать не из `/balance`, а из `fundAvailability` или считать самим.
 - **Свои операции пачкой:** через B2B можно без браузера, но строки пустые и датированы
   сегодняшним днём. Для истории и профилей это не подходит, синтетика остаётся в нашей базе.
-- **KYC из банка:** возможен через `customer-information`, если подписаться на продукт.
+- **KYC из банка:** в спецификации есть (`customer-information`), но песочница данных не
+  отдаёт. Возраст и остальной KYC пока берём из синтетики.
 - **Jinius:** отдельного API нет; ближайшее к нему — групповые и массовые платежи B2B.
 
 ## Что осталось в песочнице после прогона
