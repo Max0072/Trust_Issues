@@ -1,0 +1,131 @@
+"""guard.cases — одна очередь оператора.
+
+Источники: платёж в HOLD, тревожный ответ клиента, алерт ядра по дропу (POST /cases),
+запрос клиента «ускорить паузу» (кейс строит guard.support). Чистые функции: создать, назначить,
+решить кейс и вывести из решения действие с платежом, метку и запись watchlist для ядра.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+
+from guard.contracts import (
+    ALLOWED_DECISIONS,
+    CASE_SUBJECT,
+    AccountLabel,
+    Case,
+    CaseKind,
+    CaseStatus,
+    Conflict,
+    GuardError,
+    LabelRow,
+    MuleAlert,
+    OperatorDecision,
+    PaymentLabel,
+    PaymentOp,
+    ResolutionEffects,
+    Resolution,
+    ScamTypeGuess,
+    StoppedPayment,
+    WatchlistEntry,
+)
+
+D = OperatorDecision
+
+BASE_PRIORITY: dict[CaseKind, int] = {
+    CaseKind.ALARMING_ANSWER: 100,
+    CaseKind.REVIEW_REQUEST: 80,
+    CaseKind.PAYMENT_HOLD: 60,
+    CaseKind.MULE_ALERT: 40,
+}
+"""Больше — срочнее. Запрос «ускорить паузу» выше обычного HOLD: клиент ждёт на линии."""
+
+_MULE_ACTION_BUMP = {"MONITOR": 0, "HOLD_INBOUND": 5, "RESTRICT_OUTBOUND": 10, "FREEZE_AND_REPORT": 20}
+
+_SCAM_TYPES = {"SAFE_ACCOUNT", "INVESTMENT", "ROMANCE", "INVOICE", "PURCHASE", "OTHER"}
+
+
+def payment_case(case_id: str, kind: CaseKind, payment: StoppedPayment, now: datetime) -> Case:
+    """Кейс по платежу: HOLD, тревожный ответ или запрос «ускорить паузу»."""
+    if CASE_SUBJECT[kind].value != "PAYMENT":
+        raise ValueError(f"{kind} — не кейс по платежу")
+    return Case(
+        case_id=case_id, kind=kind, subject=CASE_SUBJECT[kind], payment_id=payment.payment_id,
+        decision_id=payment.decision_id, priority=BASE_PRIORITY[kind], created_at=now, updated_at=now,
+        event_time=payment.requested_at, risk_score=payment.risk_score, reasons=list(payment.reasons),
+        scam_type_guess=payment.scam_type_guess,
+        summary=f"{payment.amount:.2f} {payment.currency}, решение ядра {payment.core_decision.value}",
+    )
+
+
+def mule_case(case_id: str, alert: MuleAlert, now: datetime, priority: int | None = None) -> Case:
+    """Кейс по алерту ядра о счёте-дропе."""
+    pr = priority if priority is not None else (
+        BASE_PRIORITY[CaseKind.MULE_ALERT] + _MULE_ACTION_BUMP.get(alert.recommended_action.value, 0))
+    return Case(
+        case_id=case_id, kind=CaseKind.MULE_ALERT, subject=CASE_SUBJECT[CaseKind.MULE_ALERT],
+        account_id=alert.account_id, alert_id=alert.alert_id, priority=pr, created_at=now, updated_at=now,
+        event_time=alert.created_at, mule_score=alert.mule_score, reasons=list(alert.reasons),
+        recommended_action=alert.recommended_action.value, linked_victims=list(alert.linked_victims),
+        summary=f"mule_score {alert.mule_score:.2f}, рекомендация {alert.recommended_action.value}",
+    )
+
+
+def assign(case: Case, assignee: str, now: datetime) -> Case:
+    if case.status == CaseStatus.RESOLVED:
+        raise Conflict(f"кейс {case.case_id} уже решён")
+    return case.model_copy(update={"assignee": assignee, "status": CaseStatus.IN_PROGRESS, "updated_at": now})
+
+
+def check_decision(case: Case, decision: OperatorDecision) -> None:
+    if case.status == CaseStatus.RESOLVED:
+        raise Conflict(f"кейс {case.case_id} уже решён")
+    if decision not in ALLOWED_DECISIONS[case.kind]:
+        allowed = ", ".join(sorted(d.value for d in ALLOWED_DECISIONS[case.kind]))
+        raise GuardError(f"решение {decision.value} недопустимо для кейса {case.kind.value}; допустимо: {allowed}")
+
+
+def resolve(case: Case, decision: OperatorDecision, operator: str, comment: str, now: datetime) -> Case:
+    check_decision(case, decision)
+    res = Resolution(decision=decision, operator=operator, comment=comment, at=now)
+    return case.model_copy(update={"status": CaseStatus.RESOLVED, "resolution": res, "updated_at": now,
+                                   "assignee": case.assignee or operator})
+
+
+_PAYMENT_OP = {
+    D.RELEASE: PaymentOp.RELEASE,
+    D.KEEP: PaymentOp.KEEP,
+    D.HOLD: PaymentOp.HOLD,
+    D.FRAUD_CONFIRMED: PaymentOp.REJECT,
+    D.HONEST_CONFIRMED: PaymentOp.RELEASE,
+}
+
+
+def effects(case: Case, decision: OperatorDecision, now: datetime, scam_type: str | None = None) -> ResolutionEffects:
+    """Что следует из решения. Метки: fraud_confirmed → FRAUD, honest_confirmed → HONEST,
+    mule_confirmed → MULE (+ watchlist), not_mule → NOT_MULE. ``release`` меткой не считается."""
+    check_decision(case, decision)
+    if case.kind == CaseKind.MULE_ALERT:
+        assert case.account_id is not None
+        label = AccountLabel.MULE if decision == D.MULE_CONFIRMED else AccountLabel.NOT_MULE
+        row = LabelRow(subject_type="ACCOUNT", subject_id=case.account_id, label=label.value, case_id=case.case_id,
+                       event_time=min(case.event_time, now), known_at=now, source="AML")
+        wl = None
+        if decision == D.MULE_CONFIRMED:
+            wl = WatchlistEntry(account_id=case.account_id, reason="MULE_CONFIRMED", case_id=case.case_id, added_at=now)
+        return ResolutionEffects(label=row, watchlist=wl)
+
+    assert case.payment_id is not None
+    label_row = None
+    if decision in (D.FRAUD_CONFIRMED, D.HONEST_CONFIRMED):
+        value = PaymentLabel.FRAUD if decision == D.FRAUD_CONFIRMED else PaymentLabel.HONEST
+        st = scam_type
+        if st is None and decision == D.FRAUD_CONFIRMED and case.scam_type_guess not in (None, ScamTypeGuess.UNKNOWN):
+            st = case.scam_type_guess.value  # type: ignore[union-attr]
+        if st is not None and st not in _SCAM_TYPES:
+            raise GuardError(f"неизвестный scam_type {st!r}")
+        label_row = LabelRow(subject_type="PAYMENT", subject_id=case.payment_id, label=value.value,
+                             scam_type=st if value == PaymentLabel.FRAUD else None, case_id=case.case_id,
+                             event_time=min(case.event_time, now), known_at=now, source="ANALYST")
+    return ResolutionEffects(payment_op=_PAYMENT_OP[decision], label=label_row)
+

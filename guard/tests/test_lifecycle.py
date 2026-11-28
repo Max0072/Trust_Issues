@@ -1,0 +1,138 @@
+"""guard.lifecycle: все переходы на подставных часах."""
+
+from __future__ import annotations
+
+from datetime import timedelta
+
+import pytest
+
+from guard import lifecycle as lc
+from guard.contracts import (
+    ChallengeAnswer,
+    Conflict,
+    CoreDecision,
+    FinalState,
+    LifecyclePolicy,
+    PaymentAction as PA,
+    PaymentOp,
+    PaymentRequest,
+    PaymentStatus as S,
+)
+from helpers import T0, make_decision, request_body
+
+POLICY = LifecyclePolicy(challenge_ttl_min=30, default_cooling_off_hours=24, confirm_window_hours=48)
+REQ = PaymentRequest.model_validate(request_body())
+
+
+def opened(action: PA, *, applied: PA | None = None, expires: int | None = None, hours: int | None = None):
+    d = make_decision(REQ.payment_id, action, cooling_off_hours=hours)
+    return lc.open_payment(REQ, CoreDecision(decision=d, applied_action=applied or action,
+                                             expires_after_minutes=expires), None, POLICY, T0)
+
+
+def test_allow_has_no_state() -> None:
+    assert opened(PA.ALLOW) is None
+    assert opened(PA.COOLING_OFF, applied=PA.ALLOW) is None  # SHADOW
+
+
+def test_stored_record_has_no_iban() -> None:
+    p = opened(PA.HOLD)
+    assert "CY14" not in p.model_dump_json() and "Student Mule" not in p.model_dump_json()
+
+
+def test_warn_confirm_immediately() -> None:
+    p = opened(PA.WARN)
+    assert lc.status(p, T0) == S.WARNED and lc.can_confirm(p, T0)
+    q = lc.confirm(p, T0)
+    assert lc.status(q, T0) == S.CONFIRMED and q.final == FinalState.CONFIRMED and lc.needs_outcome(q)
+    assert lc.confirm(q, T0) is q  # повтор
+
+
+def test_challenge_waits_and_expires() -> None:
+    p = opened(PA.CHALLENGE)
+    assert lc.status(p, T0) == S.AWAITING_ANSWERS and p.expires_at == T0 + timedelta(minutes=30)
+    with pytest.raises(Conflict):
+        lc.confirm(p, T0)
+    later = T0 + timedelta(minutes=30)
+    assert lc.status(p, later) == S.EXPIRED
+    q, changed = lc.expire_if_due(p, later + timedelta(hours=5))
+    assert changed and q.final == FinalState.EXPIRED and q.final_at == p.expires_at
+    with pytest.raises(Conflict):
+        lc.cancel(q, later)
+
+
+def test_challenge_ttl_from_core_then_setting() -> None:
+    assert opened(PA.CHALLENGE, expires=5).expires_at == T0 + timedelta(minutes=5)
+
+
+def test_challenge_answered_then_confirm() -> None:
+    p = opened(PA.CHALLENGE)
+    ans = [ChallengeAnswer(question_id="called_by", value="nobody", answered_at=T0)]
+    core = CoreDecision(decision=make_decision(REQ.payment_id, PA.CHALLENGE), applied_action=PA.CHALLENGE)
+    t = T0 + timedelta(minutes=2)
+    q, raised = lc.apply_core_update(p, core, ans, POLICY, t)
+    assert not raised and lc.status(q, t) == S.READY_TO_CONFIRM and not lc.can_answer(q, t)
+    assert lc.confirm(q, t).final == FinalState.CONFIRMED
+
+
+def test_alarming_answer_raises_to_hold() -> None:
+    p = opened(PA.CHALLENGE)
+    core = CoreDecision(decision=make_decision(REQ.payment_id, PA.HOLD), applied_action=PA.HOLD)
+    q, raised = lc.apply_core_update(p, core, [], POLICY, T0)
+    assert raised and lc.status(q, T0) == S.HOLD and q.expires_at is None
+    assert lc.status(q, T0 + timedelta(days=365)) == S.HOLD  # срока нет
+
+
+def test_cooling_off_too_early_then_ok_then_deadline() -> None:
+    p = opened(PA.COOLING_OFF, hours=24)
+    assert lc.status(p, T0) == S.COOLING_OFF and lc.can_request_review(p, T0)
+    with pytest.raises(Conflict, match="не раньше"):
+        lc.confirm(p, T0 + timedelta(hours=23, minutes=59))
+    t = T0 + timedelta(hours=24)
+    assert lc.status(p, t) == S.READY_TO_CONFIRM and not lc.can_request_review(p, t)
+    deadline = T0 + timedelta(hours=24 + 48)
+    assert p.expires_at == deadline and lc.status(p, deadline) == S.EXPIRED
+    assert lc.confirm(p, t).final == FinalState.CONFIRMED
+
+
+def test_cooling_off_default_hours() -> None:
+    d = make_decision(REQ.payment_id, PA.COOLING_OFF).model_copy()
+    d = d.model_copy(update={"action": d.action.model_copy(update={"cooling_off_hours": None})})
+    p = lc.open_payment(REQ, CoreDecision(decision=d, applied_action=PA.COOLING_OFF), None, POLICY, T0)
+    assert p.confirm_from == T0 + timedelta(hours=24)
+
+
+def test_hold_and_operator_ops() -> None:
+    p = opened(PA.HOLD)
+    assert lc.status(p, T0) == S.HOLD
+    with pytest.raises(Conflict):
+        lc.confirm(p, T0)
+    r = lc.apply_operator(p, PaymentOp.RELEASE, POLICY, T0)
+    assert lc.status(r, T0) == S.READY_TO_CONFIRM and r.released_by_operator
+    assert lc.apply_operator(p, PaymentOp.KEEP, POLICY, T0) is p
+    rej = lc.apply_operator(p, PaymentOp.REJECT, POLICY, T0)
+    assert lc.status(rej, T0) == S.REJECTED and lc.needs_outcome(rej)
+    with pytest.raises(Conflict):
+        lc.apply_operator(rej, PaymentOp.RELEASE, POLICY, T0)
+
+
+def test_operator_release_and_hold_on_cooling_off() -> None:
+    p = opened(PA.COOLING_OFF)
+    r = lc.apply_operator(p, PaymentOp.RELEASE, POLICY, T0 + timedelta(minutes=10))
+    assert lc.can_confirm(r, T0 + timedelta(minutes=10)) and r.expires_at == p.expires_at
+    h = lc.apply_operator(p, PaymentOp.HOLD, POLICY, T0)
+    assert lc.status(h, T0 + timedelta(days=30)) == S.HOLD
+
+
+def test_cancel_any_open_state() -> None:
+    for a in (PA.WARN, PA.CHALLENGE, PA.COOLING_OFF, PA.HOLD):
+        q = lc.cancel(opened(a), T0)
+        assert lc.status(q, T0) == S.CANCELLED
+        assert lc.cancel(q, T0) is q
+    with pytest.raises(Conflict):
+        lc.cancel(lc.confirm(opened(PA.WARN), T0), T0)
+
+
+def test_mark_reported() -> None:
+    q = lc.mark_reported(lc.cancel(opened(PA.WARN), T0))
+    assert not lc.needs_outcome(q)
