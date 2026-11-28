@@ -11,7 +11,10 @@
   заменяют текущие, остальные остаются).
 
 Сработала политика → ``Service.start_training`` (как ``POST /v1/training-runs``) на актуальном
-датасете; новая модель остаётся кандидатом. Одновременно — одна проверка на процесс и одно обучение.
+датасете контура обучения (только TRAINING-версии); новая модель остаётся кандидатом. «Новые метки» —
+только метки TRAINING-версий, загруженных после обучения выпуска; метки и исходы из работы обучение не
+запускают и в него не попадают. Дрейф по журналу решений — наблюдение за работой: он может запустить
+обучение, но данные обучения — всё равно только TRAINING-версии. Одновременно — одна проверка на процесс и одно обучение.
 Причина запуска — в состоянии сервиса (``monitoring.state``: ``last_trigger``, ``triggers``).
 Планировщика нет: проверку запускают решения (фоновый поток) и POST /v1/monitoring/check.
 """
@@ -28,12 +31,13 @@ import pandas as pd
 from fastapi import APIRouter, Body
 from pydantic import ValidationError
 
-from ti import audit, monitoring, registry
+from ti import audit, datasets, monitoring, registry
 from ti.api import pipeline
 from ti.api.deps import AdminSvc, ApiError, ReadSvc
 from ti.api.pipeline import dump
 from ti.api.service import Service, TrainingBusy
 from ti.contracts import (
+    DatasetPurpose,
     DecisionLogQuery,
     LabelRow,
     NotFound,
@@ -108,6 +112,28 @@ def _labels(svc: Service, dataset_id: str | None) -> list[LabelRow]:
     return out
 
 
+def _label_key(r: LabelRow) -> tuple[Any, ...]:
+    return (r.subject_type, r.subject_id, r.label, r.known_at)
+
+
+def new_training_labels(svc: Service, since: datetime, model_dataset_id: str | None) -> list[LabelRow]:
+    """Новые метки контура обучения: метки TRAINING-версий, загруженных после ``since``, которых нет в
+    датасете обучения выпуска. Метки работы (хранилище POST /v1/labels, решения оператора) и SERVING-версии
+    сюда не входят: из работы в обучение автоматически ничего не идёт."""
+    root = svc.settings.data_root
+    known: set[tuple[Any, ...]] = set()
+    if model_dataset_id is not None:
+        p = paths.dataset_dir(model_dataset_id, root) / "labels.parquet"
+        if p.exists():
+            known = {_label_key(r) for r in read_labels(p)}
+    out: list[LabelRow] = []
+    for m in datasets.base_datasets(paths.datasets_root(root), [DatasetPurpose.TRAINING]):
+        p = paths.dataset_dir(m.dataset_id, root) / "labels.parquet"
+        if m.created_at > since and "labels" in m.entities and p.exists():
+            out += [r for r in read_labels(p) if _label_key(r) not in known]
+    return out
+
+
 def gather_inputs(svc: Service, policy: RetrainPolicy, now: datetime, last_trigger: dict[str, Any] | None) -> dict[str, Any] | None:
     """Входы проверки из хранилищ сервиса; нет выпуска → None. Ключи ``champion`` и
     ``trained_at`` — для политики, остальное — аргументы ``monitoring.drift_report``."""
@@ -140,6 +166,7 @@ def gather_inputs(svc: Service, policy: RetrainPolicy, now: datetime, last_trigg
         "model_version": manifest.version,
         "reference_feature_table": manifest.feature_table_id,
         "labels": _labels(svc, manifest.dataset_id),
+        "training_labels": new_training_labels(svc, since, manifest.dataset_id),
         "config": cfg,
         "new_labels_since": since,
     }

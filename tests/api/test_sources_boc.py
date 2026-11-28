@@ -101,8 +101,75 @@ def test_dataset_export_creates_upload(
     assert r.status_code == 201, r.text
     body = r.json()
     assert body["upload_id"].startswith("up_") and body["status"] == "OPEN"
-    assert body["rows"] == {"accounts": 1, "transactions": 1}
+    assert body["purpose"] == "SERVING"  # история для решений, не обучение
+    assert body["rows"] == {"accounts": 1, "transactions": 1, "customers": 1,
+                            "devices": 0, "sessions": 0, "payees": 0, "payments": 0, "labels": 0}
     d = paths.upload_dir(body["upload_id"], settings.data_root)
     assert (d / "accounts.parquet").is_file() and (d / "transactions.parquet").is_file()
+    assert client.get(f"/v1/datasets/{body['upload_id']}", headers=DATA).json()["purpose"] == "SERVING"
     _no_secrets(r.text)
     _no_secrets(caplog.text)
+
+
+class SandboxLikeBoc(FakeBoc):
+    """Как живая песочница: второй счёт — CARD (нет в перечислении) и без IBAN."""
+
+    def __call__(self, method: str, url: str, headers: Mapping[str, str], body: bytes | None,
+                 timeout: float) -> boc.Response:
+        path = urllib.parse.urlsplit(url).path
+        if path.endswith("/v1/accounts"):
+            self.calls.append((method, path, dict(headers)))
+            return boc.Response(200, json.dumps([
+                {"accountId": "351012345671", "IBAN": ACCOUNT_IBAN, "currency": "EUR", "accountType": "CURRENT",
+                 "balances": [{"amount": 50000.0, "balanceType": "CURRENT"}]},
+                {"accountId": "351092345672", "currency": "EUR", "accountType": "CARD",
+                 "balances": [{"amount": 10.0, "balanceType": "AVAILABLE"}]},
+            ]).encode())
+        return super().__call__(method, url, headers, body, timeout)
+
+
+def _commit(client: TestClient, upload_id: str):  # type: ignore[no-untyped-def]
+    return client.post(f"/v1/datasets/{upload_id}/commit?wait=true", headers=DATA)
+
+
+SOURCE_GAPS = {("transactions", "counterparty_iban"), ("transactions", "counterparty_name"),
+               ("transactions", "payment_type")}
+"""Чего нет в выписках песочницы: контракт (схема датасета 1.3) допускает пусто, commit показывает
+предупреждением ``null_share``, значения не выдумываются."""
+
+
+def _null_warnings(rep: dict) -> set[tuple[str, str | None]]:
+    return {(ent, w.get("field")) for ent, r in rep["entities"].items() for w in r["warnings"]
+            if w["check"] == "null_share"}
+
+
+def test_dataset_commit_as_serving_passes_with_source_gaps(client: TestClient, boc_env: None, fake: FakeBoc) -> None:
+    """Загрузка — справочник истории (SERVING): все сущности на месте (клиент подписки, пустые
+    устройства/сессии/получатели/платежи/метки), customer_id, opened_at и balance_after выведены.
+    Commit проходит; поля, которых в песочнице нет (контрагент, тип платежа), — пустые, с предупреждением."""
+    r = client.post("/v1/sources/boc/datasets", json={"customer_id": "cust_boc_demo"}, headers=DATA)
+    assert r.status_code == 201, r.text
+    res = _commit(client, r.json()["upload_id"])
+    assert res.status_code == 200, res.text
+    assert res.json()["status"] == "COMMITTED"
+    assert all(not e["errors"] for e in res.json()["entities"].values())
+    assert _null_warnings(res.json()) >= SOURCE_GAPS
+    _no_secrets(res.text)
+
+
+def test_dataset_purpose_training_is_explicit(client: TestClient, boc_env: None, fake: FakeBoc) -> None:
+    r = client.post("/v1/sources/boc/datasets", json={"purpose": "TRAINING"}, headers=DATA)
+    assert r.status_code == 201 and r.json()["purpose"] == "TRAINING"
+    up = r.json()["upload_id"]
+    assert client.get(f"/v1/datasets/{up}", headers=DATA).json()["purpose"] == "TRAINING"
+    assert client.post("/v1/sources/boc/datasets", json={"purpose": "OTHER"}, headers=DATA).status_code == 422
+
+
+def test_sandbox_accounts_without_iban_or_type(client: TestClient, boc_env: None) -> None:
+    """Как в живой песочнице: счёт CARD без IBAN — допускается (account_type=CARD, iban пусто), не выдумывается."""
+    client.app.state.boc_transport = SandboxLikeBoc()
+    r = client.post("/v1/sources/boc/datasets", json={}, headers=DATA)
+    res = _commit(client, r.json()["upload_id"])
+    assert res.status_code == 200, res.text
+    assert ("accounts", "iban") in _null_warnings(res.json())
+    assert res.json()["entities"]["accounts"]["rows"] == 2

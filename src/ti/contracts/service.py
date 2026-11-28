@@ -16,6 +16,7 @@ from ti.contracts.enums import (
     TRAINING_STEPS,
     AccountAction,
     DatasetCommitStatus,
+    DatasetPurpose,
     DecisionMode,
     ModelName,
     ModelStatus,
@@ -192,6 +193,8 @@ class DatasetUploadStatus(_M):
     dataset_id: str | None = None
     report: ValidationReport | None = None
     error: str | None = None
+    purpose: DatasetPurpose = DatasetPurpose.TRAINING
+    """Назначение загрузки (POST /v1/datasets ``purpose``) и версии, которую она дала."""
 
 
 # ---------------------------------------------------------------------------

@@ -29,6 +29,7 @@ from ti.contracts import (
     CommitProgressCallback,
     ContractMismatch,
     DatasetManifest,
+    DatasetPurpose,
     DatasetStatus,
     EntityFile,
     EntityReport,
@@ -68,6 +69,8 @@ UP_PREFIX = ID_PREFIXES["upload"]
 LABELS_PREFIX = "labels_"
 EVENTS_PREFIX = "events_"
 UPLOAD_REPORT_FILE = "report.json"
+UPLOAD_PURPOSE_FILE = "purpose.json"
+"""Назначение загрузки (POST /v1/datasets ``purpose``); остаётся в загрузке и после commit."""
 MERGE_SOURCE_PREFIX = "merge:"
 _META_FINGERPRINT = b"ti_iban_key_fingerprint"
 _META_ENTITY = b"ti_entity"
@@ -90,17 +93,29 @@ def _now(now: datetime | None) -> datetime:
 # ---------------------------------------------------------------------------
 
 
-def create_upload(uploads_root: Path) -> str:
+def create_upload(uploads_root: Path, purpose: DatasetPurpose | str = DatasetPurpose.TRAINING) -> str:
     uploads_root = Path(uploads_root)
     uploads_root.mkdir(parents=True, exist_ok=True)
+    purpose = DatasetPurpose(purpose)
     for _ in range(1000):
         upload_id = next_id(uploads_root, UP_PREFIX)
         try:
             (uploads_root / upload_id).mkdir()
         except FileExistsError:
             continue
+        if purpose != DatasetPurpose.TRAINING:  # нет файла — TRAINING (как у загрузок до назначения)
+            (uploads_root / upload_id / UPLOAD_PURPOSE_FILE).write_text(
+                json.dumps({"purpose": purpose.value}), encoding="utf-8")
         return upload_id
     raise RuntimeError("не удалось выделить upload_id")  # pragma: no cover
+
+
+def upload_purpose(upload_dir: Path) -> DatasetPurpose:
+    """Назначение загрузки; файла нет (загрузка создана до появления назначения) — TRAINING."""
+    path = Path(upload_dir) / UPLOAD_PURPOSE_FILE
+    if not path.is_file():
+        return DatasetPurpose.TRAINING
+    return DatasetPurpose(json.loads(path.read_text(encoding="utf-8"))["purpose"])
 
 
 def _committed_report(upload_dir: Path) -> ValidationReport | None:
@@ -400,6 +415,7 @@ def _write_version(
     fingerprint: str,
     control_cases_src: Path | None,
     iban_hash_key: bytes | None = None,
+    purpose: DatasetPurpose = DatasetPurpose.TRAINING,
 ) -> ValidationReport:
     """Записать версию во временную папку и атомарно переименовать в ds_NNNN.
 
@@ -434,7 +450,7 @@ def _write_version(
             manifest = DatasetManifest(
                 dataset_id=dataset_id, version=version, created_at=created_at, source=source, entities=files,
                 period=final_report.period, report=final_report, iban_key_fingerprint=fingerprint,
-                control_cases_file=cc_file,
+                control_cases_file=cc_file, purpose=purpose,
             )
             write_dataset_manifest(tmp, manifest)
             target = datasets_root / dataset_id
@@ -463,6 +479,7 @@ def commit_upload(
     maturation_days: int = 30,
     now: datetime | None = None,
     progress: CommitProgressCallback | None = None,
+    purpose: DatasetPurpose | str | None = None,
 ) -> ValidationReport:
     upload_dir = Path(upload_dir)
     if not upload_dir.is_dir():
@@ -470,6 +487,7 @@ def commit_upload(
     done = _committed_report(upload_dir)
     if done is not None:
         return done  # повторный commit той же загрузки — та же версия
+    purpose_ = DatasetPurpose(purpose) if purpose is not None else upload_purpose(upload_dir)
     now_ = _now(now)
     checked = _run_checks(upload_dir, store_labels=_store_labels(labels_store_dir), now=now_,
                           maturation_days=maturation_days, progress=progress)
@@ -488,7 +506,7 @@ def commit_upload(
         Path(datasets_root), tables=tables, labels=checked.labels, report=checked.report, created_at=now_,
         source=source, fingerprint=iban_key_fingerprint(iban_hash_key),
         control_cases_src=upload_dir / CONTROL_CASES_FILE if checked.has_control_cases else None,
-        iban_hash_key=iban_hash_key,
+        iban_hash_key=iban_hash_key, purpose=purpose_,
     )
     write_json(upload_dir / UPLOAD_REPORT_FILE, report)
     _purge_upload_files(upload_dir)
@@ -546,7 +564,7 @@ def _purge_upload_files(upload_dir: Path) -> None:
     """После успешного commit в загрузке остаётся только report.json: файлы сущностей и
     control_cases.json содержат открытые IBAN, а версия датасета уже записана (хешированной)."""
     for f in upload_dir.iterdir():
-        if f.name == UPLOAD_REPORT_FILE:
+        if f.name in (UPLOAD_REPORT_FILE, UPLOAD_PURPOSE_FILE):
             continue
         if f.is_dir():
             shutil.rmtree(f, ignore_errors=True)
@@ -562,11 +580,12 @@ def commit_directory(
     iban_hash_key: bytes,
     labels_store_dir: Path | None = None,
     source: str | None = None,
+    purpose: DatasetPurpose | str = DatasetPurpose.TRAINING,
 ) -> ValidationReport:
     src_dir = Path(src_dir)
     if not src_dir.is_dir():
         raise FileNotFoundError(f"нет папки {src_dir}")
-    upload_id = create_upload(Path(uploads_root))
+    upload_id = create_upload(Path(uploads_root), purpose)
     upload_dir = Path(uploads_root) / upload_id
     for entity in ENTITY_NAMES:
         for ext in ("parquet", "csv"):  # Parquet приоритетнее CSV
@@ -663,6 +682,12 @@ def latest_dataset(datasets_root: Path) -> DatasetManifest | None:
     return items[-1] if items else None
 
 
+def base_datasets(datasets_root: Path, purposes: Sequence[DatasetPurpose | str] | None = None) -> list[DatasetManifest]:
+    """Загруженные версии (без собранных ``merge:``), по возрастанию version; ``purposes`` — фильтр."""
+    want = {DatasetPurpose(p) for p in purposes} if purposes is not None else None
+    return [m for m in list_datasets(datasets_root) if not _is_merge(m) and (want is None or m.purpose in want)]
+
+
 # ---------------------------------------------------------------------------
 # Актуальный датасет: объединение версий + дописанные метки и события
 # ---------------------------------------------------------------------------
@@ -735,10 +760,16 @@ def current_dataset(
     maturation_days: int = 30,
     now: datetime | None = None,
     iban_hash_key: bytes | None = None,
+    purposes: Sequence[DatasetPurpose | str] = (DatasetPurpose.TRAINING,),
 ) -> DatasetManifest | None:
     """«Актуальный датасет» для расчёта признаков.
 
-    Объединяет все закоммиченные версии (кроме уже собранных этой функцией), метки из
+    ``purposes`` — какой контур объединять: по умолчанию TRAINING (обучение, пороги, мониторинг);
+    (SERVING,) — история движка решений. Контуры независимы: одни и те же id в TRAINING и SERVING
+    допустимы и друг на друга не влияют. Собранная версия с SERVING-частью получает purpose=SERVING
+    (обучаться на ней нельзя).
+
+    Объединяет все закоммиченные версии выбранных назначений (кроме уже собранных этой функцией), метки из
     ``labels_store_dir`` и события из ``events_store_dir``. Результат — обычная неизменяемая
     версия ``ds_NNNN`` (source ``merge:...``) в ``datasets_root``: её папку можно отдавать
     ``features`` как любую другую версию. Если входы не изменились с прошлого вызова,
@@ -754,9 +785,12 @@ def current_dataset(
     datasets_root = Path(datasets_root)
     now_ = _now(now)
     all_versions = list_datasets(datasets_root)
-    bases = [m for m in all_versions if not _is_merge(m)]
+    want = {DatasetPurpose(p) for p in purposes}
+    bases = [m for m in all_versions if not _is_merge(m) and m.purpose in want]
     if not bases:
         return None
+    purpose = (DatasetPurpose.SERVING if any(m.purpose == DatasetPurpose.SERVING for m in bases)
+               else DatasetPurpose.TRAINING)
     label_files = (sort_numbered(Path(labels_store_dir).glob(f"{LABELS_PREFIX}*.parquet"))
                    if labels_store_dir is not None and Path(labels_store_dir).is_dir() else [])
     events = _events_files(events_store_dir)
@@ -840,7 +874,7 @@ def current_dataset(
     _write_version(datasets_root, tables=tables, labels=labels, report=report, created_at=now_, source=source,
                    fingerprint=fingerprint, control_cases_src=cc_src,
                    iban_hash_key=iban_hash_key if iban_hash_key is not None
-                   and iban_key_fingerprint(iban_hash_key) == fingerprint else None)
+                   and iban_key_fingerprint(iban_hash_key) == fingerprint else None, purpose=purpose)
     for m in reversed(list_datasets(datasets_root)):
         if m.source == source:
             return m

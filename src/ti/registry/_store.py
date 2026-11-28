@@ -244,15 +244,17 @@ def approve(
     return entry
 
 
-def set_active_decision_config(registry_path: Registry, decision_config_version: str, *, actor: str) -> RegistryState:
+def set_active_decision_config(registry_path: Registry, decision_config_version: str, *, actor: str,
+                               detail: str = "") -> RegistryState:
     """Сделать конфигурацию решений активной без смены моделей (PUT /v1/settings/decision-config).
-    Совместимость конфигурации с CHAMPION проверяет вызывающий (check_config_models)."""
+    Совместимость конфигурации с CHAMPION проверяет вызывающий (check_config_models). ``detail`` —
+    дописывается к событию после ``from <прежняя>`` (например, принудительная смена вопреки контрольным случаям)."""
     with _transaction(registry_path) as state:
         if _champion(state, ModelName.FRAUD) is None:
             raise RegistryError("нет CHAMPION модели fraud: конфигурацию решений выпускает promote")
         prev = state.active_decision_config
         state.active_decision_config = decision_config_version
-        _event(state, "set_config", decision_config_version, actor, f"from {prev}")
+        _event(state, "set_config", decision_config_version, actor, f"from {prev}" + (f"; {detail}" if detail else ""))
     return state
 
 

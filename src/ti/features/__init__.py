@@ -28,7 +28,7 @@ from ti.contracts import (
 from ti.features import offline as _offline
 from ti.features import online as _online
 from ti.features.offline import mule_grid_moment
-from ti.features.online import RECORD_IMMEDIATELY, InMemoryOnlineStore
+from ti.features.online import RECORD_IMMEDIATELY, InMemoryOnlineStore, empty_online_store
 
 
 def build_feature_table(
@@ -101,6 +101,7 @@ __all__ = [
     "build_feature_table",
     "attach_mule_scores",
     "build_online_store",
+    "empty_online_store",
     "mule_grid_moment",
     "InMemoryOnlineStore",
     "RECORD_IMMEDIATELY",

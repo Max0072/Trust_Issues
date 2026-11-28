@@ -185,7 +185,11 @@ def test_dataset_export_creates_upload(client: TestClient, jinius_env: None, set
     assert out["rows"] == {"payees": 1, "payments": 1} and out["status"] == "OPEN"
     d = paths.upload_dir(out["upload_id"], settings.data_root)
     assert (d / "payees.parquet").is_file() and (d / "payments.parquet").is_file()
+    assert out["purpose"] == "SERVING"  # история поставщиков для решений, меток нет
+    assert client.get(f"/v1/datasets/{out['upload_id']}", headers=DATA).json()["purpose"] == "SERVING"
     _no_secrets(r.text)
+    r = client.post("/v1/sources/jinius/datasets", json={**body, "purpose": "TRAINING"}, headers=DATA)
+    assert r.status_code == 201 and r.json()["purpose"] == "TRAINING"
 
 
 def test_cli_sources_commands_registered() -> None:

@@ -20,13 +20,19 @@ BANK = "bank-key-for-tests"
 OPER = "operator-key-for-tests"
 
 
+SAFE_IBAN = "CY82002000000000770000000005"
+"""Alex's account: the payee of the "safe account" control case (demo dataset, maria_safe_account)."""
+
+
 def payment(pid: str = "demo_1", amount: float = 48000.0) -> dict:
+    """Maria's "safe account" transfer, ids as in the demo dataset (datalab/data/upload/demo-personas)."""
     return {
-        "payment_id": pid, "customer_id": "cust_maria", "debtor_account_id": "acc_maria_cur", "amount": amount,
-        "currency": "EUR", "creditor_iban": "LT601010012345678901", "creditor_name": "Secure Account Services",
-        "remittance_info": "safe account", "payment_type": "SEPA_INSTANT", "vop_result": "MATCH",
-        "vop_overridden": False, "channel": "MOBILE", "device_id": "dev_1",
-        "session": {"session_id": "s1", "login_at": "2026-11-28T10:00:00Z", "payee_added_in_session": True},
+        "payment_id": pid, "customer_id": "demo_maria", "debtor_account_id": "demo_acc_maria_cur", "amount": amount,
+        "currency": "EUR", "creditor_iban": SAFE_IBAN, "creditor_name": "Alex Ioannou",
+        "remittance_info": None, "payment_type": "INTERNAL", "vop_result": "MATCH",
+        "vop_overridden": False, "channel": "MOBILE", "device_id": "demo_dev_maria",
+        "session": {"session_id": "s1", "login_at": "2026-11-28T10:00:00Z", "payee_added_in_session": True,
+                    "iban_pasted": True, "on_active_call": True},
         "requested_at": "2026-11-28T10:04:00Z",
     }
 
@@ -216,6 +222,28 @@ def fake():
 OP = {"X-Operator": "anna"}
 
 
+DEMO_PERSONAS = {
+    # key: (customer_id, account_id, device_id, full name, balance, IBAN last 4) — the demo dataset
+    "maria": ("demo_maria", "demo_acc_maria_cur", "demo_dev_maria", "Maria Georgiou", "53,946.08", "0003"),
+    "andreas": ("demo_andreas", "demo_acc_andreas_biz", "demo_dev_andreas", "Andreas Constantinou", "55,763.59", "0002"),
+    "alex": ("demo_alex", "demo_acc_alex", "demo_dev_alex", "Alex Ioannou", "1,200.10", "0005"),
+}
+
+
+def test_personas_are_the_demo_dataset(fake):
+    c, _ = fake
+    got = {p["key"]: (p["customer_id"], p["account_id"], p["device_id"], p["full_name"], p["balance"], p["iban_last4"])
+           for p in c.get("/demo/config").json()["personas"]}
+    assert got == DEMO_PERSONAS
+
+
+def test_fake_seeded_mule_alert_is_alex(fake):
+    c, _ = fake
+    items = c.get("/api/operator/v1/cases", headers=OP).json()["items"]
+    mule = next(i for i in items if i["kind"] == "MULE_ALERT")
+    assert c.get(f"/api/operator/v1/cases/{mule['case_id']}", headers=OP).json()["case"]["account_id"] == "demo_acc_alex"
+
+
 def test_fake_config_flag(fake):
     c, _ = fake
     assert c.get("/demo/config").json()["fake"] is True
@@ -365,9 +393,9 @@ def test_fake_case_card_is_structured(fake):
     assert (items[0]["amount"], items[0]["currency"], items[0]["core_decision"]) == (4200.0, "EUR", "HOLD")
     d = c.get(f"/api/operator/v1/cases/{items[0]['case_id']}", headers=OP).json()
     card = d["card"]
-    assert (card["amount"], card["currency"], card["creditor_name"]) == (4200.0, "EUR", "Secure Account Services")
-    assert (card["creditor_country"], card["creditor_iban_masked"]) == ("LT", "•••• 8901")
-    assert "LT601010012345678901" not in json.dumps(d)
+    assert (card["amount"], card["currency"], card["creditor_name"]) == (4200.0, "EUR", "Alex Ioannou")
+    assert (card["creditor_country"], card["creditor_iban_masked"]) == ("CY", "•••• 0005")
+    assert SAFE_IBAN not in json.dumps(d)
     assert card["answers"][0]["question_id"] == "called_by" and card["reasons"][0]["code"] == "CUSTOMER_ANSWER"
     assert [(e["event"], e["status"]) for e in card["history"]] == [
         ("opened", "AWAITING_ANSWERS"), ("raised_by_answers", "HOLD")]
@@ -429,7 +457,7 @@ BOC_ENV = {
     "BOC_REDIRECT_URI": "http://testserver/bank/boc/callback",
     "BOC_DEBTOR_ACCOUNT_ID": "351012345671",
 }
-IBAN = "LT601010012345678901"
+IBAN = SAFE_IBAN
 
 
 class FakeBoc:
@@ -502,7 +530,7 @@ def test_allowed_payment_is_executed_after_consent(caplog):
         assert "paymentid=PAY123" in ex["consent_url"] and "redirect_uri=http://testserver/bank/boc/callback" in ex["consent_url"]
         _no_secrets(r.text)
         init = next((h, b) for _, p, h, b in fb.calls if p.endswith("/initiate"))
-        assert init[0]["customerDevice"] == "dev_1" and init[0]["customerSessionId"] == "s1"
+        assert init[0]["customerDevice"] == "demo_dev_maria" and init[0]["customerSessionId"] == "s1"
         signed = next(b for _, p, _, b in fb.calls if p.endswith("/jwssignverifyapi/sign"))
         body = json.loads(signed)
         assert body["debtor"]["accountId"] == "351012345671" and body["creditor"]["accountId"] == IBAN
@@ -646,7 +674,7 @@ def test_fake_core_down_passes_unscreened(fake):
     assert hz["core_link"]["state"] == "core_unavailable" and hz["unscreened_since_start"] == 1
     page = c.get("/api/operator/v1/payments/unscreened").json()
     assert page["total"] == 1 and page["since_start"] == 1 and page["items"][0]["payment_id"] == "cd1"
-    assert "LT601010012345678901" not in json.dumps(page)
+    assert SAFE_IBAN not in json.dumps(page)
     log = c.get("/api/operator/v1/operator-log").json()["items"]
     assert log[0]["action"] == "unscreened" and log[0]["payment_id"] == "cd1"
     # the core is back: the next payment is decided again
@@ -666,3 +694,102 @@ def test_ui_shows_unscreened_as_success_and_warns_operator(fake):
     # operator: banner from /healthz core_link and the unscreened list; demo controls show the result
     assert "unscreenedBanner" in js and "/v1/payments/unscreened" in js and "UNSCREENED.result" in js
     assert '["CORE_DOWN", "Core down"]' in i18n and "DEMO.fakeOptions" in js
+
+
+# ---------------------------------------------------------------------------
+# BoC errors and timeouts: the payment never stays "Sending…" / "Approve…"
+# ---------------------------------------------------------------------------
+
+
+class FlakyBoc(FakeBoc):
+    """FakeBoc whose chosen routes time out, answer garbage or report a status."""
+
+    def __init__(self, *, timeout_on: tuple[str, ...] = (), garbage_on: tuple[str, ...] = (),
+                 status: str = "PENDING") -> None:
+        super().__init__()
+        self.timeout_on, self.garbage_on, self.status = timeout_on, garbage_on, status
+        self.timeouts: list[float] = []
+
+    def __call__(self, method, url, headers, body, timeout):
+        path = urllib.parse.urlsplit(url).path
+        self.timeouts.append(timeout)
+        if any(path.endswith(t) for t in self.timeout_on):
+            self.calls.append((method, path, dict(headers), body))
+            raise boc.BocNetworkError("банк не ответил")
+        if any(path.endswith(t) for t in self.garbage_on):
+            self.calls.append((method, path, dict(headers), body))
+            return boc.Response(200, b'{"payment": "not an object"}')
+        if path.endswith("/status"):
+            self.calls.append((method, path, dict(headers), body))
+            return boc.Response(200, json.dumps({"payment": {"status": self.status}}).encode())
+        return super().__call__(method, url, headers, body, timeout)
+
+
+def test_initiate_timeout_or_odd_answer_ends_failed_with_short_timeout():
+    for fb in (FlakyBoc(timeout_on=("/initiate",)), FlakyBoc(garbage_on=("/initiate",))):
+        with TestClient(_bank_app(fb)) as c:
+            r = c.post("/api/bank/v1/payments", json=payment("t1", 100))
+            assert r.status_code == 200 and r.json()["execution"]["status"] == "FAILED"
+            assert c.get("/bank/payments/t1/execution").json()["consent_url"] is None
+        assert set(fb.timeouts) == {float(bank_mod.DEFAULT_TIMEOUT_S)}  # not the adapter's 20 s
+
+
+def test_execute_timeout_checks_status_and_never_claims_nothing_left():
+    # execute timed out, the bank says COMPLETED → executed
+    fb = FlakyBoc(timeout_on=("/execute",), status="COMPLETED")
+    with TestClient(_bank_app(fb)) as c:
+        ex = c.post("/api/bank/v1/payments", json=payment("x1", 100)).json()["execution"]
+        page = c.get("/bank/boc/callback", params={"state": _state(ex), "code": "c"})
+        assert page.status_code == 200 and "Payment executed" in page.text
+        assert c.get("/bank/payments/x1/execution").json()["status"] == "EXECUTED"
+    # execute timed out, status is still PENDING → UNCONFIRMED, not "no money left"
+    fb = FlakyBoc(timeout_on=("/execute",))
+    with TestClient(_bank_app(fb)) as c:
+        ex = c.post("/api/bank/v1/payments", json=payment("x2", 100)).json()["execution"]
+        page = c.get("/bank/boc/callback", params={"state": _state(ex), "code": "c"})
+        assert page.status_code == 504 and "Check the account statement" in page.text
+        st = c.get("/bank/payments/x2/execution").json()
+        assert st["status"] == "UNCONFIRMED" and st["consent_url"] is None
+        assert "UNCONFIRMED" in c.get("/static/app.js").text
+    # the code exchange timed out → nothing was sent: FAILED, execute never called
+    fb = FlakyBoc(timeout_on=("/oauth2/token",))
+    fb_app = _bank_app(fb)
+    with TestClient(fb_app) as c:
+        fb.timeout_on = ()
+        ex = c.post("/api/bank/v1/payments", json=payment("x3", 100)).json()["execution"]
+        fb.timeout_on = ("/oauth2/token",)
+        page = c.get("/bank/boc/callback", params={"state": _state(ex), "code": "c"})
+        assert page.status_code == 502 and c.get("/bank/payments/x3/execution").json()["status"] == "FAILED"
+    assert not any(p.endswith("/execute") for p in fb.paths())
+
+
+def test_callback_without_state_matches_the_only_pending_consent():
+    fb = FakeBoc()
+    with TestClient(_bank_app(fb)) as c:
+        c.post("/api/bank/v1/payments", json=payment("n1", 100))
+        page = c.get("/bank/boc/callback", params={"code": "c"})
+        assert page.status_code == 200 and c.get("/bank/payments/n1/execution").json()["status"] == "EXECUTED"
+    # two waiting consents: a return without state is ambiguous and refused
+    fb2 = FakeBoc()
+    with TestClient(_bank_app(fb2)) as c:
+        c.post("/api/bank/v1/payments", json=payment("n2", 100))
+        c.post("/api/bank/v1/payments", json=payment("n3", 100))
+        assert c.get("/bank/boc/callback", params={"code": "c"}).status_code == 400
+        assert c.get("/bank/boc/callback").status_code == 400
+        assert not any(p.endswith("/execute") for p in fb2.paths())
+
+
+def test_fixed_creditor_account_for_the_sandbox():
+    fb = FakeBoc()
+    with TestClient(_bank_app(fb, {**BOC_ENV, "BOC_CREDITOR_ACCOUNT_ID": "351012345673"})) as c:
+        c.post("/api/bank/v1/payments", json=payment("fc", 100))
+    body = json.loads(next(b for _, p, _, b in fb.calls if p.endswith("/jwssignverifyapi/sign")))
+    assert body["creditor"]["accountId"] == "351012345673" and body["creditor"]["bankId"] == "BCYPCY2N"
+
+
+def test_ui_internal_transfer_and_plain_core_words():
+    with TestClient(create_app(Settings(fake=True))) as c:
+        js, i18n = c.get("/static/app.js").text, c.get("/static/i18n.js").text
+    assert "Between Demo Bank accounts — arrives instantly" in js
+    for w in ("Pause", "Hold for review", "Questions", "Warning", "core unavailable — passed unscreened"):
+        assert w in i18n

@@ -185,8 +185,9 @@ def _features_without_mule(f: dict) -> dict:
 
 
 def _offline_store(s: Settings, as_of: datetime):  # type: ignore[no-untyped-def]
-    """Онлайн-хранилище, заново построенное из актуального датасета (то, что видит офлайн)."""
-    ds = pipeline.current_dataset_id(s)
+    """Онлайн-хранилище, заново построенное из истории движка (SERVING + исходы работы; то, что видит
+    офлайн). Обучающий датасет исходов работы не содержит: из работы в обучение ничего не идёт."""
+    ds = pipeline.serving_dataset_id(s)
     assert ds is not None
     return features.build_online_store(paths.dataset_dir(ds, s.data_root), iban_hash_key=s.iban_hash_key, as_of=as_of)
 

@@ -36,3 +36,47 @@ jobs:
           enable-cache: true
       - run: uv sync --frozen
       - run: uv run pytest -p no:warnings -rs
+
+  # guard: своё uv-окружение; ядро ставится по пути (..). test_e2e_core.py поднимает ядро
+  # в процессе на образце tests/fixtures/data — базы и секретов не нужно.
+  guard:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: guard
+    env:
+      NO_COLOR: "1"
+      TERM: dumb
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+          enable-cache: true
+          cache-dependency-glob: |
+            guard/uv.lock
+            uv.lock
+      - run: uv sync --frozen
+      - run: uv run --frozen pytest -p no:warnings -rs
+
+  demo-bank:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: apps/demo-bank
+    env:
+      NO_COLOR: "1"
+      TERM: dumb
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+          enable-cache: true
+          cache-dependency-glob: |
+            apps/demo-bank/uv.lock
+            uv.lock
+      - run: uv sync --frozen
+      - run: uv run --frozen pytest -p no:warnings -rs

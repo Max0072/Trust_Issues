@@ -26,13 +26,16 @@ from ti.api.pipeline import (
     Settings,
 )
 from ti.contracts import (
+    DatasetPurpose,
     DecisionMode,
     LabelRow,
     ModelName,
     ServiceModeState,
     TrainingParams,
     TrainingRun,
+    ValidationReport,
     paths,
+    read_dataset_manifest,
 )
 from ti.storage import Storage
 
@@ -113,11 +116,12 @@ class TrainingBusy(Exception):
     """Обучение уже идёт: одновременно — один запуск."""
 
 
-ReleaseKey = tuple[Any, str | None]
+ReleaseKey = tuple[Any, str | None, tuple[str, ...]]
+"""(модели выпуска, конфигурация, SERVING-версии истории): сменилось что-то из этого — движок пересобирается."""
 
 
-def _release_key(rel: Any) -> ReleaseKey:
-    return (rel.models.as_dict() if rel.models is not None else None, rel.decision_config_version)
+def _release_key(rel: Any, serving: Sequence[str] = ()) -> ReleaseKey:
+    return (rel.models.as_dict() if rel.models is not None else None, rel.decision_config_version, tuple(serving))
 
 
 class Service:
@@ -198,7 +202,7 @@ class Service:
         self._engine = engine
         self._not_ready = None
         self._loaded_key = (engine.status.models.as_dict() if engine.status.models else None,
-                            engine.status.decision_config_version)
+                            engine.status.decision_config_version, tuple(engine.serving_key))
         self._release_checked_at = time.monotonic()
 
     def _set_not_ready(self, exc: NotReady, key: ReleaseKey | None) -> None:
@@ -215,7 +219,8 @@ class Service:
             return
         self._release_checked_at = now
         try:
-            key = _release_key(registry.active_release(self.storage.registry))
+            key = _release_key(registry.active_release(self.storage.registry),
+                               pipeline.serving_dataset_ids(self.settings))
         except Exception:  # noqa: BLE001 - реестр недоступен: работаем на загруженном
             log.exception("реестр не прочитан при сверке выпуска")
             return
@@ -223,8 +228,11 @@ class Service:
                  and self._not_ready.reason != NotReady.NO_RELEASE
                  and now - (self._load_attempt_at or 0.0) >= self.RETRY_NOT_READY_S)
         if key != self._loaded_key or retry:
-            self._reload_in_background("выпуск в реестре изменился" if key != self._loaded_key
-                                       else "повтор загрузки выпуска")
+            why = "повтор загрузки выпуска"
+            if key != self._loaded_key:
+                why = ("выпуск в реестре изменился" if self._loaded_key is None or key[:2] != self._loaded_key[:2]
+                       else "новая SERVING-версия истории")
+            self._reload_in_background(why)
 
     def _reload_in_background(self, why: str) -> None:
         with self._bg_lock:
@@ -314,7 +322,8 @@ class Service:
     def _load(self) -> tuple[DecisionEngine | None, NotReady | None, ReleaseKey | None]:
         self._load_attempt_at = time.monotonic()
         try:
-            key: ReleaseKey | None = _release_key(registry.active_release(self.storage.registry))
+            key: ReleaseKey | None = _release_key(registry.active_release(self.storage.registry),
+                                                  pipeline.serving_dataset_ids(self.settings))
         except Exception:  # noqa: BLE001
             key = None
         try:
@@ -342,6 +351,19 @@ class Service:
         if why != "startup" and (was_ready != (engine is not None) or engine is None):
             self._record_readiness()
         return engine
+
+    def after_commit(self, report: ValidationReport) -> None:
+        """Зафиксирована SERVING-версия → движок пересобирается сразу (история новых клиентов, их получатели,
+        устройства и оценки модели 3 — без переобучения и рестарта). Сбой пересборки commit не отменяет:
+        решения идут на прежнем движке, повтор — при сверке выпуска (RELEASE_TTL_S)."""
+        if not report.dataset_id or self._load_attempt_at is None:
+            return  # движок ещё не собирался: соберётся при первом решении уже с новой историей
+        try:
+            m = read_dataset_manifest(paths.dataset_dir(report.dataset_id, self.settings.data_root))
+            if m.purpose == DatasetPurpose.SERVING:
+                self.reload(f"SERVING-версия {report.dataset_id}")
+        except Exception:  # noqa: BLE001
+            log.exception("движок не пересобран после commit %s", report.dataset_id)
 
     def promote(self, version: str, *, actor: str) -> ReleaseChange:
         """Выпуск целиком; не грузится → ReleaseNotLoadable, движок прежний."""
@@ -449,7 +471,8 @@ class Service:
                 raise TrainingBusy(f"уже идёт обучение {self.training_run_id}")
             ds = dataset_id or pipeline.current_dataset_id(self.settings)
             if ds is None:
-                raise FileNotFoundError("нет версий датасета: сначала загрузите данные (POST /v1/datasets)")
+                raise FileNotFoundError("нет TRAINING-версий датасета: сначала загрузите обучающие данные "
+                                        "(POST /v1/datasets, purpose=TRAINING)")
             run = pipeline.new_training_run(ds, self.settings, trigger=trigger)
             self.training_run_id = run.run_id
             self._train_thread = threading.Thread(

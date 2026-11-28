@@ -693,3 +693,18 @@ def build_online_store(
         clock=to_utc(as_of) if as_of is not None else (to_utc(manifest.period.to) if manifest.period.to else None),
     )
     return store
+
+
+def empty_online_store(*, iban_hash_key: bytes, as_of: datetime | None = None) -> OnlineStore:
+    """Онлайн-хранилище без истории (движок без SERVING-версий): каждый клиент — без истории,
+    признаки истории — как для нового клиента (snapshot.missing непуст)."""
+    store = InMemoryOnlineStore()
+    tables = {name: complete_entity(empty_entity(name), name) for name in FEATURE_ENTITIES}
+    store._load(
+        tables,
+        store._empty_out_all(),
+        flags=Flags(has_remittance=True),
+        iban_hash_key=iban_hash_key,
+        clock=to_utc(as_of) if as_of is not None else None,
+    )
+    return store

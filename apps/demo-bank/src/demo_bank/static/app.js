@@ -166,21 +166,30 @@ function fitPhone() {
 // Client screen
 // ---------------------------------------------------------------------------
 
-// Payees, accounts and devices are the ones in the training dataset (synth-train-10k-c33): "Usual supplier" is
-// the payee Andreas pays every two weeks (16 payments, ~10–14k, SEPA_CT, control case andreas_usual_supplier);
-// "Supplier invoice" is the same supplier with new bank details (control case andreas_new_iban).
+// Payees, accounts and devices are the ones in the demo dataset (datalab/data/upload/demo-personas, SERVING history
+// in the core; control cases in its control_cases.json). "Rent": Elena Georgiou, whom Andreas has paid 8 times
+// (andreas_rent_known_payee); "Usual supplier": the supplier Andreas pays regularly (andreas_usual_supplier);
+// "Supplier invoice": the same supplier with new bank details (andreas_new_iban); "“Safe account” call": Maria moves
+// 48 000 from her current account to Alex's account during a call (maria_safe_account).
+// "fake" is what the fake guard (DEMO_FAKE=1) answers for the scenario: the outcome the core is expected to give.
 const PRESETS = [
-  { label: "Usual supplier", persona: "andreas", name: "Kition Olive Supplies Ltd", iban: "CY10 0050 0000 0000 9084 5362 4619",
-    amount: 12000, ref: "INV 51207", type: "SEPA_CT", signals: {} },
-  { label: "Concert tickets", persona: "student", name: "Ticket Point Ltd", iban: "DE89 3704 0044 0532 0130 00", amount: 850,
-    ref: "Tickets x2", signals: { payee_added_in_session: true } },
-  { label: "Supplier invoice", persona: "andreas", name: "Kition Olive Supplies Ltd", iban: "CY03 0180 0000 0000 8582 7071 5695",
-    amount: 12000, ref: "INV 51208, new bank details", type: "SEPA_CT", signals: { payee_added_in_session: true, iban_pasted: true } },
-  { label: "Investment", persona: "maria", name: "CoinVault Markets", iban: "LT12 1000 0111 0100 1000", amount: 15000,
-    ref: "Deposit to trading account", signals: { payee_added_in_session: true } },
-  { label: "“Safe account” call", persona: "maria", name: "Secure Account Services", iban: "LT60 3250 0974 4372 9471",
-    amount: 48000, ref: "Move savings to safe account", signals: { payee_added_in_session: true, on_active_call: true, iban_pasted: true } },
+  { key: "rent", label: "Rent", persona: "andreas", name: "Elena Georgiou", iban: "CY42 0050 0000 0000 9084 7001 1223",
+    amount: 450, ref: "Rent, December", type: "SEPA_CT", vop: "MATCH", signals: {}, fake: "ALLOW" },
+  { key: "supplier", label: "Usual supplier", persona: "andreas", name: "Kition Olive Supplies Ltd",
+    iban: "CY10 0050 0000 0000 9084 5362 4619", amount: 12000, ref: "INV 51207", type: "SEPA_CT", vop: "MATCH",
+    signals: {}, fake: "ALLOW" },
+  { key: "invoice", label: "Supplier invoice", persona: "andreas", name: "Kition Olive Supplies Ltd",
+    iban: "CY03 0180 0000 0000 8582 7071 5695", amount: 12000, ref: "INV 51208, new bank details", type: "SEPA_CT",
+    vop: "CLOSE_MATCH", signals: { payee_added_in_session: true, iban_pasted: true }, fake: "CHALLENGE" },
+  { key: "tickets", label: "Concert tickets", persona: "alex", name: "Ticket Point Ltd", iban: "CY13 0090 0000 0000 3884 7002 2334",
+    amount: 850, ref: "Tickets x2", vop: "MATCH", signals: { payee_added_in_session: true }, fake: "WARN" },
+  { key: "investment", label: "Investment", persona: "maria", name: "CoinVault Markets", iban: "LT92 3910 0470 0334 4556",
+    amount: 15000, ref: "Deposit to trading account", vop: "MATCH", signals: { payee_added_in_session: true }, fake: "COOLING_OFF" },
+  { key: "safe_account", label: "“Safe account” call", persona: "maria", name: "Alex Ioannou", iban: "CY82 0020 0000 0000 7700 0000 0005",
+    amount: 48000, ref: "", type: "INTERNAL", vop: "MATCH",
+    signals: { payee_added_in_session: true, on_active_call: true, iban_pasted: true }, fake: "HOLD" },
 ];
+const presetByKey = (k) => PRESETS.find((pr) => pr.key === k) || PRESETS[0];
 
 const client = {
   personaKey: "maria",
@@ -234,7 +243,9 @@ const client = {
     const set = (k) => (e) => { f[k] = e.target.value; this.syncContinue(); };
     // One list of rows (label left, value right, hairline between), the amount as the centre of the screen.
     const row = (id, label, input) => h("label", { class: "row", for: id }, h("span", { class: "row-label" }, label), input);
+    // A transfer to another Demo Bank account (INTERNAL) has no speed to pick: it is shown as what it is.
     const SPEEDS = [["SEPA_INSTANT", "Instant", "Arrives in seconds"], ["SEPA_CT", "Standard", "Arrives next business day"]];
+    const internal = f.type === "INTERNAL";
     const cur = SPEEDS.find(([v]) => v === f.type) || SPEEDS[0];
     return h("form", { class: "screen", novalidate: true, onsubmit: (e) => { e.preventDefault(); if (this.formReady()) this.send(); } },
       h("div", { class: "screen-scroll form-scroll" },
@@ -261,10 +272,12 @@ const client = {
         h("div", { class: "rows" },
           row("f-ref", "Reference", h("input", { id: "f-ref", maxlength: 140, value: f.ref, oninput: set("ref"),
             placeholder: "Optional" }))),
-        h("div", { class: "seg", role: "radiogroup", "aria-label": "Speed" },
-          SPEEDS.map(([v, title]) => h("button", { type: "button", class: "seg-btn", role: "radio",
-            "aria-checked": f.type === v ? "true" : "false", onclick: () => { f.type = v; this.render(); } }, title))),
-        h("p", { class: "seg-note" }, cur[2])),
+        internal
+          ? h("div", { class: "seg seg-fixed" }, h("span", { class: "seg-btn", "aria-current": "true" }, "Demo Bank transfer"))
+          : h("div", { class: "seg", role: "radiogroup", "aria-label": "Speed" },
+            SPEEDS.map(([v, title]) => h("button", { type: "button", class: "seg-btn", role: "radio",
+              "aria-checked": f.type === v ? "true" : "false", onclick: () => { f.type = v; this.render(); } }, title))),
+        h("p", { class: "seg-note" }, internal ? "Between Demo Bank accounts — arrives instantly" : cur[2])),
       h("div", { class: "screen-actions" },
         h("button", { class: "btn", type: "submit", disabled: this.busy || !this.formReady() }, this.busy ? "Checking…" : "Continue")));
   },
@@ -295,7 +308,8 @@ const client = {
     this.preset = pr.label;
     this.personaKey = pr.persona;
     this.backToForm();
-    Object.assign(this.form, { name: pr.name, iban: pr.iban, amount: String(pr.amount), ref: pr.ref, type: pr.type || "SEPA_INSTANT" });
+    Object.assign(this.form, { name: pr.name, iban: pr.iban, amount: String(pr.amount), ref: pr.ref, type: pr.type || "SEPA_INSTANT",
+      vop: pr.vop || "MATCH", scenario: app.fake ? pr.fake || "" : "" });
     this.form.signals = { payee_added_in_session: false, on_active_call: false, remote_access_active: false, iban_pasted: false, ...pr.signals };
     this.render();
   },
@@ -553,6 +567,8 @@ function executionView(p) {
       return box("note-green", "Money sent.", ex.bank_reference ? h("div", { class: "small" }, "Reference: " + ex.bank_reference) : null);
     case "FAILED": case "NOT_AUTHORISED": case "EXPIRED":
       return box("note-red", ex.text + ". No money left your account.");
+    case "UNCONFIRMED":
+      return box("note-red", ex.text + ". Check your statement before sending it again.");
     default:
       return box("", "Sending to the bank…");
   }
@@ -657,9 +673,10 @@ const demo = {
     const line = h("span", { class: "demo-result-line" },
       h("i", { class: "demo-tone", "aria-hidden": "true" }),
       h("span", { class: "demo-result-text" }, h("strong", {}, status),
-        p.decision ? h("span", { class: "demo-result-core" }, " · " + DEMO.core(p.decision)) : null));
+        p.decision ? h("span", { class: "demo-result-core" }, " · " + DEMO.core(p.decision))
+          : p.status === "PASSED_UNSCREENED" ? h("span", { class: "demo-result-core" }, " · " + DEMO.coreUnscreened) : null));
     const more = [
-      p.decision ? [DEMO.details.decision, t(ACTIONS, p.decision) + (p.mode === "SHADOW" ? DEMO.shadowNote : "")] : null,
+      p.decision ? [DEMO.details.decision, t(ACTIONS, p.decision) + " (" + p.decision + ")" + (p.mode === "SHADOW" ? DEMO.shadowNote : "")] : null,
       p.status === "PASSED_UNSCREENED"
         ? [DEMO.details.screening, UNSCREENED.result + " (" + t(UNSCREENED.reasons, p.unscreened_reason) + ")"] : null,
       p.execution && p.execution.text ? [DEMO.details.bank, p.execution.text] : null,
@@ -1019,7 +1036,8 @@ async function demoState(name) {
     confirmed: "WARN", cancelled: "WARN", rejected: "HOLD", ready: "COOLING_OFF", form: "HOLD", error: "HOLD", signals: "HOLD" };
   const sc = SC[name];
   if (!sc) return;
-  client.applyPreset(PRESETS[Math.max(0, ["ALLOW", "WARN", "CHALLENGE", "COOLING_OFF", "HOLD"].indexOf(sc))]);
+  const PRESET_FOR = { ALLOW: "supplier", CORE_DOWN: "supplier", WARN: "tickets", CHALLENGE: "invoice", COOLING_OFF: "investment" };
+  client.applyPreset(presetByKey(PRESET_FOR[sc] || "safe_account"));
   if (name === "form") return;
   if (name === "signals") { demo.open = true; demo.advanced = true; demo.render(); fitPhone(); return; }
   if (name === "error") { client.error = ERRORS.guard_unavailable; client.render(); return; }

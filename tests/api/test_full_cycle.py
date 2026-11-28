@@ -1,4 +1,5 @@
-"""Полный цикл через HTTP: загрузка → файлы образца → commit → обучение → approve → promote → decision."""
+"""Полный цикл через HTTP: загрузка → файлы образца → commit (TRAINING и SERVING) → обучение → approve →
+promote → decision."""
 
 from __future__ import annotations
 
@@ -13,7 +14,7 @@ from ti.api.pipeline import Settings
 from ti.contracts import ENTITY_SPECS, paths, read_decision_log, read_training_report
 from ti.registry import load_state
 
-from .conftest import ADMIN, DATA, UPLOAD, control_requests
+from .conftest import ADMIN, DATA, UPLOAD, commit_upload, control_requests, upload_files
 
 pytestmark = pytest.mark.slow
 
@@ -54,6 +55,9 @@ def test_full_cycle_over_http(client: TestClient, settings: Settings) -> None:
     assert r.status_code == 200, r.text
     dataset_id = r.json()["dataset_id"]
     assert r.json()["status"] == "COMMITTED" and dataset_id == "ds_0001"
+    # те же данные — в контур решений (история движка): контуры независимы, загрузка вторая
+    serving = commit_upload(client, upload_files(client, UPLOAD, purpose="SERVING"))
+    assert serving["status"] == "COMMITTED" and serving["dataset_id"] == "ds_0002"
 
     # 2. Обучение в фоне; статус по GET
     r = client.post("/v1/training-runs", json={"dataset_id": dataset_id}, headers=ADMIN)
@@ -96,6 +100,8 @@ def test_full_cycle_over_http(client: TestClient, settings: Settings) -> None:
     h = client.get("/healthz", headers=DATA).json()
     assert h["ready"] is True and h["models"] == versions and h["decision_config_version"] == run["decision_config_version"]
     assert h["dataset_id"] is not None
+    hist = client.get("/v1/status", headers=DATA).json()["history"]
+    assert hist["empty"] is False and hist["customers"] > 0
 
     # 5. Решение с причинами
     req = control_requests()["maria_safe_account"]

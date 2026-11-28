@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import logging
 import threading
+from typing import Callable
 
 from ti import datasets
 from ti.api import pipeline
@@ -41,7 +42,12 @@ def _state_store(s: Settings):  # type: ignore[no-untyped-def]
     return pipeline.storage(s).state
 
 
-def _run(tracker: CommitTracker, upload_id: str, s: Settings, source: str | None) -> ValidationReport:
+OnCommitted = Callable[[ValidationReport], None]
+"""После записи версии, до статуса COMMITTED: Service пересобирает движок для SERVING-версии."""
+
+
+def _run(tracker: CommitTracker, upload_id: str, s: Settings, source: str | None,
+         on_committed: OnCommitted | None = None) -> ValidationReport:
     tracker.start_heartbeat()
     try:
         report = pipeline.upload_commit(upload_id, s, source=source, progress=tracker.on_progress)
@@ -51,23 +57,30 @@ def _run(tracker: CommitTracker, upload_id: str, s: Settings, source: str | None
     except BaseException as exc:
         tracker.failed(exc)
         raise
+    if on_committed is not None:
+        try:
+            on_committed(report)  # версия уже записана; сбой здесь commit не отменяет
+        except Exception:  # noqa: BLE001
+            log.exception("обработка после commit %s не выполнена", upload_id)
     tracker.succeeded(report)
     return report
 
 
 def commit(upload_id: str, s: Settings, *, source: str | None = None,
-           wait: bool = False) -> ValidationReport | DatasetCommitState:
+           wait: bool = False, on_committed: OnCommitted | None = None) -> ValidationReport | DatasetCommitState:
     """``wait`` — синхронно, прежний ответ (отчёт; отказ → DatasetRejected). Иначе — фоновый поток и
-    состояние COMMITTING. Commit этой загрузки уже идёт → CommitBusy (409); загрузки нет → FileNotFoundError."""
+    состояние COMMITTING. Commit этой загрузки уже идёт → CommitBusy (409); загрузки нет → FileNotFoundError.
+    ``on_committed`` вызывается после записи версии и до статуса COMMITTED (SERVING: движок уже с новой
+    историей, когда статус стал COMMITTED)."""
     pipeline._existing_upload(upload_id, s)
     tracker = CommitTracker(_state_store(s), upload_id)
     state = tracker.begin()
     if wait:
-        return _run(tracker, upload_id, s, source)
+        return _run(tracker, upload_id, s, source, on_committed)
 
     def work() -> None:
         try:
-            _run(tracker, upload_id, s, source)
+            _run(tracker, upload_id, s, source, on_committed)
             log.info("commit %s завершён", upload_id)
         except datasets.DatasetRejected:
             log.info("commit %s: данные отклонены проверками", upload_id)
@@ -92,7 +105,8 @@ def upload_status(upload_id: str, s: Settings) -> DatasetUploadStatus:
     d = pipeline._existing_upload(upload_id, s)
     st = read_commit_state(_state_store(s), upload_id)
     report = datasets.read_upload_report(d)
-    times = {"started_at": st.started_at, "finished_at": st.finished_at} if st is not None else {}
+    times: dict = {"started_at": st.started_at, "finished_at": st.finished_at} if st is not None else {}
+    times["purpose"] = datasets.upload_purpose(d)
     if st is not None and st.status == DatasetCommitStatus.COMMITTING:
         return DatasetUploadStatus(upload_id=upload_id, status=st.status, files=datasets.upload_files(d),
                                    progress=st.progress, **times)
@@ -110,7 +124,7 @@ def upload_status(upload_id: str, s: Settings) -> DatasetUploadStatus:
         return DatasetUploadStatus(upload_id=upload_id, status=DatasetCommitStatus.FAILED,
                                    files=datasets.upload_files(d), error=st.error, **times)
     return DatasetUploadStatus(upload_id=upload_id, status=DatasetCommitStatus.UPLOADING,
-                               files=datasets.upload_files(d))
+                               files=datasets.upload_files(d), purpose=times["purpose"])
 
 
 def running_commits(s: Settings) -> list[DatasetCommitState]:

@@ -1,0 +1,273 @@
+{
+  "schema_version": "1.2",
+  "dataset_id": "ds_0002",
+  "version": 2,
+  "created_at": "2026-11-27T06:00:00Z",
+  "source": "fixture",
+  "entities": {
+    "customers": {
+      "file": "customers.parquet",
+      "rows": 24,
+      "columns": [
+        "customer_id",
+        "customer_type",
+        "age",
+        "customer_since",
+        "residency_country",
+        "kyc_risk_rating",
+        "employment_status",
+        "income_band_monthly_eur",
+        "primary_channel",
+        "digital_since",
+        "self_declared_vulnerability",
+        "protection_mode",
+        "trusted_contact_id",
+        "previous_fraud_victim",
+        "display_name",
+        "event_time",
+        "known_at"
+      ]
+    },
+    "accounts": {
+      "file": "accounts.parquet",
+      "rows": 27,
+      "columns": [
+        "account_id",
+        "customer_id",
+        "iban_hash",
+        "account_type",
+        "currency",
+        "balance",
+        "opened_at",
+        "daily_limit",
+        "limit_changed_at",
+        "event_time",
+        "known_at"
+      ]
+    },
+    "devices": {
+      "file": "devices.parquet",
+      "rows": 26,
+      "columns": [
+        "device_id",
+        "customer_id",
+        "first_seen_at",
+        "platform",
+        "is_trusted",
+        "remote_access_detected",
+        "ip_hash",
+        "event_time",
+        "known_at"
+      ]
+    },
+    "sessions": {
+      "file": "sessions.parquet",
+      "rows": 37,
+      "columns": [
+        "session_id",
+        "customer_id",
+        "device_id",
+        "login_at",
+        "payee_added_in_session",
+        "iban_pasted",
+        "limit_changed_in_session",
+        "password_reset_last_7d",
+        "on_active_call",
+        "remote_access_active",
+        "screen_sharing_active",
+        "ip_country",
+        "vpn_or_proxy",
+        "session_duration_s",
+        "amount_pasted",
+        "event_time",
+        "known_at"
+      ]
+    },
+    "payees": {
+      "file": "payees.parquet",
+      "rows": 31,
+      "columns": [
+        "payee_id",
+        "customer_id",
+        "iban_hash",
+        "bank_code",
+        "name",
+        "bank_bic",
+        "bank_country",
+        "institution_type",
+        "first_paid_at",
+        "payments_count",
+        "total_paid_eur",
+        "is_own_account",
+        "created_at",
+        "name_type",
+        "supplier_id_hash",
+        "supplier_name_hash",
+        "event_time",
+        "known_at"
+      ]
+    },
+    "transactions": {
+      "file": "transactions.parquet",
+      "rows": 71,
+      "columns": [
+        "transaction_id",
+        "account_id",
+        "booking_datetime",
+        "direction",
+        "amount",
+        "currency",
+        "amount_eur",
+        "counterparty_iban_hash",
+        "counterparty_country",
+        "counterparty_bank_code",
+        "counterparty_name",
+        "payment_type",
+        "category",
+        "channel",
+        "remittance_info",
+        "fraud_label",
+        "device_id",
+        "balance_after",
+        "supplier_name_hash",
+        "event_time",
+        "known_at"
+      ]
+    },
+    "payments": {
+      "file": "payments.parquet",
+      "rows": 37,
+      "columns": [
+        "payment_id",
+        "customer_id",
+        "debtor_account_id",
+        "amount",
+        "currency",
+        "amount_eur",
+        "creditor_iban_hash",
+        "creditor_country",
+        "creditor_bank_code",
+        "creditor_name",
+        "creditor_bic",
+        "remittance_info",
+        "payment_type",
+        "vop_result",
+        "vop_overridden",
+        "channel",
+        "device_id",
+        "session_id",
+        "requested_at",
+        "mode",
+        "bank_fraud_score",
+        "outcome",
+        "transaction_id",
+        "supplier_id_hash",
+        "supplier_name_hash",
+        "event_time",
+        "known_at"
+      ]
+    },
+    "decisions": {
+      "file": "decisions.parquet",
+      "rows": 6,
+      "columns": [
+        "decision_id",
+        "payment_id",
+        "decision",
+        "risk_score",
+        "scam_type_guess",
+        "action_type",
+        "flow_id",
+        "reasons",
+        "model_version",
+        "mode",
+        "latency_ms",
+        "event_time",
+        "known_at"
+      ]
+    },
+    "labels": {
+      "file": "labels.parquet",
+      "rows": 31,
+      "columns": [
+        "subject_type",
+        "subject_id",
+        "label",
+        "scam_type",
+        "case_id",
+        "source",
+        "event_time",
+        "known_at"
+      ]
+    }
+  },
+  "period": {
+    "from": "2026-09-01T00:00:00Z",
+    "to": "2026-11-26T23:00:00Z",
+    "gaps": []
+  },
+  "report": {
+    "schema_version": "1.2",
+    "dataset_id": "ds_0002",
+    "upload_id": "up_0002",
+    "status": "COMMITTED",
+    "version": 2,
+    "entities": {
+      "customers": {
+        "rows": 24,
+        "errors": [],
+        "warnings": []
+      },
+      "accounts": {
+        "rows": 27,
+        "errors": [],
+        "warnings": []
+      },
+      "devices": {
+        "rows": 26,
+        "errors": [],
+        "warnings": []
+      },
+      "sessions": {
+        "rows": 37,
+        "errors": [],
+        "warnings": []
+      },
+      "payees": {
+        "rows": 31,
+        "errors": [],
+        "warnings": []
+      },
+      "transactions": {
+        "rows": 71,
+        "errors": [],
+        "warnings": []
+      },
+      "payments": {
+        "rows": 37,
+        "errors": [],
+        "warnings": []
+      },
+      "decisions": {
+        "rows": 6,
+        "errors": [],
+        "warnings": []
+      },
+      "labels": {
+        "rows": 31,
+        "errors": [],
+        "warnings": []
+      }
+    },
+    "missing_entities": [],
+    "missing_optional_fields": [],
+    "period": {
+      "from": "2026-09-01T00:00:00Z",
+      "to": "2026-11-26T23:00:00Z",
+      "gaps": []
+    }
+  },
+  "iban_key_fingerprint": "218c5c36e4798111",
+  "control_cases_file": "control_cases.json",
+  "purpose": "SERVING"
+}

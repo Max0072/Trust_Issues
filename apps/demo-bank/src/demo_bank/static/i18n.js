@@ -166,7 +166,10 @@ const DEMO = {
   clean: "Known payee",
   idle: "Pick a scenario, then Continue on the phone",
   pausedFor: (d) => `Paused for ${d}`,
-  core: (code) => `core: ${code}`,
+  // the core's decision in plain words; the raw code is in the unfolded details
+  core: (code) => "core: " + ({ ALLOW: "Allow", WARN: "Warning", CHALLENGE: "Questions", COOLING_OFF: "Pause",
+    HOLD: "Hold for review" }[code] || code),
+  coreUnscreened: "core unavailable — passed unscreened",
   details: { decision: "Core decision", screening: "Screening", bank: "Bank" },
   shadowNote: " (shadow: logged only)",
   advanced: "Advanced",

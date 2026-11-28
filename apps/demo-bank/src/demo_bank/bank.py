@@ -38,7 +38,11 @@ log = logging.getLogger("demo_bank.bank")
 REQUIRED_ENV = ("BOC_CLIENT_ID", "BOC_CLIENT_SECRET", "BOC_SUBSCRIPTION_ID", "BOC_REDIRECT_URI",
                 "BOC_DEBTOR_ACCOUNT_ID")
 """All of them → real execution in the sandbox; any missing → execution is simulated."""
-ENV_NAMES = (*REQUIRED_ENV, "BOC_BASE_URL", "BOC_TIMEOUT_S", "BOC_CREDITOR_BANK_ID")
+ENV_NAMES = (*REQUIRED_ENV, "BOC_BASE_URL", "BOC_TIMEOUT_S", "BOC_CREDITOR_BANK_ID", "BOC_CREDITOR_ACCOUNT_ID")
+CALLBACK_PATH = "/bank/boc/callback"
+DEFAULT_TIMEOUT_S = "8"
+"""Per call to BoC. Initiation is three calls (token, sign, initiate) inside the client's request, so the adapter's
+20 s would keep the phone spinning for a minute when the sandbox hangs; 8 s bounds it to ~25 s, then FAILED."""
 
 STATE_TTL_S = 10 * 60
 """How long the one-time consent ``state`` lives: enough to approve the payment in the bank."""
@@ -53,7 +57,9 @@ EXECUTED = "EXECUTED"
 FAILED = "FAILED"
 NOT_AUTHORISED = "NOT_AUTHORISED"
 EXPIRED = "EXPIRED"
-FINAL = frozenset({SIMULATED, EXECUTED, FAILED, NOT_AUTHORISED, EXPIRED})
+UNCONFIRMED = "UNCONFIRMED"
+"""execute did not answer and the status check did not say COMPLETED: the money may or may not have left."""
+FINAL = frozenset({SIMULATED, EXECUTED, FAILED, NOT_AUTHORISED, EXPIRED, UNCONFIRMED})
 
 TEXT = {
     SIMULATED: "Executed (simulated — bank sandbox not configured)",
@@ -62,6 +68,7 @@ TEXT = {
     FAILED: "The bank did not execute the payment",
     NOT_AUTHORISED: "The payment was not authorised in the bank",
     EXPIRED: "The bank approval link expired; the payment was not executed",
+    UNCONFIRMED: "The bank did not confirm the payment in time",
 }
 
 
@@ -144,7 +151,8 @@ class BankExecutor:
 
     def _boc(self) -> tuple[boc.BocClient, str]:
         if self._client is None:
-            self._client = boc.BocClient(boc.BocSettings.from_env(self.env), self.transport)
+            env = {"BOC_TIMEOUT_S": DEFAULT_TIMEOUT_S, **self.env}
+            self._client = boc.BocClient(boc.BocSettings.from_env(env), self.transport)
         return self._client, self.env["BOC_SUBSCRIPTION_ID"].strip()
 
     # ------------------------------------------------------------- orders
@@ -194,7 +202,7 @@ class BankExecutor:
             initiated = boc.initiate(client, sub, self._boc_order(order), boc.CustomerContext(
                 device=order.device_id, ip=order.customer_ip, session_id=order.session_id,
                 login_timestamp=order.login_ts))
-        except (boc.BocError, ValueError) as exc:
+        except Exception as exc:  # noqa: BLE001 — any failure must end in FAILED, never in a stuck "Sending…"
             log.warning("payment %s: BoC initiate failed (%s)", payment_id, type(exc).__name__)
             with self._lock:
                 self._set(ex, FAILED)
@@ -213,6 +221,8 @@ class BankExecutor:
 
     def callback(self, state: str | None, code: str | None, error: str | None) -> tuple[int, dict[str, Any] | None, str]:
         """Return from the bank's consent page → (http status, execution or None, text for the page)."""
+        if state is None and (code or error):
+            state = self._only_pending()
         if not state or not STATE_RE.match(state):
             return 400, None, "The link is invalid. Start the payment again."
         with self._lock:
@@ -228,12 +238,29 @@ class BankExecutor:
                 return 200, _public(ex), TEXT[NOT_AUTHORISED] + "."
         try:
             client, sub = self._boc()
-            executed = boc.execute(client, sub, pending.boc_payment_id, code)
-        except boc.BocError as exc:
-            log.warning("payment %s: BoC execute failed (%s)", pending.payment_id, type(exc).__name__)
+            user_token = client.exchange_code(code)
+        except Exception as exc:  # noqa: BLE001 — no client token: nothing was sent
+            log.warning("payment %s: BoC code exchange failed (%s)", pending.payment_id, type(exc).__name__)
             with self._lock:
                 self._set(ex, FAILED)
                 return 502, _public(ex), TEXT[FAILED] + "."
+        try:
+            data = client.execute_payment(user_token, sub, pending.boc_payment_id)
+            executed = boc.ExecutedPayment(pending.boc_payment_id, _opt(data.get("code")), _opt(data.get("refNumber")))
+        except Exception as exc:  # noqa: BLE001
+            log.warning("payment %s: BoC execute failed (%s)", pending.payment_id, type(exc).__name__)
+            if isinstance(exc, boc.BocHTTPError):
+                with self._lock:  # the bank answered with a refusal: not executed
+                    self._set(ex, FAILED)
+                    return 502, _public(ex), TEXT[FAILED] + "."
+            # no clear answer from execute: the money may have left — ask the bank once
+            done = self._completed(pending.boc_payment_id)
+            with self._lock:
+                if done:
+                    self._set(ex, EXECUTED)
+                    return 200, _public(ex), "Your payment has been sent."
+                self._set(ex, UNCONFIRMED)
+                return 504, _public(ex), TEXT[UNCONFIRMED] + ". Check the account statement before sending it again."
         with self._lock:
             ex["bank_reference"] = executed.ref_number
             self._set(ex, EXECUTED)
@@ -242,11 +269,32 @@ class BankExecutor:
         return 200, _public(ex), "Your payment has been sent." + ref
 
     # ------------------------------------------------------------ helpers
+    def _only_pending(self) -> str | None:
+        """BoC returned without ``state`` (not verified that the sandbox echoes it): if exactly one consent is
+        waiting, it is that one. With two or more it is ambiguous and the return is refused."""
+        with self._lock:
+            now = self.clock()
+            live = [k for k, v in self._pending.items() if v.expires_at > now]
+        if len(live) == 1:
+            log.info("BoC callback without state: matched the only pending consent")
+            return live[0]
+        return None
+
+    def _completed(self, boc_payment_id: str) -> bool:
+        try:
+            client, sub = self._boc()
+            return (boc.status(client, sub, boc_payment_id).status or "").upper() in ("COMPLETED", "CPLT")
+        except Exception as exc:  # noqa: BLE001
+            log.warning("BoC status check failed (%s)", type(exc).__name__)
+            return False
+
     def _boc_order(self, order: Order) -> boc.PaymentOrder:
         bank_id = (self.env.get("BOC_CREDITOR_BANK_ID") or "").strip() or BOC_BIC
         return boc.PaymentOrder(
             debtor_account_id=self.env["BOC_DEBTOR_ACCOUNT_ID"].strip(),
-            creditor_account_id=order.creditor_iban,
+            # BOC_CREDITOR_ACCOUNT_ID: send every demo payment to one sandbox account (the form's IBANs are
+            # made up and the sandbox was only verified with its own account numbers)
+            creditor_account_id=(self.env.get("BOC_CREDITOR_ACCOUNT_ID") or "").strip() or order.creditor_iban,
             amount=order.amount,
             currency=order.currency,
             creditor_bank_id=bank_id,
@@ -259,6 +307,10 @@ class BankExecutor:
         ex["status"], ex["text"] = status, TEXT[status]
         if status in FINAL:
             ex["consent_url"] = None
+
+
+def _opt(v: Any) -> str | None:
+    return (str(v).strip() or None) if v is not None else None
 
 
 def _public(ex: dict[str, Any]) -> dict[str, Any]:

@@ -50,7 +50,15 @@
    `EXECUTED` (с номером банка) или `FAILED`; отказ в согласии → `NOT_AUTHORISED`; истёкший `state` → `EXPIRED`.
 
 Статусы `execution.status`: `SIMULATED`, `AWAITING_CONSENT`, `EXECUTED`, `FAILED`, `NOT_AUTHORISED`,
-`EXPIRED`. В ответах и журнале нет секретов, токенов и IBAN.
+`EXPIRED`, `UNCONFIRMED`. В ответах и журнале нет секретов, токенов и IBAN.
+
+Сбои BoC: любой сбой инициации (таймаут, ошибка, странный ответ) → `FAILED`, ссылки согласия нет. Таймаут
+одного вызова BoC в демо — 8 с (`BOC_TIMEOUT_S`), инициация — три вызова, так что телефон ждёт не дольше
+~25 с. Отказ банка при `execute` или сбой обмена кода → `FAILED`. Таймаут или непонятный ответ `execute` →
+один запрос статуса: `COMPLETED` → `EXECUTED`, иначе `UNCONFIRMED` («проверьте выписку», без «деньги не ушли»).
+Если банк вернул клиента без `state` и ждёт ровно одно согласие — возврат относится к нему; при двух и
+более — отказ. `BOC_CREDITOR_ACCOUNT_ID` (необязательно) — отправлять все платежи демо на один счёт
+песочницы (например `351012345673`) вместо IBAN из формы.
 
 Исход исполнения в guard не сообщается: у guard нет маршрута банка для этого. guard сам сообщает ядру
 EXECUTED при CONFIRMED, а по ALLOW состояния не хранит.
@@ -105,7 +113,8 @@ Docker (контекст — корень репозитория, в образ 
 `DEMO_FAKE=1`: сервер сам отвечает теми же маршрутами и формами, что guard. Решение — по сумме
 (< 500 ALLOW, < 2 000 WARN, < 10 000 CHALLENGE, < 30 000 COOLING_OFF, иначе HOLD) или по выбору
 «Fake guard decision» в «Demo: session signals» (заголовок `X-Demo-Scenario`, в настоящий guard
-не уходит); «Core down» — ядро не отвечает, платёж проходит без проверки (`PASSED_UNSCREENED`),
+не уходит). Сценарий из «Demo controls» сам выставляет ожидаемый исход ядра (Rent и Usual supplier — ALLOW,
+Supplier invoice — CHALLENGE, Concert tickets — WARN, Investment — COOLING_OFF, “Safe account” — HOLD); «Core down» — ядро не отвечает, платёж проходит без проверки (`PASSED_UNSCREENED`),
 счётчик и `core_link` в `/healthz`, список `GET /v1/payments/unscreened`. После `hold`/`keep` по платежу в HOLD, если других открытых кейсов по нему нет,
 заводится новый `PAYMENT_HOLD` — платёж не выпадает из очереди. Кейсы: HOLD → `PAYMENT_HOLD`, тревожный ответ → `ALARMING_ANSWER`, «ускорить паузу»
 → `REVIEW_REQUEST`; при старте в очереди один `MULE_ALERT`. Формы ответов — как у guard
@@ -117,24 +126,29 @@ Docker (контекст — корень репозитория, в образ 
 
 Откройте `http://localhost:8000/#both` — клиент слева, оператор справа (или две вкладки `#client` и `#operator`).
 
-1. **Usual supplier** (Andreas, 12 000 € привычному поставщику) → «Transfer approved» и статус исполнения в банке: ссылка «Approve in the
+Персоны и получатели — из отдельного демо-датасета `datalab/data/upload/demo-personas` (Maria
+`demo_maria`, Andreas `demo_andreas`, Alex `demo_alex`; в ядро он загружается как SERVING-история, его
+`control_cases.json` — те же сценарии). Порядок карточек в «Demo controls»:
+
+1. **Rent** (Andreas, 450 € Elena Georgiou, которой он платил 8 раз) → «Transfer approved».
+2. **Usual supplier** (Andreas, 12 000 € привычному поставщику) → «Transfer approved» и статус исполнения в банке: ссылка «Approve in the
    bank» (BoC настроен) или «Executed (simulated — bank sandbox not configured)». Ядро пропустило, guard
    ничего не хранит, платёж исполняет банк.
-2. **Concert tickets** (850 €) → предупреждение с причинами → «Send anyway» или «Cancel».
-3. **Supplier invoice** (тот же поставщик, 12 000 €, новый IBAN) → вопросы. Честные ответы → «You can send it now». Ответ
+3. **Supplier invoice** (тот же поставщик, 12 000 €, новый IBAN, VoP «close match») → вопросы. Честные ответы → «You can send it now». Ответ
    «Yes — the bank, police or support» → платёж на удержании, у оператора кейс «Alarming answer».
-4. **Investment** (Maria, 15 000 €) → пауза с обратным отсчётом. «Contact support to speed this up»
+4. **Concert tickets** (Alex, 850 €) → предупреждение с причинами → «Send anyway» или «Cancel».
+5. **Investment** (Maria, 15 000 €) → пауза с обратным отсчётом. «Contact support to speed this up»
    → у оператора кейс «Speed-up request» с приоритетом. Оператор: «Take case» → «Release» с
    комментарием → у клиента «You can send it now». Пауза сама не снимается: без оператора — только по таймеру.
-5. **“Safe account” call** (Maria, 48 000 €, звонок) → «On hold until the bank checks it».
+6. **“Safe account” call** (Maria, 48 000 € со своего текущего счёта на счёт Alex Ioannou, внутренний перевод, звонок) → «On hold until the bank checks it».
    Оператор: «Fraud — reject payment, payee to watchlist» → у клиента «Transfer stopped»; метка FRAUD и
    запись watchlist по `payment_id` уходят в ядро (через guard), что ушло — в уведомлении оператору.
-6. Внизу экрана оператора — журнал действий; в карточке — ответы клиента, история платежа и журнал по кейсу.
-7. «Fake guard decision» → «Core down» (или настоящий guard при остановленном ядре) → у клиента обычный
+7. Внизу экрана оператора — журнал действий; в карточке — ответы клиента, история платежа и журнал по кейсу.
+8. «Fake guard decision» → «Core down» (или настоящий guard при остановленном ядре) → у клиента обычный
    «Transfer approved» и исполнение; в «Demo controls» в «Last transfer» — «passed without screening»;
    у оператора красная плашка «Fraud checks unavailable — payments pass unscreened» со счётчиком и внизу
    список «Passed without screening» (кейсов нет).
-8. `DEMO_FAKE=1 DEMO_FAKE_MODE=SHADOW` → в шапке «Core: SHADOW» и плашка «Shadow mode: decisions are
+9. `DEMO_FAKE=1 DEMO_FAKE_MODE=SHADOW` → в шапке «Core: SHADOW» и плашка «Shadow mode: decisions are
    logged, payments pass»; рискованные платежи проходят, у клиента видно, что решило бы ядро.
 
 ## Что показывается и откуда

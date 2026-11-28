@@ -163,6 +163,17 @@ class DatasetStatus(StrEnum):
     REJECTED = "REJECTED"
 
 
+class DatasetPurpose(StrEnum):
+    """Назначение версии датасета (контур данных). Контуры независимы и друг друга не видят: одни и те же
+    данные для обоих загружаются дважды (так делает ``ti bootstrap``)."""
+
+    TRAINING = "TRAINING"
+    """Только обучение, подбор порогов, мониторинг и автопереобучение; в историю движка решений не идёт."""
+    SERVING = "SERVING"
+    """Только история движка решений (онлайн-признаки, получатели, устройства, граф счетов, оценки модели 3
+    для этих счетов); в обучение, пороги и мониторинг не идёт."""
+
+
 class TrainingRunStatus(StrEnum):
     QUEUED = "QUEUED"
     RUNNING = "RUNNING"
@@ -283,6 +294,7 @@ class AccountType(StrEnum):
     DEPOSIT = "DEPOSIT"
     BUSINESS = "BUSINESS"
     LOAN = "LOAN"
+    CARD = "CARD"  # карточный счёт (в песочнице BoC — часто без IBAN); для признаков — как текущий
 
 
 class Platform(StrEnum):

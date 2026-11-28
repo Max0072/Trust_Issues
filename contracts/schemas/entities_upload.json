@@ -200,9 +200,9 @@
           "name": "iban",
           "type": "string",
           "required": true,
-          "nullable": false,
+          "nullable": true,
           "enum": null,
-          "description": "Открытый IBAN; при commit заменяется на iban_hash"
+          "description": "Открытый IBAN; при commit заменяется на iban_hash. Пусто — у счёта нет IBAN (карточный счёт CARD): счёт не сопоставляется с контрагентами проводок (1.3)"
         },
         {
           "name": "account_type",
@@ -214,7 +214,8 @@
             "SAVINGS",
             "DEPOSIT",
             "BUSINESS",
-            "LOAN"
+            "LOAN",
+            "CARD"
           ],
           "description": ""
         },
@@ -768,23 +769,23 @@
           "name": "counterparty_iban",
           "type": "string",
           "required": true,
-          "nullable": false,
+          "nullable": true,
           "enum": null,
-          "description": "При commit → counterparty_iban_hash"
+          "description": "При commit → counterparty_iban_hash. Пусто — контрагент неизвестен (выписка без реквизитов, как в песочнице BoC): проводка не связывается ни с каким получателем или отправителем и не склеивается с другими пустыми (1.3)"
         },
         {
           "name": "counterparty_name",
           "type": "string",
           "required": true,
-          "nullable": false,
+          "nullable": true,
           "enum": null,
-          "description": ""
+          "description": "Пусто — имя контрагента неизвестно (1.3)"
         },
         {
           "name": "payment_type",
           "type": "string",
           "required": true,
-          "nullable": false,
+          "nullable": true,
           "enum": [
             "SEPA_CT",
             "SEPA_INSTANT",
@@ -792,7 +793,7 @@
             "SWIFT",
             "CARD"
           ],
-          "description": ""
+          "description": "Пусто — тип неизвестен: не CARD и не перевод; в историю переводов клиента проводка не входит (1.3)"
         },
         {
           "name": "category",

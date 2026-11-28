@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import urllib.parse
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from decimal import Decimal
 from pathlib import Path
 from typing import Any, Callable, Mapping
@@ -295,10 +295,19 @@ def test_to_upload_accounts(client: BocClient) -> None:
     assert a["customer_id"] == "C-ANDREAS"
     assert a["iban"] == IBAN_A and a["account_type"] == "CURRENT" and a["currency"] == "EUR"
     assert a["balance"] == 50000.0
-    assert a["opened_at"] is None and a["event_time"] is None
+    # opened_at в песочнице нет: дата первой проводки счёта; event_time = opened_at
+    assert a["opened_at"] == date(2020, 2, 20)
+    assert a["event_time"] == datetime(2020, 2, 20, tzinfo=timezone.utc)
     assert a["known_at"] == FETCHED
-    assert rows["351092345672"]["account_type"] is None  # CARD: нет в перечислении
-    assert rows["351092345672"]["customer_id"] is None  # не выдумываем
+    assert rows["351092345672"]["account_type"] == "CARD"  # карточный счёт (схема датасета 1.3)
+    # без сопоставления — клиент подписки (хеш id подписки, сам id в данные не идёт)
+    assert rows["351092345672"]["customer_id"] == boc.subscription_customer_id(SUB)
+    assert SUB not in rows["351092345672"]["customer_id"]
+    cust = {r["customer_id"]: r for r in tables.customers.to_pylist()}
+    assert set(cust) == {"C-ANDREAS", boc.subscription_customer_id(SUB)}
+    assert cust["C-ANDREAS"]["customer_since"] == date(2020, 2, 20)
+    assert {e: t.num_rows for e, t in tables.empty.items()} == {
+        "devices": 0, "sessions": 0, "payees": 0, "payments": 0, "labels": 0}
     assert rows["351012345673"]["account_type"] == "SAVINGS"
     assert rows["351012345674"]["account_type"] == "DEPOSIT"
     assert rows["351012345674"]["iban"] is None
@@ -315,8 +324,11 @@ def test_to_upload_transactions_and_types(client: BocClient, tmp_path: Path) -> 
     assert credit["direction"] == "CREDIT" and credit["amount"] == 120.5 and credit["amount_eur"] == 120.5
     assert credit["booking_datetime"] == datetime(2020, 2, 20, tzinfo=timezone.utc) == credit["event_time"]
     assert credit["remittance_info"] == "Salary Feb"
-    for col in ("counterparty_iban", "counterparty_name", "payment_type", "balance_after"):
+    for col in ("counterparty_iban", "counterparty_name", "payment_type"):
         assert credit[col] is None
+    # balance_after обратным счётом от текущего остатка (50 000 после последней проводки)
+    assert debit["balance_after"] == 50000.0
+    assert credit["balance_after"] == pytest.approx(50001.23)
     assert debit["direction"] == "DEBIT" and debit["amount"] == 1.23
     assert all(t["known_at"] >= t["event_time"] for t in txs)
     ids = tables.transactions.column("transaction_id").to_pylist()

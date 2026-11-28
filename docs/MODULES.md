@@ -48,7 +48,8 @@
 
 ```
 ti bootstrap <каталог загрузки> [--force]             # = run_bootstrap; генератора нет (отложен)
-datasets.commit_directory(src_dir, …)                 → ValidationReport (ds_NNNN)
+datasets.commit_directory(src_dir, …, TRAINING)       → ValidationReport (ds_NNNN, обучение)
+datasets.commit_directory(src_dir, …, SERVING)        → ValidationReport (ds_NNNN, история движка решений)
 features.build_feature_table(ds, ACCOUNT, …)          → ft счетов
 features.build_feature_table(ds, PAYMENT, …)          → ft платежей (payee/sender_mule_score = NaN)
 registry.next_model_version(…, MULE)
@@ -59,17 +60,25 @@ training.train_fraud(ft с mule, models/fraud-N, …)    → пакет моде
 training.train_scam_type(ft с mule, …)                → пакет модели 2;  registry.register
 models.load_model(fraud) + models.score_feature_table(ft с mule)  → payment_id, probability
 decision.fit_thresholds(ft с mule, scores, base_config, models=…, version=dc-N) → DecisionConfig (DRAFT)
+  # base_config = действующая конфигурация (всё, что задаёт человек, наследуется; подбираются только пороги);
+  # действующей нет (первое обучение) — decision.default_config
 registry.attach_decision_config(каждая версия, dc-N)
 run_control_cases: DecisionEngine.build(as_of = ControlCaseSet.as_of) → decision.check_control_case(case, record, cfg)
-  → результаты (оценка, порог, итог) в report.json всех трёх пакетов; TrainingRun.warnings, timings_s
+  → результаты (решение, оценка, порог, сегмент, decision_config_version — схема пакета 2.1) в report.json
+  всех трёх пакетов; TrainingRun.warnings, timings_s
+pipeline.refresh_release_draft (в run_approve): действующая конфигурация сменилась после обучения →
+  новый черновик от неё (run_fit_thresholds) и пересчёт контрольных случаев в отчётах трёх моделей
 registry.approve(version, report[, force]) → registry.promote(version, check=…)
   # promote/rollback — выпуск целиком: три модели одного запуска + их dc-N, одной транзакцией реестра;
   # check собирает DecisionEngine выпуска до записи: не собрался → ReleaseNotLoadable (HTTP 409, CLI код 1)
   # блокирующие провалы (проверки, контрольные случаи) → отказ; force → ModelEntry.forced_approval + history FORCED
 
 DecisionEngine.load (старт сервиса, после promote/rollback/PUT конфигурации):
-  есть выпуск → from_registry: датасет = datasets.current_dataset (все версии + метки + data/events),
-    иначе датасет модели fraud
+  есть выпуск → from_registry: история = pipeline.serving_dataset_id = datasets.current_dataset(
+    purposes=(SERVING,)) (только SERVING-версии + метки + data/events); SERVING-версий нет (или другой ключ
+    IBAN) → пустая история (features.empty_online_store: решения как для клиентов без истории);
+    обучение/пороги/мониторинг — pipeline.current_dataset_id (только TRAINING). Контуры независимы. Новая SERVING-версия
+    (commit через API → Service.after_commit сразу; CLI → сверка раз в 15 с) пересобирает движок без переобучения
   нет выпуска или он не грузится → NotReady (NO_RELEASE / LOAD_FAILED): движка нет, решения и /answers —
     HTTP 503 not_ready, ничего в журнал; остальной сервис работает. Режима «только правила» нет.
     Service сверяет выпуск в реестре раз в 15 с (сменил другой экземпляр → пересборка в фоне);
@@ -127,14 +136,15 @@ run_monitor: read_decision_log + read_labels → monitoring.summarize(records, l
   - `create_upload(uploads_root: Path) -> str`
   - `put_entity_file(upload_dir: Path, entity: str, source: Path | bytes, *, fmt: Literal["parquet", "csv"] | None = None) -> Path`
   - `put_control_cases(upload_dir: Path, source: Path | bytes) -> Path`
-  - `validate_upload(upload_dir: Path, *, iban_hash_key: bytes) -> ValidationReport`
-  - `commit_upload(upload_dir: Path, datasets_root: Path, *, iban_hash_key: bytes, labels_store_dir: Path | None = None, source: str | None = None, maturation_days: int = 30, now: datetime | None = None, progress: CommitProgressCallback | None = None) -> ValidationReport` — при error бросает `DatasetRejected(report)`; `progress` получает `CommitProgress` (фаза, сущность, пройдено сущностей и строк)
+  - `validate_upload(upload_dir: Path, *, iban_hash_key: bytes) -> ValidationReport` — схема датасета 1.3: `transactions.counterparty_iban`/`counterparty_name`/`payment_type` и `accounts.iban` (и их хеши в stored-форме) — колонки обязательны, значения могут быть пустыми в обоих контурах (предупреждение `null_share`); `AccountType.CARD`. Признаки: пустой контрагент ни с чем не соединяется, пустой `payment_type` — не перевод (`features.sql.out_all_sql`)
+  - `create_upload(uploads_root, purpose=TRAINING)` (SERVING → `purpose.json` в загрузке), `upload_purpose(upload_dir) -> DatasetPurpose`
+  - `commit_upload(upload_dir: Path, datasets_root: Path, *, iban_hash_key: bytes, labels_store_dir: Path | None = None, source: str | None = None, maturation_days: int = 30, now: datetime | None = None, progress: CommitProgressCallback | None = None, purpose: DatasetPurpose | None = None) -> ValidationReport` — при error бросает `DatasetRejected(report)`; `progress` получает `CommitProgress` (фаза, сущность, пройдено сущностей и строк); `purpose` (None — из загрузки) → `DatasetManifest.purpose`; контуры независимы: одинаковые `customer_id`/`account_id` в TRAINING и SERVING допустимы, повтор внутри контура — обновление
   - `upload_files(upload_dir)`, `dataset_files(dataset_dir) -> dict[str, UploadedFile]` (размер, строки), `read_upload_report(upload_dir) -> ValidationReport | None`
-  - `commit_directory(src_dir: Path, uploads_root: Path, datasets_root: Path, *, iban_hash_key: bytes, labels_store_dir: Path | None = None, source: str | None = None) -> ValidationReport`
+  - `commit_directory(src_dir: Path, uploads_root: Path, datasets_root: Path, *, iban_hash_key: bytes, labels_store_dir: Path | None = None, source: str | None = None, purpose: DatasetPurpose = TRAINING) -> ValidationReport`
   - `append_labels(labels_store_dir: Path, rows: Sequence[LabelRow]) -> Path`
-  - `list_datasets(datasets_root: Path) -> list[DatasetManifest]`, `latest_dataset(datasets_root: Path) -> DatasetManifest | None`
+  - `list_datasets(datasets_root: Path) -> list[DatasetManifest]`, `latest_dataset(datasets_root: Path) -> DatasetManifest | None`, `base_datasets(datasets_root, purposes=None)` — загруженные версии без `merge:`
   - класс `DatasetRejected(Exception)` с полем `report`
-  - сверх списка (фаза 2): `append_events(...)` — поток событий, `current_dataset(...)` — «актуальный датасет» (все версии + метки + события → обычная версия `ds_NNNN` с source `merge:…`)
+  - сверх списка (фаза 2): `append_events(...)` — поток событий, `current_dataset(..., purposes=(TRAINING,))` — «актуальный датасет» (версии выбранных назначений [+ метки + события, если переданы] → обычная версия `ds_NNNN` с source `merge:…`; с SERVING-частью — purpose=SERVING, обучаться на ней нельзя). `pipeline.current_dataset_id` (обучение) — только TRAINING-версии, без хранилищ меток и событий; `pipeline.serving_dataset_id` (история движка) — SERVING + оба хранилища; commit через pipeline метки хранилища в версию не подмешивает. Переобучение — решение человека на проверенных данных: из работы в обучение автоматически ничего не идёт. Перенос — `ti datasets export-serving <каталог>` (`ti.api.serving_export`) → проверка → `ti datasets commit <каталог>`. Автозапуск обучения считает «новые метки» только по TRAINING-версиям после обучения выпуска (`routes/monitoring.new_training_labels`)
 - **Читает:** файлы загрузки (upload-форма), `data/labels/*.parquet`.
 - **Пишет:** `data/uploads/<up>/` (после успешного commit — только `report.json`), `data/datasets/<ds>/` (stored-форма, `labels.parquet` через `write_labels`, `control_cases.json` без открытого IBAN — `redact_control_cases` ключом версии, `manifest.json`), `data/labels/labels_NNNN.parquet`, `data/events/<entity>/events_NNNN.parquet` (`append_events`; слой сборки пишет сюда исходы поручений).
 - **Образцы:** `tests/fixtures/upload/` — валидная загрузка; её commit ключом из `fixture_info.json` должен дать данные, эквивалентные `tests/fixtures/data/datasets/ds_0001/` (тот же состав колонок и строк сущностей; метки с созреванием).
@@ -263,7 +273,7 @@ run_monitor: read_decision_log + read_labels → monitoring.summarize(records, l
 ### api и cli — слой сборки (фаза 3)
 
 - `src/ti/cli.py` — все команды BUILD.md, тела вызывают `ti.api.pipeline`. Известные ошибки — одна строка в stderr, код 1; `ti bootstrap`, остановленный на approve, — код 2.
-- `src/ti/api/pipeline.py` — цепочки выше: `Settings`, `run_commit`, `upload_create/put/commit`, `run_append_labels`, `current_dataset_id`, `run_training`, `run_fit_thresholds`, `run_control_cases`, `run_approve(force)`, `run_promote`, `run_rollback`, `run_put_decision_config`, `run_simulate`, `run_monitor`, `run_bootstrap`, `DecisionMemory` (решения по `decision_id`/`payment_id`, одна на процесс, восстанавливается из журнала), `OutcomeLog` (записанные исходы), `NotReady`, `DecisionEngine` (`load`, `from_registry`, `from_release`, `build`, `decide`, `answer`, `record_outcome`, `clock`, `wait_mule_refresh`).
+- `src/ti/api/pipeline.py` — цепочки выше: `Settings`, `run_commit`, `upload_create/put/commit`, `run_append_labels`, `current_dataset_id` (TRAINING), `serving_dataset_id` (только SERVING, история решений; None — пустая), `history_customers`, `control_case_sets` (случаи всех версий; `run_control_cases` считает их на SERVING-истории, случай без клиента в истории — пропуск с предупреждением), `run_training`, `run_fit_thresholds`, `run_control_cases`, `run_approve(force)`, `run_promote`, `run_rollback`, `run_put_decision_config`, `run_simulate`, `run_monitor`, `run_bootstrap`, `DecisionMemory` (решения по `decision_id`/`payment_id`, одна на процесс, восстанавливается из журнала), `OutcomeLog` (записанные исходы), `NotReady`, `DecisionEngine` (`load`, `from_registry`, `from_release`, `build`, `decide`, `answer`, `record_outcome`, `clock`, `wait_mule_refresh`).
 - `src/ti/api/progress.py` — ход долгих операций: `RunProgress` (шаги `TrainingStep`, итерации и ETA запуска обучения, запись не чаще 2 с), `CommitTracker` и состояние фиксации `DatasetCommitState` в состоянии сервиса (ключ `dataset_commit:<upload_id>`, пульс; COMMITTING остановившегося процесса → FAILED), `short_error` (ошибка без IBAN и секретов). `src/ti/api/commits.py` — commit загрузки в фоне или синхронно (`wait`), `upload_status`, `sweep` при старте.
 - `src/ti/api/service.py` — `AuthConfig` (X-API-Key, `hmac.compare_digest`), `Service` (текущий движок или `NotReady`, перезагрузка, сверка выпуска с реестром и режим сервиса с TTL 15 с, фоновое обучение — одно за раз, удаление субъекта с короткой блокировкой только на подмену движка).
 - `src/ti/api/app.py` — `create_app(settings=None, auth=None)` (с шага 0 второй волны маршруты — в `src/ti/api/routes/`, см. «Шаг 0»): маршруты BUILD.md + `GET /v1/datasets`, `POST /v1/decisions/{decision_id}/answers`, `POST /v1/payments/{payment_id}/outcome`; `ti.api.app` = `create_app()` (окружение читается при старте). `GET /healthz` всегда 200: без ключа — `status`, `ready`, `reason`; подробности (`reason_detail`, версии, датасет, `mule_scores_as_of`) — с любым ключом; `GET /readyz` — 200/503; `/docs` и `/openapi.json` при включённых ключах отключены.
@@ -277,7 +287,8 @@ run_monitor: read_decision_log + read_labels → monitoring.summarize(records, l
 | Путь | Что |
 | --- | --- |
 | `upload/*.parquet`, `upload/control_cases.json` | загрузка в upload-форме, 9 сущностей (24 клиента, 37 платежей, 71 проводка, …), персонажи Мария, Андреас (RETAIL), студент-дроп; `ti bootstrap tests/fixtures/upload` проходит на нём целиком |
-| `data/datasets/ds_0001/` | версия датасета: stored-форма, `labels.parquet` с созреванием, `control_cases.json` (схема 1.1, запросы с хешем IBAN), `manifest.json` |
+| `data/datasets/ds_0001/` | версия датасета: stored-форма, `labels.parquet` с созреванием, `control_cases.json` (схема 1.1, запросы с хешем IBAN), `manifest.json` — старый манифест без `purpose` (= TRAINING) |
+| `data/datasets/ds_0002/` | те же данные с `purpose=SERVING` (история движка решений; копия ds_0001 без новых случайных чисел) |
 | `data/features/ft_0001` / `ft_0002` / `ft_0003` / `ft_0004` | платежи без mule / счета / счета + `mule_score` / платежи с mule |
 | `data/models/{mule,fraud,scam_type}-0001/` | настоящие CatBoost-пакеты (десятки строк, только чтобы загружались) |
 | `data/config/decision/dc-0001.json` | конфигурация решений с тремя сегментами и сценариями вопросов |
@@ -320,7 +331,7 @@ run_monitor: read_decision_log + read_labels → monitoring.summarize(records, l
    - `ControlCase.request` — `LoggedPaymentRequest` (открытый `creditor_iban` необязателен, есть `creditor_iban_hash`, `creditor_country`, `creditor_bank_code`); контрольные случаи 1.0 → 1.1, файлы 1.0 читаются. `redact_control_cases(cases, key)`;
    - протокол `OnlineStore`: `confirm_execution(payment_id, executed_at=None, request=None)`, `cancel_payment(payment_id)`; `paths.events_dir`.
 2. **Журнал решений и контрольные случаи версии датасета без открытого IBAN.** Хеш — тем же ключом, что сущности версии; `datasets.current_dataset(..., iban_hash_key=…)` хеширует и контрольные случаи старых версий 1.0.
-3. **Исход поручения** — `POST /v1/payments/{payment_id}/outcome` (ключ данных), тело `{"outcome": "EXECUTED" | "CANCELLED" | "REJECTED", "occurred_at": …}`. Строка поручения с `outcome` (`CANCELLED` → `CANCELLED_BY_CUSTOMER`) пишется в `data/events/` и входит в актуальный датасет, поэтому офлайн-признаки видят ту же историю, что онлайн.
+3. **Исход поручения** — `POST /v1/payments/{payment_id}/outcome` (ключ данных), тело `{"outcome": "EXECUTED" | "CANCELLED" | "REJECTED", "occurred_at": …}`. Строка поручения с `outcome` (`CANCELLED` → `CANCELLED_BY_CUSTOMER`) пишется в `data/events/` и входит в историю движка (`serving_dataset_id`), поэтому офлайн-пересборка истории видит то же, что онлайн; в обучающий датасет исходы не входят.
 4. **Оценки модели 3 пересчитываются при смене суток** (см. «Цепочка сборки»); `EngineStatus.mule_scores_as_of` — в `/healthz` с ключом.
 5. **Утечки из будущего в признаках счёта и истории** (`dormant_then_active`, пара «поручение — проводка») исправлены, тесты — `tests/features/test_late_known_leaks.py`.
 
@@ -390,11 +401,11 @@ run_monitor: read_decision_log + read_labels → monitoring.summarize(records, l
   (`pipeline.apply_watchlist`; метка MULE онлайн-хранилища действует как прежде). Давность получателя для записи
   хранилища неизвестна → `payee_established=False` (HOLD). Офлайн (подбор порогов, симуляция) записи хранилища не видит.
 - Алерты по дропам строит живой движок при каждой оценке счетов (`pipeline.run_mule_alerts` → `mule/alerts.jsonl`),
-  метки — актуальный датасет + хранилище меток. NOT_MULE по счёту подавляет алерты на `dismissed_suppress_days` (30) —
+  метки — история движка (SERVING) + хранилище меток. NOT_MULE по счёту подавляет алерты на `dismissed_suppress_days` (30) —
   «не выше MONITOR». В `GET /v1/mule-alerts` статус OPEN с меткой после алерта → DISMISSED (NOT_MULE) / CONFIRMED (MULE).
 - Маршруты (`routes/read.py`, `routes/watchlist.py`, ключ чтения): `GET /v1/decisions` (фильтры `DecisionLogQuery`,
   новые сначала, `cursor`/`limit`, признаки — `include_features=true`), `GET /v1/decisions/{id}`, `GET /v1/mule-alerts`,
-  `GET /v1/accounts/{id}/graph` (отправители, получатели, общие устройства по актуальному датасету; `limit` на список),
+  `GET /v1/accounts/{id}/graph` (отправители, получатели, общие устройства по истории движка решений — только SERVING; `limit` на список),
   `GET /v1/models/{version}/report`, `GET /v1/monitoring/timeseries` (`bucket=day|hour`; `stopped`, `saved_eur` — остановленные
   с меткой FRAUD/PROBABLE_FRAUD, `would_save_eur` — по `decision`, `friction_rate`), `GET /v1/watchlist`.
   `POST /v1/watchlist` — ключ данных (guard) или администратора, `DELETE /v1/watchlist/{id}` — администратор.
@@ -422,12 +433,19 @@ run_monitor: read_decision_log + read_labels → monitoring.summarize(records, l
 - Кто/зачем/ручная ли версия — в состоянии сервиса: `decision_config.history` (версия → метаданные),
   `decision_config.activations` (откаты). `GET /v1/settings/decision-config/versions`, `POST …/versions/{v}/activate`
   (`registry.set_active_decision_config`, модели версии должны совпасть с CHAMPION, иначе 409).
+- `ti.api.config_guard` — контрольные случаи перед PUT / PATCH / activate: `check(settings, new_cfg, label=…)`
+  прогоняет `pipeline.run_control_cases` на новой и на действующей конфигурации с CHAMPION (история SERVING,
+  журнал не пишется); правило — регрессия: случай, который проходит сейчас и не проходит на новой, →
+  `enforce` → 409 `control_cases_failed` (поле `control_cases`: случаи с решением, risk_score, порогом,
+  сегментом, версией «до/после»); `force` + `reason` → detail `FORCED control_cases: …; reason` в событии
+  реестра `set_config` и в аудите (`config` / `config_rollback`); нет CHAMPION или случаев — `status=skipped`.
+  Ответы PUT/PATCH/activate (и их `dry_run`) несут `control_cases`.
 
 
 ## Ход работы с данными и моделями
 
 - `TrainingRun.progress` (схема запуска 1.2): `step` (`TrainingStep` по порядку `run_training`: ACCOUNT_FEATURES → PAYMENT_FEATURES → MULE → MULE_SCORES → FRAUD → SCAM_TYPE → THRESHOLDS → CONTROL_CASES → REPORT), `step_number` из `steps_total`, `step_started_at`, `steps_done` (шаг, начало, конец, `duration_s`), `fit` (фаза, `iteration` из `iterations`), `eta_seconds` — только на шагах обучения CatBoost (`MODEL_TRAINING_STEPS`), по скорости итераций текущего обучения, до верхней границы итераций; иначе null. FAILED — `failed_step` и краткий `error`.
-- Маршруты (ключ чтения): `GET /v1/training-runs` (новые сверху, `cursor`/`limit`), `GET /v1/datasets/{upload_id}` (`DatasetUploadStatus`: UPLOADING / COMMITTING / COMMITTED / FAILED, файлы, ход проверки, итог), `GET /v1/status` (что идёт, режим, готовность и CHAMPION, последний запуск и датасет). `POST /v1/datasets/{upload_id}/commit` — 202 и фон; `?wait=true` — прежний синхронный ответ; идёт → 409 `commit_busy`. CLI (`ti datasets commit`, `ti bootstrap`) — синхронно, мимо состояния фиксации (итог виден по `report.json`).
+- Маршруты (ключ чтения): `GET /v1/training-runs` (новые сверху, `cursor`/`limit`), `GET /v1/datasets/{upload_id}` (`DatasetUploadStatus`: UPLOADING / COMMITTING / COMMITTED / FAILED, файлы, ход проверки, итог), `GET /v1/status` (что идёт, режим, готовность и CHAMPION, последний запуск и датасет с `purpose`, `datasets` по контурам TRAINING / SERVING, `history` — пуста ли история движка, клиентов и счетов в ней). `POST /v1/datasets/{upload_id}/commit` — 202 и фон; `?wait=true` — прежний синхронный ответ; идёт → 409 `commit_busy`. CLI (`ti datasets commit`, `ti bootstrap`) — синхронно, мимо состояния фиксации (итог виден по `report.json`).
 
 ## Известные ограничения (несколько экземпляров сервиса)
 

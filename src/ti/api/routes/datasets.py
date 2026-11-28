@@ -7,23 +7,40 @@ import tempfile
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Query, Request
+from fastapi import APIRouter, Body, Query, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict
 
 from ti import datasets
 from ti.api import commits, pipeline
 from ti.api.deps import ENTITY, UPLOAD_ID, ApiError, DataSvc, ReadSvc, check_id
 from ti.api.pipeline import dump
-from ti.contracts import DatasetUploadStatus, LabelBatch, paths
+from ti.contracts import DatasetPurpose, DatasetUploadStatus, LabelBatch, paths
 
 router = APIRouter(tags=["datasets"])
 
 
+class CreateUploadBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    purpose: DatasetPurpose = DatasetPurpose.TRAINING
+
+
 @router.post("/v1/datasets", status_code=201)
-def create_upload(svc: DataSvc) -> dict[str, str]:
-    upload_id = pipeline.upload_create(svc.settings)
-    return {"upload_id": upload_id, "status": "OPEN"}
+def create_upload(
+    svc: DataSvc,
+    purpose: Annotated[DatasetPurpose | None, Query(description="TRAINING (по умолчанию) или SERVING")] = None,
+    body: Annotated[CreateUploadBody | None, Body()] = None,
+) -> dict[str, str]:
+    """Новая загрузка. ``purpose`` (query или тело ``{"purpose": ...}``): TRAINING — обучение, пороги,
+    мониторинг, автопереобучение; SERVING — история движка решений. Контуры независимы: одни и те же
+    данные для обоих загружаются дважды."""
+    if purpose is not None and body is not None and body.purpose != purpose:
+        raise ApiError(422, "bad_request", "purpose в query и в теле различаются")
+    p = purpose or (body.purpose if body is not None else DatasetPurpose.TRAINING)
+    upload_id = pipeline.upload_create(svc.settings, p)
+    return {"upload_id": upload_id, "status": "OPEN", "purpose": p.value}
 
 
 @router.get("/v1/datasets")
@@ -85,10 +102,12 @@ def commit(upload_id: str, svc: DataSvc, wait: bool = False) -> Any:
     ``?wait=true`` — синхронно, как раньше: 200 и отчёт проверки (отказ — 422 с отчётом).
     Commit этой загрузки уже идёт — 409 ``commit_busy``."""
     check_id(upload_id, UPLOAD_ID, "upload_id")
-    res = commits.commit(upload_id, svc.settings, source=f"api:{upload_id}", wait=wait)
+    res = commits.commit(upload_id, svc.settings, source=f"api:{upload_id}", wait=wait,
+                         on_committed=svc.after_commit)
     if wait:
         return JSONResponse(status_code=200, content=dump(res))
-    view = DatasetUploadStatus(upload_id=upload_id, status=res.status, started_at=res.started_at)
+    view = DatasetUploadStatus(upload_id=upload_id, status=res.status, started_at=res.started_at,
+                               purpose=datasets.upload_purpose(paths.upload_dir(upload_id, svc.settings.data_root)))
     return {**dump(view), "status_url": f"/v1/datasets/{upload_id}"}
 
 

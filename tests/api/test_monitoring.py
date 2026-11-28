@@ -66,8 +66,10 @@ def fake(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> FakeTraining:
         labels = [LabelRow(subject_type=SubjectType.PAYMENT, subject_id=f"pmt_{i}", label="FRAUD",
                            event_time=now - timedelta(hours=2), known_at=now - timedelta(minutes=1) + timedelta(microseconds=i),
                            source=LabelSource.CUSTOMER_COMPLAINT) for i in range(f.new_labels)]  # type: ignore[attr-defined]
+        # «новые метки» — метки контура обучения (TRAINING-версии после since); подставляет тест
+        fresh = [r for r in labels if r.known_at > since]
         return {"champion": "fraud-0001", "records": [], "reference": None, "labels": labels,
-                "new_labels_since": since}
+                "training_labels": fresh, "new_labels_since": since}
 
     monkeypatch.setattr(R, "gather_inputs", inputs)
     return f

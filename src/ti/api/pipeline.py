@@ -34,6 +34,8 @@ from ti.contracts import (
     ActiveRelease,
     ChallengeAnswer,
     ControlCaseResult,
+    ControlCaseSet,
+    DatasetPurpose,
     Decision,
     DecisionConfig,
     DecisionLogStore,
@@ -61,6 +63,7 @@ from ti.contracts import (
     StorageConflict,
     arrow_schema,
     check_config_models,
+    dataset_entity_path,
     iban_key_fingerprint,
     paths,
     read_control_cases,
@@ -240,15 +243,17 @@ def _timed(timings: dict[str, float], step: str) -> Iterator[None]:
 # ---------------------------------------------------------------------------
 
 
-def run_commit(src_dir: Path, s: Settings, *, source: str | None = None) -> ValidationReport:
-    """`ti datasets commit <dir>`: файлы каталога → загрузка → проверка → версия датасета."""
+def run_commit(src_dir: Path, s: Settings, *, source: str | None = None,
+               purpose: DatasetPurpose | str = DatasetPurpose.TRAINING) -> ValidationReport:
+    """`ti datasets commit <dir> [--purpose SERVING]`: файлы каталога → загрузка → проверка → версия датасета.
+    В версию входят только файлы каталога: метки работы (POST /v1/labels) в неё не подмешиваются."""
     return _audited_commit(s, None, lambda: datasets.commit_directory(
         src_dir,
         paths.uploads_root(s.data_root),
         paths.datasets_root(s.data_root),
         iban_hash_key=s.iban_hash_key,
-        labels_store_dir=paths.labels_dir(s.data_root),
         source=source,
+        purpose=purpose,
     ))
 
 
@@ -269,9 +274,10 @@ def _audited_commit(s: Settings, upload_id: str | None, commit: Callable[[], Val
     return report
 
 
-def upload_create(s: Settings) -> str:
-    upload_id = datasets.create_upload(paths.uploads_root(s.data_root))
-    audit_event(s, "upload", subject=upload_id, detail={"op": "create"})
+def upload_create(s: Settings, purpose: DatasetPurpose | str = DatasetPurpose.TRAINING) -> str:
+    purpose = DatasetPurpose(purpose)
+    upload_id = datasets.create_upload(paths.uploads_root(s.data_root), purpose)
+    audit_event(s, "upload", subject=upload_id, detail={"op": "create", "purpose": purpose.value})
     return upload_id
 
 
@@ -295,13 +301,13 @@ def upload_put(
 
 def upload_commit(upload_id: str, s: Settings, *, source: str | None = None,
                   progress: Callable[[Any], None] | None = None) -> ValidationReport:
-    """Commit загрузки; ``progress`` — ход проверки (ti.contracts.CommitProgressCallback)."""
+    """Commit загрузки; ``progress`` — ход проверки (ti.contracts.CommitProgressCallback).
+    В версию входят только файлы загрузки: метки работы (POST /v1/labels) в неё не подмешиваются."""
     d = _existing_upload(upload_id, s)
     return _audited_commit(s, upload_id, lambda: datasets.commit_upload(
         d,
         paths.datasets_root(s.data_root),
         iban_hash_key=s.iban_hash_key,
-        labels_store_dir=paths.labels_dir(s.data_root),
         source=source,
         progress=progress,
     ))
@@ -318,16 +324,52 @@ def run_append_labels(rows: Sequence[LabelRow], s: Settings) -> Path:
 
 
 def current_dataset_id(s: Settings) -> str | None:
-    """«Актуальный датасет»: все версии + хранилище меток (datasets.current_dataset).
-    Если объединение не удалось — последняя версия, с предупреждением в журнале процесса."""
+    """«Актуальный датасет» для обучения: только TRAINING-версии (их метки и дельты между ними,
+    datasets.current_dataset). Хранилища меток и событий работы (POST /v1/labels, решения оператора,
+    исходы, платежи) и SERVING-версии сюда не входят: из работы в обучение автоматически ничего не идёт;
+    перенос — `ti datasets export-serving` → проверка человеком → commit как TRAINING. Если объединение не
+    удалось — последняя TRAINING-версия, с предупреждением в журнале процесса."""
     root = paths.datasets_root(s.data_root)
     try:
-        m = datasets.current_dataset(root, labels_store_dir=paths.labels_dir(s.data_root),
-                                     events_store_dir=paths.events_dir(s.data_root), iban_hash_key=s.iban_hash_key)
+        m = datasets.current_dataset(root, iban_hash_key=s.iban_hash_key)
     except Exception as exc:  # noqa: BLE001 - деградация: берём последнюю версию
         log.warning("актуальный датасет не собран (%s: %s); беру последнюю версию", type(exc).__name__, exc)
-        m = datasets.latest_dataset(root)
+        bases = datasets.base_datasets(root, [DatasetPurpose.TRAINING])
+        m = bases[-1] if bases else None
     return m.dataset_id if m is not None else None
+
+
+def serving_dataset_ids(s: Settings) -> list[str]:
+    """Загруженные SERVING-версии (по возрастанию): по ним движок решает, пора ли пересобраться."""
+    return [m.dataset_id for m in datasets.base_datasets(paths.datasets_root(s.data_root), [DatasetPurpose.SERVING])]
+
+
+def serving_dataset_id(s: Settings) -> str | None:
+    """История движка решений: только SERVING-версии + хранилища меток и событий. TRAINING-версии сюда
+    не входят (контуры независимы). SERVING-версий нет — None: история пуста, решения считаются как
+    для клиентов без истории. Объединение не удалось — последняя SERVING-версия, с предупреждением."""
+    ids = serving_dataset_ids(s)
+    if not ids:
+        return None
+    try:
+        m = datasets.current_dataset(paths.datasets_root(s.data_root), labels_store_dir=paths.labels_dir(s.data_root),
+                                     events_store_dir=paths.events_dir(s.data_root), iban_hash_key=s.iban_hash_key,
+                                     purposes=(DatasetPurpose.SERVING,))
+    except Exception as exc:  # noqa: BLE001 - деградация: последняя SERVING-версия
+        log.warning("история решений не собрана (%s: %s); беру последнюю SERVING-версию %s",
+                    type(exc).__name__, exc, ids[-1])
+        return ids[-1]
+    return m.dataset_id if m is not None else None
+
+
+def history_customers(dataset_id: str | None, s: Settings) -> set[str]:
+    """customer_id истории движка ``dataset_id`` (None — пустая история)."""
+    if dataset_id is None:
+        return set()
+    f = dataset_entity_path(paths.dataset_dir(dataset_id, s.data_root), "customers")
+    if not f.exists():
+        return set()
+    return {v for v in pq.read_table(f, columns=["customer_id"]).column("customer_id").to_pylist() if v is not None}
 
 
 def run_features(dataset_id: str, subject: SubjectType, s: Settings):
@@ -354,6 +396,10 @@ def new_training_run(dataset_id: str, s: Settings, *, trigger: str | None = None
     запустил (``monitoring`` — автозапуск по политике), пишется в аудит."""
     if not (paths.dataset_dir(dataset_id, s.data_root) / "manifest.json").exists():
         raise FileNotFoundError(f"версии датасета {dataset_id} нет")
+    purpose = read_dataset_manifest(paths.dataset_dir(dataset_id, s.data_root)).purpose
+    if purpose != DatasetPurpose.TRAINING:
+        raise ValueError(f"{dataset_id}: назначение {purpose.value} — только история для решений, обучаться на нём "
+                         "нельзя; возьмите TRAINING-версию или не указывайте dataset_id (актуальный обучающий датасет)")
     runs = storage(s).training_runs
     detail: dict[str, Any] = {"dataset_id": dataset_id}
     if trigger:
@@ -511,7 +557,9 @@ def run_training(
             run.warnings += [f"черновик порогов {cfg.version}: {w}" for w in cfg.fit_report.warnings]
 
         with step(TrainingStep.CONTROL_CASES):
-            results = run_control_cases(dataset_id, mv, cfg, s)
+            skipped_cases: list[str] = []
+            results = run_control_cases(dataset_id, mv, cfg, s, skipped=skipped_cases)
+            run.warnings += skipped_cases
         with step(TrainingStep.REPORT):
             for v in mv.as_dict().values():
                 pkg = paths.model_package_dir(v, root)
@@ -520,7 +568,7 @@ def run_training(
                 rep.decision_config_version = cfg.version
                 write_training_report(pkg, rep)
                 run.warnings += _report_warnings(v, s)
-        if not results:
+        if not results and not skipped_cases:
             run.warnings.append(f"{dataset_id}: нет control_cases.json — контрольные случаи не проверялись")
         for r in results:
             if not r.passed:
@@ -580,25 +628,106 @@ def models_score(runner: ModelRunner, table_dir: Path) -> pd.DataFrame:
     return models.score_feature_table(runner, table_dir)
 
 
-def run_control_cases(dataset_id: str, mv: ModelVersions, cfg: DecisionConfig, s: Settings) -> list[ControlCaseResult]:
-    """Контрольные случаи датасета на моделях ``mv`` с конфигурацией ``cfg`` (журнал не пишется)."""
-    ds_dir = paths.dataset_dir(dataset_id, s.data_root)
-    if not (ds_dir / CONTROL_CASES_FILE).exists():
+def control_case_sets(s: Settings, dataset_id: str | None = None) -> list[ControlCaseSet]:
+    """Контрольные случаи всех загруженных версий (TRAINING и SERVING), сгруппированные по as_of; случай
+    с тем же case_id из более поздней версии заменяет прежний. Нет ни одного — случаи ``dataset_id``."""
+    root = s.data_root
+    files = [paths.dataset_dir(m.dataset_id, root) / m.control_cases_file
+             for m in datasets.base_datasets(paths.datasets_root(root)) if m.control_cases_file]
+    files = [f for f in files if f.exists()]
+    if not files and dataset_id is not None and (paths.dataset_dir(dataset_id, root) / CONTROL_CASES_FILE).exists():
+        files = [paths.dataset_dir(dataset_id, root) / CONTROL_CASES_FILE]
+    latest: dict[str, tuple[datetime, Any]] = {}
+    for f in files:
+        cs = read_control_cases(f)
+        for c in cs.cases:
+            latest.pop(c.case_id, None)  # порядок — по последнему появлению
+            latest[c.case_id] = (cs.as_of, c)
+    groups: dict[datetime, list[Any]] = {}
+    for as_of, c in latest.values():
+        groups.setdefault(as_of, []).append(c)
+    return [ControlCaseSet(as_of=a, cases=cs) for a, cs in groups.items()]
+
+
+def run_control_cases(dataset_id: str, mv: ModelVersions, cfg: DecisionConfig, s: Settings, *,
+                      skipped: list[str] | None = None) -> list[ControlCaseResult]:
+    """Контрольные случаи всех версий (TRAINING и SERVING, :func:`control_case_sets`) на моделях ``mv`` с
+    конфигурацией ``cfg`` (журнал не пишется). История — та же, что у движка решений: только SERVING
+    (:func:`serving_dataset_id`). Случай, чьего клиента в этой истории нет, не считается: он пропускается,
+    предупреждение — в ``skipped`` и в журнал процесса. ``dataset_id`` — обучающая версия (её случаи
+    берутся, если других нет)."""
+    sets = control_case_sets(s, dataset_id)
+    if not sets:
         return []
-    cases = read_control_cases(ds_dir / CONTROL_CASES_FILE)
-    engine = DecisionEngine.build(s, models_versions=mv, config=cfg, dataset_id=dataset_id, as_of=cases.as_of, log=False)
-    return [decision.check_control_case(c, engine.decide_record(c.request), cfg) for c in cases.cases]
+    history = serving_dataset_id(s)
+    if history is not None:
+        try:
+            _check_fingerprint(history, s)
+        except ContractMismatch as exc:
+            log.warning("контрольные случаи: история %s не подходит (%s) — считаю её пустой", history, exc)
+            history = None
+    known = history_customers(history, s)
+    out: list[ControlCaseResult] = []
+    for cases in sets:
+        todo = [c for c in cases.cases if c.request.customer_id in known]
+        for c in cases.cases:
+            if c.request.customer_id not in known:
+                msg = (f"контрольный случай {c.case_id} пропущен: клиента {c.request.customer_id} нет в истории "
+                       f"движка ({history or 'SERVING-версий нет'}); загрузите его данные с purpose=SERVING")
+                log.warning("%s", msg)
+                if skipped is not None:
+                    skipped.append(msg)
+        if not todo:
+            continue
+        engine = DecisionEngine.build(s, models_versions=mv, config=cfg, dataset_id=history, as_of=cases.as_of,
+                                      log=False)
+        out += [decision.check_control_case(c, engine.decide_record(c.request), cfg) for c in todo]
+    return out
 
 
-# ---------------------------------------------------------------------------
-# Реестр и конфигурация решений
-# ---------------------------------------------------------------------------
+def refresh_release_draft(version: str, s: Settings) -> DecisionConfig | None:
+    """Черновик порогов запуска обучения ``version`` наследует действующие настройки. Если после
+    обучения действующие настройки сменились (черновик построен не от них), строится новый черновик
+    от действующих — пороги заново под модели запуска (:func:`run_fit_thresholds`) — и контрольные
+    случаи пересчитываются на нём в отчётах всех трёх моделей запуска. Возвращает новый черновик
+    (None — черновик и так от действующих настроек или действующих нет)."""
+    active = active_decision_config(s)
+    entry = registry.get_entry(_reg(s), version)
+    if active is None or entry.training_run_id is None:
+        return None
+    report = read_training_report(paths.model_package_dir(version, s.data_root))
+    if report.decision_config_version is None:
+        return None
+    draft = storage(s).decision_configs.get(report.decision_config_version)
+    if active.version in (draft.version, draft.based_on):
+        return None
+    models = registry.release_versions(_reg(s), entry.training_run_id)
+    cfg = run_fit_thresholds(models.fraud, s, models=models)
+    try:
+        dataset_id = read_training_run(entry.training_run_id, s).dataset_id
+    except Exception:  # noqa: BLE001 - запуск не читается: случаи всех версий всё равно берутся
+        dataset_id = None
+    results = run_control_cases(dataset_id, models, cfg, s)  # type: ignore[arg-type]
+    for v in models.as_dict().values():
+        pkg = paths.model_package_dir(v, s.data_root)
+        rep = read_training_report(pkg)
+        rep.control_cases = results
+        rep.decision_config_version = cfg.version
+        write_training_report(pkg, rep)
+    log.warning("черновик порогов %s построен от %s, действуют %s: новый черновик %s, контрольные случаи "
+                "пересчитаны (%d из %d проходят)", draft.version, draft.based_on, active.version, cfg.version,
+                sum(r.passed for r in results), len(results))
+    return cfg
 
 
 def run_approve(version: str, s: Settings, *, actor: str, force: bool = False, reason: str = "") -> ModelEntry:
     """CANDIDATE → CHALLENGER. Провалы проверок и контрольных случаев блокируют одобрение;
-    ``force`` одобряет вопреки им, и это записывается в реестр (forced_approval, history)."""
-    registry.get_entry(_reg(s), version)  # нет версии → RegistryError раньше чтения файлов
+    ``force`` одобряет вопреки им, и это записывается в реестр (forced_approval, history).
+    Действующие настройки сменились после обучения — черновик порогов и контрольные случаи сначала
+    пересчитываются от них (:func:`refresh_release_draft`)."""
+    entry = registry.get_entry(_reg(s), version)  # нет версии → RegistryError раньше чтения файлов
+    if entry.status.value == "CANDIDATE":
+        refresh_release_draft(version, s)
     report = read_training_report(paths.model_package_dir(version, s.data_root))
     entry = registry.approve(_reg(s), version, report, actor=actor, force=force, reason=reason)
     if entry.forced_approval:
@@ -673,7 +802,7 @@ class ConfigVersionConflict(StorageConflict):
 
 
 def run_put_decision_config(
-    cfg: DecisionConfig, s: Settings, *, actor: str, base_version: str | None = None
+    cfg: DecisionConfig, s: Settings, *, actor: str, base_version: str | None = None, audit_detail: str = ""
 ) -> DecisionConfig:
     """PUT/PATCH /v1/settings/decision-config: новая версия конфигурации для текущих CHAMPION, сразу активна.
 
@@ -684,6 +813,7 @@ def run_put_decision_config(
     версии — одна транзакция реестра (файлы: flock, Postgres: ``SELECT … FOR UPDATE``), поэтому и на
     нескольких процессах одна из одновременных правок получает :class:`ConfigVersionConflict` (409),
     а не теряется молча. Новая версия при конфликте остаётся в списке версий неактивной.
+    ``audit_detail`` — в событие реестра и аудита (смена вопреки контрольным случаям, ti.api.config_guard).
     """
     rel = registry.active_release(_reg(s))
     if rel.models is None:
@@ -702,7 +832,7 @@ def run_put_decision_config(
     with reg.transaction() as state:
         if base_version is not None and state.active_decision_config != base_version:
             raise ConfigVersionConflict(base_version, state.active_decision_config)
-        registry.set_active_decision_config(reg, version, actor=actor)  # та же транзакция
+        registry.set_active_decision_config(reg, version, actor=actor, detail=audit_detail)  # та же транзакция
     return new
 
 
@@ -767,10 +897,10 @@ _ALERTS_LOCK = threading.Lock()
 
 
 def all_labels(s: Settings, dataset_id: str | None = None) -> list[LabelRow]:
-    """Метки актуального датасета (или ``dataset_id``) и хранилища POST /v1/labels (дубли не мешают:
-    действующую метку выбирает потребитель по known_at)."""
+    """Метки истории движка (SERVING, или ``dataset_id``) и хранилища POST /v1/labels (дубли не
+    мешают: действующую метку выбирает потребитель по known_at)."""
     out: list[LabelRow] = []
-    ds = dataset_id or current_dataset_id(s)
+    ds = dataset_id or serving_dataset_id(s)
     if ds is not None:
         f = paths.dataset_dir(ds, s.data_root) / LABELS_FILE
         if f.exists():
@@ -874,6 +1004,13 @@ class EngineStatus(BaseModel):
     load_seconds: float | None = None
     mule_scores_as_of: datetime | None = None
     """Момент сетки (полночь UTC), на который загружены оценки модели 3."""
+    serving_datasets: list[str] = Field(default_factory=list)
+    """SERVING-версии в истории движка; появилась новая — движок пересобирается без переобучения."""
+    history_empty: bool = True
+    """История движка пуста (нет SERVING-версий): решения — как для клиентов без истории."""
+    history_customers: int = 0
+    history_accounts: int = 0
+    """Клиентов и счетов в истории движка (``dataset_id``)."""
 
 
 class DecisionMemory:
@@ -983,6 +1120,8 @@ class DecisionEngine:
         """Живой движок: после оценки счетов строятся алерты по дропам (run_mule_alerts)."""
         self.watchlist: Callable[[], watchlist_pkg.WatchlistIndex] | None = None
         """Действующие записи watchlist (хранилище); None — только метки MULE онлайн-хранилища."""
+        self.serving_key: tuple[str, ...] = ()
+        """SERVING-версии, которые были на момент сборки (Service сверяет их и пересобирает движок)."""
 
     @classmethod
     def build(
@@ -991,15 +1130,22 @@ class DecisionEngine:
         *,
         models_versions: ModelVersions,
         config: DecisionConfig,
-        dataset_id: str,
+        dataset_id: str | None,
         as_of: datetime | None = None,
         log: bool = True,
         memory: DecisionMemory | None = None,
     ) -> "DecisionEngine":
+        """``dataset_id`` — история движка (SERVING); None — пустая история: онлайн-хранилище без
+        клиентов, оценок модели 3 нет, решения — как для клиентов без истории."""
         root = s.data_root
+        runners = {ModelName(n): models_load(paths.model_package_dir(v, root)) for n, v in models_versions.as_dict().items()}
+        if dataset_id is None:
+            store: OnlineStore = features.empty_online_store(iban_hash_key=s.iban_hash_key, as_of=as_of)
+            engine = cls(store, runners, config, storage(s).decisions if log else None, dataset_id=None,
+                         memory=memory, iban_hash_key=s.iban_hash_key)
+            return engine
         ds_dir = paths.dataset_dir(dataset_id, root)
         _check_fingerprint(dataset_id, s)
-        runners = {ModelName(n): models_load(paths.model_package_dir(v, root)) for n, v in models_versions.as_dict().items()}
         store = features.build_online_store(ds_dir, iban_hash_key=s.iban_hash_key, as_of=as_of)
         on_scored: ScoredHook | None = None
         if as_of is None and log:  # живой движок: алерты по дропам на каждой полуночи сетки
@@ -1013,14 +1159,18 @@ class DecisionEngine:
         engine._mule_grid = grid
         engine._on_scored = on_scored
         engine.status.mule_scores_as_of = grid
+        rows = read_dataset_manifest(ds_dir).entities
+        engine.status.history_empty = False
+        engine.status.history_customers = rows["customers"].rows if "customers" in rows else 0
+        engine.status.history_accounts = rows["accounts"].rows if "accounts" in rows else 0
         if as_of is None:  # живой движок: оценки пересчитываются при смене суток
             engine._mule_source = (ds_dir, runners[ModelName.MULE])
         return engine
 
     @classmethod
     def from_registry(cls, s: Settings, *, memory: DecisionMemory | None = None) -> "DecisionEngine":
-        """Текущий выпуск: CHAMPION всех трёх моделей + активная конфигурация + актуальный датасет
-        (если он не собирается или хеширован другим ключом — датасет модели fraud)."""
+        """Текущий выпуск: CHAMPION всех трёх моделей + активная конфигурация + история движка (только
+        SERVING-версии; нет их или хешированы другим ключом — пустая история)."""
         return cls.from_release(s, registry.active_release(_reg(s)), memory=memory)
 
     @classmethod
@@ -1032,16 +1182,22 @@ class DecisionEngine:
         root = s.data_root
         cfg = storage(s).decision_configs.get(rel.decision_config_version)
         check_config_models(cfg, rel.models)
-        dataset_id = current_dataset_id(s)
-        try:
-            if dataset_id is None:
-                raise FileNotFoundError("нет версий датасета")
-            _check_fingerprint(dataset_id, s)
-        except (FileNotFoundError, ContractMismatch) as exc:
-            fallback = read_model_manifest(paths.model_package_dir(rel.models.fraud, root)).dataset_id
-            log.warning("онлайн-хранилище: %s; беру датасет модели fraud %s", exc, fallback)
-            dataset_id = fallback
-        return cls.build(s, models_versions=rel.models, config=cfg, dataset_id=dataset_id, memory=memory)
+        serving = serving_dataset_ids(s)
+        dataset_id = serving_dataset_id(s)  # история: только SERVING; None — пустая
+        if dataset_id is None:
+            log.warning("история движка пуста: SERVING-версий нет — решения как для клиентов без истории "
+                        "(загрузите данные клиентов: POST /v1/datasets?purpose=SERVING)")
+        else:
+            try:
+                _check_fingerprint(dataset_id, s)
+            except ContractMismatch as exc:
+                log.error("история движка %s не подходит (%s): работаю с пустой историей", dataset_id, exc)
+                dataset_id = None
+        engine = cls.build(s, models_versions=rel.models, config=cfg, dataset_id=dataset_id, memory=memory)
+        engine.serving_key = tuple(serving)
+        if dataset_id is not None:
+            engine.status.serving_datasets = serving
+        return engine
 
     @classmethod
     def load(
@@ -1531,6 +1687,9 @@ class BootstrapResult(BaseModel):
     """Итог `ti bootstrap`: что сделано, сколько заняло, почему остановилось."""
 
     dataset_id: str | None = None
+    """TRAINING-версия каталога (на ней обучение)."""
+    serving_dataset_id: str | None = None
+    """SERVING-версия того же каталога (история движка решений)."""
     dataset_warnings: int = 0
     run: TrainingRun | None = None
     control_cases: list[ControlCaseResult] = Field(default_factory=list)
@@ -1550,8 +1709,9 @@ def run_bootstrap(
     force: bool = False,
     params: TrainingParams | None = None,
 ) -> BootstrapResult:
-    """datasets commit → признаки → обучение 3 → 1 → 2 (out-of-fold mule_score) → пороги из
-    бюджетов → контрольные случаи → approve → promote.
+    """datasets commit (дважды: TRAINING и SERVING — контуры независимы, а после bootstrap сервис должен
+    сразу решать по клиентам каталога на их истории) → признаки → обучение 3 → 1 → 2 (out-of-fold
+    mule_score) → пороги из бюджетов → контрольные случаи (на SERVING-истории) → approve → promote.
 
     Если у любой модели есть блокирующие провалы (проверки обучения, контрольные случаи),
     без ``force`` ничего не одобряется: результат с ``stopped``. С ``force`` одобрение
@@ -1561,10 +1721,13 @@ def run_bootstrap(
     t = res.timings_s
     t_all = time.perf_counter()
     with _timed(t, "commit"):
-        report = run_commit(src_dir, s, source=f"bootstrap:{Path(src_dir).name}")
+        report = run_commit(src_dir, s, source=f"bootstrap:{Path(src_dir).name}", purpose=DatasetPurpose.TRAINING)
     res.dataset_id = report.dataset_id
     res.dataset_warnings = sum(len(e.warnings) for e in report.entities.values())
     assert report.dataset_id is not None
+    with _timed(t, "commit_serving"):
+        serving = run_commit(src_dir, s, source=f"bootstrap:{Path(src_dir).name}", purpose=DatasetPurpose.SERVING)
+    res.serving_dataset_id = serving.dataset_id
 
     with _timed(t, "train"):
         run = run_training(report.dataset_id, s, params=params)

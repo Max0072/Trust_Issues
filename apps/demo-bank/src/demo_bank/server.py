@@ -42,19 +42,20 @@ log = logging.getLogger("demo_bank")
 
 STATIC = Path(__file__).parent / "static"
 
-# Demo customers: customer, account and device ids as in the training dataset (synth-train-10k-c33), so the core
-# sees their history (a device it has never seen is a "new device"). The client screen shows only name, account_name, iban_last4 and balance; the ids go into
-# the request to guard. "note" describes the persona on the presenter's demo controls, outside the phone.
+# Demo customers: customer, account and device ids, names, ages, balances and IBAN last 4 as in the separate demo
+# dataset (datalab/data/upload/demo-personas, loaded into the core as SERVING history), so the core sees their history
+# (a device it has never seen is a "new device"). The client screen shows only name, account_name, iban_last4 and
+# balance; the ids go into the request to guard. "note" describes the persona on the presenter's demo controls.
 PERSONAS: list[dict[str, str]] = [
-    {"key": "maria", "name": "Maria", "note": "78, retired", "customer_id": "cust_maria",
-     "account_id": "acc_maria_cur", "device_id": "dev_maria", "balance": "52,340.18",
-     "account_name": "Current account", "iban_last4": "4417"},
-    {"key": "andreas", "name": "Andreas", "note": "41, runs a small business", "customer_id": "cust_andreas",
-     "account_id": "acc_andreas_biz", "device_id": "dev_andreas", "balance": "18,905.40",
-     "account_name": "Business account", "iban_last4": "8203"},
-    {"key": "student", "name": "Alex", "note": "20, student", "customer_id": "cust_student_mule",
-     "account_id": "acc_student_mule", "device_id": "dev_student_mule", "balance": "1,212.07",
-     "account_name": "Student account", "iban_last4": "0659"},
+    {"key": "maria", "name": "Maria", "full_name": "Maria Georgiou", "note": "78, retired",
+     "customer_id": "demo_maria", "account_id": "demo_acc_maria_cur", "device_id": "demo_dev_maria",
+     "balance": "53,946.08", "account_name": "Current account", "iban_last4": "0003"},
+    {"key": "andreas", "name": "Andreas", "full_name": "Andreas Constantinou", "note": "41, runs a small business",
+     "customer_id": "demo_andreas", "account_id": "demo_acc_andreas_biz", "device_id": "demo_dev_andreas",
+     "balance": "55,763.59", "account_name": "Business account", "iban_last4": "0002"},
+    {"key": "alex", "name": "Alex", "full_name": "Alex Ioannou", "note": "20, student",
+     "customer_id": "demo_alex", "account_id": "demo_acc_alex", "device_id": "demo_dev_alex",
+     "balance": "1,200.10", "account_name": "Current account", "iban_last4": "0005"},
 ]
 
 # Screen -> which guard routes. Anything else is not forwarded.
@@ -249,7 +250,7 @@ def create_app(settings: Settings | None = None, transport: httpx.AsyncBaseTrans
 def main() -> None:
     import uvicorn
 
-    from demo_bank.bank import missing_env
+    from demo_bank.bank import CALLBACK_PATH, missing_env
 
     logging.basicConfig(level=logging.INFO)
     s = Settings.from_env()
@@ -258,4 +259,7 @@ def main() -> None:
     missing = missing_env(s.boc_env)
     if missing:
         log.info("BoC sandbox not configured (%s): payment execution is simulated", ", ".join(missing))
+    elif not s.boc_env["BOC_REDIRECT_URI"].rstrip("/").endswith(CALLBACK_PATH):
+        log.warning("BOC_REDIRECT_URI must end with %s (this service's callback): consent returns will not arrive",
+                    CALLBACK_PATH)
     uvicorn.run(create_app(s), host="0.0.0.0", port=int(os.environ.get("PORT", "8000")), log_level="info")

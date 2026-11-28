@@ -197,9 +197,9 @@ def account_graph(
     Контрагенты — хеш IBAN (и account_id, если это счёт BoC); в каждом списке не больше ``limit``
     связей с наибольшей суммой."""
     check_id(account_id, ACCOUNT_ID, "account_id")
-    ds = pipeline.current_dataset_id(svc.settings)
+    ds = pipeline.serving_dataset_id(svc.settings)  # история движка решений: SERVING
     if ds is None:
-        raise ApiError(404, "not_found", "нет версий датасета")
+        raise ApiError(404, "not_found", "история движка пуста: нет SERVING-версий датасета")
     ds_dir = paths.dataset_dir(ds, svc.settings.data_root)
     accounts = _read(ds_dir, "accounts", ["account_id", "customer_id", "iban_hash"])
     acc = accounts[accounts["account_id"] == account_id]

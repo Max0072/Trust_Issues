@@ -1,6 +1,8 @@
 """Источник Bank of Cyprus (песочница PSD2): выгрузка счетов и выписок в датасет.
 
-* ``POST /v1/sources/boc/datasets`` (ключ данных) — счета и выписки → новая загрузка (accounts, transactions).
+* ``POST /v1/sources/boc/datasets`` (ключ данных) — счета и выписки → новая загрузка истории
+  (назначение SERVING по умолчанию: справочник для решений, в обучение не идёт). В загрузке все
+  сущности: accounts и transactions из песочницы, клиент подписки в customers, остальные пустые.
 
 Ядро только решает и платежи не исполняет: живой платёж в песочнице BoC (initiate, согласие
 клиента, execute) проводит приложение банка после того, как guard пропустил платёж
@@ -29,7 +31,16 @@ from pydantic import BaseModel, ConfigDict, Field
 from ti.api import pipeline
 from ti.api.deps import ApiError, DataSvc
 from ti.api.service import Service
-from ti.contracts import paths
+from ti.contracts import (
+    Channel,
+    CustomerType,
+    DatasetPurpose,
+    EmploymentStatus,
+    IncomeBand,
+    KycRiskRating,
+    ProtectionMode,
+    paths,
+)
 from ti.sources import boc
 
 log = logging.getLogger("ti.api.sources.boc")
@@ -109,33 +120,59 @@ def _client(request: Request) -> tuple[boc.BocClient, str]:
 # ---------------------------------------------------------------------------
 
 
+class BocCustomerBody(BaseModel):
+    """Профиль клиента для ``customers`` (в песочнице профиля нет); не заданное — по умолчанию."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    customer_type: CustomerType = CustomerType.RETAIL
+    age: int = Field(default=40, ge=0, le=130)
+    residency_country: str = Field(default="CY", min_length=2, max_length=2)
+    kyc_risk_rating: KycRiskRating = KycRiskRating.LOW
+    employment_status: EmploymentStatus = EmploymentStatus.EMPLOYED
+    income_band_monthly_eur: IncomeBand = IncomeBand.B_2500_5000
+    primary_channel: Channel = Channel.WEB
+    protection_mode: ProtectionMode = ProtectionMode.STANDARD
+    display_name: str | None = None
+
+    def profile(self) -> boc.CustomerProfile:
+        return boc.CustomerProfile(**{k: (v.value if hasattr(v, "value") else v) for k, v in self.model_dump().items()})
+
+
 class BocDatasetBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     start: date | None = None
     end: date | None = None
     max_count: int | None = Field(default=1000, ge=1, le=10_000)
+    purpose: DatasetPurpose = DatasetPurpose.SERVING
+    """SERVING (по умолчанию) — история для решений; TRAINING — в обучение (меток в песочнице нет)."""
+    customer_id: str | None = Field(default=None, min_length=1)
+    """Клиент счетов без сопоставления; пусто — ``boc_<хеш подписки>``."""
     customer_ids: dict[str, str] = Field(default_factory=dict)
     """``account_id`` BoC → ``customer_id`` банка (в песочнице его нет)."""
+    customer: BocCustomerBody = Field(default_factory=BocCustomerBody)
 
 
 @router.post("/v1/sources/boc/datasets", status_code=201)
 def boc_dataset(request: Request, svc: DataSvc, body: BocDatasetBody | None = None) -> dict[str, Any]:
-    """Счета и выписки песочницы → файлы новой загрузки (accounts, transactions). Commit — отдельно."""
+    """Счета и выписки песочницы → файлы новой загрузки (назначение SERVING по умолчанию). Commit — отдельно."""
     b = body or BocDatasetBody()
     client, sub = _client(request)
     tables = boc.fetch_upload(client, sub, start=b.start, end=b.end, max_count=b.max_count,
-                              customer_ids=b.customer_ids or None)
-    return put_tables(svc, {"accounts": tables.accounts, "transactions": tables.transactions},
-                      writer=lambda d: boc.write_upload(tables, d))
+                              customer_ids=b.customer_ids or None, default_customer_id=b.customer_id,
+                              profile=b.customer.profile())
+    return put_tables(svc, tables.all(), writer=lambda d: boc.write_upload(tables, d), purpose=b.purpose)
 
 
-def put_tables(svc: Service, tables: Mapping[str, Any], *, writer) -> dict[str, Any]:
-    """Записать файлы во временный каталог и положить их в новую загрузку; ответ — id и число строк."""
+def put_tables(svc: Service, tables: Mapping[str, Any], *, writer,
+               purpose: DatasetPurpose = DatasetPurpose.SERVING) -> dict[str, Any]:
+    """Записать файлы во временный каталог и положить их в новую загрузку ``purpose``;
+    ответ — id, назначение и число строк."""
     s = svc.settings
     root = paths.uploads_root(s.data_root)
     root.mkdir(parents=True, exist_ok=True)
-    upload_id = pipeline.upload_create(s)
+    upload_id = pipeline.upload_create(s, purpose)
     with tempfile.TemporaryDirectory(prefix=".source_", dir=root) as tmp:
         written: Mapping[str, Path] = writer(Path(tmp))
         for entity, path in written.items():
@@ -143,6 +180,7 @@ def put_tables(svc: Service, tables: Mapping[str, Any], *, writer) -> dict[str, 
     return {
         "upload_id": upload_id,
         "status": "OPEN",
+        "purpose": DatasetPurpose(purpose).value,
         "rows": {k: int(t.num_rows) for k, t in tables.items()},
         "next": f"POST /v1/datasets/{upload_id}/commit",
     }

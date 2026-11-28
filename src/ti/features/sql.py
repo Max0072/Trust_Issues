@@ -115,6 +115,9 @@ def out_all_sql() -> str:
     свой счёт клиента» по accounts/payees зависит от момента признака и проверяется в запросах
     через :func:`own_pairs_cte` (``own_since <= t``). ``is_transfer`` — перевод получателю
     (не CARD, не OWN_TRANSFER / CASH_WITHDRAWAL): только такие строки идут в историю клиента.
+    Проводка с пустым ``payment_type`` (тип неизвестен, выписки без реквизитов) — не перевод
+    (FALSE, не NULL). Пустой контрагент (``iban`` NULL) ни с чем не соединяется и в
+    ``count(DISTINCT)`` не считается: разные проводки без реквизитов не становятся «одним получателем».
     ``sup_id`` / ``sup_name`` — хеши реквизита и имени поставщика из самой операции (у проводки
     только имя). ``executed`` — деньги точно ушли: проводка или поручение с outcome = EXECUTED
     (или со ссылкой на проводку); по нему считаются признаки поставщика.
@@ -124,7 +127,8 @@ WITH ops AS (
     SELECT 'tx' AS src, x.transaction_id AS ref_id, a.customer_id, x.account_id, x.event_time, x.known_at,
            x.amount_eur, x.counterparty_iban_hash AS iban, x.counterparty_country AS country, x.category,
            x.payment_type, x.balance_after + x.amount_eur AS balance_before,
-           (x.payment_type <> 'CARD' AND coalesce(x.category, '') NOT IN {sql_in(NON_TRANSFER_CATEGORIES)}) AS is_transfer,
+           (coalesce(x.payment_type <> 'CARD', FALSE)
+            AND coalesce(x.category, '') NOT IN {sql_in(NON_TRANSFER_CATEGORIES)}) AS is_transfer,
            NULL::VARCHAR AS sup_id, x.supplier_name_hash AS sup_name, TRUE AS executed
     FROM transactions x JOIN accounts a ON a.account_id = x.account_id
     WHERE x.direction = 'DEBIT'

@@ -327,7 +327,7 @@ class FakeGuard:
         now = self.now()
         reasons = [{"code": c, "weight": w, "text": REASON_TEXT[c]}
                    for c, w in (("MANY_NEW_SENDERS_48H", 0.38), ("PASSTHROUGH_FLOW", 0.33), ("VICTIM_INFLOWS", 0.2))]
-        self._new_case("MULE_ALERT", account_id="acc_student_mule", alert_id="alert_demo_0001",
+        self._new_case("MULE_ALERT", account_id="demo_acc_alex", alert_id="alert_demo_0001",
                        mule_score=0.91, recommended_action="FREEZE_AND_REVIEW", reasons=reasons,
                        linked_victims=["pay_victim_0007", "pay_victim_0011"],
                        event_time=_iso(now - timedelta(hours=3)),

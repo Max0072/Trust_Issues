@@ -262,6 +262,7 @@ def check_control_case(
     if case.expect_at_most is not None:
         expect.append(f"<= {case.expect_at_most}")
     rules = ",".join(r.value for r in record.applied_rules) or "-"
+    cfg_version = config.version if config is not None else record.decision_config_version
     threshold = None
     if config is not None and not record.facts.is_own_account:
         threshold = boundary_threshold(case, segment_by_name(config, record.segment))
@@ -272,6 +273,7 @@ def check_control_case(
         f"{'OK' if passed else 'FAIL'}: решение {action} (ожидалось {' и '.join(expect) or 'любое'}); "
         f"risk_score={record.decision.risk_score:.4f}{thr_text}, по порогам {record.threshold_action}, "
         f"сегмент {record.segment}, правила {rules}"
+        + (f", настройки {cfg_version}" if cfg_version else "")
         + (", holdout" if record.holdout else "")
         + (", нет части данных о клиенте" if record.degraded else "")
     )
@@ -286,6 +288,7 @@ def check_control_case(
         override=record.decision.override,
         segment=record.segment,
         threshold=threshold,
+        decision_config_version=cfg_version,
         detail=detail,
     )
 

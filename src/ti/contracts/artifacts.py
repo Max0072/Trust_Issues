@@ -47,6 +47,7 @@ from ti.contracts.enums import (
     AccountAction,
     ConfigStatus,
     CustomerType,
+    DatasetPurpose,
     DatasetStatus,
     DecisionEventType,
     DecisionMode,
@@ -180,6 +181,10 @@ class DatasetManifest(_Artifact):
     """entities.iban_key_fingerprint(ключ), которым хешированы IBAN."""
     control_cases_file: str | None = None
     """control_cases.json, если источник его прислал."""
+    purpose: DatasetPurpose = DatasetPurpose.TRAINING
+    """TRAINING — только обучение, пороги, мониторинг; SERVING — только история движка решений
+    (контуры независимы). Манифест без поля (схема ≤ 1.1) — TRAINING. Собранная версия (source ``merge:``)
+    из SERVING-версий — SERVING: обучаться на ней нельзя."""
 
 
 def write_dataset_manifest(dataset_dir: Path, manifest: DatasetManifest) -> None:
@@ -271,6 +276,9 @@ class ControlCaseResult(_Artifact):
     """Порог risk_score сегмента на границе ожидания: для expect_at_least — минимум, с которого
     по порогам выходит ожидаемое действие; для expect_at_most — минимум следующего, более
     строгого действия (risk_score должен быть ниже). None — порог не применим (свой счёт и т. п.)."""
+    decision_config_version: str | None = None
+    """Версия конфигурации решений, на которой посчитан случай (схема пакета 2.1): по ней видно, чья
+    вина в провале — модели (risk_score) или настроек (порог, сегмент)."""
     detail: str = ""
 
 

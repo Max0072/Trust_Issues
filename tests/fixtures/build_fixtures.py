@@ -49,7 +49,9 @@ from ti.contracts import (
     ControlCase,
     ControlCaseResult,
     ControlCaseSet,
+    MANIFEST_FILE,
     DatasetManifest,
+    DatasetPurpose,
     DatasetStatus,
     Decision,
     DecisionConfig,
@@ -126,6 +128,7 @@ UPLOAD = HERE / "upload"
 DATA = HERE / "data"
 IBAN_KEY = b"ti-fixture-iban-key"
 DATASET_ID = "ds_0001"
+SERVING_DATASET_ID = "ds_0002"
 UTC = timezone.utc
 T0 = datetime(2026, 9, 1, tzinfo=UTC)  # начало истории образца
 T_END = datetime(2026, 11, 26, 23, 0, tzinfo=UTC)  # конец истории
@@ -917,9 +920,22 @@ def main() -> None:
     period = Period(**{"from": T0, "to": T_END})
     report = ValidationReport(dataset_id=DATASET_ID, upload_id="up_0001", status=DatasetStatus.COMMITTED, version=1,
                               entities=reports, period=period)
-    write_dataset_manifest(ds_dir, DatasetManifest(
+    manifest = DatasetManifest(
         dataset_id=DATASET_ID, version=1, created_at=CREATED, source="fixture", entities=files, period=period,
-        report=report, iban_key_fingerprint=iban_key_fingerprint(IBAN_KEY), control_cases_file="control_cases.json"))
+        report=report, iban_key_fingerprint=iban_key_fingerprint(IBAN_KEY), control_cases_file="control_cases.json")
+    # ds_0001 — манифест старого вида (схема 1.1, без purpose): как датасет стенда, загруженный до
+    # появления назначения; читается как TRAINING.
+    old = json.loads(manifest.model_dump_json(by_alias=True, exclude={"purpose"}))
+    old["schema_version"] = old["report"]["schema_version"] = "1.1"
+    (ds_dir / MANIFEST_FILE).write_text(json.dumps(old, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+    # ds_0002 — те же данные с назначением SERVING (история движка решений; контуры независимы, данные
+    # для обоих загружаются дважды — как делает `ti bootstrap`). Без rng: остальное не меняется.
+    srv_dir = P.dataset_dir(SERVING_DATASET_ID, DATA)
+    shutil.copytree(ds_dir, srv_dir)
+    srv_report = report.model_copy(update={"dataset_id": SERVING_DATASET_ID, "upload_id": "up_0002", "version": 2})
+    write_dataset_manifest(srv_dir, manifest.model_copy(update={
+        "dataset_id": SERVING_DATASET_ID, "version": 2, "report": srv_report, "purpose": DatasetPurpose.SERVING}))
 
     # feature tables: метки — как в версии датасета (с созреванием)
     lab_df = pd.DataFrame([r.model_dump(mode="json") for r in label_rows])
@@ -988,6 +1004,7 @@ def main() -> None:
     info = {
         "iban_hash_key": IBAN_KEY.decode(),
         "dataset_id": DATASET_ID,
+        "serving_dataset_id": SERVING_DATASET_ID,
         "feature_tables": {"payments": "ft_0001", "accounts": "ft_0002", "accounts_scored": "ft_0003",
                            "payments_with_mule": "ft_0004"},
         "models": VERSIONS.as_dict(),

@@ -200,7 +200,7 @@
           "name": "iban_hash",
           "type": "string",
           "required": true,
-          "nullable": false,
+          "nullable": true,
           "enum": null,
           "description": "HMAC от iban"
         },
@@ -214,7 +214,8 @@
             "SAVINGS",
             "DEPOSIT",
             "BUSINESS",
-            "LOAN"
+            "LOAN",
+            "CARD"
           ],
           "description": ""
         },
@@ -768,7 +769,7 @@
           "name": "counterparty_iban_hash",
           "type": "string",
           "required": true,
-          "nullable": false,
+          "nullable": true,
           "enum": null,
           "description": "HMAC от counterparty_iban"
         },
@@ -792,15 +793,15 @@
           "name": "counterparty_name",
           "type": "string",
           "required": true,
-          "nullable": false,
+          "nullable": true,
           "enum": null,
-          "description": ""
+          "description": "Пусто — имя контрагента неизвестно (1.3)"
         },
         {
           "name": "payment_type",
           "type": "string",
           "required": true,
-          "nullable": false,
+          "nullable": true,
           "enum": [
             "SEPA_CT",
             "SEPA_INSTANT",
@@ -808,7 +809,7 @@
             "SWIFT",
             "CARD"
           ],
-          "description": ""
+          "description": "Пусто — тип неизвестен: не CARD и не перевод; в историю переводов клиента проводка не входит (1.3)"
         },
         {
           "name": "category",

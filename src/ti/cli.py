@@ -111,11 +111,20 @@ def _main(verbose: bool = typer.Option(False, "--verbose", "-v", help="Подр�
 
 @datasets_app.command("commit")
 @_errors
-def datasets_commit(src_dir: Path = typer.Argument(..., exists=True, file_okay=False)) -> None:
+def datasets_commit(
+    src_dir: Path = typer.Argument(..., exists=True, file_okay=False),
+    purpose: str = typer.Option("TRAINING", "--purpose",
+                                help="TRAINING (обучение, пороги, мониторинг) или SERVING (история движка решений)"),
+) -> None:
     """Проверка → версия датасета; печатает id и отчёт."""
     from ti.api.pipeline import run_commit
+    from ti.contracts import DatasetPurpose
 
-    _print(run_commit(src_dir, _settings()))
+    try:
+        p = DatasetPurpose(purpose.upper())
+    except ValueError:
+        raise typer.BadParameter("TRAINING или SERVING", param_hint="--purpose") from None
+    _print(run_commit(src_dir, _settings(), purpose=p))
 
 
 @datasets_app.command("list")
@@ -124,6 +133,16 @@ def datasets_list() -> None:
     from ti import datasets
 
     _print(datasets.list_datasets(paths.datasets_root(_settings().data_root)))
+
+
+@datasets_app.command("export-serving")
+@_errors
+def datasets_export_serving(out_dir: Path = typer.Argument(..., file_okay=False)) -> None:
+    """История работы (SERVING + метки и события работы) → каталог в форме загрузки. Из работы в
+    обучение автоматически ничего не идёт: проверьте каталог и зафиксируйте его `ti datasets commit`."""
+    from ti.api.serving_export import export_serving
+
+    _print(export_serving(_settings(), out_dir))
 
 
 @features_app.command("build")
@@ -286,11 +305,14 @@ def bootstrap(
     force: bool = typer.Option(False, "--force", help="Одобрить вопреки блокирующим провалам (пишется в реестр)"),
     actor: str | None = typer.Option(None, "--actor"),
 ) -> None:
-    """commit → признаки → обучение 3 → 1 → 2 → пороги → контрольные случаи → approve → promote."""
+    """commit каталога дважды (TRAINING и SERVING) → признаки → обучение 3 → 1 → 2 → пороги →
+    контрольные случаи → approve → promote."""
     from ti.api.pipeline import run_bootstrap
 
     res = run_bootstrap(src_dir, _settings(), actor=_actor(actor), force=force)
     _print(res)
+    typer.echo(f"Каталог загружен в оба контура: {res.dataset_id} — TRAINING (обучение, пороги, мониторинг), "
+               f"{res.serving_dataset_id} — SERVING (история движка решений).", err=True)
     if res.stopped:
         typer.echo(f"Остановлено: {res.stopped}", err=True)
         raise typer.Exit(code=2)
@@ -356,7 +378,7 @@ def sources_boc_export(
     end: str | None = typer.Option(None, "--end", help="Конец выписок, YYYY-MM-DD"),
     max_count: int = typer.Option(1000, "--max-count", help="Предел операций в выписке счёта"),
 ) -> None:
-    """Счета и выписки песочницы BoC → файлы загрузки (дальше `ti datasets commit <dir>`)."""
+    """Счета и выписки песочницы BoC → файлы загрузки истории (дальше `ti datasets commit <dir> --purpose SERVING`)."""
     from datetime import date
 
     from ti.api.routes.sources_boc import missing_env, subscription_id
@@ -370,7 +392,7 @@ def sources_boc_export(
                               end=date.fromisoformat(end) if end else None, max_count=max_count)
     written = boc.write_upload(tables, out_dir)
     _print({"files": {k: str(v) for k, v in written.items()},
-            "rows": {"accounts": tables.accounts.num_rows, "transactions": tables.transactions.num_rows}})
+            "rows": {k: t.num_rows for k, t in tables.all().items()}})
 
 
 @jinius_app.command("screen")

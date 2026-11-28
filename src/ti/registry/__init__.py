@@ -77,10 +77,11 @@ def approve(
     return _store.approve(registry_path, version, report, actor=actor, force=force, reason=reason)
 
 
-def set_active_decision_config(registry_path: Registry, decision_config_version: str, *, actor: str) -> RegistryState:
+def set_active_decision_config(registry_path: Registry, decision_config_version: str, *, actor: str,
+                               detail: str = "") -> RegistryState:
     """Активная конфигурация решений = ``decision_config_version`` (модели не меняются);
-    событие set_config в history. Нет CHAMPION модели fraud → RegistryError."""
-    return _store.set_active_decision_config(registry_path, decision_config_version, actor=actor)
+    событие set_config в history (detail ``from <прежняя>[; detail]``). Нет CHAMPION модели fraud → RegistryError."""
+    return _store.set_active_decision_config(registry_path, decision_config_version, actor=actor, detail=detail)
 
 
 def promote(

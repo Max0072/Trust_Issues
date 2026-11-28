@@ -72,7 +72,7 @@ REGISTRY_ACTIONS = {
 """RegistryEvent.action → событие аудита. ``set_config`` на более раннюю версию — ``config_rollback``."""
 
 _NUM = re.compile(r"(\d+)$")
-_FROM = re.compile(r"^from\s+(\S+)")
+_FROM = re.compile(r"^from\s+([^\s;]+)")
 
 
 def _num(version: str | None) -> int | None:

@@ -178,7 +178,11 @@ def test_rollback_restores_previous_behaviour(client: TestClient) -> None:
                comment="строже")
     assert r.status_code == 200, r.text
     assert _decide(client, "pmt_settings_2") == "HOLD"
+    # на dc-0002 (HOLD везде) Мария и подмена IBAN проходят, на dc-0001 — нет: откат — регрессия контрольных случаев
     r = client.post("/v1/settings/decision-config/versions/dc-0001/activate", json={"comment": "откат"}, headers=ADMIN)
+    assert r.status_code == 409 and r.json()["error"] == "control_cases_failed", r.text
+    r = client.post("/v1/settings/decision-config/versions/dc-0001/activate",
+                    json={"comment": "откат", "force": True, "reason": "вернуть прежнее поведение"}, headers=ADMIN)
     assert r.status_code == 200, r.text
     assert r.json()["previous"] == "dc-0002" and r.json()["active"] == "dc-0001"
     assert _decide(client, "pmt_settings_3") == "WARN"

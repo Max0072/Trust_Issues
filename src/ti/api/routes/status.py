@@ -15,7 +15,7 @@ from ti import datasets, registry
 from ti.api import commits, progress
 from ti.api.deps import ReadSvc
 from ti.api.pipeline import dump
-from ti.contracts import ModelName, TrainingRun, TrainingRunStatus, paths
+from ti.contracts import DatasetPurpose, ModelName, TrainingRun, TrainingRunStatus, paths
 
 router = APIRouter(tags=["status"])
 
@@ -62,7 +62,8 @@ def _runs(svc: ReadSvc) -> tuple[list[TrainingRun], TrainingRun | None]:
 @router.get("/v1/status")
 def status(svc: ReadSvc) -> dict[str, Any]:
     """Что идёт сейчас (commit датасетов, обучение с шагом и ходом), режим сервиса, готовность моделей
-    (ready/reason, версии CHAMPION), последний завершённый запуск обучения и последний датасет."""
+    (ready/reason, версии CHAMPION), последний завершённый запуск обучения, последний датасет, версии по
+    контурам (``datasets``: TRAINING / SERVING) и история движка (``history``: пуста ли, клиентов и счетов)."""
     s = svc.settings
     active, last = _runs(svc)
     engine = svc.status_view()
@@ -70,6 +71,7 @@ def status(svc: ReadSvc) -> dict[str, Any]:
                  for n in ModelName}
     rel = registry.active_release(svc.storage.registry)
     ds = datasets.latest_dataset(paths.datasets_root(s.data_root))
+    bases = datasets.base_datasets(paths.datasets_root(s.data_root))
     mode = svc.mode
     return dump({
         "generated_at": datetime.now(timezone.utc),
@@ -87,7 +89,17 @@ def status(svc: ReadSvc) -> dict[str, Any]:
         },
         "last_training_run": _run_view(last, with_progress=False) if last is not None else None,
         "last_dataset": None if ds is None else {
-            "dataset_id": ds.dataset_id, "created_at": ds.created_at, "source": ds.source,
+            "dataset_id": ds.dataset_id, "created_at": ds.created_at, "source": ds.source, "purpose": ds.purpose.value,
             "rows": {e: f.rows for e, f in ds.entities.items()}, "period": ds.period.model_dump(mode="json", by_alias=True),
+        },
+        "datasets": {  # загруженные версии по контурам (без собранных merge:)
+            p.value: [m.dataset_id for m in bases if m.purpose == p] for p in DatasetPurpose
+        },
+        "serving_datasets_loaded": engine.get("serving_datasets", []),
+        "history": None if not engine.get("ready") else {  # история движка решений (только SERVING)
+            "empty": bool(engine.get("history_empty", True)),
+            "dataset_id": engine.get("dataset_id"),
+            "customers": int(engine.get("history_customers", 0)),
+            "accounts": int(engine.get("history_accounts", 0)),
         },
     })

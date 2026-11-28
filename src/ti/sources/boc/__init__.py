@@ -21,7 +21,14 @@ from ti.sources.boc.errors import (
     BocNetworkError,
     BocResponseError,
 )
-from ti.sources.boc.mapping import UploadTables, fetch_upload, to_upload, write_upload
+from ti.sources.boc.mapping import (
+    CustomerProfile,
+    UploadTables,
+    fetch_upload,
+    subscription_customer_id,
+    to_upload,
+    write_upload,
+)
 from ti.sources.boc.payment import (
     ExecutedPayment,
     InitiatedPayment,
@@ -44,6 +51,7 @@ __all__ = [
     "BocResponseError",
     "BocSettings",
     "CustomerContext",
+    "CustomerProfile",
     "ExecutedPayment",
     "InitiatedPayment",
     "PaymentOrder",
@@ -56,6 +64,7 @@ __all__ = [
     "fetch_upload",
     "initiate",
     "status",
+    "subscription_customer_id",
     "to_upload",
     "urllib_transport",
     "write_upload",

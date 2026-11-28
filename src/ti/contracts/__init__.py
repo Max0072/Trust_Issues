@@ -139,6 +139,7 @@ from ti.contracts.enums import (
     CheckSeverity,
     ConfigStatus,
     CustomerType,
+    DatasetPurpose,
     DatasetStatus,
     DecisionEventType,
     DecisionMode,

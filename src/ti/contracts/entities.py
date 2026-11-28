@@ -155,7 +155,9 @@ ACCOUNTS = EntitySpec(
     columns=(
         _c("account_id", S),
         _c("customer_id", S),
-        _c("iban", S, description="Открытый IBAN; при commit заменяется на iban_hash"),
+        _c("iban", S, nullable=True,
+           description="Открытый IBAN; при commit заменяется на iban_hash. Пусто — у счёта нет IBAN "
+                       "(карточный счёт CARD): счёт не сопоставляется с контрагентами проводок (1.3)"),
         _c("account_type", S, enum=E.AccountType),
         _c("currency", S, description="ISO 4217"),
         _c("balance", F),
@@ -250,9 +252,14 @@ TRANSACTIONS = EntitySpec(
         _c("amount", F, description="В валюте проводки"),
         _c("currency", S),
         _c("amount_eur", F, description="Сумма в EUR (формат: EUR плюс исходные сумма и валюта)"),
-        _c("counterparty_iban", S, description="При commit → counterparty_iban_hash"),
-        _c("counterparty_name", S),
-        _c("payment_type", S, enum=E.PaymentType),
+        _c("counterparty_iban", S, nullable=True,
+           description="При commit → counterparty_iban_hash. Пусто — контрагент неизвестен (выписка без "
+                       "реквизитов, как в песочнице BoC): проводка не связывается ни с каким получателем или "
+                       "отправителем и не склеивается с другими пустыми (1.3)"),
+        _c("counterparty_name", S, nullable=True, description="Пусто — имя контрагента неизвестно (1.3)"),
+        _c("payment_type", S, nullable=True, enum=E.PaymentType,
+           description="Пусто — тип неизвестен: не CARD и не перевод; в историю переводов клиента проводка "
+                       "не входит (1.3)"),
         _c("category", S, required=False, enum=E.TransactionCategory),
         _c("channel", S, required=False, enum=E.Channel),
         _c("remittance_info", S, required=False),

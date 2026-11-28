@@ -57,3 +57,49 @@ def ready_client(released: Settings) -> Iterator[TestClient]:
     app = create_app(released, AuthConfig(data_key=DATA_KEY, admin_key=ADMIN_KEY))
     with TestClient(app) as c:
         yield c
+
+
+# ---------------------------------------------------------------------------
+# Загрузка в оба контура. Контуры данных независимы: TRAINING — обучение, пороги, мониторинг;
+# SERVING — история движка решений. Тест, который фиксирует данные и потом решает по их клиентам,
+# загружает их дважды (как `ti bootstrap`).
+# ---------------------------------------------------------------------------
+
+
+def upload_files(c: TestClient, src: Path = UPLOAD, *, purpose: str = "TRAINING",
+                 control_cases: bool = True) -> str:
+    """Новая загрузка ``purpose`` с файлами каталога ``src`` (Parquet + control_cases.json) → upload_id."""
+    r = c.post(f"/v1/datasets?purpose={purpose}", headers=DATA)
+    assert r.status_code == 201, r.text
+    up = r.json()["upload_id"]
+    for f in sorted(src.glob("*.parquet")):
+        r = c.put(f"/v1/datasets/{up}/files/{f.stem}", content=f.read_bytes(),
+                  headers={**DATA, "Content-Type": "application/octet-stream"})
+        assert r.status_code == 200, r.text
+    if control_cases and (src / "control_cases.json").exists():
+        r = c.put(f"/v1/datasets/{up}/files/control_cases", content=(src / "control_cases.json").read_bytes(),
+                  headers=DATA)
+        assert r.status_code == 200, r.text
+    return up
+
+
+def commit_upload(c: TestClient, up: str) -> dict:
+    r = c.post(f"/v1/datasets/{up}/commit?wait=true", headers=DATA)
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def upload_both(c: TestClient, src: Path = UPLOAD, *, control_cases: bool = True) -> tuple[dict, dict]:
+    """Каталог в оба контура через HTTP: (отчёт TRAINING, отчёт SERVING)."""
+    train = commit_upload(c, upload_files(c, src, purpose="TRAINING", control_cases=control_cases))
+    serve = commit_upload(c, upload_files(c, src, purpose="SERVING", control_cases=control_cases))
+    return train, serve
+
+
+def commit_both(src: Path, s: Settings, *, source: str = "test"):  # type: ignore[no-untyped-def]
+    """Каталог в оба контура без HTTP (как `ti bootstrap`): (отчёт TRAINING, отчёт SERVING)."""
+    from ti.api import pipeline
+    from ti.contracts import DatasetPurpose
+
+    return (pipeline.run_commit(src, s, source=source, purpose=DatasetPurpose.TRAINING),
+            pipeline.run_commit(src, s, source=source, purpose=DatasetPurpose.SERVING))

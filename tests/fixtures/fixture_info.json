@@ -1,6 +1,7 @@
 {
   "iban_hash_key": "ti-fixture-iban-key",
   "dataset_id": "ds_0001",
+  "serving_dataset_id": "ds_0002",
   "feature_tables": {
     "payments": "ft_0001",
     "accounts": "ft_0002",

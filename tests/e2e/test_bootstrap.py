@@ -10,8 +10,10 @@ import pandas as pd
 import pytest
 from typer.testing import CliRunner
 
+from ti.api.pipeline import DecisionEngine, Settings
 from ti.cli import app
-from ti.contracts import paths, read_control_cases, read_training_report
+from ti.contracts import DatasetPurpose, paths, read_control_cases, read_training_report
+from ti.datasets import list_datasets
 from ti.registry import active_release, load_state
 
 pytestmark = pytest.mark.slow
@@ -56,6 +58,23 @@ def test_bootstrap_force_then_decide(tmp_path: Path) -> None:
         assert step in res["timings_s"]
     rel = active_release(paths.registry_path(root))
     assert rel.models is not None and rel.decision_config_version == res["run"]["decision_config_version"]
+
+    # каталог загружен в оба контура: TRAINING — обучение, SERVING — история движка решений
+    assert "commit_serving" in res["timings_s"]
+    purposes = {m.dataset_id: m.purpose for m in list_datasets(paths.datasets_root(root))}
+    assert purposes[res["dataset_id"]] == DatasetPurpose.TRAINING
+    assert purposes[res["serving_dataset_id"]] == DatasetPurpose.SERVING
+    assert "оба контура" in r.stderr and res["serving_dataset_id"] in r.stderr
+    # контрольные случаи посчитаны на истории каталога, ни один не пропущен
+    assert {c["case_id"] for c in res["control_cases"]} == {"maria_safe_account", "andreas_usual_supplier",
+                                                             "andreas_new_iban"}
+    assert not any("пропущен" in w for w in res["run"]["warnings"])
+    # решения по клиентам каталога — на их истории
+    s = Settings(data_root=root, iban_hash_key=KEY.encode())
+    engine = DecisionEngine.from_registry(s)
+    assert engine.status.history_empty is False and engine.status.history_customers > 0
+    for case in read_control_cases(UPLOAD / "control_cases.json").cases:
+        assert "customer" not in engine.store.snapshot(case.request).missing, case.case_id
 
     # принудительное одобрение записано в реестр
     state = load_state(paths.registry_path(root))

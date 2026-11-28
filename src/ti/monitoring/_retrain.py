@@ -39,7 +39,9 @@ class RetrainPolicy(BaseModel):
     enabled: bool = True
     """False — проверка считается и пишется, но обучение не запускается."""
     min_new_labels: int = Field(200, ge=1)
-    """Новых меток (known_at позже обучения выпуска или прошлого автозапуска) — не меньше → запуск."""
+    """Новых меток контура обучения — не меньше → запуск. Новые — метки TRAINING-версий, загруженных
+    после обучения выпуска (или прошлого автозапуска), которых не было в датасете его обучения.
+    Метки из работы (POST /v1/labels, решения оператора) сюда не входят."""
     max_feature_psi: float = Field(0.25, gt=0)
     """PSI хотя бы одного признака выше → запуск."""
     max_score_psi: float = Field(0.25, gt=0)
@@ -125,6 +127,7 @@ class DriftReport(BaseModel):
     label_delay_days: dict[str, float] = Field(default_factory=dict)
     actions: ActionShares
     new_labels: int = 0
+    """Новые метки контура обучения (TRAINING-версии после ``new_labels_since``); метки работы не считаются."""
     new_labels_since: datetime | None = None
     notes: list[str] = Field(default_factory=list)
 
@@ -234,6 +237,7 @@ def drift_report(
     model_version: str | None = None,
     reference_feature_table: str | None = None,
     labels: Sequence[LabelRow] = (),
+    training_labels: Sequence[LabelRow] = (),
     config: DecisionConfig | None = None,
     policy: RetrainPolicy | None = None,
     new_labels_since: datetime | None = None,
@@ -241,6 +245,10 @@ def drift_report(
 ) -> DriftReport:
     """Отчёт: PSI признаков (таблица обучения ``reference`` против векторов недавних решений),
     оценки, задержка меток, доли действий против бюджета.
+
+    ``labels`` — метки для наблюдения (задержка меток; в том числе метки работы). ``training_labels`` —
+    новые метки контура обучения (TRAINING-версии, загруженные после ``new_labels_since``; отбирает
+    вызывающий): только они дают ``new_labels`` и запуск по числу меток. Метки работы обучение не запускают.
 
     Решения — DECISION-записи (с заменой ответами), без пропусков данных о клиенте (``degraded``: часть
     признаков NaN), с той же ``feature_set_version``.
@@ -303,7 +311,7 @@ def drift_report(
         scores=scores,
         label_delay_days=label_delay_days(labels),
         actions=_actions(recent, config),
-        new_labels=count_new_labels(labels, new_labels_since),
+        new_labels=count_new_labels(training_labels, None),
         new_labels_since=new_labels_since,
         notes=notes,
     )

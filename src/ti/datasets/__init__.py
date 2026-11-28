@@ -15,14 +15,29 @@ from datetime import datetime
 from pathlib import Path
 from typing import Literal, Sequence
 
-from ti.contracts import CommitProgressCallback, DatasetManifest, LabelRow, UploadedFile, ValidationReport
+from ti.contracts import (
+    CommitProgressCallback,
+    DatasetManifest,
+    DatasetPurpose,
+    LabelRow,
+    UploadedFile,
+    ValidationReport,
+)
 from ti.datasets import _store
 from ti.datasets._store import DatasetRejected, append_events, current_dataset
 
 
-def create_upload(uploads_root: Path) -> str:
-    """Создать пустую загрузку (POST /v1/datasets). Возвращает upload_id вида ``up_NNNN``."""
-    return _store.create_upload(uploads_root)
+def create_upload(uploads_root: Path, purpose: DatasetPurpose | str = DatasetPurpose.TRAINING) -> str:
+    """Создать пустую загрузку (POST /v1/datasets). Возвращает upload_id вида ``up_NNNN``.
+
+    ``purpose`` — назначение будущей версии: TRAINING (обучение, пороги, мониторинг) или SERVING
+    (история движка решений); хранится в ``purpose.json`` загрузки."""
+    return _store.create_upload(uploads_root, purpose)
+
+
+def upload_purpose(upload_dir: Path) -> DatasetPurpose:
+    """Назначение загрузки (нет файла — TRAINING)."""
+    return _store.upload_purpose(upload_dir)
 
 
 def put_entity_file(
@@ -69,8 +84,13 @@ def commit_upload(
     maturation_days: int = 30,
     now: datetime | None = None,
     progress: CommitProgressCallback | None = None,
+    purpose: DatasetPurpose | str | None = None,
 ) -> ValidationReport:
     """Проверить загрузку и зафиксировать неизменяемую версию датасета.
+
+    ``purpose`` (None — из загрузки, см. :func:`create_upload`) пишется в manifest.json. Контуры
+    TRAINING и SERVING независимы: одинаковые customer_id/account_id в них допустимы; внутри контура
+    повтор id — обновление (действует строка с более поздним known_at).
 
     ``progress`` (ti.contracts.CommitProgressCallback) получает ход проверки: сущность, которая
     проверяется, сколько сущностей и строк пройдено, затем ссылки, метки и запись версии.
@@ -99,6 +119,7 @@ def commit_upload(
         maturation_days=maturation_days,
         now=now,
         progress=progress,
+        purpose=purpose,
     )
 
 
@@ -110,8 +131,9 @@ def commit_directory(
     iban_hash_key: bytes,
     labels_store_dir: Path | None = None,
     source: str | None = None,
+    purpose: DatasetPurpose | str = DatasetPurpose.TRAINING,
 ) -> ValidationReport:
-    """`ti datasets commit <dir>`: create_upload + put_entity_file для каждого
+    """`ti datasets commit <dir> [--purpose SERVING]`: create_upload + put_entity_file для каждого
     ``<entity>.parquet|csv`` в ``src_dir`` (+ control_cases.json) + commit_upload."""
     return _store.commit_directory(
         src_dir,
@@ -120,6 +142,7 @@ def commit_directory(
         iban_hash_key=iban_hash_key,
         labels_store_dir=labels_store_dir,
         source=source,
+        purpose=purpose,
     )
 
 
@@ -158,10 +181,16 @@ def latest_dataset(datasets_root: Path) -> DatasetManifest | None:
     return _store.latest_dataset(datasets_root)
 
 
+def base_datasets(datasets_root: Path, purposes: Sequence[DatasetPurpose | str] | None = None) -> list[DatasetManifest]:
+    """Загруженные версии (без собранных ``merge:``) выбранных назначений, по возрастанию version."""
+    return _store.base_datasets(datasets_root, purposes)
+
+
 __all__ = [
     "DatasetRejected",
     "append_events",
     "append_labels",
+    "base_datasets",
     "commit_directory",
     "commit_upload",
     "create_upload",
@@ -172,6 +201,7 @@ __all__ = [
     "put_control_cases",
     "put_entity_file",
     "read_upload_report",
+    "upload_purpose",
     "upload_files",
     "validate_upload",
 ]

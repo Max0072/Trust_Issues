@@ -3,7 +3,9 @@
 * ``POST /v1/sources/jinius/remittances/screen`` — файл ремиттанса (JSON) или список строк →
   ``screen(...)`` с функцией решения ядра → построчный результат и итог по файлу
   (``SEND_ALL`` / ``SEND_WITHOUT_STOPPED`` / ``STOP_FILE``). Ничего не отправляет.
-* ``POST /v1/sources/jinius/datasets`` — история отправленных платежей → новая загрузка (payees, payments).
+* ``POST /v1/sources/jinius/datasets`` — история отправленных платежей → новая загрузка (payees, payments);
+  назначение SERVING по умолчанию (история для решений: известные поставщики; меток нет — в обучение
+  не идёт), ``purpose`` в теле. Commit проходит вместе с остальными сущностями клиента (customers, accounts…).
 
 Ядро только решает: отправку файла в Jinius по итогу проверки делает приложение банка.
 
@@ -32,7 +34,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 from ti.api import pipeline
 from ti.api.deps import ApiError, DataSvc
 from ti.api.pipeline import dump
-from ti.contracts import Channel, Decision, PaymentRequest, SessionInfo, paths
+from ti.contracts import Channel, DatasetPurpose, Decision, PaymentRequest, SessionInfo, paths
 from ti.sources import jinius
 
 log = logging.getLogger("ti.api.sources.jinius")
@@ -174,6 +176,8 @@ class JiniusDatasetBody(BaseModel):
     session_id: str | None = None
     batch_no: str | None = None
     """Только платежи одного файла (параметр ``batchNo`` Jinius)."""
+    purpose: DatasetPurpose = DatasetPurpose.SERVING
+    """Назначение загрузки: SERVING (по умолчанию) — история для решений; TRAINING — в обучение."""
 
 
 def export_context(body: JiniusDatasetBody) -> jinius.ExportContext:
@@ -233,13 +237,14 @@ def jinius_dataset(body: JiniusDatasetBody, request: Request, svc: DataSvc) -> d
     s = svc.settings
     root = paths.uploads_root(s.data_root)
     root.mkdir(parents=True, exist_ok=True)
-    upload_id = pipeline.upload_create(s)
+    upload_id = pipeline.upload_create(s, body.purpose)
     with tempfile.TemporaryDirectory(prefix=".source_", dir=root) as tmp:
         for entity, path in export.write(Path(tmp)).items():
             pipeline.upload_put(upload_id, entity, path, s, fmt="parquet")
     return {
         "upload_id": upload_id,
         "status": "OPEN",
+        "purpose": body.purpose.value,
         "rows": {"payees": len(export.payees), "payments": len(export.payments)},
         "skipped": {"pending": export.skipped_pending, "non_eur": export.skipped_non_eur,
                     "no_time": export.skipped_no_time},
