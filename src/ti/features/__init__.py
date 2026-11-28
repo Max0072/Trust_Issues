@@ -19,17 +19,15 @@ from __future__ import annotations
 
 from datetime import datetime
 from pathlib import Path
-from typing import Mapping, Sequence
 
 from ti.contracts import (
-    Decision,
     FeatureTableManifest,
-    LabelRow,
-    OnlineSnapshot,
     OnlineStore,
-    PaymentRequest,
     SubjectType,
 )
+from ti.features import offline as _offline
+from ti.features import online as _online
+from ti.features.online import InMemoryOnlineStore
 
 
 def build_feature_table(
@@ -57,7 +55,7 @@ def build_feature_table(
 
     Пишет через ti.contracts.write_feature_table; feature_set_version = FEATURE_SET_VERSION.
     """
-    raise NotImplementedError
+    return _offline.build_feature_table(dataset_dir, subject, out_root, as_of=as_of, with_labels=with_labels)
 
 
 def attach_mule_scores(
@@ -74,39 +72,7 @@ def attach_mule_scores(
     ``debtor_account_id``. Нет снимка → NaN. Результат: та же схема, derived_from и
     mule_scores_from заполнены, новый feature_table_id.
     """
-    raise NotImplementedError
-
-
-class InMemoryOnlineStore:
-    """Реализация ti.contracts.OnlineStore в памяти процесса.
-
-    Строится из версии датасета (все строки с known_at <= as_of), затем обновляется
-    каждым решением (record_decision), метками (add_labels) и оценками модели 3
-    (load_mule_scores). Хранит профили клиентов, статистику получателей (по iban_hash),
-    устройства, сессии, watchlist (iban_hash счетов с действующей меткой MULE).
-
-    Входящий creditor_iban хешируется тем же ключом, что и при commit
-    (сверка через DatasetManifest.iban_key_fingerprint, иначе ContractMismatch).
-    Признаки snapshot() должны совпадать с build_feature_table на том же моменте.
-    Не потокобезопасен сам по себе: слой сборки сериализует вызовы.
-    """
-
-    feature_set_version: str
-
-    def __init__(self) -> None:
-        raise NotImplementedError
-
-    def snapshot(self, request: PaymentRequest) -> OnlineSnapshot:
-        raise NotImplementedError
-
-    def record_decision(self, request: PaymentRequest, decision: Decision) -> None:
-        raise NotImplementedError
-
-    def load_mule_scores(self, scores: Mapping[str, float]) -> None:
-        raise NotImplementedError
-
-    def add_labels(self, labels: Sequence[LabelRow]) -> None:
-        raise NotImplementedError
+    return _offline.attach_mule_scores(payment_table_dir, scored_account_table_dir, out_root)
 
 
 def build_online_store(
@@ -120,4 +86,7 @@ def build_online_store(
     Сессия запроса берётся из PaymentRequest.session; устройство — из devices по
     (request.device_id, customer_id); нет записи → признаки устройства NaN, snapshot.degraded=True.
     """
-    raise NotImplementedError
+    return _online.build_online_store(dataset_dir, iban_hash_key=iban_hash_key, as_of=as_of)
+
+
+__all__ = ["build_feature_table", "attach_mule_scores", "build_online_store", "InMemoryOnlineStore"]

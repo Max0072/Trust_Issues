@@ -1,0 +1,194 @@
+"""Подготовка обучающей выборки: цели по разделу «Разметка», вход CatBoost, разбиение по времени."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import timedelta
+
+import numpy as np
+import pandas as pd
+
+from ti.contracts import (
+    AS_OF_COLUMN,
+    CAT_MISSING,
+    AccountLabel,
+    ContractMismatch,
+    FeatureTableManifest,
+    ModelName,
+    PaymentLabel,
+    ScamType,
+    SubjectType,
+    TrainingParams,
+)
+
+SPLITS = ("train", "valid", "test")
+
+
+class TrainingDataError(ValueError):
+    """Данных недостаточно для обучения (нет меток, один класс в train и т.п.)."""
+
+
+SUBJECT_BY_MODEL: dict[ModelName, SubjectType] = {
+    ModelName.MULE: SubjectType.ACCOUNT,
+    ModelName.FRAUD: SubjectType.PAYMENT,
+    ModelName.SCAM_TYPE: SubjectType.PAYMENT,
+}
+
+SCAM_CLASSES: list[str] = [s.value for s in ScamType]
+
+
+def check_table(manifest: FeatureTableManifest, name: ModelName) -> None:
+    """Общие проверки таблицы перед обучением. Нарушения → ContractMismatch."""
+    subject = SUBJECT_BY_MODEL[name]
+    if manifest.subject != subject:
+        raise ContractMismatch(
+            f"feature_table {manifest.feature_table_id}: subject {manifest.subject}, для модели {name} нужен {subject}"
+        )
+    if manifest.point_in_time_violations > 0:
+        raise ContractMismatch(
+            f"feature_table {manifest.feature_table_id}: point_in_time_violations="
+            f"{manifest.point_in_time_violations} (признак из будущего) — обучение остановлено"
+        )
+    if "label" not in manifest.label_columns:
+        raise ContractMismatch(f"feature_table {manifest.feature_table_id}: нет колонки label — таблица без меток")
+    if name == ModelName.SCAM_TYPE and "scam_type" not in manifest.label_columns:
+        raise ContractMismatch(f"feature_table {manifest.feature_table_id}: нет колонки scam_type")
+    if name == ModelName.FRAUD and manifest.mule_scores_from is None:
+        raise ContractMismatch(
+            f"feature_table {manifest.feature_table_id}: нет mule_scores_from — "
+            "модель 1 учится только на таблице после attach_mule_scores"
+        )
+
+
+def _str_col(s: pd.Series) -> pd.Series:
+    o = s.astype(object)
+    return o.where(o.notna(), None)
+
+
+def select_rows(
+    df: pd.DataFrame, manifest: FeatureTableManifest, name: ModelName, params: TrainingParams
+) -> tuple[pd.DataFrame, pd.Series, list[str]]:
+    """Строки, которые идут в обучение, и цель.
+
+    Модель 3: MULE=1, NOT_MULE=0. Модель 1: FRAUD=1 (PROBABLE_FRAUD=1 при include_probable_fraud),
+    HONEST=0. Модель 2: FRAUD с заданным scam_type, цель — scam_type (строка).
+    Для платежей строки с as_of > labels_cutoff − maturation_days исключаются (метка не созрела).
+    Возвращает (строки, цель, заметки для отчёта).
+    """
+    notes: list[str] = []
+    label = _str_col(df["label"])
+    keep = label.notna()
+
+    if manifest.labels_cutoff is not None and "label_known_at" in df.columns:
+        known = pd.to_datetime(df["label_known_at"], utc=True)
+        late = keep & known.notna() & (known > pd.Timestamp(manifest.labels_cutoff))
+        if late.any():
+            notes.append(f"исключено {int(late.sum())} меток с label_known_at позже labels_cutoff")
+            keep &= ~late
+
+    if name == ModelName.MULE:
+        keep &= label.isin([AccountLabel.MULE.value, AccountLabel.NOT_MULE.value])
+        target = (label[keep] == AccountLabel.MULE.value).astype(int)
+    else:
+        if manifest.labels_cutoff is None:
+            raise TrainingDataError(f"feature_table {manifest.feature_table_id}: labels_cutoff не задан")
+        mature_until = pd.Timestamp(manifest.labels_cutoff) - timedelta(days=params.maturation_days)
+        as_of = pd.to_datetime(df[AS_OF_COLUMN], utc=True)
+        young = keep & (as_of > mature_until)
+        if young.any():
+            notes.append(
+                f"исключено {int(young.sum())} строк моложе окна созревания ({params.maturation_days} дн.)"
+            )
+        keep &= ~young
+        if name == ModelName.FRAUD:
+            positive = [PaymentLabel.FRAUD.value]
+            if params.include_probable_fraud:
+                positive.append(PaymentLabel.PROBABLE_FRAUD.value)
+            keep &= label.isin([*positive, PaymentLabel.HONEST.value])
+            target = label[keep].isin(positive).astype(int)
+        else:
+            scam = _str_col(df["scam_type"])
+            keep &= (label == PaymentLabel.FRAUD.value) & scam.isin(SCAM_CLASSES)
+            target = scam[keep].astype(str)
+
+    rows = df.loc[keep]
+    return rows, target.loc[rows.index], notes
+
+
+def model_input(
+    df: pd.DataFrame, features: list[str], categorical: list[str], missing: str = CAT_MISSING
+) -> pd.DataFrame:
+    """Вход CatBoost: категории — строки (null → CAT_MISSING), остальное — float64 (пропуск NaN).
+
+    Отсутствующая колонка → NaN / CAT_MISSING.
+    """
+    cats = set(categorical)
+    cols: dict[str, pd.Series] = {}
+    for f in features:
+        if f in df.columns:
+            s = df[f]
+            if f in cats:
+                o = s.astype(object)
+                cols[f] = o.where(o.notna(), missing).astype(str)
+            else:
+                cols[f] = pd.to_numeric(s, errors="coerce").astype("float64")
+        else:
+            cols[f] = pd.Series(missing if f in cats else np.nan, index=df.index, dtype=object if f in cats else "float64")
+    return pd.DataFrame(cols, index=df.index, columns=features)
+
+
+@dataclass
+class TimeSplit:
+    parts: dict[str, np.ndarray]
+    """Имя сплита → позиционные индексы в отсортированной по времени выборке."""
+    notes: list[str] = field(default_factory=list)
+
+
+def _cut_positions(times: np.ndarray, fractions: list[float], snap: bool) -> list[int]:
+    n = len(times)
+    total = sum(fractions)
+    cum = np.cumsum(fractions)[:-1] / total if total > 0 else np.zeros(len(fractions) - 1)
+    targets = [int(round(c * n)) for c in cum]
+    if not snap:
+        return targets
+    # Границы только там, где меняется момент: строки с одним as_of не попадают в разные сплиты.
+    boundaries = np.concatenate([[0], np.flatnonzero(times[1:] != times[:-1]) + 1, [n]])
+    return [int(boundaries[np.argmin(np.abs(boundaries - t))]) for t in targets]
+
+
+def time_order(df: pd.DataFrame, key_columns: list[str]) -> pd.DataFrame:
+    """Сортировка по as_of (устойчивая), затем по ключам — детерминированный порядок."""
+    keys = [AS_OF_COLUMN, *[k for k in key_columns if k != AS_OF_COLUMN and k in df.columns]]
+    return df.sort_values(keys, kind="mergesort", na_position="last")
+
+
+def split_by_time(times: pd.Series, fractions: list[float], names: list[str] | None = None) -> TimeSplit:
+    """Разбить отсортированную по времени выборку на части по долям ``fractions``.
+
+    Сначала границы ставятся только между разными моментами as_of; если так какая-то часть
+    с ненулевой долей оказывается пустой (мало разных моментов), — по позиции строки.
+    """
+    names = names or list(SPLITS[: len(fractions)])
+    t = pd.to_datetime(times, utc=True).to_numpy()
+    n = len(t)
+    notes: list[str] = []
+
+    def build(cuts: list[int]) -> dict[str, np.ndarray]:
+        edges = [0, *cuts, n]
+        return {nm: np.arange(edges[i], edges[i + 1]) for i, nm in enumerate(names)}
+
+    parts = build(_cut_positions(t, fractions, snap=True))
+    wanted = [nm for nm, fr in zip(names, fractions) if fr > 0]
+    if n >= len(wanted) and any(len(parts[nm]) == 0 for nm in wanted):
+        cuts = _cut_positions(t, fractions, snap=False)
+        # каждая часть с ненулевой долей — хотя бы одна строка
+        edges = [0, *cuts, n]
+        for i in range(1, len(edges) - 1):
+            lo = edges[i - 1] + (1 if fractions[i - 1] > 0 else 0)
+            edges[i] = max(edges[i], lo)
+        for i in range(len(edges) - 2, 0, -1):
+            hi = edges[i + 1] - (1 if fractions[i] > 0 else 0)
+            edges[i] = min(edges[i], hi)
+        parts = build(edges[1:-1])
+        notes.append("мало разных моментов as_of: границы сплитов проведены по позиции строки")
+    return TimeSplit(parts=parts, notes=notes)

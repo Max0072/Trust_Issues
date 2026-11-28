@@ -29,7 +29,12 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from ti.contracts import FeatureTableManifest, ModelPackageManifest, TrainingParams
+from ti.contracts import FeatureTableManifest, ModelName, ModelPackageManifest, TrainingParams
+from ti.training._core import train_package as _train_package
+from ti.training._data import TrainingDataError
+from ti.training._oof import mule_oof as _mule_oof
+
+__all__ = ["TrainingDataError", "mule_oof_scores", "train_fraud", "train_mule", "train_scam_type"]
 
 
 def train_mule(
@@ -43,7 +48,10 @@ def train_mule(
 ) -> ModelPackageManifest:
     """Модель 3 (mule, BINARY): цель MULE=1, NOT_MULE=0 по колонке ``label``; строки без метки
     не используются. Пишет пакет в ``package_dir``; ``version`` — «mule-NNNN» (выдаёт registry)."""
-    raise NotImplementedError
+    return _train_package(
+        account_table_dir, package_dir, name=ModelName.MULE, version=version, training_run_id=training_run_id,
+        params=params, champion_package_dir=champion_package_dir,
+    )
 
 
 def mule_oof_scores(
@@ -59,7 +67,7 @@ def mule_oof_scores(
     Пишет таблицу счетов с дополнительной колонкой ``mule_score`` (extra_columns) в
     ``<out_root>/<ft_NNNN>/``; derived_from = исходная таблица.
     """
-    raise NotImplementedError
+    return _mule_oof(account_table_dir, out_root, params)
 
 
 def train_fraud(
@@ -74,7 +82,10 @@ def train_fraud(
     """Модель 1 (fraud, BINARY): FRAUD=1 (и PROBABLE_FRAUD при params.include_probable_fraud),
     HONEST=0, остальные метки не используются. Таблица должна иметь mule_scores_from
     (после attach_mule_scores), иначе ContractMismatch."""
-    raise NotImplementedError
+    return _train_package(
+        payment_table_dir, package_dir, name=ModelName.FRAUD, version=version, training_run_id=training_run_id,
+        params=params, champion_package_dir=champion_package_dir,
+    )
 
 
 def train_scam_type(
@@ -89,4 +100,7 @@ def train_scam_type(
     """Модель 2 (scam_type, MULTICLASS): только строки с label=FRAUD и заданным scam_type;
     классы = все значения ScamType (classes манифеста в порядке ScamType). Класса нет
     в данных → вероятность 0 после калибровки, в отчёте notes."""
-    raise NotImplementedError
+    return _train_package(
+        payment_table_dir, package_dir, name=ModelName.SCAM_TYPE, version=version,
+        training_run_id=training_run_id, params=params, champion_package_dir=champion_package_dir,
+    )

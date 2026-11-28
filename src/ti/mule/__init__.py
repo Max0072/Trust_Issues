@@ -22,6 +22,8 @@ from ti.contracts import (
     ModelRunner,
     MuleAlert,
 )
+from ti.mule import _impl
+from ti.mule._impl import last_dismissal
 
 
 def score_accounts(account_table_dir: Path, model: ModelRunner, out_root: Path) -> FeatureTableManifest:
@@ -29,17 +31,17 @@ def score_accounts(account_table_dir: Path, model: ModelRunner, out_root: Path) 
     новую таблицу в ``<out_root>/<ft_NNNN>/`` (extra_columns=["mule_score"],
     derived_from, mule_scores_from=model.version). Счета с действующей меткой MULE получают 1.0.
     feature_set_version таблицы и модели должны совпасть (ContractMismatch)."""
-    raise NotImplementedError
+    return _impl.score_accounts(account_table_dir, model, out_root)
 
 
 def latest_scores(scored_table_dir: Path) -> dict[str, float]:
     """account_id → mule_score последнего снимка (для OnlineStore.load_mule_scores)."""
-    raise NotImplementedError
+    return _impl.latest_scores(scored_table_dir)
 
 
 def recommend_action(mule_score: float, policy: AccountPolicy) -> AccountAction | None:
     """Первая ступень AccountPolicy.thresholds с mule_score >= min; ниже всех → None."""
-    raise NotImplementedError
+    return _impl.recommend_action(mule_score, policy)
 
 
 def build_alerts(
@@ -59,14 +61,14 @@ def build_alerts(
     policy.dismissed_suppress_days, если нет новой жалобы. reasons — model.predict по строке;
     linked_victims — платежи с меткой FRAUD на этот счёт (из labels).
     """
-    raise NotImplementedError
+    return _impl.build_alerts(scored_table_dir, policy, model=model, existing=existing, labels=labels, now=now)
 
 
 def read_alerts(path: Path) -> list[MuleAlert]:
     """Прочитать alerts.jsonl (нет файла → [])."""
-    raise NotImplementedError
+    return _impl.read_alerts(path)
 
 
 def append_alerts(path: Path, alerts: Sequence[MuleAlert]) -> int:
     """Дописать алерты в alerts.jsonl. Возвращает число записанных."""
-    raise NotImplementedError
+    return _impl.append_alerts(path, alerts)

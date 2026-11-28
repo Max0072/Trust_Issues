@@ -13,6 +13,8 @@ from datetime import datetime
 from typing import Sequence
 
 from ti.contracts import DecisionConfig, DecisionRecord, LabelRow, MonitoringSummary
+from ti.monitoring import _summary
+from ti.monitoring._summary import final_records, label_delay_days
 
 
 def summarize(
@@ -28,4 +30,4 @@ def summarize(
     ti.contracts.effective_labels): FRAUD с COOLING_OFF+ (защищён), HONEST с CHALLENGE+,
     калибровка по корзинам на размеченных. Записи CHALLENGE_ANSWERED заменяют решение
     своей DECISION-записи (по decision_id)."""
-    raise NotImplementedError
+    return _summary.summarize(records, labels, config, now=now)

@@ -16,19 +16,13 @@ from pathlib import Path
 from typing import Literal, Sequence
 
 from ti.contracts import DatasetManifest, LabelRow, ValidationReport
-
-
-class DatasetRejected(Exception):
-    """Загрузка отклонена проверкой уровня error. Отчёт — в ``report``."""
-
-    def __init__(self, report: ValidationReport) -> None:
-        super().__init__(f"загрузка отклонена: {report.upload_id}")
-        self.report = report
+from ti.datasets import _store
+from ti.datasets._store import DatasetRejected, append_events, current_dataset
 
 
 def create_upload(uploads_root: Path) -> str:
     """Создать пустую загрузку (POST /v1/datasets). Возвращает upload_id вида ``up_NNNN``."""
-    raise NotImplementedError
+    return _store.create_upload(uploads_root)
 
 
 def put_entity_file(
@@ -44,12 +38,12 @@ def put_entity_file(
     ``<upload_dir>/<entity>.parquet`` в upload-форме. Неизвестная сущность → ValueError.
     Полная проверка — только при commit.
     """
-    raise NotImplementedError
+    return _store.put_entity_file(upload_dir, entity, source, fmt=fmt)
 
 
 def put_control_cases(upload_dir: Path, source: Path | bytes) -> Path:
     """Положить ``control_cases.json`` (ti.contracts.ControlCaseSet) в загрузку."""
-    raise NotImplementedError
+    return _store.put_control_cases(upload_dir, source)
 
 
 def validate_upload(upload_dir: Path, *, iban_hash_key: bytes) -> ValidationReport:
@@ -62,7 +56,7 @@ def validate_upload(upload_dir: Path, *, iban_hash_key: bytes) -> ValidationRepo
     Отсутствующие необязательные сущности → missing_entities; отсутствующие необязательные
     колонки → missing_optional_fields (``entity.field``).
     """
-    raise NotImplementedError
+    return _store.validate_upload(upload_dir, iban_hash_key=iban_hash_key)
 
 
 def commit_upload(
@@ -91,7 +85,15 @@ def commit_upload(
 
     Возвращает отчёт со status=COMMITTED и dataset_id.
     """
-    raise NotImplementedError
+    return _store.commit_upload(
+        upload_dir,
+        datasets_root,
+        iban_hash_key=iban_hash_key,
+        labels_store_dir=labels_store_dir,
+        source=source,
+        maturation_days=maturation_days,
+        now=now,
+    )
 
 
 def commit_directory(
@@ -105,7 +107,14 @@ def commit_directory(
 ) -> ValidationReport:
     """`ti datasets commit <dir>`: create_upload + put_entity_file для каждого
     ``<entity>.parquet|csv`` в ``src_dir`` (+ control_cases.json) + commit_upload."""
-    raise NotImplementedError
+    return _store.commit_directory(
+        src_dir,
+        uploads_root,
+        datasets_root,
+        iban_hash_key=iban_hash_key,
+        labels_store_dir=labels_store_dir,
+        source=source,
+    )
 
 
 def append_labels(labels_store_dir: Path, rows: Sequence[LabelRow]) -> Path:
@@ -114,14 +123,30 @@ def append_labels(labels_store_dir: Path, rows: Sequence[LabelRow]) -> Path:
     Старые строки не меняются: замена метки = новая строка с более поздним known_at.
     Ссылки на субъекты проверяются при следующем commit, не здесь.
     """
-    raise NotImplementedError
+    return _store.append_labels(labels_store_dir, rows)
 
 
 def list_datasets(datasets_root: Path) -> list[DatasetManifest]:
     """Все версии датасета, по возрастанию version."""
-    raise NotImplementedError
+    return _store.list_datasets(datasets_root)
 
 
 def latest_dataset(datasets_root: Path) -> DatasetManifest | None:
     """Последняя версия датасета или None."""
-    raise NotImplementedError
+    return _store.latest_dataset(datasets_root)
+
+
+__all__ = [
+    "DatasetRejected",
+    "append_events",
+    "append_labels",
+    "commit_directory",
+    "commit_upload",
+    "create_upload",
+    "current_dataset",
+    "latest_dataset",
+    "list_datasets",
+    "put_control_cases",
+    "put_entity_file",
+    "validate_upload",
+]

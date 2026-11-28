@@ -1,0 +1,464 @@
+"""Онлайн-хранилище признаков в памяти процесса.
+
+Снимок считается тем же SQL, что и офлайн-таблица (:mod:`ti.features.sql`), но по срезу
+данных: клиент запроса, его счета и проводки, получатель (по iban_hash), устройство, метки
+счёта получателя. Срез выбирается по индексам «значение ключа → номера строк», поэтому
+время снимка не растёт с размером датасета.
+"""
+
+from __future__ import annotations
+
+import math
+from datetime import datetime
+from pathlib import Path
+from typing import Iterable, Mapping, Sequence
+
+import numpy as np
+import pandas as pd
+import pyarrow as pa
+
+from ti.contracts import (
+    FEATURE_SET_VERSION,
+    ContractMismatch,
+    Decision,
+    LabelRow,
+    OnlineSnapshot,
+    OnlineStore,
+    PaymentRequest,
+    SubjectType,
+    arrow_schema,
+    hash_iban,
+    iban_bank_code,
+    iban_country,
+    iban_key_fingerprint,
+    read_dataset_manifest,
+)
+from ti.features import sql as S
+from ti.features.engine import Flags, compute_payment_records, register_all, row_to_facts, row_to_vector
+from ti.features.frames import FEATURE_ENTITIES, complete_entity, connect, empty_entity, filter_known, load_entities, to_utc
+
+_TS = pa.timestamp("us", tz="UTC")
+
+_Q_SCHEMA = pa.schema(
+    [
+        ("payment_id", pa.string()),
+        ("customer_id", pa.string()),
+        ("debtor_account_id", pa.string()),
+        ("amount", pa.float64()),
+        ("currency", pa.string()),
+        ("amount_eur", pa.float64()),
+        ("iban", pa.string()),
+        ("payee_country", pa.string()),
+        ("payee_bank_code", pa.string()),
+        ("creditor_name", pa.string()),
+        ("remittance_info", pa.string()),
+        ("payment_type", pa.string()),
+        ("vop_result", pa.string()),
+        ("vop_overridden", pa.bool_()),
+        ("channel", pa.string()),
+        ("device_id", pa.string()),
+        ("session_id", pa.string()),
+        ("t", _TS),
+        ("bank_fraud_score", pa.float64()),
+    ]
+)
+assert tuple(_Q_SCHEMA.names) == S.PAYMENT_QUERY_COLUMNS
+
+
+def _index(table: pa.Table, key: str) -> dict[str, np.ndarray]:
+    if table.num_rows == 0:
+        return {}
+    frame = pd.DataFrame({"k": np.asarray(table.column(key).to_pylist(), dtype=object)})
+    return dict(frame.groupby("k", dropna=True, sort=False).indices)
+
+
+class _IndexedTable:
+    """Arrow-таблица с индексами по нескольким ключам и дописыванием строк."""
+
+    _COMPACT_AT = 5000
+
+    def __init__(self, table: pa.Table, keys: Sequence[str]) -> None:
+        self.schema = table.schema
+        self.keys = tuple(keys)
+        self._set_base(table)
+        self._delta: pa.Table = table.schema.empty_table()
+        self._delta_idx: dict[str, dict[str, np.ndarray]] = {k: {} for k in self.keys}
+
+    def _set_base(self, table: pa.Table) -> None:
+        self._base = table.combine_chunks() if table.num_rows else table
+        self._base_idx = {k: _index(self._base, k) for k in self.keys}
+
+    @property
+    def num_rows(self) -> int:
+        return self._base.num_rows + self._delta.num_rows
+
+    def append(self, rows: pa.Table) -> None:
+        if rows.num_rows == 0:
+            return
+        rows = rows.select(self.schema.names).cast(self.schema)
+        self._delta = pa.concat_tables([self._delta, rows]).combine_chunks()
+        if self._delta.num_rows >= self._COMPACT_AT:
+            self._set_base(pa.concat_tables([self._base, self._delta]))
+            self._delta = self.schema.empty_table()
+        self._delta_idx = {k: _index(self._delta, k) for k in self.keys}
+
+    def select(self, **criteria: Iterable[str | None]) -> pa.Table:
+        """Строки, у которых значение хотя бы одного ключа входит в переданный набор."""
+        parts = []
+        for table, idx in ((self._base, self._base_idx), (self._delta, self._delta_idx)):
+            pos: set[int] = set()
+            for key, values in criteria.items():
+                index = idx[key]
+                for v in values:
+                    if v is not None and v in index:
+                        pos.update(index[v].tolist())
+            if pos:
+                parts.append(table.take(pa.array(sorted(pos), pa.int64())))
+        if not parts:
+            return self.schema.empty_table()
+        return pa.concat_tables(parts) if len(parts) > 1 else parts[0]
+
+    def column_values(self, column: str) -> set:
+        out = set(self._base.column(column).to_pylist())
+        out.update(self._delta.column(column).to_pylist())
+        return out
+
+
+_INDEX_KEYS: dict[str, tuple[str, ...]] = {
+    "customers": ("customer_id",),
+    "accounts": ("customer_id", "iban_hash", "account_id"),
+    "devices": ("device_id",),
+    "payees": ("customer_id", "iban_hash"),
+    "transactions": ("account_id",),
+    "labels": ("subject_id",),
+}
+
+
+class InMemoryOnlineStore:
+    """Реализация ti.contracts.OnlineStore в памяти процесса.
+
+    Строится из версии датасета (все строки с known_at <= as_of), затем обновляется
+    каждым решением (record_decision), метками (add_labels) и оценками модели 3
+    (load_mule_scores). Хранит профили клиентов, статистику получателей (по iban_hash),
+    устройства, сессии, watchlist (iban_hash счетов с действующей меткой MULE).
+
+    Входящий creditor_iban хешируется тем же ключом, что и при commit
+    (сверка через DatasetManifest.iban_key_fingerprint, иначе ContractMismatch).
+    Признаки snapshot() должны совпадать с build_feature_table на том же моменте.
+    Не потокобезопасен сам по себе: слой сборки сериализует вызовы.
+    """
+
+    feature_set_version: str
+
+    def __init__(self) -> None:
+        self.feature_set_version = FEATURE_SET_VERSION
+        self._iban_key: bytes = b""
+        self._flags = Flags()
+        self._tables: dict[str, _IndexedTable] = {
+            name: _IndexedTable(complete_entity(empty_entity(name), name), keys) for name, keys in _INDEX_KEYS.items()
+        }
+        self._out_all = _IndexedTable(self._empty_out_all(), ("customer_id", "iban", "account_id"))
+        self._recorded: set[str] = set()
+        self._mule: dict[str, float] = {}
+        self._fx: dict[str, float] = {}
+        self._clock: datetime | None = None
+        # Онлайн-запрос маленький: один поток быстрее (нет ожидания планировщика потоков).
+        self._con = connect(threads=1)
+
+    # ------------------------------------------------------------------ загрузка
+    def _empty_out_all(self) -> pa.Table:
+        con = connect()
+        try:
+            for name in FEATURE_ENTITIES:
+                con.register(name, complete_entity(empty_entity(name), name))
+            return con.sql(S.out_all_sql()).to_arrow_table()
+        finally:
+            con.close()
+
+    def _load(
+        self,
+        tables: Mapping[str, pa.Table],
+        out_all: pa.Table,
+        *,
+        flags: Flags,
+        iban_hash_key: bytes,
+        clock: datetime | None,
+    ) -> None:
+        self._iban_key = iban_hash_key
+        self._flags = flags
+        for name, keys in _INDEX_KEYS.items():
+            self._tables[name] = _IndexedTable(tables[name], keys)
+        self._out_all = _IndexedTable(out_all, ("customer_id", "iban", "account_id"))
+        self._recorded = {r for r, s in zip(out_all.column("ref_id").to_pylist(), out_all.column("src").to_pylist()) if s == "pmt"}
+        self._fx = _fx_rates(tables["payments"], tables["transactions"])
+        self._clock = clock
+
+    # ------------------------------------------------------------------ протокол
+    def snapshot(self, request: PaymentRequest) -> OnlineSnapshot:
+        t = to_utc(request.requested_at)
+        self._tick(t)
+        iban = hash_iban(request.creditor_iban, self._iban_key)
+        amount_eur, fx_missing = self._to_eur(request.amount, request.currency)
+
+        tables = self._slice(request, iban)
+        out_all = self._out_all.select(customer_id=[request.customer_id], iban=[iban])
+        q = self._query_row(request, iban, amount_eur, t)
+
+        con = self._con
+        register_all(con, tables)
+        con.register("out_all", out_all)
+        row = compute_payment_records(con, q, self._flags)[0]
+
+        features = row_to_vector(row, SubjectType.PAYMENT)
+        payee_account_id = row.get("payee_account_id")
+        payee_score = self._mule.get(payee_account_id) if payee_account_id else None
+        sender_score = self._mule.get(request.debtor_account_id)
+        features["payee_mule_score"] = float(payee_score) if payee_score is not None else math.nan
+        features["sender_mule_score"] = float(sender_score) if sender_score is not None else math.nan
+        row["fact_payee_mule_score"] = float(payee_score) if payee_score is not None else None
+        facts = row_to_facts(row)
+
+        missing = [
+            name
+            for name, flag in (
+                ("customer", "_has_customer"),
+                ("debtor_account", "_has_account"),
+                ("device", "_has_device"),
+            )
+            if not bool(row[flag])
+        ]
+        if fx_missing:
+            missing.append("fx_rate")
+        return OnlineSnapshot(
+            payment_id=request.payment_id,
+            feature_set_version=self.feature_set_version,
+            features=features,
+            facts=facts,
+            degraded=bool(missing),
+            missing=missing,
+        )
+
+    def record_decision(self, request: PaymentRequest, decision: Decision) -> None:
+        """Поручение входит в историю клиента и получателя (с known_at = requested_at)."""
+        if request.payment_id in self._recorded:
+            return
+        t = to_utc(request.requested_at)
+        self._tick(t)
+        iban = hash_iban(request.creditor_iban, self._iban_key)
+        amount_eur, _ = self._to_eur(request.amount, request.currency)
+        payment = self._payment_row(request, iban, amount_eur, t)
+        tables = {name: complete_entity(empty_entity(name), name) for name in FEATURE_ENTITIES}
+        tables["payments"] = payment
+        tables["accounts"] = self._tables["accounts"].select(customer_id=[request.customer_id])
+        tables["payees"] = self._tables["payees"].select(customer_id=[request.customer_id])
+        register_all(self._con, tables)
+        rows = self._con.sql(S.out_all_sql()).to_arrow_table()
+        self._out_all.append(rows)
+        self._recorded.add(request.payment_id)
+
+    def load_mule_scores(self, scores: Mapping[str, float]) -> None:
+        for account_id, score in scores.items():
+            if score is None or (isinstance(score, float) and math.isnan(score)):
+                continue
+            self._mule[str(account_id)] = float(score)
+
+    def add_labels(self, labels: Sequence[LabelRow]) -> None:
+        if not labels:
+            return
+        rows = [
+            {
+                "subject_type": r.subject_type.value,
+                "subject_id": r.subject_id,
+                "label": r.label,
+                "scam_type": r.scam_type.value if r.scam_type else None,
+                "case_id": r.case_id,
+                "source": r.source.value,
+                "event_time": to_utc(r.event_time),
+                "known_at": to_utc(r.known_at),
+            }
+            for r in labels
+        ]
+        schema = self._tables["labels"].schema
+        self._tables["labels"].append(pa.Table.from_pylist(rows, schema=schema))
+
+    # ------------------------------------------------------------------ внутреннее
+    def _tick(self, t: datetime) -> None:
+        if self._clock is None or t > self._clock:
+            self._clock = t
+
+    def _to_eur(self, amount: float, currency: str) -> tuple[float, bool]:
+        cur = currency.upper()
+        if cur == "EUR":
+            return float(amount), False
+        rate = self._fx.get(cur)
+        if rate is None:
+            return float(amount), True
+        return float(amount) * rate, False
+
+    def _slice(self, request: PaymentRequest, iban: str) -> dict[str, pa.Table]:
+        acc = self._tables["accounts"]
+        accounts = acc.select(
+            customer_id=[request.customer_id], account_id=[request.debtor_account_id], iban_hash=[iban]
+        )
+        ids = accounts.column("account_id").to_pylist()
+        cust_ids = accounts.column("customer_id").to_pylist()
+        hashes = accounts.column("iban_hash").to_pylist()
+        own_accounts = [a for a, c in zip(ids, cust_ids) if c == request.customer_id]
+        payee_accounts = [a for a, h in zip(ids, hashes) if h == iban]
+        return {
+            "customers": self._tables["customers"].select(customer_id=[request.customer_id]),
+            "accounts": accounts,
+            "devices": self._tables["devices"].select(device_id=[request.device_id]),
+            "sessions": self._session_row(request),
+            "payees": self._tables["payees"].select(customer_id=[request.customer_id], iban_hash=[iban]),
+            "transactions": self._tables["transactions"].select(
+                account_id=list({*own_accounts, request.debtor_account_id})
+            ),
+            "payments": complete_entity(empty_entity("payments"), "payments"),
+            "labels": self._tables["labels"].select(subject_id=payee_accounts),
+        }
+
+    @staticmethod
+    def _session_row(request: PaymentRequest) -> pa.Table:
+        s = request.session
+        t = to_utc(request.requested_at)
+        row = {
+            "session_id": s.session_id,
+            "customer_id": request.customer_id,
+            "device_id": request.device_id,
+            "login_at": to_utc(s.login_at),
+            "payee_added_in_session": s.payee_added_in_session,
+            "iban_pasted": s.iban_pasted,
+            "limit_changed_in_session": s.limit_changed_in_session,
+            "password_reset_last_7d": s.password_reset_last_7d,
+            "on_active_call": s.on_active_call,
+            "remote_access_active": s.remote_access_active,
+            "screen_sharing_active": s.screen_sharing_active,
+            "ip_country": s.ip_country,
+            "vpn_or_proxy": s.vpn_or_proxy,
+            "session_duration_s": s.session_duration_s,
+            "amount_pasted": s.amount_pasted,
+            "event_time": to_utc(s.login_at),
+            "known_at": t,
+        }
+        table = pa.Table.from_pylist([row], schema=arrow_schema("sessions", stored=True))
+        return complete_entity(table, "sessions")
+
+    @staticmethod
+    def _query_row(request: PaymentRequest, iban: str, amount_eur: float, t: datetime) -> pa.Table:
+        row = {
+            "payment_id": request.payment_id,
+            "customer_id": request.customer_id,
+            "debtor_account_id": request.debtor_account_id,
+            "amount": float(request.amount),
+            "currency": request.currency,
+            "amount_eur": amount_eur,
+            "iban": iban,
+            "payee_country": iban_country(request.creditor_iban),
+            "payee_bank_code": iban_bank_code(request.creditor_iban),
+            "creditor_name": request.creditor_name,
+            "remittance_info": request.remittance_info,
+            "payment_type": request.payment_type.value,
+            "vop_result": request.vop_result.value,
+            "vop_overridden": request.vop_overridden,
+            "channel": request.channel.value,
+            "device_id": request.device_id,
+            "session_id": request.session.session_id,
+            "t": t,
+            "bank_fraud_score": request.bank_fraud_score,
+        }
+        return pa.Table.from_pylist([row], schema=_Q_SCHEMA)
+
+    @staticmethod
+    def _payment_row(request: PaymentRequest, iban: str, amount_eur: float, t: datetime) -> pa.Table:
+        row = {
+            "payment_id": request.payment_id,
+            "customer_id": request.customer_id,
+            "debtor_account_id": request.debtor_account_id,
+            "amount": float(request.amount),
+            "currency": request.currency,
+            "amount_eur": amount_eur,
+            "creditor_iban_hash": iban,
+            "creditor_country": iban_country(request.creditor_iban),
+            "creditor_bank_code": iban_bank_code(request.creditor_iban),
+            "creditor_name": request.creditor_name,
+            "creditor_bic": request.creditor_bic,
+            "remittance_info": request.remittance_info,
+            "payment_type": request.payment_type.value,
+            "vop_result": request.vop_result.value,
+            "vop_overridden": request.vop_overridden,
+            "channel": request.channel.value,
+            "device_id": request.device_id,
+            "session_id": request.session.session_id,
+            "requested_at": t,
+            "mode": request.mode.value if request.mode else None,
+            "bank_fraud_score": request.bank_fraud_score,
+            "outcome": None,
+            "transaction_id": None,
+            "event_time": t,
+            "known_at": t,
+        }
+        table = pa.Table.from_pylist([row], schema=arrow_schema("payments", stored=True))
+        return complete_entity(table, "payments")
+
+
+def _fx_rates(payments: pa.Table, transactions: pa.Table) -> dict[str, float]:
+    """Курс валюта → EUR по последней (по known_at) операции в этой валюте."""
+    frames = []
+    for table in (payments, transactions):
+        if table.num_rows:
+            frames.append(table.select(["currency", "amount", "amount_eur", "known_at"]).to_pandas())
+    if not frames:
+        return {}
+    df = pd.concat(frames, ignore_index=True)
+    df = df[(df["currency"].astype(str).str.upper() != "EUR") & (df["amount"] > 0) & df["amount_eur"].notna()]
+    if df.empty:
+        return {}
+    df = df.sort_values("known_at")
+    last = df.groupby(df["currency"].astype(str).str.upper()).tail(1)
+    return {str(c).upper(): float(e / a) for c, a, e in zip(last["currency"], last["amount"], last["amount_eur"])}
+
+
+def build_online_store(
+    dataset_dir: Path,
+    *,
+    iban_hash_key: bytes,
+    as_of: datetime | None = None,
+) -> OnlineStore:
+    """Построить онлайн-хранилище из версии датасета на момент ``as_of`` (None — конец данных).
+
+    Сессия запроса берётся из PaymentRequest.session; устройство — из devices по
+    (request.device_id, customer_id); нет записи → признаки устройства NaN, snapshot.degraded=True.
+    """
+    dataset_dir = Path(dataset_dir)
+    manifest = read_dataset_manifest(dataset_dir)
+    fingerprint = iban_key_fingerprint(iban_hash_key)
+    if fingerprint != manifest.iban_key_fingerprint:
+        raise ContractMismatch(
+            f"dataset {manifest.dataset_id}: IBAN хешированы другим ключом "
+            f"(отпечаток {manifest.iban_key_fingerprint}, передан {fingerprint})"
+        )
+    tables, present = load_entities(dataset_dir)
+    tables = {name: filter_known(table, as_of, name) for name, table in tables.items()}
+    con = connect()
+    try:
+        register_all(con, tables)
+        out_all = con.sql(S.out_all_sql()).to_arrow_table()
+    finally:
+        con.close()
+    flags = Flags.from_present(present)
+    # В онлайне назначение платежа всегда приходит полем запроса (null = пустое).
+    flags = Flags(
+        has_remittance=True,
+        has_trusted_contact=flags.has_trusted_contact,
+        has_tx_remittance=flags.has_tx_remittance,
+    )
+    store = InMemoryOnlineStore()
+    store._load(
+        tables,
+        out_all,
+        flags=flags,
+        iban_hash_key=iban_hash_key,
+        clock=to_utc(as_of) if as_of is not None else (to_utc(manifest.period.to) if manifest.period.to else None),
+    )
+    return store

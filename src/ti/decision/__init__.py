@@ -46,6 +46,9 @@ from ti.contracts import (
     SegmentPolicy,
     ThresholdFitReport,
 )
+from ti.decision import _decide, _defaults, _fit, _rules
+from ti.decision._decide import log_decision
+from ti.decision._fit import SegmentSimulation, simulate_detailed
 
 
 def default_config(models: ModelVersions, *, version: str, created_at: datetime | None = None) -> DecisionConfig:
@@ -54,22 +57,22 @@ def default_config(models: ModelVersions, *, version: str, created_at: datetime 
     retail_payment (RETAIL STANDARD; 1000); бюджеты из примера; пороги из примера (до подбора);
     holdout_share 0.01; сценарии вопросов challenge.flows; account_policy с лестницей
     MONITOR/HOLD_INBOUND/RESTRICT_OUTBOUND/FREEZE_AND_REPORT. status=DRAFT."""
-    raise NotImplementedError
+    return _defaults.default_config(models, version=version, created_at=created_at)
 
 
 def select_segment(config: DecisionConfig, facts: PaymentFacts) -> SegmentPolicy:
     """Первый сегмент, подходящий по customer_type и protection_mode. Нет такого → ValueError."""
-    raise NotImplementedError
+    return _rules.select_segment(config, facts)
 
 
 def threshold_action(segment: SegmentPolicy, risk_score: float) -> PaymentAction:
     """Действие по порогам сегмента."""
-    raise NotImplementedError
+    return _rules.threshold_action(segment, risk_score)
 
 
 def is_holdout(payment_id: str, holdout_share: float) -> bool:
     """Детерминированный выбор holdout: sha256(payment_id) → [0, 1) < holdout_share."""
-    raise NotImplementedError
+    return _rules.is_holdout(payment_id, holdout_share)
 
 
 def decide(
@@ -92,7 +95,7 @@ def decide(
     format_model_version(config.models, config.version). latency_ms = 0 (ставит слой сборки).
     ``decision_id`` по умолчанию ``dec_<uuid4 hex[:16]>``; ``now`` — created_at записи.
     """
-    raise NotImplementedError
+    return _decide.decide(request, snapshot, fraud, scam_type, config, decision_id=decision_id, now=now)
 
 
 def apply_challenge_answers(
@@ -106,7 +109,7 @@ def apply_challenge_answers(
     challenge.alarming_answer_action (HOLD), override=CUSTOMER_ANSWER. Возвращает новую запись
     журнала с event_type=CHALLENGE_ANSWERED и тем же decision_id. Неизвестный question_id или
     ответ → ValueError."""
-    raise NotImplementedError
+    return _decide.apply_challenge_answers(record, answers, config, now=now)
 
 
 def fit_thresholds(
@@ -129,15 +132,15 @@ def fit_thresholds(
     WARN-порог = половина CHALLENGE-порога. Результат: base_config с новыми thresholds,
     models, version, based_on=base_config.version, fit_report.
     """
-    raise NotImplementedError
+    return _fit.fit_thresholds(payment_table_dir, fraud_scores, base_config, models=models, version=version, now=now)
 
 
 def simulate(payment_table_dir: Path, fraud_scores: pd.DataFrame, config: DecisionConfig) -> ThresholdFitReport:
     """POST /v1/decision-config/simulate: прогнать конфигурацию на истории без подбора —
     доли вмешательств по сегментам, HOLD в день, спасённые EUR."""
-    raise NotImplementedError
+    return _fit.simulate(payment_table_dir, fraud_scores, config)
 
 
 def check_control_case(case: ControlCase, record: DecisionRecord) -> ControlCaseResult:
     """Сравнить решение с ожиданием контрольного случая (ControlCase.check)."""
-    raise NotImplementedError
+    return _decide.check_control_case(case, record)

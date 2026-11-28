@@ -22,40 +22,27 @@ from ti.contracts import (
     Prediction,
     Reason,
     SubjectType,
+    read_feature_table,
 )
+from ti.models._reasons import contributions_to_reasons as _contributions_to_reasons
+from ti.models._runner import CatBoostModelRunner
 
-
-class CatBoostModelRunner:
-    """Реализация ti.contracts.ModelRunner над CatBoost + calibrator.json.
-
-    predict: вектор → DataFrame из одной строки в порядке ``features`` манифеста
-    (отсутствующий признак → NaN/CAT_MISSING), сырой выход CatBoost → калибровка
-    (Calibrator: isotonic = np.interp по кривой, Platt; MULTICLASS — по классу и нормировка)
-    → Prediction. Причины — :func:`contributions_to_reasons` по TreeSHAP
-    (``get_feature_importance(type="ShapValues")``; для MULTICLASS — по top_class).
-    """
-
-    name: ModelName
-    version: str
-    task: ModelTask
-    feature_set_version: str
-    features: list[str]
-    classes: list[str]
-
-    def __init__(self) -> None:
-        raise NotImplementedError
-
-    def predict(self, x: FeatureVector) -> Prediction:
-        raise NotImplementedError
-
-    def predict_frame(self, df: pd.DataFrame) -> pd.DataFrame:
-        raise NotImplementedError
+__all__ = [
+    "CatBoostModelRunner",
+    "contributions_to_reasons",
+    "load_model",
+    "score_feature_table",
+    "FeatureVector",
+    "ModelName",
+    "ModelTask",
+    "Prediction",
+]
 
 
 def load_model(package_dir: Path, *, expected_feature_set_version: str = FEATURE_SET_VERSION) -> ModelRunner:
     """Загрузить пакет модели. Проверки: schema_version, файлы на месте
     (ti.contracts.read_model_manifest), feature_set_version == expected → иначе ContractMismatch."""
-    raise NotImplementedError
+    return CatBoostModelRunner(Path(package_dir), expected_feature_set_version=expected_feature_set_version)
 
 
 def score_feature_table(model: ModelRunner, table_dir: Path) -> pd.DataFrame:
@@ -64,7 +51,10 @@ def score_feature_table(model: ModelRunner, table_dir: Path) -> pd.DataFrame:
     Возвращает DataFrame: ключевые колонки таблицы (key_columns) + выход predict_frame
     (BINARY: ``probability``; MULTICLASS: ``proba_<class>``, ``top_class``).
     """
-    raise NotImplementedError
+    manifest, df = read_feature_table(Path(table_dir), expected_feature_set_version=model.feature_set_version)
+    scored = model.predict_frame(df)
+    out = pd.concat([df[manifest.key_columns], scored], axis=1)
+    return out.reset_index(drop=True)
 
 
 def contributions_to_reasons(
@@ -81,4 +71,4 @@ def contributions_to_reasons(
     до 2 знаков), text = ti.contracts.render_reason_text(code, features). Пустой список,
     если положительных нет.
     """
-    raise NotImplementedError
+    return _contributions_to_reasons(contributions, subject, features, top_k=top_k)

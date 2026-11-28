@@ -1,0 +1,241 @@
+"""Решение по платежу, ответы клиента, контрольные случаи, запись в журнал."""
+
+from __future__ import annotations
+
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Sequence
+
+from ti.contracts import (
+    Action,
+    ChallengeAnswer,
+    ContractMismatch,
+    ControlCase,
+    ControlCaseResult,
+    Decision,
+    DecisionConfig,
+    DecisionEventType,
+    DecisionMode,
+    DecisionRecord,
+    FlowId,
+    ModelName,
+    OnlineSnapshot,
+    OverrideCode,
+    PaymentAction,
+    PaymentRequest,
+    Prediction,
+    Question,
+    Reason,
+    ReasonCode,
+    SegmentPolicy,
+    append_decision_records,
+    format_model_version,
+    render_reason_text,
+)
+from ti.decision._rules import choose_flow, evaluate, scam_type_guess, segment_by_name
+
+PA = PaymentAction
+
+
+def _now(now: datetime | None) -> datetime:
+    return now if now is not None else datetime.now(timezone.utc)
+
+
+def _rule_reason(code: ReasonCode) -> Reason:
+    return Reason(code=code, weight=1.0, text=render_reason_text(code))
+
+
+def _check_prediction(pred: Prediction | None, name: ModelName, expected: str) -> None:
+    if pred is None:
+        return
+    if pred.model_name != name:
+        raise ContractMismatch(f"ожидалась оценка модели {name}, получена {pred.model_name}")
+    if pred.model_version != expected:
+        raise ContractMismatch(
+            f"оценка модели {pred.model_version}, а конфигурация решений рассчитана на {expected}"
+        )
+
+
+def build_action(
+    decision: PaymentAction,
+    segment: SegmentPolicy | None,
+    has_trusted_contact: bool,
+    flow: FlowId | None,
+) -> Action:
+    notify_from = segment.notify_trusted_contact_from if segment is not None else PA.COOLING_OFF
+    return Action(
+        type=decision,
+        flow_id=flow if decision.at_least(PA.CHALLENGE) else None,
+        cooling_off_hours=(
+            segment.cooling_off_hours if segment is not None and decision.at_least(PA.COOLING_OFF) else None
+        ),
+        notify_trusted_contact=bool(has_trusted_contact and decision.at_least(notify_from)),
+    )
+
+
+def decide(
+    request: PaymentRequest,
+    snapshot: OnlineSnapshot,
+    fraud: Prediction | None,
+    scam_type: Prediction | None,
+    config: DecisionConfig,
+    *,
+    decision_id: str | None = None,
+    now: datetime | None = None,
+) -> DecisionRecord:
+    facts = snapshot.facts
+    if snapshot.payment_id != request.payment_id:
+        raise ValueError(f"снимок {snapshot.payment_id} не относится к платежу {request.payment_id}")
+    own = facts.is_own_account
+    if fraud is None and not own and not snapshot.degraded:
+        raise ValueError(
+            f"{request.payment_id}: нет оценки модели 1; допустимо только для своего счёта "
+            "или при деградации (snapshot.degraded)"
+        )
+    _check_prediction(fraud, ModelName.FRAUD, config.models.fraud)
+    _check_prediction(scam_type, ModelName.SCAM_TYPE, config.models.scam_type)
+
+    score = fraud.probability if (fraud is not None and not own) else None
+    out = evaluate(facts, score, config, request.payment_id)
+
+    reasons: list[Reason] = list(fraud.reasons) if (fraud is not None and not own) else []
+    if out.watchlist_hit:
+        reasons = [_rule_reason(ReasonCode.PAYEE_ON_WATCHLIST), *reasons]
+
+    shadow = config.mode == DecisionMode.SHADOW or request.mode == DecisionMode.SHADOW
+    did = decision_id or f"dec_{uuid.uuid4().hex[:16]}"
+    flow = choose_flow(config, scam_type)
+    decision = Decision(
+        decision_id=did,
+        payment_id=request.payment_id,
+        decision=out.final_action,
+        risk_score=fraud.probability if fraud is not None else 0.0,
+        reasons=reasons[:3],
+        scam_type_guess=scam_type_guess(scam_type if not own else None),
+        action=build_action(out.final_action, out.segment, facts.has_trusted_contact, flow),
+        override=out.override,
+        model_version=format_model_version(config.models, config.version),
+        mode=DecisionMode.SHADOW if shadow else DecisionMode.LIVE,
+        latency_ms=0,
+    )
+    return DecisionRecord(
+        event_type=DecisionEventType.DECISION,
+        decision_id=did,
+        payment_id=request.payment_id,
+        created_at=_now(now),
+        request=request,
+        feature_set_version=snapshot.feature_set_version,
+        features=dict(snapshot.features),
+        facts=facts,
+        degraded=bool(snapshot.degraded or (fraud is None and not own)),
+        fraud=fraud,
+        scam_type=scam_type,
+        segment=out.segment.name if out.segment is not None else None,
+        threshold_action=out.threshold_action,
+        applied_rules=list(out.applied_rules),
+        holdout=out.holdout,
+        model_action=out.model_action,
+        decision=decision,
+        models=config.models,
+        decision_config_version=config.version,
+    )
+
+
+def _flow_questions(config: DecisionConfig, flow: FlowId) -> dict[str, Question]:
+    questions = config.challenge.flows.get(flow)
+    if questions is None:
+        raise ValueError(f"decision_config {config.version}: нет сценария вопросов {flow}")
+    return {q.question_id: q for q in questions}
+
+
+def apply_challenge_answers(
+    record: DecisionRecord,
+    answers: Sequence[ChallengeAnswer],
+    config: DecisionConfig,
+    *,
+    now: datetime | None = None,
+) -> DecisionRecord:
+    flow = record.decision.action.flow_id or config.challenge.default_flow
+    questions = _flow_questions(config, flow)
+    alarming = False
+    for a in answers:
+        q = questions.get(a.question_id)
+        if q is None:
+            raise ValueError(f"вопроса {a.question_id!r} нет в сценарии {flow}")
+        option = next((o for o in q.answers if o.code == a.value), None)
+        if option is None:
+            raise ValueError(f"ответа {a.value!r} нет у вопроса {a.question_id!r}")
+        alarming = alarming or option.alarming
+
+    current = record.decision.decision
+    new = PA.max(current, config.challenge.alarming_answer_action) if alarming else current
+    applied = list(record.applied_rules)
+    override = record.decision.override
+    reasons = list(record.decision.reasons)
+    if alarming:
+        if OverrideCode.CUSTOMER_ANSWER not in applied:
+            applied.append(OverrideCode.CUSTOMER_ANSWER)
+        if new != current:
+            override = OverrideCode.CUSTOMER_ANSWER
+        if all(r.code != ReasonCode.CUSTOMER_ANSWER for r in reasons):
+            reasons = [_rule_reason(ReasonCode.CUSTOMER_ANSWER), *reasons]
+
+    segment = segment_by_name(config, record.segment)
+    action = build_action(new, segment, record.facts.has_trusted_contact, flow)
+    if segment is None and record.decision.action.cooling_off_hours is not None and new.at_least(PA.COOLING_OFF):
+        action = action.model_copy(update={"cooling_off_hours": record.decision.action.cooling_off_hours})
+
+    decision = record.decision.model_copy(
+        update={"decision": new, "override": override, "reasons": reasons[:3], "action": action}
+    )
+    return record.model_copy(
+        update={
+            "event_type": DecisionEventType.CHALLENGE_ANSWERED,
+            "created_at": _now(now),
+            "applied_rules": applied,
+            "decision": decision,
+            "challenge_answers": [
+                *record.challenge_answers,
+                *(a.model_dump(mode="json") for a in answers),
+            ],
+        },
+        deep=True,
+    )
+
+
+def check_control_case(case: ControlCase, record: DecisionRecord) -> ControlCaseResult:
+    if record.payment_id != case.request.payment_id:
+        raise ValueError(f"запись {record.payment_id} не относится к случаю {case.case_id}")
+    action = record.decision.decision
+    passed = case.check(action)
+    expect = []
+    if case.expect_at_least is not None:
+        expect.append(f">= {case.expect_at_least}")
+    if case.expect_at_most is not None:
+        expect.append(f"<= {case.expect_at_most}")
+    rules = ",".join(r.value for r in record.applied_rules) or "-"
+    detail = (
+        f"{'OK' if passed else 'FAIL'}: решение {action} (ожидалось {' и '.join(expect) or 'любое'}); "
+        f"risk_score={record.decision.risk_score:.4f}, по порогам {record.threshold_action}, "
+        f"сегмент {record.segment}, правила {rules}"
+        + (", holdout" if record.holdout else "")
+        + (", degraded" if record.degraded else "")
+    )
+    return ControlCaseResult(
+        case_id=case.case_id,
+        passed=passed,
+        decision=action,
+        expect_at_least=case.expect_at_least,
+        expect_at_most=case.expect_at_most,
+        risk_score=record.decision.risk_score,
+        threshold_action=record.threshold_action,
+        override=record.decision.override,
+        segment=record.segment,
+        detail=detail,
+    )
+
+
+def log_decision(log_dir: Path, record: DecisionRecord) -> int:
+    """Записать решение в журнал решений (<log_dir>/<YYYY-MM-DD>.jsonl)."""
+    return append_decision_records(log_dir, [record])
