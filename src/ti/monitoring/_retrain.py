@@ -216,11 +216,11 @@ def _actions(recent: Sequence[DecisionRecord], config: DecisionConfig | None) ->
         ch = sum(r.decision.decision.at_least(PA.CHALLENGE) for r in rows) / k if k else 0.0
         co = sum(r.decision.decision.at_least(PA.COOLING_OFF) for r in rows) / k if k else 0.0
         b = budgets.get(name)
-        over = bool(b and k and (ch > b.challenge_or_above or co > b.cooling_off_or_above))
+        over = bool(b and k and (ch > b.effective_challenge_or_above or co > b.effective_cooling_off_or_above))
         segments.append(SegmentShare(
             segment=name, decisions=k, challenge_or_above_share=ch, cooling_off_or_above_share=co,
-            budget_challenge_or_above=b.challenge_or_above if b else None,
-            budget_cooling_off_or_above=b.cooling_off_or_above if b else None, over_budget=over))
+            budget_challenge_or_above=b.effective_challenge_or_above if b else None,
+            budget_cooling_off_or_above=b.effective_cooling_off_or_above if b else None, over_budget=over))
     return ActionShares(decisions=n, by_action=by_action, segments=segments)
 
 

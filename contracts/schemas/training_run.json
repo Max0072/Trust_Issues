@@ -1,5 +1,36 @@
 {
   "$defs": {
+    "ModelFitProgress": {
+      "additionalProperties": false,
+      "description": "Итерации CatBoost текущего обучения модели: «iteration из iterations».",
+      "properties": {
+        "phase": {
+          "title": "Phase",
+          "type": "string"
+        },
+        "iteration": {
+          "title": "Iteration",
+          "type": "integer"
+        },
+        "iterations": {
+          "title": "Iterations",
+          "type": "integer"
+        },
+        "started_at": {
+          "format": "date-time",
+          "title": "Started At",
+          "type": "string"
+        }
+      },
+      "required": [
+        "phase",
+        "iteration",
+        "iterations",
+        "started_at"
+      ],
+      "title": "ModelFitProgress",
+      "type": "object"
+    },
     "ModelName": {
       "enum": [
         "fraud",
@@ -8,6 +39,98 @@
       ],
       "title": "ModelName",
       "type": "string"
+    },
+    "TrainingProgress": {
+      "additionalProperties": false,
+      "description": "Ход запуска: текущий шаг, пройденные шаги, итерации CatBoost и оценка оставшегося времени.",
+      "properties": {
+        "step": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TrainingStep"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "step_number": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Step Number"
+        },
+        "steps_total": {
+          "default": 9,
+          "title": "Steps Total",
+          "type": "integer"
+        },
+        "step_started_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Step Started At"
+        },
+        "steps_done": {
+          "items": {
+            "$ref": "#/$defs/TrainingStepTiming"
+          },
+          "title": "Steps Done",
+          "type": "array"
+        },
+        "fit": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ModelFitProgress"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "eta_seconds": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Eta Seconds"
+        },
+        "updated_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Updated At"
+        }
+      },
+      "title": "TrainingProgress",
+      "type": "object"
     },
     "TrainingRunStatus": {
       "enum": [
@@ -18,13 +141,60 @@
       ],
       "title": "TrainingRunStatus",
       "type": "string"
+    },
+    "TrainingStep": {
+      "description": "Шаги запуска обучения в порядке выполнения (слой сборки, ``run_training``).",
+      "enum": [
+        "ACCOUNT_FEATURES",
+        "PAYMENT_FEATURES",
+        "MULE",
+        "MULE_SCORES",
+        "FRAUD",
+        "SCAM_TYPE",
+        "THRESHOLDS",
+        "CONTROL_CASES",
+        "REPORT"
+      ],
+      "title": "TrainingStep",
+      "type": "string"
+    },
+    "TrainingStepTiming": {
+      "additionalProperties": false,
+      "description": "Пройденный шаг запуска.",
+      "properties": {
+        "step": {
+          "$ref": "#/$defs/TrainingStep"
+        },
+        "started_at": {
+          "format": "date-time",
+          "title": "Started At",
+          "type": "string"
+        },
+        "finished_at": {
+          "format": "date-time",
+          "title": "Finished At",
+          "type": "string"
+        },
+        "duration_s": {
+          "title": "Duration S",
+          "type": "number"
+        }
+      },
+      "required": [
+        "step",
+        "started_at",
+        "finished_at",
+        "duration_s"
+      ],
+      "title": "TrainingStepTiming",
+      "type": "object"
     }
   },
   "additionalProperties": false,
   "description": "data/training_runs/<run_id>.json — статус и итоги запуска (GET /v1/training-runs/{id}).",
   "properties": {
     "schema_version": {
-      "default": "1.1",
+      "default": "1.2",
       "title": "Schema Version",
       "type": "string"
     },
@@ -136,6 +306,20 @@
       },
       "title": "Timings S",
       "type": "object"
+    },
+    "progress": {
+      "$ref": "#/$defs/TrainingProgress"
+    },
+    "failed_step": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/TrainingStep"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
     }
   },
   "required": [

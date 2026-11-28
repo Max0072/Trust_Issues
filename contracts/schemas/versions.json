@@ -3,7 +3,7 @@
     "dataset": "1.1",
     "feature_table": "1.0",
     "model_package": "2.0",
-    "decision_config": "1.1",
+    "decision_config": "1.2",
     "decision_log": "1.5",
     "labels": "1.0"
   },

@@ -88,14 +88,14 @@
       "additionalProperties": false,
       "properties": {
         "challenge_or_above": {
-          "description": "Бюджет вопросов — Какую долю честных платежей сегмента можно остановить вопросами (CHALLENGE) или строже. Больше — модель вмешивается чаще и ловит больше мошенничества, но больше честных клиентов видят вопросы; меньше — меньше трения, но больше пропусков. Пороги пересчитываются из бюджета.\n[en] Challenge budget — Share of honest payments in the segment that may get CHALLENGE or stricter. Higher catches more fraud but bothers more honest customers; lower means less friction and more misses. Thresholds are refitted from the budget.",
+          "description": "Бюджет вопросов — Какую долю платежей сегмента без жалобы (метка HONEST) можно остановить вопросами (CHALLENGE) или строже — допустимое трение для честных клиентов. Больше — модель вмешивается чаще и ловит больше мошенничества, но больше честных клиентов видят вопросы; меньше — меньше трения, но больше пропусков. Пороги пересчитываются из бюджета (с поправкой на незаявленное мошенничество).\n[en] Challenge budget — Share of no-complaint payments (label HONEST) in the segment that may get CHALLENGE or stricter: the friction allowed for honest customers. Higher catches more fraud but bothers more honest customers; lower means less friction and more misses. Thresholds are refitted from the budget (plus the unreported fraud adjustment).",
           "maximum": 1,
           "minimum": 0,
           "title": "Challenge Or Above",
           "type": "number"
         },
         "cooling_off_or_above": {
-          "description": "Бюджет пауз — Какую долю честных платежей сегмента можно поставить на паузу (COOLING_OFF) или задержать. Не больше бюджета вопросов. Больше — больше пауз у честных клиентов; меньше — паузы только в самых рискованных случаях, остальное уходит в вопросы.\n[en] Pause budget — Share of honest payments in the segment that may get COOLING_OFF or HOLD. Not above the challenge budget. Higher means more pauses for honest customers; lower keeps pauses for the riskiest payments only.",
+          "description": "Бюджет пауз — Какую долю платежей сегмента без жалобы (метка HONEST) можно поставить на паузу (COOLING_OFF) или задержать — допустимое трение для честных клиентов. Не больше бюджета вопросов. Больше — больше пауз у честных клиентов; меньше — паузы только в самых рискованных случаях, остальное уходит в вопросы.\n[en] Pause budget — Share of no-complaint payments (label HONEST) in the segment that may get COOLING_OFF or HOLD: the friction allowed for honest customers. Not above the challenge budget. Higher means more pauses for honest customers; lower keeps pauses for the riskiest payments only.",
           "maximum": 1,
           "minimum": 0,
           "title": "Cooling Off Or Above",
@@ -106,6 +106,28 @@
           "minimum": 0,
           "title": "Hold Cases Per Day",
           "type": "number"
+        },
+        "expected_unreported_fraud_share": {
+          "default": 0.0,
+          "description": "Незаявленное мошенничество — Какая доля платежей сегмента без жалобы на самом деле мошенничество, о котором не заявили. Банк знает не что платёж честный, а что жалобы не было; пауза на таком платеже — цель, а не трение. При подборе порогов прибавляется к бюджетам вопросов и пауз (не больше 1); ёмкость HOLD не меняет. 0 — без поправки. Больше — пороги вопросов и пауз ниже.\n[en] Unreported fraud — Expected share of no-complaint payments in the segment that are actually fraud nobody reported. The bank does not know a payment is honest, only that no complaint came; a pause on such a payment is the goal, not friction. Added to the challenge and pause budgets when fitting thresholds (capped at 1); HOLD capacity is unchanged. 0 means no adjustment. Higher lowers the challenge and pause thresholds.",
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Expected Unreported Fraud Share",
+          "type": "number"
+        },
+        "expected_unreported_fraud_source": {
+          "anyOf": [
+            {
+              "maxLength": 2000,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Откуда доля незаявленного мошенничества — Пометка, откуда взято значение (исследование, оценка по holdout, экспертная оценка). На подбор не влияет.\n[en] Unreported fraud source — Note on where the value comes from (study, holdout estimate, expert judgement). Does not affect the fit.",
+          "title": "Expected Unreported Fraud Source"
         }
       },
       "required": [
@@ -386,7 +408,7 @@
         },
         "budgets": {
           "$ref": "#/$defs/Budgets",
-          "description": "Бюджеты трения — Сколько честных платежей сегмента можно беспокоить; из них подбираются пороги.\n[en] Friction budgets — How many honest payments of the segment may be interrupted; thresholds are fitted from them."
+          "description": "Бюджеты трения — Сколько платежей сегмента без жалобы можно беспокоить (допустимое трение для честных плюс ожидаемая доля незаявленного мошенничества); из них подбираются пороги.\n[en] Friction budgets — How many no-complaint payments of the segment may be interrupted (friction allowed for honest customers plus the expected unreported fraud share); thresholds are fitted from them."
         },
         "thresholds": {
           "description": "Пороги — Лестница «оценка риска → действие» по убыванию границы; последняя ступень — граница 0. Решение = первая ступень, чья граница не выше оценки. Выше границы — реже вмешательство; ниже — чаще. Привязаны к шкале текущей модели fraud; обычно подбираются из бюджетов, ручная правка помечается.\n[en] Thresholds — Ladder 'risk score → action', floors descending, the last floor is 0. The first step whose floor is at or below the score decides. Higher floors mean fewer interventions; lower mean more. Tied to the current fraud model scale; usually fitted from budgets, manual edits are flagged.",
@@ -443,6 +465,159 @@
         "action"
       ],
       "title": "Threshold",
+      "type": "object"
+    },
+    "ThresholdFitBudget": {
+      "additionalProperties": false,
+      "description": "Бюджеты сегмента, с которыми сравниваются доли: исходные, поправка, эффективные (1.2).",
+      "properties": {
+        "challenge_or_above": {
+          "title": "Challenge Or Above",
+          "type": "number"
+        },
+        "cooling_off_or_above": {
+          "title": "Cooling Off Or Above",
+          "type": "number"
+        },
+        "hold_cases_per_day": {
+          "title": "Hold Cases Per Day",
+          "type": "number"
+        },
+        "expected_unreported_fraud_share": {
+          "default": 0.0,
+          "title": "Expected Unreported Fraud Share",
+          "type": "number"
+        },
+        "expected_unreported_fraud_source": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Expected Unreported Fraud Source"
+        },
+        "effective_challenge_or_above": {
+          "title": "Effective Challenge Or Above",
+          "type": "number"
+        },
+        "effective_cooling_off_or_above": {
+          "title": "Effective Cooling Off Or Above",
+          "type": "number"
+        }
+      },
+      "required": [
+        "challenge_or_above",
+        "cooling_off_or_above",
+        "hold_cases_per_day",
+        "effective_challenge_or_above",
+        "effective_cooling_off_or_above"
+      ],
+      "title": "ThresholdFitBudget",
+      "type": "object"
+    },
+    "ThresholdFitLevel": {
+      "additionalProperties": false,
+      "description": "Откуда взят порог одного действия при подборе (1.2).",
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/PaymentAction"
+        },
+        "min": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Min"
+        },
+        "budget_min": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Budget Min"
+        },
+        "floor": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Floor"
+        },
+        "basis": {
+          "title": "Basis",
+          "type": "string"
+        }
+      },
+      "required": [
+        "action",
+        "basis"
+      ],
+      "title": "ThresholdFitLevel",
+      "type": "object"
+    },
+    "ThresholdFitPolicy": {
+      "additionalProperties": false,
+      "description": "Как подбор порогов обращается с хвостом почти нулевых оценок и малыми сегментами (1.2).",
+      "properties": {
+        "min_challenge_score": {
+          "default": 0.02,
+          "description": "Нижняя граница вопросов — Ниже этой оценки риска подбор не ставит порог вопросов (CHALLENGE), даже если бюджет позволяет: иначе на почти нулевых оценках вопросы получают случайные платежи. Больше — вопросы только при заметном риске; меньше — бюджет расходуется полнее.\n[en] Challenge floor — The fit never puts the CHALLENGE threshold below this score, even if the budget allows it; otherwise near-zero scores would pick random payments. Higher keeps questions for visible risk; lower uses the budget more fully.",
+          "exclusiveMinimum": 0,
+          "maximum": 1,
+          "title": "Min Challenge Score",
+          "type": "number"
+        },
+        "min_cooling_off_score": {
+          "default": 0.05,
+          "description": "Нижняя граница паузы — Ниже этой оценки подбор не ставит порог паузы (COOLING_OFF). Выше границы вопросов. Больше — пауз меньше; меньше — бюджет пауз расходуется полнее.\n[en] Pause floor — The fit never puts the COOLING_OFF threshold below this score. Above the challenge floor. Higher means fewer pauses; lower uses the pause budget more fully.",
+          "exclusiveMinimum": 0,
+          "maximum": 1,
+          "title": "Min Cooling Off Score",
+          "type": "number"
+        },
+        "min_hold_score": {
+          "default": 0.5,
+          "description": "Нижняя граница задержки — Ниже этой оценки подбор не ставит порог задержки до аналитика (HOLD), даже если ёмкость аналитиков позволяет. Выше границы паузы. Больше — HOLD только при высоком риске; меньше — больше задержек.\n[en] Hold floor — The fit never puts the HOLD threshold below this score, even if analyst capacity allows it. Above the pause floor. Higher keeps HOLD for high risk; lower holds more.",
+          "exclusiveMinimum": 0,
+          "maximum": 1,
+          "title": "Min Hold Score",
+          "type": "number"
+        },
+        "min_segment_payments": {
+          "default": 500,
+          "description": "Минимум платежей сегмента — Сколько платежей сегмента в окне истории нужно, чтобы подбирать его пороги отдельно; меньше — сегмент берёт пороги общего подбора по сегментам того же типа клиента. Больше — пороги устойчивее, но реже свои.\n[en] Minimum segment payments — Payments of the segment in the history window needed to fit its own thresholds; below that the segment takes the thresholds fitted on all segments of the same customer type. Higher is more stable but less specific.",
+          "minimum": 0,
+          "title": "Min Segment Payments",
+          "type": "integer"
+        },
+        "min_segment_fraud": {
+          "default": 5,
+          "description": "Минимум мошенничества в сегменте — Сколько платежей с меткой FRAUD нужно в окне истории, чтобы подбирать пороги сегмента отдельно; меньше — общий подбор по сегментам того же типа клиента.\n[en] Minimum segment fraud — FRAUD-labelled payments in the history window needed to fit the segment's own thresholds; below that the thresholds come from segments of the same customer type.",
+          "minimum": 0,
+          "title": "Min Segment Fraud",
+          "type": "integer"
+        }
+      },
+      "title": "ThresholdFitPolicy",
       "type": "object"
     },
     "ThresholdFitReport": {
@@ -533,6 +708,55 @@
           },
           "title": "Unreachable Budgets",
           "type": "array"
+        },
+        "payments": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Payments"
+        },
+        "threshold_source": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Threshold Source"
+        },
+        "fitted_on": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Fitted On",
+          "type": "array"
+        },
+        "levels": {
+          "items": {
+            "$ref": "#/$defs/ThresholdFitLevel"
+          },
+          "title": "Levels",
+          "type": "array"
+        },
+        "budget": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ThresholdFitBudget"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       },
       "required": [
@@ -567,7 +791,7 @@
   "description": "config/decision/<version>.json — бюджеты, пороги, правила, holdout, сценарии вопросов.",
   "properties": {
     "schema_version": {
-      "default": "1.1",
+      "default": "1.2",
       "description": "Версия схемы — Версия формата файла конфигурации. Служебное.\n[en] Schema version — Version of the config file format. Internal.",
       "title": "Schema Version",
       "type": "string"
@@ -633,6 +857,10 @@
     "account_policy": {
       "$ref": "#/$defs/AccountPolicy",
       "description": "Счета-дропы — Пороги и ёмкость алертов модели 3.\n[en] Mule accounts — Model 3 thresholds and alert capacity."
+    },
+    "threshold_fit": {
+      "$ref": "#/$defs/ThresholdFitPolicy",
+      "description": "Подбор порогов — Нижние границы порогов останавливающих действий и минимальный размер сегмента для собственного подбора. Действуют при следующем подборе порогов.\n[en] Threshold fit — Score floors for stopping actions and the minimum segment size for its own fit. Apply at the next threshold fit."
     },
     "based_on": {
       "anyOf": [
