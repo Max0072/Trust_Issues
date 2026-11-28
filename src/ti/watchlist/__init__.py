@@ -47,7 +47,7 @@ class WatchlistError(ValueError):
 
 
 class WatchlistAdd(BaseModel):
-    """Тело POST /v1/watchlist: ровно один из субъектов и необязательные поля."""
+    """Тело POST /v1/serving/watchlist: ровно один из субъектов и необязательные поля."""
 
     model_config = ConfigDict(extra="forbid")
 

@@ -35,7 +35,8 @@ from ti.contracts import (
     write_control_cases,
 )
 
-from .conftest import ADMIN, ADMIN_KEY, DATA, DATA_KEY, FIX, IBAN_KEY, UPLOAD, commit_upload, control_requests, upload_files
+from .conftest import (ADMIN, ADMIN_KEY, DATA, DATA_KEY, FIX, IBAN_KEY, UPLOAD, commit_upload, control_requests,
+                       datasets_url, upload_files)
 
 SUFFIX = "_srv"
 PERSONA = "cust_andreas"
@@ -122,19 +123,10 @@ def c(released: Settings) -> Iterator[TestClient]:
         yield cl
 
 
-def _commit(c: TestClient, src: Path, purpose: str, *, body: bool = False) -> dict:
-    """Загрузка ``src`` с назначением ``purpose`` через HTTP; ответ commit + upload_id."""
-    if body:
-        r = c.post("/v1/datasets", json={"purpose": purpose}, headers=DATA)
-        assert r.status_code == 201 and r.json()["purpose"] == purpose, r.text
-        up = r.json()["upload_id"]
-        for f in sorted(src.iterdir()):
-            name = "control_cases" if f.name == "control_cases.json" else f.stem
-            hdr = {**DATA, "Content-Type": "application/json" if f.suffix == ".json" else "application/octet-stream"}
-            assert c.put(f"/v1/datasets/{up}/files/{name}", content=f.read_bytes(), headers=hdr).status_code == 200
-    else:
-        up = upload_files(c, src, purpose=purpose)
-    return {"upload_id": up, **commit_upload(c, up)}
+def _commit(c: TestClient, src: Path, purpose: str) -> dict:
+    """Загрузка ``src`` в контур ``purpose`` через HTTP; ответ commit + upload_id."""
+    up = upload_files(c, src, purpose=purpose)
+    return {"upload_id": up, **commit_upload(c, up, purpose=purpose)}
 
 
 def _snapshot(c: TestClient, req: dict):  # type: ignore[no-untyped-def]
@@ -162,14 +154,14 @@ def test_training_customer_unknown_to_engine(c: TestClient, tmp_path: Path) -> N
     serving_before = pipeline.serving_dataset_id(s)
     res = _commit(c, persona_upload(tmp_path / "trn"), "TRAINING")
     assert res["status"] == "COMMITTED"
-    assert c.get(f"/v1/datasets/{res['upload_id']}", headers=DATA).json()["purpose"] == "TRAINING"
+    assert c.get(f"/v1/training/datasets/{res['upload_id']}", headers=DATA).json()["purpose"] == "TRAINING"
 
     assert _rows(s, pipeline.current_dataset_id(s))["customers"] == _rows(s, "ds_0001")["customers"] + 1
     assert pipeline.serving_dataset_id(s) == serving_before  # история движка не изменилась
     assert c.app.state.service.engine.status.serving_datasets == ["ds_0002"]
     snap = _snapshot(c, persona_request("p_trn"))
     assert "customer" in snap.missing and snap.features["payee_is_new"] == 1
-    assert c.post("/v1/decisions", json=persona_request("p_trn"), headers=DATA).status_code == 200
+    assert c.post("/v1/serving/decisions", json=persona_request("p_trn"), headers=DATA).status_code == 200
 
 
 def test_same_ids_in_both_contours_do_not_conflict(c: TestClient, tmp_path: Path) -> None:
@@ -185,7 +177,7 @@ def test_same_ids_in_both_contours_do_not_conflict(c: TestClient, tmp_path: Path
     ft_before = _ft_rows(s, train_before)
     src = persona_upload(tmp_path / "p")
 
-    srv = _commit(c, src, "SERVING", body=True)
+    srv = _commit(c, src, "SERVING")
     assert srv["status"] == "COMMITTED"
     assert pipeline.current_dataset_id(s) == train_before  # обучение SERVING-строк не видит
     assert _ft_rows(s, train_before) == ft_before
@@ -216,13 +208,13 @@ def test_serving_history_used_without_retraining(c: TestClient, tmp_path: Path) 
     snap = _snapshot(c, persona_request("p_before"))
     assert "customer" in snap.missing  # клиента ещё нет в истории
     assert snap.features["payee_is_new"] == 1
-    assert c.post("/v1/decisions", json=persona_request("p_before"), headers=DATA).status_code == 200
+    assert c.post("/v1/serving/decisions", json=persona_request("p_before"), headers=DATA).status_code == 200
     models_before = svc.engine.status.models
     st0 = c.get("/v1/status", headers=DATA).json()["history"]
 
     res = _commit(c, persona_upload(tmp_path / "srv"), "SERVING")
     assert res["status"] == "COMMITTED"
-    st = c.get(f"/v1/datasets/{res['upload_id']}", headers=DATA).json()
+    st = c.get(f"/v1/serving/datasets/{res['upload_id']}", headers=DATA).json()
     assert st["purpose"] == "SERVING" and st["dataset_id"] == res["dataset_id"]
 
     # движок пересобран сразу после commit: те же модели, история с новой SERVING-версией
@@ -232,12 +224,14 @@ def test_serving_history_used_without_retraining(c: TestClient, tmp_path: Path) 
     assert "customer" not in snap.missing and "debtor_account" not in snap.missing
     assert snap.features["payee_is_new"] == 0  # привычный поставщик — известный получатель
     assert snap.features["payee_prior_payments_60d"] > 0
-    after = c.post("/v1/decisions", json=persona_request("p_after"), headers=DATA)
+    after = c.post("/v1/serving/decisions", json=persona_request("p_after"), headers=DATA)
     assert after.status_code == 200, after.text
     assert "NEW_PAYEE" not in [r["code"] for r in after.json()["reasons"]]
 
-    lst = {d["dataset_id"]: d["purpose"] for d in c.get("/v1/datasets", headers=DATA).json()}
-    assert lst[res["dataset_id"]] == "SERVING" and lst["ds_0001"] == "TRAINING" and lst["ds_0002"] == "SERVING"
+    srv = {d["dataset_id"]: d["purpose"] for d in c.get("/v1/serving/datasets", headers=DATA).json()}
+    trn = {d["dataset_id"]: d["purpose"] for d in c.get("/v1/training/datasets", headers=DATA).json()}
+    assert set(srv.values()) == {"SERVING"} and {"ds_0002", res["dataset_id"]} <= set(srv)
+    assert set(trn.values()) == {"TRAINING"} and "ds_0001" in trn and not set(srv) & set(trn)
     status = c.get("/v1/status", headers=DATA).json()
     assert status["datasets"]["SERVING"] == ["ds_0002", res["dataset_id"]]
     assert status["datasets"]["TRAINING"] == ["ds_0001"]
@@ -247,16 +241,22 @@ def test_serving_history_used_without_retraining(c: TestClient, tmp_path: Path) 
     assert h["empty"] is False and h["customers"] == st0["customers"] + 1 and h["accounts"] > st0["accounts"]
 
 
-def test_purpose_in_body_and_default(c: TestClient) -> None:
-    r = c.post("/v1/datasets", headers=DATA)
-    assert r.status_code == 201 and r.json()["purpose"] == "TRAINING"
-    assert c.get(f"/v1/datasets/{r.json()['upload_id']}", headers=DATA).json()["purpose"] == "TRAINING"
-    r = c.post("/v1/datasets", json={"purpose": "SERVING"}, headers=DATA)
-    assert r.status_code == 201 and r.json()["purpose"] == "SERVING"
-    assert c.get(f"/v1/datasets/{r.json()['upload_id']}", headers=DATA).json()["purpose"] == "SERVING"
-    assert c.post("/v1/datasets?purpose=NOPE", headers=DATA).status_code == 422
-    assert c.post("/v1/datasets?purpose=BOTH", headers=DATA).status_code == 422
-    assert c.post("/v1/datasets?purpose=TRAINING", json={"purpose": "SERVING"}, headers=DATA).status_code == 422
+def test_purpose_is_set_by_address(c: TestClient) -> None:
+    """Назначение задаёт адрес контура; загрузка другого контура по этому адресу не видна (404)."""
+    ups = {}
+    for purpose in ("TRAINING", "SERVING"):
+        r = c.post(datasets_url(purpose), headers=DATA)
+        assert r.status_code == 201 and r.json()["purpose"] == purpose
+        ups[purpose] = r.json()["upload_id"]
+        assert c.get(f"{datasets_url(purpose)}/{ups[purpose]}", headers=DATA).json()["purpose"] == purpose
+    for purpose, other in (("TRAINING", "SERVING"), ("SERVING", "TRAINING")):
+        up = ups[other]
+        assert c.get(f"{datasets_url(purpose)}/{up}", headers=DATA).status_code == 404
+        assert c.put(f"{datasets_url(purpose)}/{up}/files/customers", content=b"x", headers=DATA).status_code == 404
+        assert c.post(f"{datasets_url(purpose)}/{up}/commit", headers=DATA).status_code == 404
+    for old in ("/v1/datasets", f"/v1/datasets/{ups['TRAINING']}"):
+        assert c.post(old, headers=DATA).status_code in (404, 405)
+        assert c.get(old, headers=DATA).status_code == 404
 
 
 def test_engine_follows_serving_commit_from_cli(c: TestClient, tmp_path: Path) -> None:
@@ -322,10 +322,10 @@ def test_stand_with_old_manifest_only(stand: Settings, tmp_path: Path) -> None:
         st = c.get("/v1/status", headers=DATA).json()
         assert st["history"] == {"empty": True, "dataset_id": None, "customers": 0, "accounts": 0}
         assert st["datasets"] == {"TRAINING": ["ds_0001"], "SERVING": []}
-        assert {d["purpose"] for d in c.get("/v1/datasets", headers=DATA).json()} == {"TRAINING"}
+        assert {d["purpose"] for d in c.get("/v1/training/datasets", headers=DATA).json()} == {"TRAINING"}
         snap = _snapshot(c, maria)
         assert "customer" in snap.missing  # решение — как для клиента без истории
-        assert c.post("/v1/decisions", json=maria, headers=DATA).status_code == 200
+        assert c.post("/v1/serving/decisions", json=maria, headers=DATA).status_code == 200
 
         cfg_before = c.get("/v1/settings/decision-config", headers=DATA).json()["version"]
         r = c.patch("/v1/settings/decision-config", headers=ADMIN, json={

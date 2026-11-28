@@ -1,4 +1,4 @@
-"""Решения: POST /v1/decisions, ответы клиента, исход платежа."""
+"""Решения: POST /v1/serving/decisions, ответы клиента, исход платежа."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from ti.api.pipeline import dump
 from ti.api.routes.monitoring import schedule_check
 from ti.contracts import ChallengeAnswer, Decision, PaymentRequest
 
-router = APIRouter(tags=["decisions"])
+router = APIRouter(tags=["serving-decisions"])
 
 
 class AnswersRequest(BaseModel):
@@ -20,13 +20,13 @@ class AnswersRequest(BaseModel):
 
 
 class OutcomeRequest(BaseModel):
-    """Тело POST /v1/payments/{payment_id}/outcome: что стало с поручением и когда."""
+    """Тело POST /v1/serving/payments/{payment_id}/outcome: что стало с поручением и когда."""
 
     outcome: Literal["EXECUTED", "CANCELLED", "REJECTED"]
     occurred_at: AwareDatetime
 
 
-@router.post("/v1/decisions", response_model=Decision)
+@router.post("/v1/serving/decisions", response_model=Decision)
 def decide(req: PaymentRequest, svc: DataSvc) -> Decision:
     """``decision`` — что решил сервис; ``applied_action`` — что применить банку (SHADOW → ALLOW).
     Модели не загружены или модель упала → 503 ``not_ready`` с причиной, в журнал ничего не пишется.
@@ -36,13 +36,13 @@ def decide(req: PaymentRequest, svc: DataSvc) -> Decision:
     return out
 
 
-@router.post("/v1/decisions/{decision_id}/answers", response_model=Decision)
+@router.post("/v1/serving/decisions/{decision_id}/answers", response_model=Decision)
 def answers(decision_id: str, body: AnswersRequest, svc: DataSvc) -> Decision:
     """Модели не загружены → 503 ``not_ready`` (ответы применяет движок выпуска)."""
     return svc.engine.answer(decision_id, body.answers)
 
 
-@router.post("/v1/payments/{payment_id}/outcome")
+@router.post("/v1/serving/payments/{payment_id}/outcome")
 def payment_outcome(payment_id: str, body: OutcomeRequest, svc: DataSvc) -> dict[str, Any]:
     """Исход поручения после решения. EXECUTED для остановленного платежа (CHALLENGE /
     COOLING_OFF / HOLD) вводит его в историю клиента и получателя; CANCELLED / REJECTED

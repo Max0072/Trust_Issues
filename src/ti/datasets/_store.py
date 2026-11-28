@@ -70,7 +70,7 @@ LABELS_PREFIX = "labels_"
 EVENTS_PREFIX = "events_"
 UPLOAD_REPORT_FILE = "report.json"
 UPLOAD_PURPOSE_FILE = "purpose.json"
-"""Назначение загрузки (POST /v1/datasets ``purpose``); остаётся в загрузке и после commit."""
+"""Назначение загрузки (адрес контура: POST /v1/training/datasets или /v1/serving/datasets); остаётся в загрузке и после commit."""
 MERGE_SOURCE_PREFIX = "merge:"
 _META_FINGERPRINT = b"ti_iban_key_fingerprint"
 _META_ENTITY = b"ti_entity"
@@ -247,7 +247,7 @@ def _run_checks(
         tell("labels")
         lab_chk = checks["labels"]
         upload_labels = C.labels_from_table(lab_chk.table)
-        # Метки хранилища (POST /v1/labels): ссылки проверяются здесь; чужие субъекты — не в эту версию.
+        # Метки хранилища (POST /v1/serving/labels): ссылки проверяются здесь; чужие субъекты — не в эту версию.
         valid = {st: C.key_set(tables.get(e), c) for st, (e, c) in C.LABEL_SUBJECT_REF.items()}
         own = [r for r in store_labels if r.subject_id in valid.get(r.subject_type.value, set())]
         foreign = [r for r in store_labels if r.subject_id not in valid.get(r.subject_type.value, set())]
@@ -600,7 +600,7 @@ def commit_directory(
 
 
 # ---------------------------------------------------------------------------
-# Хранилище меток (POST /v1/labels) и событий (POST /v1/events)
+# Хранилище меток (POST /v1/serving/labels) и событий (POST /v1/events)
 # ---------------------------------------------------------------------------
 
 

@@ -11,7 +11,7 @@ from ti import watchlist
 from ti.api.deps import AdminSvc, ApiError, DataSvc, ReadSvc, actor, check_id
 from ti.contracts import DEFAULT_PAGE_LIMIT, MAX_PAGE_LIMIT, WatchlistEntry
 
-router = APIRouter(tags=["watchlist"])
+router = APIRouter(tags=["serving-watchlist"])
 
 ENTRY_ID = re.compile(r"^wl_[0-9a-f]{8,40}$")
 
@@ -24,7 +24,7 @@ def entry_view(e: WatchlistEntry) -> dict[str, Any]:
     return out
 
 
-@router.post("/v1/watchlist")
+@router.post("/v1/serving/watchlist")
 def add_entry(body: watchlist.WatchlistAdd, svc: DataSvc, response: Response,
               x_actor: Annotated[str | None, Header(alias="X-Actor")] = None) -> dict[str, Any]:
     """Один из ``account_id`` | ``iban`` (хешируется при приёме) | ``iban_hash`` | ``payment_id`` |
@@ -40,7 +40,7 @@ def add_entry(body: watchlist.WatchlistAdd, svc: DataSvc, response: Response,
     return {"entry": entry_view(res.entry), "created": res.created}
 
 
-@router.delete("/v1/watchlist/{entry_id}")
+@router.delete("/v1/serving/watchlist/{entry_id}")
 def remove_entry(entry_id: str, svc: AdminSvc,
                  x_actor: Annotated[str | None, Header(alias="X-Actor")] = None) -> dict[str, Any]:
     check_id(entry_id, ENTRY_ID, "entry_id")
@@ -49,7 +49,7 @@ def remove_entry(entry_id: str, svc: AdminSvc,
     return {"entry": entry_view(e)}
 
 
-@router.get("/v1/watchlist")
+@router.get("/v1/serving/watchlist")
 def list_entries(
     svc: ReadSvc,
     include_removed: bool = False,

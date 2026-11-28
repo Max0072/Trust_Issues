@@ -1,4 +1,4 @@
-"""POST /v1/subjects/{customer_id}/erase: после удаления customer_id и его идентификаторы не находятся
+"""POST /v1/serving/subjects/{customer_id}/erase: после удаления customer_id и его идентификаторы не находятся
 нигде в TI_DATA_DIR (включая Parquet); dry_run ничего не меняет; повтор идемпотентен."""
 
 from __future__ import annotations
@@ -75,15 +75,15 @@ def find(root: Path, needles: set[str]) -> list[tuple[str, str]]:
 def subject_activity(c: TestClient) -> dict:
     """Решение, исход (строки в хранилище событий), метка и запись watchlist по клиенту."""
     req = control_requests()["maria_safe_account"]
-    d = c.post("/v1/decisions", json=req, headers=DATA)
+    d = c.post("/v1/serving/decisions", json=req, headers=DATA)
     assert d.status_code == 200, d.text
-    r = c.post(f"/v1/payments/{req['payment_id']}/outcome",
+    r = c.post(f"/v1/serving/payments/{req['payment_id']}/outcome",
                json={"outcome": "EXECUTED", "occurred_at": req["requested_at"]}, headers=DATA)
     assert r.status_code == 200, r.text
     row = {"subject_type": "PAYMENT", "subject_id": req["payment_id"], "label": "HONEST", "source": "ANALYST",
            "event_time": req["requested_at"], "known_at": "2026-11-28T10:00:00Z"}
-    assert c.post("/v1/labels", json={"labels": [row]}, headers=DATA).status_code == 201
-    r = c.post("/v1/watchlist", json={"account_id": req["debtor_account_id"], "source": "GUARD_OPERATOR"},
+    assert c.post("/v1/serving/labels", json={"labels": [row]}, headers=DATA).status_code == 201
+    r = c.post("/v1/serving/watchlist", json={"account_id": req["debtor_account_id"], "source": "GUARD_OPERATOR"},
                headers=DATA)
     assert r.status_code == 201, r.text
     return {"request": req, "decision": d.json()}
@@ -99,7 +99,7 @@ def needles_for(fx: Settings, req: dict) -> set[str]:
 def test_dry_run_changes_nothing(c: TestClient, fx: Settings) -> None:
     act = subject_activity(c)
     before = snapshot(fx.data_root)
-    r = c.post(f"/v1/subjects/{CUSTOMER}/erase", params={"dry_run": "true"}, headers=ADMIN)
+    r = c.post(f"/v1/serving/subjects/{CUSTOMER}/erase", params={"dry_run": "true"}, headers=ADMIN)
     assert r.status_code == 200, r.text
     plan = r.json()
     assert plan["dry_run"] is True and plan["erasure_id"] is None and plan["changed"] is True
@@ -116,7 +116,7 @@ def test_erase_removes_subject_everywhere(c: TestClient, fx: Settings) -> None:
     needles = needles_for(fx, act["request"])
     assert find(fx.data_root, needles)
 
-    r = c.post(f"/v1/subjects/{CUSTOMER}/erase", headers={**ADMIN, "X-Actor": "dpo"})
+    r = c.post(f"/v1/serving/subjects/{CUSTOMER}/erase", headers={**ADMIN, "X-Actor": "dpo"})
     assert r.status_code == 200, r.text
     rep = r.json()
     assert rep["changed"] is True and rep["erasure_id"].startswith("er_") and not rep["already_erased"]
@@ -126,11 +126,11 @@ def test_erase_removes_subject_everywhere(c: TestClient, fx: Settings) -> None:
     assert left == [], left[:20]
 
     # журнал решений: запись осталась, обезличена
-    rec = c.get(f"/v1/decisions/{act['decision']['decision_id']}", headers=DATA)
+    rec = c.get(f"/v1/serving/decisions/{act['decision']['decision_id']}", headers=DATA)
     assert rec.status_code == 200, rec.text
     req = rec.json()["request"]
     assert req["customer_id"].startswith("anon_") and req["creditor_name"] == "" and req["remittance_info"] is None
-    assert c.get("/v1/decisions", headers=DATA, params={"customer_id": CUSTOMER}).json()["items"] == []
+    assert c.get("/v1/serving/decisions", headers=DATA, params={"customer_id": CUSTOMER}).json()["items"] == []
 
     # отметки: манифест версии датасета, модели «требуют переобучения»
     m = read_dataset_manifest(paths.dataset_dir("ds_0001", fx.data_root))
@@ -149,20 +149,20 @@ def test_erase_removes_subject_everywhere(c: TestClient, fx: Settings) -> None:
 
     # повтор идемпотентен: ничего не меняется, новой записи аудита нет
     before = snapshot(fx.data_root)
-    r2 = c.post(f"/v1/subjects/{CUSTOMER}/erase", headers=ADMIN)
+    r2 = c.post(f"/v1/serving/subjects/{CUSTOMER}/erase", headers=ADMIN)
     assert r2.status_code == 200, r2.text
     assert r2.json()["already_erased"] is True and r2.json()["erasure_id"] == rep["erasure_id"]
     assert len(c.get("/v1/audit", headers=ADMIN, params={"event": "erase"}).json()["items"]) == len(evs)
     assert snapshot(fx.data_root) == before
 
     # онлайн-хранилище и память процесса забыли клиента: прежний платёж — новое решение, сервис отвечает
-    d = c.post("/v1/decisions", json=act["request"], headers=DATA)
+    d = c.post("/v1/serving/decisions", json=act["request"], headers=DATA)
     assert d.status_code == 200, d.text
     assert d.json()["decision_id"] != act["decision"]["decision_id"]
 
 
 def test_erase_unknown_customer_recorded_once(c: TestClient) -> None:
-    r = c.post("/v1/subjects/cust_nobody/erase", headers=ADMIN)
+    r = c.post("/v1/serving/subjects/cust_nobody/erase", headers=ADMIN)
     assert r.status_code == 200 and r.json()["changed"] is False and r.json()["erasure_id"]
-    r2 = c.post("/v1/subjects/cust_nobody/erase", headers=ADMIN)
+    r2 = c.post("/v1/serving/subjects/cust_nobody/erase", headers=ADMIN)
     assert r2.json()["already_erased"] is True and r2.json()["erasure_id"] == r.json()["erasure_id"]

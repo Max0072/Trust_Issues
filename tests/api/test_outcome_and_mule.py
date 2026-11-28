@@ -1,4 +1,4 @@
-"""Пересчёт оценок модели 3 при смене суток и POST /v1/payments/{payment_id}/outcome.
+"""Пересчёт оценок модели 3 при смене суток и POST /v1/serving/payments/{payment_id}/outcome.
 
 Время подставляется (DecisionEngine.clock), фоновый пересчёт ждётся через wait_mule_refresh.
 """
@@ -198,7 +198,7 @@ def _events(s: Settings) -> list[Path]:
 
 def test_outcome_executed_enters_history_like_offline(client: TestClient, fx: Settings) -> None:
     body = control_requests()[MARIA]
-    d = client.post("/v1/decisions", json=body, headers=DATA).json()
+    d = client.post("/v1/serving/decisions", json=body, headers=DATA).json()
     assert d["decision"] == "CHALLENGE"
     t0 = datetime.fromisoformat(body["requested_at"].replace("Z", "+00:00"))
     executed = t0 + timedelta(minutes=30)
@@ -208,7 +208,7 @@ def test_outcome_executed_enters_history_like_offline(client: TestClient, fx: Se
     before_later = store.snapshot(later).features
     before_mid = store.snapshot(mid).features
 
-    r = client.post(f"/v1/payments/{body['payment_id']}/outcome",
+    r = client.post(f"/v1/serving/payments/{body['payment_id']}/outcome",
                     json={"outcome": "EXECUTED", "occurred_at": executed.isoformat()}, headers=DATA)
     assert r.status_code == 200, r.text
     assert r.json()["history"] == "added" and r.json()["repeated"] is False
@@ -224,25 +224,25 @@ def test_outcome_executed_enters_history_like_offline(client: TestClient, fx: Se
 
     # идемпотентно: тот же исход — ничего не пишется; другой — 409
     n_files = len(_events(fx))
-    again = client.post(f"/v1/payments/{body['payment_id']}/outcome",
+    again = client.post(f"/v1/serving/payments/{body['payment_id']}/outcome",
                         json={"outcome": "EXECUTED", "occurred_at": executed.isoformat()}, headers=DATA)
     assert again.status_code == 200 and again.json()["repeated"] is True
     assert len(_events(fx)) == n_files
     assert store.snapshot(later).features["n_payments_180d"] == after_later["n_payments_180d"]
-    other = client.post(f"/v1/payments/{body['payment_id']}/outcome",
+    other = client.post(f"/v1/serving/payments/{body['payment_id']}/outcome",
                         json={"outcome": "CANCELLED", "occurred_at": executed.isoformat()}, headers=DATA)
     assert other.status_code == 409 and other.json()["error"] == "outcome_conflict"
 
 
 def test_outcome_cancelled_keeps_stopped_payment_out(client: TestClient, fx: Settings) -> None:
     body = control_requests()[MARIA]
-    assert client.post("/v1/decisions", json=body, headers=DATA).json()["decision"] == "CHALLENGE"
+    assert client.post("/v1/serving/decisions", json=body, headers=DATA).json()["decision"] == "CHALLENGE"
     store = client.app.state.service.engine.store
     assert body["payment_id"] in store.pending_payments()
     t0 = datetime.fromisoformat(body["requested_at"].replace("Z", "+00:00"))
     later = _req(MARIA, payment_id="pmt_next", at=t0 + timedelta(hours=2))
     before = store.snapshot(later).features
-    r = client.post(f"/v1/payments/{body['payment_id']}/outcome",
+    r = client.post(f"/v1/serving/payments/{body['payment_id']}/outcome",
                     json={"outcome": "CANCELLED", "occurred_at": (t0 + timedelta(minutes=3)).isoformat()},
                     headers=DATA)
     assert r.status_code == 200 and r.json()["history"] == "unchanged"
@@ -255,12 +255,12 @@ def test_outcome_cancelled_keeps_stopped_payment_out(client: TestClient, fx: Set
 def test_outcome_rejected_removes_allowed_payment(client: TestClient, fx: Settings) -> None:
     """WARN вошёл в историю сразу; REJECTED исключает его — офлайн неисполненные исходы не видны."""
     body = control_requests()[ANDREAS]
-    assert client.post("/v1/decisions", json=body, headers=DATA).json()["decision"] == "WARN"
+    assert client.post("/v1/serving/decisions", json=body, headers=DATA).json()["decision"] == "WARN"
     store = client.app.state.service.engine.store
     t0 = datetime.fromisoformat(body["requested_at"].replace("Z", "+00:00"))
     later = _req(ANDREAS, payment_id="pmt_next_andreas", at=t0 + timedelta(hours=2))
     with_it = store.snapshot(later).features
-    r = client.post(f"/v1/payments/{body['payment_id']}/outcome",
+    r = client.post(f"/v1/serving/payments/{body['payment_id']}/outcome",
                     json={"outcome": "REJECTED", "occurred_at": (t0 + timedelta(minutes=1)).isoformat()},
                     headers=DATA)
     assert r.status_code == 200 and r.json()["history"] == "removed"
@@ -275,25 +275,25 @@ def test_outcome_after_restart_and_errors(stops: Settings) -> None:
     """Ожидание не переживает рестарт, но исход всё равно вводит платёж в историю (запрос из журнала)."""
     body = control_requests()[MARIA]
     with _app(fx) as c:
-        assert c.post("/v1/decisions", json=body, headers=DATA).json()["decision"] == "CHALLENGE"
+        assert c.post("/v1/serving/decisions", json=body, headers=DATA).json()["decision"] == "CHALLENGE"
     t0 = datetime.fromisoformat(body["requested_at"].replace("Z", "+00:00"))
     with _app(fx) as c:
         store = c.app.state.service.engine.store
         assert body["payment_id"] not in store.pending_payments()
         later = _req(MARIA, payment_id="pmt_next", at=t0 + timedelta(hours=2))
         before = store.snapshot(later).features["n_payments_180d"]
-        r = c.post(f"/v1/payments/{body['payment_id']}/outcome",
+        r = c.post(f"/v1/serving/payments/{body['payment_id']}/outcome",
                    json={"outcome": "EXECUTED", "occurred_at": (t0 + timedelta(minutes=30)).isoformat()},
                    headers=DATA)
         assert r.status_code == 200 and r.json()["history"] == "added"
         assert store.snapshot(later).features["n_payments_180d"] == before + 1
         # нет решения → 404; время раньше запроса → 400; без ключа → 401; неизвестный исход → 422
         ok_body = {"outcome": "EXECUTED", "occurred_at": t0.isoformat()}
-        assert c.post("/v1/payments/pmt_unknown/outcome", json=ok_body, headers=DATA).status_code == 404
+        assert c.post("/v1/serving/payments/pmt_unknown/outcome", json=ok_body, headers=DATA).status_code == 404
         early = {"outcome": "EXECUTED", "occurred_at": (t0 - timedelta(hours=1)).isoformat()}
-        assert c.post(f"/v1/payments/{_req(ANDREAS).payment_id}/outcome", json=early).status_code == 401
-        c.post("/v1/decisions", json=control_requests()[ANDREAS], headers=DATA)
-        assert c.post(f"/v1/payments/{_req(ANDREAS).payment_id}/outcome", json=early,
+        assert c.post(f"/v1/serving/payments/{_req(ANDREAS).payment_id}/outcome", json=early).status_code == 401
+        c.post("/v1/serving/decisions", json=control_requests()[ANDREAS], headers=DATA)
+        assert c.post(f"/v1/serving/payments/{_req(ANDREAS).payment_id}/outcome", json=early,
                       headers=DATA).status_code == 400
-        assert c.post(f"/v1/payments/{body['payment_id']}/outcome", json={"outcome": "HELD", "occurred_at":
+        assert c.post(f"/v1/serving/payments/{body['payment_id']}/outcome", json={"outcome": "HELD", "occurred_at":
                       t0.isoformat()}, headers=DATA).status_code == 422

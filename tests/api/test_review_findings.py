@@ -99,12 +99,12 @@ def test_applied_decision() -> None:
 
 def test_outcome_recorded_without_models(c: TestClient, released: Settings) -> None:
     """Модели не загрузились — исход всё равно пишется в события (раньше 503 / потеря исхода)."""
-    d = c.post("/v1/decisions", json=req("andreas_usual_supplier", payment_id="pay_out_nm"), headers=DATA).json()
+    d = c.post("/v1/serving/decisions", json=req("andreas_usual_supplier", payment_id="pay_out_nm"), headers=DATA).json()
     svc = c.app.state.service  # type: ignore[attr-defined]
     svc._set_not_ready(pipeline.NotReady(pipeline.NotReady.LOAD_FAILED, "тест"), svc._loaded_key)
     assert d["payment_id"] == "pay_out_nm"
     at = req("andreas_usual_supplier")["requested_at"]
-    r = c.post("/v1/payments/pay_out_nm/outcome", json={"outcome": "EXECUTED", "occurred_at": at}, headers=DATA)
+    r = c.post("/v1/serving/payments/pay_out_nm/outcome", json={"outcome": "EXECUTED", "occurred_at": at}, headers=DATA)
     assert r.status_code == 200, r.text
     assert r.json()["history"] == "unchanged"  # онлайн-хранилища нет — только события
     assert list((paths.events_dir(released.data_root) / "payments").glob("*.parquet"))
@@ -148,7 +148,7 @@ def test_erase_resumes_with_saved_ids(c: TestClient, released: Settings, monkeyp
     """Сбой посередине: датасеты уже обезличены, идентификаторов клиента там больше не найти. Раньше
     повтор искал их заново и оставлял клиента в признаках/журнале; теперь — сохранённый список и тот же
     erasure_id, по завершении запись снимается, в аудите план и итог."""
-    c.post("/v1/decisions", json=req(payment_id="pay_before_erase"), headers=DATA)
+    c.post("/v1/serving/decisions", json=req(payment_id="pay_before_erase"), headers=DATA)
     calls = {"n": 0}
 
     def fail_once() -> None:
@@ -168,7 +168,7 @@ def test_erase_resumes_with_saved_ids(c: TestClient, released: Settings, monkeyp
     rep = svc.erase_subject(CUSTOMER, actor="dpo")
     assert rep.resumed and rep.erasure_id == eid
     assert subj not in (svc.storage.state.get(pipeline.ERASE_PENDING_KEY) or {})
-    assert c.get("/v1/decisions", headers=DATA, params={"customer_id": CUSTOMER}).json()["items"] == []
+    assert c.get("/v1/serving/decisions", headers=DATA, params={"customer_id": CUSTOMER}).json()["items"] == []
     phases = [(e["detail"]["phase"], e["detail"]["resumed"]) for e in _events(c, "erase")]
     assert phases == [("plan", False), ("plan", True), ("done", True)]
     hist = svc.storage.state.get(pipeline.ERASURES_KEY)[subj]
@@ -209,11 +209,11 @@ def test_watchlist_survives_erase(c: TestClient) -> None:
     """Удаление клиента обезличивало subject_id записи watchlist — запись переставала срабатывать,
     а повторное внесение создавало дубль."""
     acc = req()["debtor_account_id"]
-    r = c.post("/v1/watchlist", json={"account_id": acc, "source": "GUARD_OPERATOR"}, headers=DATA)
+    r = c.post("/v1/serving/watchlist", json={"account_id": acc, "source": "GUARD_OPERATOR"}, headers=DATA)
     assert r.status_code == 201, r.text
     entry_id = r.json()["entry"]["entry_id"]
-    assert c.post(f"/v1/subjects/{CUSTOMER}/erase", headers=ADMIN).status_code == 200
-    again = c.post("/v1/watchlist", json={"account_id": acc, "source": "GUARD_OPERATOR"}, headers=DATA)
+    assert c.post(f"/v1/serving/subjects/{CUSTOMER}/erase", headers=ADMIN).status_code == 200
+    again = c.post("/v1/serving/watchlist", json={"account_id": acc, "source": "GUARD_OPERATOR"}, headers=DATA)
     assert again.status_code == 200 and again.json()["created"] is False
     assert again.json()["entry"]["entry_id"] == entry_id
     svc = c.app.state.service  # type: ignore[attr-defined]
@@ -237,7 +237,7 @@ def test_watchlist_index_matches_by_alias() -> None:
 
 
 def test_watchlist_audit_records_key_and_source(c: TestClient) -> None:
-    r = c.post("/v1/watchlist", json={"account_id": "acc_wl_key", "source": "GUARD_OPERATOR"},
+    r = c.post("/v1/serving/watchlist", json={"account_id": "acc_wl_key", "source": "GUARD_OPERATOR"},
                headers={**ADMIN, "X-Actor": "bob"})
     assert r.status_code == 201, r.text
     ev = [e for e in _events(c, "watchlist") if e["detail"]["op"] == "add"][-1]
@@ -247,7 +247,7 @@ def test_watchlist_audit_records_key_and_source(c: TestClient) -> None:
 def test_caller_role_is_key_scope(c: TestClient) -> None:
     """Роль в аудите — область ключа запроса (раньше — уровень маршрута: admin-ключ на маршруте
     данных писался как data)."""
-    r = c.post("/v1/labels", json={"labels": [
+    r = c.post("/v1/serving/labels", json={"labels": [
         {"subject_type": "ACCOUNT", "subject_id": "acc_student_mule", "label": "MULE", "source": "ANALYST",
          "event_time": "2026-11-18T00:00:00Z", "known_at": "2026-11-28T10:00:00Z"}]},
         headers={**ADMIN, "X-Actor": "carol"})
@@ -308,7 +308,7 @@ def test_service_mode_follows_storage_after_ttl(c: TestClient, released: Setting
     assert svc.mode.mode == DecisionMode.LIVE  # в пределах TTL — из памяти
     svc._mode_at = time.monotonic() - svc.MODE_TTL_S - 1
     assert svc.mode.mode == DecisionMode.SHADOW
-    d = c.post("/v1/decisions", json=req(payment_id="pay_after_ttl"), headers=DATA).json()
+    d = c.post("/v1/serving/decisions", json=req(payment_id="pay_after_ttl"), headers=DATA).json()
     assert d["mode"] == "SHADOW" and d["applied_action"] == "ALLOW"
 
 

@@ -123,10 +123,10 @@ curl -s "$B/v1/accounts/351012345671/statement?$Q&startDate=01/01/2015&endDate=2
 
 ## Загрузка в ядро: история, не обучение
 
-`POST /v1/sources/boc/datasets` (ключ данных) выгружает счета и выписки подписки в новую
+`POST /v1/serving/sources/boc/datasets` (ключ данных) выгружает счета и выписки подписки в новую
 загрузку с назначением **SERVING**: это справочник истории клиентов для решений (признаки,
-получатели, остатки), в обучение, пороги и мониторинг она не идёт. TRAINING можно указать явно:
-`{"purpose": "TRAINING"}`, но меток в песочнице нет.
+получатели, остатки), в обучение, пороги и мониторинг она не идёт. Источники пишут только в контур
+работы: параметра `purpose` нет, commit — по адресу контура работы (он же в поле `next` ответа).
 
 В загрузке все сущности, которые требует commit:
 
@@ -138,9 +138,9 @@ curl -s "$B/v1/accounts/351012345671/statement?$Q&startDate=01/01/2015&endDate=2
 - `devices`, `sessions`, `payees`, `payments`, `labels` — пустые.
 
 ```bash
-curl -s -X POST "$TI/v1/sources/boc/datasets" -H "X-API-Key: $TI_DATA_KEY" \
+curl -s -X POST "$TI/v1/serving/sources/boc/datasets" -H "X-API-Key: $TI_DATA_KEY" \
   -H "Content-Type: application/json" -d '{"customer_id": "cust_boc_demo"}'
-curl -s -X POST "$TI/v1/datasets/<upload_id>/commit?wait=true" -H "X-API-Key: $TI_DATA_KEY"
+curl -s -X POST "$TI/v1/serving/datasets/<upload_id>/commit?wait=true" -H "X-API-Key: $TI_DATA_KEY"
 ```
 
 **Commit проходит** (схема датасета 1.3). Полей, которых в песочнице нет, контракт ждёт как колонки, но
@@ -150,7 +150,7 @@ curl -s -X POST "$TI/v1/datasets/<upload_id>/commit?wait=true" -H "X-API-Key: $T
 commit предупреждением `null_share` (доля пустых по колонке). Как их понимают признаки:
 
 - пустой контрагент ни с чем не соединяется: разные проводки без реквизитов не становятся «одним
-  отправителем» или «одним получателем» (граф счёта `GET /v1/accounts/{id}/graph` их не показывает);
+  отправителем» или «одним получателем» (граф счёта `GET /v1/serving/accounts/{id}/graph` их не показывает);
 - пустой тип платежа — неизвестный, не карта и не «зарубежный»: в историю переводов клиента (профиль сумм,
   число получателей) такая проводка не входит; остаток (`balance_after`) и входящие суммы учитываются;
 - счёт `CARD` без IBAN — обычный счёт клиента (остаток, проводки), но с контрагентами не сопоставляется.

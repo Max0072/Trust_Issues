@@ -84,11 +84,11 @@ class FakeCore:
     outcomes: list[tuple[str, OutcomeKind, datetime]] = field(default_factory=list)
     watchlist: list[WatchlistEntry] = field(default_factory=list)
     watchlist_down: bool = False
-    """Ядро отвечает, но POST /v1/watchlist недоступен (метка уходит, запись — нет)."""
+    """Ядро отвечает, но POST /v1/serving/watchlist недоступен (метка уходит, запись — нет)."""
     watchlist_rejects: bool = False
-    """POST /v1/watchlist отвечает 4xx (CoreRejected)."""
+    """POST /v1/serving/watchlist отвечает 4xx (CoreRejected)."""
     outcome_rejects: bool = False
-    """POST /v1/payments/{id}/outcome отвечает 4xx (CoreRejected)."""
+    """POST /v1/serving/payments/{id}/outcome отвечает 4xx (CoreRejected)."""
     extra: dict[str, dict[str, Any]] = field(default_factory=dict)
     """payment_id → поля CoreDecision сверх Decision (questions, expires_at, can_confirm_from, …)."""
 
@@ -121,9 +121,9 @@ class FakeCore:
         self._up("outcome")
         self.calls.append(("outcome", payment_id))
         if payment_id not in self.decided:  # как настоящее ядро: исход без решения — 404
-            raise CoreRejected(f"ядро отклонило POST /v1/payments/{payment_id}/outcome: решения по платежу нет", 404)
+            raise CoreRejected(f"ядро отклонило POST /v1/serving/payments/{payment_id}/outcome: решения по платежу нет", 404)
         if self.outcome_rejects:
-            raise CoreRejected("ядро отклонило POST /v1/payments/x/outcome: уже записан другой исход", 409)
+            raise CoreRejected("ядро отклонило POST /v1/serving/payments/x/outcome: уже записан другой исход", 409)
         self.outcomes.append((payment_id, outcome, occurred_at))
 
     def probe_ready(self) -> tuple[str, str]:
@@ -142,7 +142,7 @@ class FakeCore:
         if self.watchlist_down:
             raise CoreUnavailable("ядро недоступно (watchlist)")
         if self.watchlist_rejects:
-            raise CoreRejected("ядро отклонило POST /v1/watchlist: решения по платежу нет", 404)
+            raise CoreRejected("ядро отклонило POST /v1/serving/watchlist: решения по платежу нет", 404)
         self.watchlist.append(entry)
 
     def challenge_info(self, flow_id: FlowId) -> ChallengeInfo | None:

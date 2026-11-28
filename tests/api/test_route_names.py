@@ -1,7 +1,8 @@
 """Линтер имён HTTP-маршрутов ядра и порядок маршрутов под /v1/settings/.
 
 Правила: всё под /v1/ (кроме /healthz и /readyz); статические сегменты — строчные слова через дефис, без
-подчёркиваний; первый сегмент после /v1 — из утверждённого списка. Каталог настроек
+подчёркиваний; первый сегмент после /v1 — контур (training | serving) или общая группа; второй сегмент
+у контура — из утверждённого списка его групп; datasets обоих контуров устроены одинаково. Каталог настроек
 ``/v1/settings/{section_id}`` не должен перехватывать собственные маршруты разделов настроек.
 """
 
@@ -21,10 +22,18 @@ from ti.api.service import AuthConfig
 
 from .conftest import ADMIN_KEY, DATA, DATA_KEY, IBAN_KEY
 
-TOP_LEVEL = {
-    "datasets", "labels", "training-runs", "models", "decisions", "payments", "watchlist", "mule-alerts",
-    "accounts", "monitoring", "settings", "audit", "subjects", "sources", "status",
+CONTOUR_GROUPS = {
+    "training": {"datasets", "runs", "models"},
+    "serving": {"datasets", "sources", "decisions", "payments", "labels", "watchlist", "mule-alerts",
+                "accounts", "subjects"},
 }
+"""Контуры данных: обучение и работа. Назначение (purpose) задаёт адрес."""
+COMMON = {"monitoring", "settings", "audit", "status"}
+"""Общие группы, без префикса контура."""
+TOP_LEVEL = set(CONTOUR_GROUPS) | COMMON
+OLD_TOP_LEVEL = ("datasets", "labels", "training-runs", "models", "decisions", "payments", "watchlist",
+                 "mule-alerts", "accounts", "subjects", "sources")
+"""Прежние адреса ядра до разделения контуров: убраны совсем, без псевдонимов."""
 SEGMENT = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 PARAM = re.compile(r"^\{[a-z_][a-z0-9_]*(:[a-z]+)?\}$")
 
@@ -55,7 +64,7 @@ def _routes() -> list[APIRoute]:
 def test_core_routes_follow_naming_rules() -> None:
     routes = _routes()
     paths = {r.path for r in routes}
-    assert {"/healthz", "/readyz", "/v1/decisions", "/v1/settings/mode", "/v1/audit"} <= paths  # обход полный
+    assert {"/healthz", "/readyz", "/v1/serving/decisions", "/v1/settings/mode", "/v1/audit"} <= paths  # обход полный
     bad: list[str] = []
     for r in routes:
         if r.path in ("/healthz", "/readyz"):
@@ -66,10 +75,38 @@ def test_core_routes_follow_naming_rules() -> None:
         segs = r.path[len("/v1/"):].split("/")
         if segs[0] not in TOP_LEVEL:
             bad.append(f"{r.path}: первый сегмент {segs[0]!r} не из утверждённого списка")
+        elif segs[0] in CONTOUR_GROUPS:
+            if len(segs) < 2 or segs[1] not in CONTOUR_GROUPS[segs[0]]:
+                bad.append(f"{r.path}: группа {segs[1:2]} не из списка контура {segs[0]}")
+            elif not any(t.startswith(f"{segs[0]}-") for t in r.tags):
+                bad.append(f"{r.path}: тег OpenAPI {r.tags} без префикса контура {segs[0]}-")
         for s in segs:
             if not (PARAM.match(s) or SEGMENT.match(s)):
                 bad.append(f"{r.path}: сегмент {s!r} (строчные слова через дефис)")
     assert not bad, "\n".join(bad)
+
+
+def test_datasets_same_shape_in_both_contours() -> None:
+    """Одни и те же маршруты и имена параметров пути у datasets обучения и работы."""
+    shape = {c: {(m, r.path.removeprefix(f"/v1/{c}/datasets")) for r in _routes() for m in r.methods
+                 if r.path.startswith(f"/v1/{c}/datasets")} for c in CONTOUR_GROUPS}
+    assert shape["training"] == shape["serving"]
+    assert {p for _, p in shape["training"]} == {"", "/{upload_id}", "/{upload_id}/files/{entity}",
+                                                  "/{upload_id}/commit"}
+
+
+@pytest.mark.parametrize("group", OLD_TOP_LEVEL)
+def test_old_addresses_are_gone(group: str) -> None:
+    left = [r.path for r in _routes() if r.path.startswith(f"/v1/{group}")]
+    assert not left, left
+
+
+def test_old_addresses_answer_404(client: TestClient) -> None:
+    for method, path in (("POST", "/v1/datasets"), ("GET", "/v1/datasets"), ("POST", "/v1/decisions"),
+                         ("GET", "/v1/training-runs"), ("GET", "/v1/models"), ("POST", "/v1/labels"),
+                         ("GET", "/v1/watchlist"), ("POST", "/v1/payments/p1/outcome"),
+                         ("POST", "/v1/sources/boc/datasets"), ("GET", "/v1/mule-alerts")):
+        assert client.request(method, path, headers=DATA).status_code == 404, (method, path)
 
 
 def _first_match(method: str, path: str) -> APIRoute:

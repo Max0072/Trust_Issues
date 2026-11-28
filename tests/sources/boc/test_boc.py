@@ -351,9 +351,9 @@ def test_mapping_tolerates_missing_fields() -> None:
         fetched_at=FETCHED,
     )
     assert tables.accounts.num_rows == 1
-    t = tables.transactions.to_pylist()
-    assert len(t) == 1 and t[0]["booking_datetime"] is None and t[0]["amount"] is None
-    assert t[0]["known_at"] == FETCHED
+    # неполные проводки не дополняются выдуманными значениями: пропущены и посчитаны
+    assert tables.transactions.num_rows == 0
+    assert tables.skipped == {"no_booking_date": 1, "no_id": 1}
 
 
 def test_module_imports_only_contracts_and_itself() -> None:

@@ -6,7 +6,7 @@
 
     router = APIRouter(tags=["watchlist"])
 
-    @router.get("/v1/watchlist")
+    @router.get("/v1/serving/watchlist")
     def list_watchlist(svc: ReadSvc) -> dict: ...
         # svc.storage.watchlist — хранилище (файлы или Postgres), svc.settings, svc.engine
 """
@@ -75,7 +75,7 @@ def require(scope: Scope) -> Callable[..., Any]:
 require_read = require("read")
 """Маршруты чтения (GET, кроме отдающих секреты и требующих администратора): любой из трёх ключей."""
 require_data = require("data")
-"""Загрузка данных, /v1/decisions, ответы, исходы: ключ данных или администратора."""
+"""Загрузка данных, /v1/serving/decisions, ответы, исходы: ключ данных или администратора."""
 require_admin = require("admin")
 """Одобрение моделей, конфигурация, режим, обучение: только ключ администратора."""
 

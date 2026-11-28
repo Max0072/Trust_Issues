@@ -2,7 +2,7 @@
 
 Сервис оценки платежей на APP-фрод (мошенник уговорил клиента перевести деньги) и поиска
 дропов. Принимает данные банка через загрузку, сам обучает три модели CatBoost и отвечает на
-`POST /v1/decisions` действием (`ALLOW` / `WARN` / `CHALLENGE` / `COOLING_OFF` / `HOLD`) с
+`POST /v1/serving/decisions` действием (`ALLOW` / `WARN` / `CHALLENGE` / `COOLING_OFF` / `HOLD`) с
 причинами.
 
 - Модель 3 (`mule`) — P(счёт BoC — дроп); её оценка идёт в модель 1.
@@ -36,7 +36,7 @@ uv run ti serve                          # http://127.0.0.1:8000, uvicorn ti.api
 С пустым `TI_IBAN_HASH_KEY` сервис не стартует; для разработки — `TI_ALLOW_EMPTY_IBAN_KEY=1`.
 
 Без данных и моделей сервис тоже стартует и работает (загрузка данных, обучение, выпуск, настройки,
-чтение, аудит), но решений не принимает: `POST /v1/decisions` и `/answers` отвечают 503
+чтение, аудит), но решений не принимает: `POST /v1/serving/decisions` и `/answers` отвечают 503
 `{"error": "not_ready", "reason": "..."}` и ничего не пишут в журнал. `/healthz` всегда 200 с
 `ready` и причиной, `GET /readyz` — 200, когда решения принимаются, иначе 503. Режима «только
 правила» нет.
@@ -61,31 +61,31 @@ uv run ti decide --request request.json
 Ключ данных — `$DK`, ключ администратора — `$AK`, адрес — `$URL`.
 
 ```sh
-# 1. Загрузка: создать, положить файлы сущностей (Parquet или CSV), зафиксировать версию
-UP=$(curl -s -X POST $URL/v1/datasets -H "X-API-Key: $DK" | jq -r .upload_id)
+# 1. Загрузка в контур обучения: создать, положить файлы сущностей (Parquet или CSV), зафиксировать версию
+UP=$(curl -s -X POST $URL/v1/training/datasets -H "X-API-Key: $DK" | jq -r .upload_id)
 for f in tests/fixtures/upload/*.parquet; do
   e=$(basename $f .parquet)
-  curl -s -X PUT $URL/v1/datasets/$UP/files/$e -H "X-API-Key: $DK" --data-binary @$f
+  curl -s -X PUT $URL/v1/training/datasets/$UP/files/$e -H "X-API-Key: $DK" --data-binary @$f
 done
-curl -s -X PUT $URL/v1/datasets/$UP/files/control_cases -H "X-API-Key: $DK" \
+curl -s -X PUT $URL/v1/training/datasets/$UP/files/control_cases -H "X-API-Key: $DK" \
   --data-binary @tests/fixtures/upload/control_cases.json
 # CSV: -H "Content-Type: text/csv" или ?format=csv
-curl -s -X POST $URL/v1/datasets/$UP/commit -H "X-API-Key: $DK"       # 202: проверка в фоне
-curl -s $URL/v1/datasets/$UP -H "X-API-Key: $DK"                       # COMMITTING (сущность, пройдено) → COMMITTED: dataset_id, отчёт
+curl -s -X POST $URL/v1/training/datasets/$UP/commit -H "X-API-Key: $DK"       # 202: проверка в фоне
+curl -s $URL/v1/training/datasets/$UP -H "X-API-Key: $DK"                       # COMMITTING (сущность, пройдено) → COMMITTED: dataset_id, отчёт
 # синхронно, как раньше: POST …/commit?wait=true → 200 и отчёт проверки (422 при отказе)
 
 # 2. Обучение в фоне (3 → 1 → 2, пороги из бюджетов, контрольные случаи)
-RUN=$(curl -s -X POST $URL/v1/training-runs -H "X-API-Key: $AK" \
+RUN=$(curl -s -X POST $URL/v1/training/runs -H "X-API-Key: $AK" \
   -H "Content-Type: application/json" -d '{"dataset_id":"ds_0001"}' | jq -r .run_id)
-curl -s $URL/v1/training-runs/$RUN -H "X-API-Key: $DK"                # QUEUED → RUNNING → SUCCEEDED|FAILED; progress: шаг, итерации, eta
+curl -s $URL/v1/training/runs/$RUN -H "X-API-Key: $DK"                # QUEUED → RUNNING → SUCCEEDED|FAILED; progress: шаг, итерации, eta
 curl -s $URL/v1/status -H "X-API-Key: $DK"                             # сводка: что идёт, режим, модели, последние итоги
 
 # 3. Одобрить три модели запуска (force — только осознанно, пишется в реестр) и выпустить
 for v in mule-0001 fraud-0001 scam_type-0001; do
-  curl -s -X POST $URL/v1/models/$v/approve -H "X-API-Key: $AK" \
+  curl -s -X POST $URL/v1/training/models/$v/approve -H "X-API-Key: $AK" \
     -H "Content-Type: application/json" -d '{"force": true, "reason": "образец"}'
 done
-curl -s -X POST $URL/v1/models/fraud-0001/promote -H "X-API-Key: $AK"   # выпуск целиком: все три модели
+curl -s -X POST $URL/v1/training/models/fraud-0001/promote -H "X-API-Key: $AK"   # выпуск целиком: все три модели
 curl -s $URL/healthz                                                  # {"status": "ok", "ready": true, "reason": null}
 curl -s $URL/readyz                                                   # 200 {"ready": true}; без моделей — 503
 curl -s $URL/healthz -H "X-API-Key: $DK"                              # + версии моделей, датасет, mule_scores_as_of
@@ -93,22 +93,24 @@ curl -s $URL/healthz -H "X-API-Key: $DK"                              # + вер
 
 ### Два независимых контура данных: TRAINING и SERVING
 
-Версия датасета бывает `TRAINING` (по умолчанию: обучение, подбор порогов, мониторинг,
+Версия датасета бывает `TRAINING` (обучение, подбор порогов, мониторинг,
 автопереобучение) или `SERVING` (только история движка решений: онлайн-признаки, известные получатели,
 устройства, граф счетов, оценки модели 3 для этих счетов). Контуры друг друга не видят: обучение не берёт
 SERVING-строки, движок решений не берёт TRAINING-строки. Одинаковые `customer_id`/`account_id` в двух
 контурах допустимы; повтор id внутри контура — обновление (действует строка с более поздним `known_at`).
 Третьего назначения нет: чтобы одни и те же данные работали в обоих контурах, их загружают дважды.
+Назначение задаёт адрес: контур обучения — `/v1/training/…`, контур работы — `/v1/serving/…`; параметра
+`purpose` в запросах нет (в ответах и манифесте поле есть). Загрузка одного контура по адресу другого — 404.
 
 **Переобучение — решение человека на проверенных данных; из работы в обучение автоматически ничего не идёт.**
-Метки (`POST /v1/labels`, решения оператора) и исходы платежей попадают только в историю движка и в
+Метки (`POST /v1/serving/labels`, решения оператора) и исходы платежей попадают только в историю движка и в
 мониторинг качества; обучение, пороги и счёт «новых меток» автопереобучения берут только TRAINING-версии.
 Перенести данные работы в обучение:
 
 ```bash
 ti datasets export-serving ./reviewed   # история работы с метками и исходами → каталог в форме загрузки
 # проверить каталог (удалить/исправить строки и метки)
-ti datasets commit ./reviewed           # зафиксировать как TRAINING
+ti datasets commit ./reviewed --purpose training   # зафиксировать в контуре обучения
 ```
 
 `ti bootstrap <каталог>` так и делает — две фиксации (TRAINING и SERVING), поэтому после него сервис сразу
@@ -118,29 +120,29 @@ ti datasets commit ./reviewed           # зафиксировать как TRAI
 ```sh
 # каталог $SRV: <entity>.parquet|csv в upload-форме (labels.parquet обязателен, может быть пустым)
 # и, если нужно, control_cases.json
-UP=$(curl -s -X POST "$URL/v1/datasets?purpose=SERVING" -H "X-API-Key: $DK" | jq -r .upload_id)
-# то же телом: -H "Content-Type: application/json" -d '{"purpose":"SERVING"}'
+UP=$(curl -s -X POST $URL/v1/serving/datasets -H "X-API-Key: $DK" | jq -r .upload_id)
 for f in $SRV/*.parquet; do
-  curl -s -X PUT $URL/v1/datasets/$UP/files/$(basename $f .parquet) -H "X-API-Key: $DK" --data-binary @$f
+  curl -s -X PUT $URL/v1/serving/datasets/$UP/files/$(basename $f .parquet) -H "X-API-Key: $DK" --data-binary @$f
 done
-[ -f $SRV/control_cases.json ] && curl -s -X PUT $URL/v1/datasets/$UP/files/control_cases \
+[ -f $SRV/control_cases.json ] && curl -s -X PUT $URL/v1/serving/datasets/$UP/files/control_cases \
   -H "X-API-Key: $DK" --data-binary @$SRV/control_cases.json
-curl -s -X POST "$URL/v1/datasets/$UP/commit?wait=true" -H "X-API-Key: $DK"   # 200 и отчёт; 422 — отказ
+curl -s -X POST "$URL/v1/serving/datasets/$UP/commit?wait=true" -H "X-API-Key: $DK"   # 200 и отчёт; 422 — отказ
 curl -s $URL/v1/status -H "X-API-Key: $DK" | jq '.datasets, .history'
 
 # или CLI (на машине сервиса, тот же TI_DATA_DIR и TI_IBAN_HASH_KEY):
-ti datasets commit $SRV --purpose SERVING    # история для решений
-ti datasets commit $DIR                      # обучающие данные (TRAINING)
+ti datasets commit $SRV --purpose serving    # история для решений
+ti datasets commit $DIR --purpose training   # обучающие данные
 # работающий сервис подхватит SERVING-версию при сверке выпуска (≤ 15 с, на ближайшем запросе, пересборка в фоне)
 ```
 
 Commit SERVING-версии через API пересобирает движок до статуса `COMMITTED`: переобучение и перезапуск не
 нужны. Обучаться на SERVING-версии нельзя — 400.
 
-Адаптеры источников создают SERVING-загрузки по умолчанию (`purpose` в теле меняет): `POST
-/v1/sources/boc/datasets` — счета и выписки песочницы BoC с клиентом подписки и пустыми прочими
+Адаптеры источников пишут только в контур работы (SERVING-загрузки; параметра `purpose` нет, commit —
+`POST /v1/serving/datasets/{upload_id}/commit`, адрес — в поле `next` ответа): `POST
+/v1/serving/sources/boc/datasets` — счета и выписки песочницы BoC с клиентом подписки и пустыми прочими
 сущностями (commit проходит: контрагент, тип платежа и IBAN карточного счёта, которых в песочнице нет,
-остаются пустыми — схема датасета 1.3, предупреждение `null_share`; см. [docs/boc-sandbox.md](docs/boc-sandbox.md)); `POST /v1/sources/jinius/datasets` — история платежей
+остаются пустыми — схема датасета 1.3, предупреждение `null_share`; см. [docs/boc-sandbox.md](docs/boc-sandbox.md)); `POST /v1/serving/sources/jinius/datasets` — история платежей
 поставщикам.
 
 Контрольные случаи берутся из `control_cases.json` всех версий и считаются на истории движка (SERVING);
@@ -154,7 +156,7 @@ Commit SERVING-версии через API пересобирает движок
 promote и rollback меняют выпуск целиком: три модели одного запуска обучения и их конфигурацию
 решений, одной транзакцией реестра (promote любой версии выпуска выводит все три). Если новый
 выпуск не загружается в полном режиме, реестр не меняется, работающие модели остаются, а запрос
-получает 409 с причиной (`ti models promote|rollback` — код 1). Повтор `POST /v1/decisions` с тем же
+получает 409 с причиной (`ti models promote|rollback` — код 1). Повтор `POST /v1/serving/decisions` с тем же
 `payment_id` возвращает прежнее решение и не пишет вторую запись журнала (и после рестарта).
 
 ## Исход платежа
@@ -163,7 +165,7 @@ promote и rollback меняют выпуск целиком: три модел�
 только когда банк сообщит, что он исполнен:
 
 ```sh
-curl -s -X POST $URL/v1/payments/cc_maria/outcome -H "X-API-Key: $DK" \
+curl -s -X POST $URL/v1/serving/payments/cc_maria/outcome -H "X-API-Key: $DK" \
   -H "Content-Type: application/json" -d '{"outcome": "EXECUTED", "occurred_at": "2026-11-27T15:00:00Z"}'
 # {"payment_id": "cc_maria", "decision_id": "dec_…", "decision": "CHALLENGE", "outcome": "EXECUTED",
 #  "occurred_at": "2026-11-27T15:00:00Z", "history": "added", "repeated": false}
@@ -187,17 +189,17 @@ curl -s -X PUT $URL/v1/settings/mode -H "X-API-Key: $AK" -H "Content-Type: appli
 ```
 
 Итоговый режим решения — `SHADOW`, если `SHADOW` указан в режиме сервиса, в конфигурации решений
-или в запросе (`PaymentRequest.mode`). Ответ `/v1/decisions` (и `/answers`) содержит `decision` —
+или в запросе (`PaymentRequest.mode`). Ответ `/v1/serving/decisions` (и `/answers`) содержит `decision` —
 что решил сервис, и `applied_action` — что применить банку: в `SHADOW` всегда `ALLOW`, в `LIVE`
 равен `decision`. В журнал решений пишутся оба поля и `mode`.
 
-## Пример `/v1/decisions`
+## Пример `/v1/serving/decisions`
 
 Запрос (`PaymentRequest`, формат — `docs/spec/data-spec.md`; это контрольный случай Марии из
 образца):
 
 ```sh
-curl -s -X POST $URL/v1/decisions -H "X-API-Key: $DK" -H "Content-Type: application/json" -d '{
+curl -s -X POST $URL/v1/serving/decisions -H "X-API-Key: $DK" -H "Content-Type: application/json" -d '{
   "payment_id": "cc_maria", "customer_id": "cust_maria", "debtor_account_id": "acc_maria_cur",
   "amount": 48000.0, "currency": "EUR",
   "creditor_iban": "CY14002001280000000000000004", "creditor_name": "Student Mule",
@@ -267,7 +269,7 @@ curl -s -X POST $URL/v1/decisions -H "X-API-Key: $DK" -H "Content-Type: applicat
 ## Команды
 
 ```
-ti datasets commit <dir> [--purpose SERVING] # проверка → версия датасета (TRAINING по умолчанию), печатает id и отчёт
+ti datasets commit <dir> --purpose training|serving  # проверка → версия датасета контура (обязательно), печатает id и отчёт
 ti datasets list
 ti datasets export-serving <dir>            # история работы (+ метки и исходы) → каталог загрузки для проверки и commit TRAINING
 ti features build --dataset <id> --for payments|accounts
@@ -290,27 +292,28 @@ ti storage migrate                          # схема Postgres + перено
 | `GET /readyz` | — | 200 `{"ready": true}` — решения принимаются; 503 `{"ready": false, "error": "not_ready", "reason"}` — нет |
 | `GET /v1/settings/mode` | чтение | режим сервиса SHADOW/LIVE, `live_allowed`, `live_blockers` |
 | `PUT /v1/settings/mode` | админ | сменить режим (`{"mode": "LIVE", "reason": "..."}`); LIVE без CHAMPION или без загруженных моделей → 409 |
-| `POST /v1/datasets` | данные | создать загрузку → `upload_id`; `?purpose=TRAINING\|SERVING` или тело `{"purpose": …}` (по умолчанию TRAINING) |
-| `GET /v1/datasets` | чтение | версии датасета (с `purpose`) |
-| `POST /v1/sources/boc/datasets` | данные | счета и выписки песочницы BoC → новая загрузка истории (SERVING по умолчанию, `purpose` в теле); без `BOC_*` — 503 |
-| `POST /v1/sources/jinius/datasets` | данные | история платежей Jinius → новая загрузка (payees, payments; SERVING по умолчанию) |
-| `PUT /v1/datasets/{upload_id}/files/{entity}` | данные | файл сущности (Parquet/CSV) или `control_cases` |
-| `POST /v1/datasets/{upload_id}/commit` | данные | 202: проверка → версия датасета в фоне, итог — `GET /v1/datasets/{upload_id}`; `?wait=true` — синхронно: 200 и отчёт (422 с отчётом при отказе); commit этой загрузки уже идёт → 409 `commit_busy` |
-| `GET /v1/datasets/{upload_id}` | чтение | состояние загрузки `UPLOADING` / `COMMITTING` / `COMMITTED` / `FAILED`; `files` по сущностям (`bytes`, `rows`); в COMMITTING — `progress` (`phase`, `entity`, `entities_done` из `entities_total`, `rows_done`); итог — `dataset_id` и `report` или `error`. Процесс упал во время проверки → после старта `FAILED` с причиной; `purpose` загрузки |
-| `POST /v1/labels` | данные | метки пакетом (`{"labels": [...]}`) |
-| `POST /v1/decisions` | данные | решение по платежу (`decision` и `applied_action`) |
-| `POST /v1/decisions/{decision_id}/answers` | данные | ответы клиента на вопросы (только повышают решение) |
-| `POST /v1/payments/{payment_id}/outcome` | данные | исход платежа: `EXECUTED` / `CANCELLED` / `REJECTED` и `occurred_at` (идемпотентно) |
-| `GET /v1/training-runs` | чтение | запуски обучения, новые сверху; постранично (`cursor`, `limit`, `next_cursor`) |
-| `GET /v1/training-runs/{run_id}` | чтение | статус обучения и `progress`: шаг (`step`, `step_number` из `steps_total`, `step_started_at`), пройденные шаги с длительностью (`steps_done`), итерации CatBoost (`fit`: `iteration` из `iterations`) и `eta_seconds` (только на шагах обучения моделей, иначе null); FAILED — `failed_step` и краткий `error` |
+| `POST /v1/training/datasets`, `POST /v1/serving/datasets` | данные | создать загрузку контура → `upload_id` (`purpose` в ответе: TRAINING или SERVING); дальше все `…/datasets/{upload_id}…` — по адресу того же контура, загрузка другого контура — 404 |
+| `GET /v1/training/datasets`, `GET /v1/serving/datasets` | чтение | версии датасета контура (с `purpose`) |
+| `POST /v1/serving/sources/boc/datasets` | данные | счета и выписки песочницы BoC → новая загрузка контура работы (SERVING; `next` — адрес commit); без `BOC_*` — 503 |
+| `POST /v1/serving/sources/jinius/datasets` | данные | история платежей Jinius → новая загрузка контура работы (payees, payments; SERVING) |
+| `POST /v1/serving/sources/jinius/remittances/screen` | данные | проверка строк файла оплаты поставщикам решением ядра; ничего не отправляет |
+| `PUT /v1/{training\|serving}/datasets/{upload_id}/files/{entity}` | данные | файл сущности (Parquet/CSV) или `control_cases` |
+| `POST /v1/{training\|serving}/datasets/{upload_id}/commit` | данные | 202: проверка → версия датасета в фоне, итог — `GET /v1/{training\|serving}/datasets/{upload_id}`; `?wait=true` — синхронно: 200 и отчёт (422 с отчётом при отказе); commit этой загрузки уже идёт → 409 `commit_busy` |
+| `GET /v1/{training\|serving}/datasets/{upload_id}` | чтение | состояние загрузки `UPLOADING` / `COMMITTING` / `COMMITTED` / `FAILED`; `files` по сущностям (`bytes`, `rows`); в COMMITTING — `progress` (`phase`, `entity`, `entities_done` из `entities_total`, `rows_done`); итог — `dataset_id` и `report` или `error`. Процесс упал во время проверки → после старта `FAILED` с причиной; `purpose` загрузки |
+| `POST /v1/serving/labels` | данные | метки пакетом (`{"labels": [...]}`) |
+| `POST /v1/serving/decisions` | данные | решение по платежу (`decision` и `applied_action`) |
+| `POST /v1/serving/decisions/{decision_id}/answers` | данные | ответы клиента на вопросы (только повышают решение) |
+| `POST /v1/serving/payments/{payment_id}/outcome` | данные | исход платежа: `EXECUTED` / `CANCELLED` / `REJECTED` и `occurred_at` (идемпотентно) |
+| `GET /v1/training/runs` | чтение | запуски обучения, новые сверху; постранично (`cursor`, `limit`, `next_cursor`) |
+| `GET /v1/training/runs/{run_id}` | чтение | статус обучения и `progress`: шаг (`step`, `step_number` из `steps_total`, `step_started_at`), пройденные шаги с длительностью (`steps_done`), итерации CatBoost (`fit`: `iteration` из `iterations`) и `eta_seconds` (только на шагах обучения моделей, иначе null); FAILED — `failed_step` и краткий `error` |
 | `GET /v1/status` | чтение | сводка: что идёт (`running.commits`, `running.training` с шагом и ходом), режим сервиса, готовность моделей (`ready`, `reason`, CHAMPION), последний завершённый запуск обучения, последний датасет (с `purpose`), версии по контурам (`datasets.TRAINING` / `datasets.SERVING`), история движка (`history`: `empty`, `dataset_id`, `customers`, `accounts`); только читает |
-| `GET /v1/models` | чтение | реестр и текущий выпуск |
+| `GET /v1/training/models` | чтение | реестр и текущий выпуск |
 | `GET /v1/settings/decision-config` | чтение | активная конфигурация решений |
 | `GET /v1/monitoring` | чтение | сводка по журналу решений, дрейф последней проверки, политика, готовность; только читает |
-| `POST /v1/training-runs` | админ | запустить обучение в фоне (одно за раз) |
-| `POST /v1/models/{version}/approve` | админ | CANDIDATE → CHALLENGER; `{"force": true}` — вопреки провалам |
-| `POST /v1/models/{version}/promote` | админ | выпуск целиком (три модели запуска `version` + их конфигурация) → CHAMPION, перезагрузка; не загружается → 409, реестр не меняется |
-| `POST /v1/models/{name}/rollback` | админ | откат выпуска целиком к прежнему (`name` — имя модели или любая её версия); не загружается → 409 |
+| `POST /v1/training/runs` | админ | запустить обучение в фоне (одно за раз) |
+| `POST /v1/training/models/{version}/approve` | админ | CANDIDATE → CHALLENGER; `{"force": true}` — вопреки провалам |
+| `POST /v1/training/models/{version}/promote` | админ | выпуск целиком (три модели запуска `version` + их конфигурация) → CHAMPION, перезагрузка; не загружается → 409, реестр не меняется |
+| `POST /v1/training/models/{name}/rollback` | админ | откат выпуска целиком к прежнему (`name` — имя модели или любая её версия); не загружается → 409 |
 | `PUT /v1/settings/decision-config[?dry_run=true&force=true&reason=…]` | админ | новая версия конфигурации для текущих моделей, сразу активна; контрольные случаи — как у PATCH |
 | `POST /v1/settings/decision-config/simulate` | админ | прогон конфигурации на истории |
 | `GET /v1/settings` | чтение | каталог всех настроек по разделам: что делает (рус/англ), тип, единицы, диапазон, умолчание, текущее значение, как менять |
@@ -321,7 +324,7 @@ ti storage migrate                          # схема Postgres + перено
 | `POST /v1/settings/decision-config/versions/{version}/activate[?dry_run=true]` | админ | откат на прежнюю версию (`{"comment": "..."}`); контрольные случаи — как у PATCH (`force`, `reason` в теле); откат на версию, где случаи проходят, force не требует |
 | `GET /v1/audit` | админ | журнал аудита: фильтры `event`, `subject`, `actor`, `since`, `until`; постранично (`cursor`, `limit`, `next_cursor`) |
 | `GET /v1/audit/verify` | админ | проверка цепочки хешей журнала аудита: `ok`, сколько проверено, первая повреждённая запись |
-| `POST /v1/subjects/{customer_id}/erase[?dry_run=true]` | админ | удаление клиента по запросу: строки — из сырого хранилища и версий датасета, запросы в журнале решений обезличиваются, онлайн-хранилище забывает клиента; повтор идемпотентен; `dry_run` — только план |
+| `POST /v1/serving/subjects/{customer_id}/erase[?dry_run=true]` | админ | удаление клиента по запросу: строки — из сырого хранилища и версий датасета, запросы в журнале решений обезличиваются, онлайн-хранилище забывает клиента; повтор идемпотентен; `dry_run` — только план |
 
 Аудит (`ti.audit`): каждое изменяющее действие (решение, загрузка и commit, метки, обучение, одобрение,
 выпуск, откат, конфигурация, режим, watchlist, политика переобучения, удаление) пишется в журнал с
@@ -345,7 +348,7 @@ IBAN (хеш тем же ключом и производные), а после 
 | `TI_DATA_DIR` | корень данных: датасеты, признаки, модели, реестр, журнал (по умолчанию `./data`, в образе `/data`) |
 | `TI_IBAN_HASH_KEY` | ключ HMAC для IBAN; должен совпадать с ключом, которым зафиксированы данные |
 | `TI_READ_KEY` | ключ X-API-Key только для маршрутов чтения (дашборды) |
-| `TI_DATA_KEY` | ключ X-API-Key для загрузки данных и `/v1/decisions` (и чтения) |
+| `TI_DATA_KEY` | ключ X-API-Key для загрузки данных и `/v1/serving/decisions` (и чтения) |
 | `TI_ADMIN_KEY` | ключ X-API-Key для обучения, одобрения моделей и конфигурации |
 | `TI_ALLOW_NO_AUTH` | `1` — разрешить старт без ключей (только для разработки) |
 | `TI_ALLOW_EMPTY_IBAN_KEY` | `1` — разрешить старт с пустым `TI_IBAN_HASH_KEY` (только для разработки) |

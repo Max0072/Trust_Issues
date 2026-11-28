@@ -2,7 +2,7 @@
 
 - ``GET /v1/audit`` — журнал: фильтры по событию, объекту, кто, времени; постранично;
 - ``GET /v1/audit/verify`` — проверка цепочки хешей, первая повреждённая запись;
-- ``POST /v1/subjects/{customer_id}/erase`` — удаление субъекта (``dry_run=true`` — только план).
+- ``POST /v1/serving/subjects/{customer_id}/erase`` — удаление субъекта (``dry_run=true`` — только план).
 
 Сбой записи аудита административного действия → 503 ``audit_unavailable`` (обработчик ниже
 действует для всех маршрутов).
@@ -23,13 +23,13 @@ from ti.api.pipeline import dump, to_aware
 from ti.api.routes.monitoring import clear_reference_cache
 from ti.contracts import DEFAULT_PAGE_LIMIT, MAX_PAGE_LIMIT
 
-router = APIRouter(tags=["audit"])
+router = APIRouter()
 
 CUSTOMER_ID = re.compile(r"^[A-Za-z0-9_.:@-]{1,128}$")
 ACTION = re.compile(r"^[a-z_]{1,40}$")
 
 
-@router.get("/v1/audit")
+@router.get("/v1/audit", tags=["audit"])
 def list_audit(
     svc: AdminSvc,
     event: Annotated[str | None, Query(description="Событие: decision, commit, approve, erase …")] = None,
@@ -49,13 +49,13 @@ def list_audit(
     return {"items": [e.model_dump(mode="json") for e in page.items], "next_cursor": page.next_cursor}
 
 
-@router.get("/v1/audit/verify")
+@router.get("/v1/audit/verify", tags=["audit"])
 def verify_audit(svc: AdminSvc) -> dict[str, Any]:
     """Пересчитать цепочку: ``ok``, сколько проверено, ``first_bad`` — первая повреждённая запись."""
     return dump(svc.audit.verify())
 
 
-@router.post("/v1/subjects/{customer_id}/erase")
+@router.post("/v1/serving/subjects/{customer_id}/erase", tags=["serving-subjects"])
 def erase_subject(
     customer_id: str,
     svc: AdminSvc,

@@ -163,6 +163,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .account-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 500; }
 .account-iban { color: var(--ink-3); font-size: 13px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .amount-hint { margin-top: 6px; font-size: 13px; color: var(--ink-3); font-variant-numeric: tabular-nums; }
+.amount-hint.over { color: var(--red, #c0392b); font-weight: 600; }
 
 .amount {
   flex: 1 0 auto; min-height: 96px; display: flex; flex-direction: column; align-items: center; justify-content: center;

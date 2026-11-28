@@ -1,4 +1,7 @@
-"""Данные: загрузки, commit (в фоне или ``?wait=true``), статус загрузки, метки."""
+"""Данные двух контуров: ``/v1/training/datasets`` и ``/v1/serving/datasets`` — загрузки, commit (в фоне или
+``?wait=true``), статус загрузки, список версий; метки работы — ``POST /v1/serving/labels``.
+
+Назначение (``purpose``) задаёт адрес; в запросе его нет, в ответах и манифесте оно остаётся."""
 
 from __future__ import annotations
 
@@ -7,10 +10,9 @@ import tempfile
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Body, Query, Request
+from fastapi import APIRouter, Query, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict
 
 from ti import datasets
 from ti.api import commits, pipeline
@@ -18,45 +20,84 @@ from ti.api.deps import ENTITY, UPLOAD_ID, ApiError, DataSvc, ReadSvc, check_id
 from ti.api.pipeline import dump
 from ti.contracts import DatasetPurpose, DatasetUploadStatus, LabelBatch, paths
 
-router = APIRouter(tags=["datasets"])
+CONTOURS: dict[DatasetPurpose, str] = {
+    DatasetPurpose.TRAINING: "/v1/training",
+    DatasetPurpose.SERVING: "/v1/serving",
+}
+"""Назначение загрузки задаёт адрес: контур обучения и контур работы — у каждого свои ``datasets``."""
+
+_CONTOUR_NAME = {DatasetPurpose.TRAINING: "обучения", DatasetPurpose.SERVING: "работы"}
+
+router = APIRouter()
 
 
-class CreateUploadBody(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    purpose: DatasetPurpose = DatasetPurpose.TRAINING
-
-
-@router.post("/v1/datasets", status_code=201)
-def create_upload(
-    svc: DataSvc,
-    purpose: Annotated[DatasetPurpose | None, Query(description="TRAINING (по умолчанию) или SERVING")] = None,
-    body: Annotated[CreateUploadBody | None, Body()] = None,
-) -> dict[str, str]:
-    """Новая загрузка. ``purpose`` (query или тело ``{"purpose": ...}``): TRAINING — обучение, пороги,
-    мониторинг, автопереобучение; SERVING — история движка решений. Контуры независимы: одни и те же
-    данные для обоих загружаются дважды."""
-    if purpose is not None and body is not None and body.purpose != purpose:
-        raise ApiError(422, "bad_request", "purpose в query и в теле различаются")
-    p = purpose or (body.purpose if body is not None else DatasetPurpose.TRAINING)
-    upload_id = pipeline.upload_create(svc.settings, p)
-    return {"upload_id": upload_id, "status": "OPEN", "purpose": p.value}
+def datasets_url(purpose: DatasetPurpose | str, upload_id: str | None = None) -> str:
+    """Адрес загрузок контура (``/v1/training/datasets`` или ``/v1/serving/datasets``), с ``upload_id`` — её статус."""
+    base = f"{CONTOURS[DatasetPurpose(purpose)]}/datasets"
+    return base if upload_id is None else f"{base}/{upload_id}"
 
 
-@router.get("/v1/datasets")
-def list_datasets(svc: ReadSvc) -> list[dict[str, Any]]:
-    return dump(datasets.list_datasets(paths.datasets_root(svc.settings.data_root)))
-
-
-@router.put("/v1/datasets/{upload_id}/files/{entity}")
-async def put_file(
-    upload_id: str,
-    entity: str,
-    request: Request,
-    svc: DataSvc,
-    format: Annotated[Literal["parquet", "csv"] | None, Query()] = None,  # noqa: A002
-) -> dict[str, Any]:
+def _in_contour(upload_id: str, svc: Any, purpose: DatasetPurpose) -> None:
+    """Загрузка другого контура по этому адресу не видна: 404, как несуществующая."""
     check_id(upload_id, UPLOAD_ID, "upload_id")
+    d = paths.upload_dir(upload_id, svc.settings.data_root)
+    if not d.is_dir() or datasets.upload_purpose(d) != purpose:
+        raise ApiError(404, "not_found", f"загрузки {upload_id} нет в контуре {_CONTOUR_NAME[purpose]}")
+
+
+def _contour_routes(purpose: DatasetPurpose) -> None:
+    base = datasets_url(purpose)
+    tag = f"{CONTOURS[purpose].rsplit('/', 1)[-1]}-datasets"
+
+    @router.post(base, status_code=201, tags=[tag], name=f"{purpose.value.lower()}_create_upload")
+    def create_upload(svc: DataSvc) -> dict[str, str]:
+        """Новая загрузка этого контура. TRAINING — обучение, пороги, мониторинг, автопереобучение;
+        SERVING — история движка решений. Контуры независимы: одни и те же данные для обоих
+        загружаются дважды, каждый раз по адресу своего контура."""
+        upload_id = pipeline.upload_create(svc.settings, purpose)
+        return {"upload_id": upload_id, "status": "OPEN", "purpose": purpose.value}
+
+    @router.get(base, tags=[tag], name=f"{purpose.value.lower()}_list_datasets")
+    def list_datasets(svc: ReadSvc) -> list[dict[str, Any]]:
+        """Версии датасета этого контура."""
+        found = datasets.list_datasets(paths.datasets_root(svc.settings.data_root))
+        return dump([m for m in found if m.purpose == purpose])
+
+    @router.put(base + "/{upload_id}/files/{entity}", tags=[tag], name=f"{purpose.value.lower()}_put_file")
+    async def put_file(
+        upload_id: str,
+        entity: str,
+        request: Request,
+        svc: DataSvc,
+        format: Annotated[Literal["parquet", "csv"] | None, Query()] = None,  # noqa: A002
+    ) -> dict[str, Any]:
+        _in_contour(upload_id, svc, purpose)
+        return await _put_file(upload_id, entity, request, svc, format)
+
+    @router.post(base + "/{upload_id}/commit", status_code=202, tags=[tag], name=f"{purpose.value.lower()}_commit")
+    def commit(upload_id: str, svc: DataSvc, wait: bool = False) -> Any:
+        """По умолчанию 202: проверка идёт в фоне, ход и итог — ``GET …/datasets/{upload_id}`` этого контура.
+        ``?wait=true`` — синхронно: 200 и отчёт проверки (отказ — 422 с отчётом).
+        Commit этой загрузки уже идёт — 409 ``commit_busy``."""
+        _in_contour(upload_id, svc, purpose)
+        res = commits.commit(upload_id, svc.settings, source=f"api:{upload_id}", wait=wait,
+                             on_committed=svc.after_commit)
+        if wait:
+            return JSONResponse(status_code=200, content=dump(res))
+        view = DatasetUploadStatus(upload_id=upload_id, status=res.status, started_at=res.started_at,
+                                   purpose=purpose)
+        return {**dump(view), "status_url": datasets_url(purpose, upload_id)}
+
+    @router.get(base + "/{upload_id}", tags=[tag], name=f"{purpose.value.lower()}_upload_status")
+    def upload_status(upload_id: str, svc: ReadSvc) -> dict[str, Any]:
+        """Состояние загрузки: UPLOADING / COMMITTING / COMMITTED / FAILED; файлы по сущностям (размер, строки);
+        в COMMITTING — какая сущность проверяется и сколько пройдено; по окончании — dataset_id и отчёт
+        (или ошибки)."""
+        _in_contour(upload_id, svc, purpose)
+        return dump(commits.upload_status(upload_id, svc.settings))
+
+
+async def _put_file(upload_id: str, entity: str, request: Request, svc: Any, format: str | None) -> dict[str, Any]:  # noqa: A002
     check_id(entity, ENTITY, "entity")
     limit = svc.settings.max_upload_bytes
     too_big = ApiError(413, "payload_too_large",
@@ -96,32 +137,13 @@ async def put_file(
     return {"upload_id": upload_id, "entity": entity, "file": stored.name, "bytes": size}
 
 
-@router.post("/v1/datasets/{upload_id}/commit", status_code=202)
-def commit(upload_id: str, svc: DataSvc, wait: bool = False) -> Any:
-    """По умолчанию 202: проверка идёт в фоне, ход и итог — ``GET /v1/datasets/{upload_id}``.
-    ``?wait=true`` — синхронно, как раньше: 200 и отчёт проверки (отказ — 422 с отчётом).
-    Commit этой загрузки уже идёт — 409 ``commit_busy``."""
-    check_id(upload_id, UPLOAD_ID, "upload_id")
-    res = commits.commit(upload_id, svc.settings, source=f"api:{upload_id}", wait=wait,
-                         on_committed=svc.after_commit)
-    if wait:
-        return JSONResponse(status_code=200, content=dump(res))
-    view = DatasetUploadStatus(upload_id=upload_id, status=res.status, started_at=res.started_at,
-                               purpose=datasets.upload_purpose(paths.upload_dir(upload_id, svc.settings.data_root)))
-    return {**dump(view), "status_url": f"/v1/datasets/{upload_id}"}
+for _p in CONTOURS:
+    _contour_routes(_p)
 
 
-@router.get("/v1/datasets/{upload_id}")
-def upload_status(upload_id: str, svc: ReadSvc) -> dict[str, Any]:
-    """Состояние загрузки: UPLOADING / COMMITTING / COMMITTED / FAILED; файлы по сущностям (размер, строки);
-    в COMMITTING — какая сущность проверяется и сколько пройдено; по окончании — dataset_id и отчёт
-    (или ошибки)."""
-    check_id(upload_id, UPLOAD_ID, "upload_id")
-    return dump(commits.upload_status(upload_id, svc.settings))
-
-
-@router.post("/v1/labels", status_code=201)
+@router.post("/v1/serving/labels", status_code=201, tags=["serving-labels"])
 def post_labels(batch: LabelBatch, svc: DataSvc) -> dict[str, Any]:
+    """Метки приходят из работы (решения оператора, жалобы) и остаются в контуре работы."""
     stored = pipeline.run_append_labels(batch.labels, svc.settings)
     svc.add_labels(batch.labels)  # модели не загружены — метки всё равно в хранилище меток
     return {"file": stored.name, "rows": len(batch.labels)}

@@ -1,0 +1,301 @@
+{
+ "accounts": [
+  {
+   "bankId": "BCYPCY2N",
+   "accountId": "351012345671",
+   "accountAlias": "ANDREAS",
+   "accountType": "CURRENT",
+   "accountName": "ANDREAS MICHAEL",
+   "IBAN": "CY11002003510000000012345671",
+   "currency": "EUR",
+   "infoTimeStamp": "1511779237",
+   "balances": [
+    {
+     "amount": 50000,
+     "balanceType": "AVAILABLE"
+    },
+    {
+     "amount": 50000,
+     "balanceType": "CURRENT"
+    }
+   ]
+  },
+  {
+   "bankId": "BCYPCY2N",
+   "accountId": "351092345672",
+   "accountAlias": "DEMETRIS",
+   "accountType": "CARD",
+   "accountName": "DEMETRIS KOSTA",
+   "IBAN": "CY96002003510000009234567200",
+   "currency": "EUR",
+   "infoTimeStamp": "1511779237",
+   "balances": [
+    {
+     "amount": 50000,
+     "balanceType": "AVAILABLE"
+    },
+    {
+     "amount": 50000,
+     "balanceType": "CURRENT"
+    }
+   ]
+  },
+  {
+   "bankId": "BCYPCY2N",
+   "accountId": "351012345673",
+   "accountAlias": "GEORGE",
+   "accountType": "SAVINGS",
+   "accountName": "GEORGE ANDREOU",
+   "IBAN": "CY34002003510000001234567300",
+   "currency": "EUR",
+   "infoTimeStamp": "1511779237",
+   "balances": [
+    {
+     "amount": 50000,
+     "balanceType": "AVAILABLE"
+    },
+    {
+     "amount": 50000,
+     "balanceType": "CURRENT"
+    }
+   ]
+  },
+  {
+   "bankId": "BCYPCY2N",
+   "accountId": "351012345674",
+   "accountAlias": "CHRISTOS",
+   "accountType": "30d NOTICE",
+   "accountName": "CHRISTOS SAVVA",
+   "IBAN": "CY56002003510000001234567400",
+   "currency": "EUR",
+   "infoTimeStamp": "1511779237",
+   "balances": [
+    {
+     "amount": 50000,
+     "balanceType": "AVAILABLE"
+    },
+    {
+     "amount": 50000,
+     "balanceType": "CURRENT"
+    }
+   ]
+  },
+  {
+   "bankId": "BCYPCY2N",
+   "accountId": "351012345675",
+   "accountAlias": "ANDREAS",
+   "accountType": "Loan",
+   "accountName": "ANDREAS MICHAEL",
+   "IBAN": "CY11002003510000000012345671",
+   "currency": "EUR",
+   "infoTimeStamp": "1511779237",
+   "maturityDate": "9/11/2019",
+   "lastPaymentDate": "9/11/2019",
+   "nextPaymentDate": "9/12/2018",
+   "remainingInstallments": 6,
+   "balances": [
+    {
+     "amount": 50000,
+     "balanceType": "AVAILABLE"
+    },
+    {
+     "amount": 50000,
+     "balanceType": "CURRENT"
+    }
+   ]
+  },
+  {
+   "bankId": "BCYPCY2N",
+   "accountId": "351092345676",
+   "accountAlias": "DEMETRIS",
+   "accountType": "Fixed Deposit",
+   "accountName": "DEMETRIS KOSTA",
+   "IBAN": "CY96002003510000009234567200",
+   "currency": "EUR",
+   "infoTimeStamp": "1511779237",
+   "maturityDate": "25/10/2018",
+   "lastPaymentDate": "25/10/2018",
+   "balances": [
+    {
+     "amount": 50000,
+     "balanceType": "AVAILABLE"
+    },
+    {
+     "amount": 50000,
+     "balanceType": "CURRENT"
+    }
+   ]
+  }
+ ],
+ "statements": {
+  "351012345671": {
+   "account": {
+    "bankId": "BCYPCY2N",
+    "accountId": "351012345671",
+    "accountAlias": "ANDREAS",
+    "accountType": "CURRENT",
+    "accountName": "ANDREAS MICHAEL",
+    "IBAN": "CY11002003510000000012345671",
+    "currency": "EUR",
+    "infoTimeStamp": "1511779237"
+   },
+   "transaction": [
+    {
+     "id": "6b09c791cc54037375bafad9",
+     "dcInd": "DEBIT",
+     "transactionAmount": {
+      "amount": 1.23,
+      "currency": "EUR"
+     },
+     "description": "Trust Issues test",
+     "postingDate": "27/11/2026",
+     "valueDate": "27/11/2026",
+     "transactionType": "PAYMENT"
+    },
+    {
+     "id": "6b09c8c393262c0dd382a722",
+     "transactionAmount": {
+      "amount": 1.11,
+      "currency": "EUR"
+     },
+     "postingDate": "27/11/2026",
+     "valueDate": "27/11/2026"
+    },
+    {
+     "id": "6b09c8c393262c0dd382a723",
+     "transactionAmount": {
+      "amount": 2.22,
+      "currency": "EUR"
+     },
+     "postingDate": "27/11/2026",
+     "valueDate": "27/11/2026"
+    },
+    {
+     "id": "6b09c8c493262c0dd382a727",
+     "transactionAmount": {
+      "amount": 3.33,
+      "currency": "EUR"
+     },
+     "postingDate": "27/11/2026",
+     "valueDate": "27/11/2026"
+    },
+    {
+     "id": "6b09c8c4cc54037375bafb48",
+     "transactionAmount": {
+      "amount": 9
+     },
+     "postingDate": "27/11/2026",
+     "valueDate": "27/11/2026"
+    },
+    {
+     "id": "6b09cafa93262c0dd382a770",
+     "dcInd": "DEBIT",
+     "transactionAmount": {
+      "amount": 2,
+      "currency": "EUR"
+     },
+     "description": "unknown BoC account",
+     "postingDate": "27/11/2026",
+     "valueDate": "27/11/2026",
+     "transactionType": "PAYMENT"
+    },
+    {
+     "id": "6b09d5f493262c0dd382a8b2",
+     "dcInd": "DEBIT",
+     "transactionAmount": {
+      "amount": 2,
+      "currency": "EUR"
+     },
+     "description": "foreign IBAN",
+     "postingDate": "27/11/2026",
+     "valueDate": "27/11/2026",
+     "transactionType": "PAYMENT"
+    }
+   ]
+  },
+  "351092345672": {
+   "account": {
+    "bankId": "BCYPCY2N",
+    "accountId": "351092345672",
+    "accountAlias": "DEMETRIS",
+    "accountType": "CARD",
+    "accountName": "DEMETRIS KOSTA",
+    "IBAN": "CY96002003510000009234567200",
+    "currency": "EUR",
+    "infoTimeStamp": "1511779237"
+   },
+   "transaction": []
+  },
+  "351012345673": {
+   "account": {
+    "bankId": "BCYPCY2N",
+    "accountId": "351012345673",
+    "accountAlias": "GEORGE",
+    "accountType": "SAVINGS",
+    "accountName": "GEORGE ANDREOU",
+    "IBAN": "CY34002003510000001234567300",
+    "currency": "EUR",
+    "infoTimeStamp": "1511779237"
+   },
+   "transaction": [
+    {
+     "id": "6b09c791cc54037375bafadb",
+     "dcInd": "CREDIT",
+     "transactionAmount": {
+      "amount": 1.23,
+      "currency": "EUR"
+     },
+     "description": "Trust Issues test",
+     "postingDate": "27/11/2026",
+     "valueDate": "27/11/2026",
+     "transactionType": "PAYMENT"
+    }
+   ]
+  },
+  "351012345674": {
+   "account": {
+    "bankId": "BCYPCY2N",
+    "accountId": "351012345674",
+    "accountAlias": "CHRISTOS",
+    "accountType": "30d NOTICE",
+    "accountName": "CHRISTOS SAVVA",
+    "IBAN": "CY56002003510000001234567400",
+    "currency": "EUR",
+    "infoTimeStamp": "1511779237"
+   },
+   "transaction": []
+  },
+  "351012345675": {
+   "account": {
+    "bankId": "BCYPCY2N",
+    "accountId": "351012345675",
+    "accountAlias": "ANDREAS",
+    "accountType": "Loan",
+    "accountName": "ANDREAS MICHAEL",
+    "IBAN": "CY11002003510000000012345671",
+    "currency": "EUR",
+    "infoTimeStamp": "1511779237",
+    "maturityDate": "9/11/2019",
+    "lastPaymentDate": "9/11/2019",
+    "nextPaymentDate": "9/12/2018",
+    "remainingInstallments": 6
+   },
+   "transaction": []
+  },
+  "351092345676": {
+   "account": {
+    "bankId": "BCYPCY2N",
+    "accountId": "351092345676",
+    "accountAlias": "DEMETRIS",
+    "accountType": "Fixed Deposit",
+    "accountName": "DEMETRIS KOSTA",
+    "IBAN": "CY96002003510000009234567200",
+    "currency": "EUR",
+    "infoTimeStamp": "1511779237",
+    "maturityDate": "25/10/2018",
+    "lastPaymentDate": "25/10/2018"
+   },
+   "transaction": []
+  }
+ }
+}

@@ -1,4 +1,4 @@
-"""Маршруты чтения (ключ чтения), новые поля ответа /v1/decisions и алерты по дропам с меткой NOT_MULE."""
+"""Маршруты чтения (ключ чтения), новые поля ответа /v1/serving/decisions и алерты по дропам с меткой NOT_MULE."""
 
 from __future__ import annotations
 
@@ -60,7 +60,7 @@ def _force(c: TestClient, action: str) -> None:
 def test_challenge_response_has_questions_and_deadline(c: TestClient) -> None:
     _force(c, "CHALLENGE")
     before = datetime.now(timezone.utc)
-    d = c.post("/v1/decisions", json=req(), headers=DATA).json()
+    d = c.post("/v1/serving/decisions", json=req(), headers=DATA).json()
     assert d["decision"] == "CHALLENGE" and d["action"]["flow_id"]
     assert d["expires_after_minutes"] == 30 and d["can_confirm_from"] is None
     exp = datetime.fromisoformat(d["expires_at"])
@@ -73,24 +73,24 @@ def test_challenge_response_has_questions_and_deadline(c: TestClient) -> None:
 
     # ответ без тревоги — решение прежнее; тревожный — HOLD, вопросы и срок больше не действуют
     calm = next(q for q in qs if "no" in q["options"])
-    a1 = c.post(f"/v1/decisions/{d['decision_id']}/answers", headers=DATA, json={"answers": [
+    a1 = c.post(f"/v1/serving/decisions/{d['decision_id']}/answers", headers=DATA, json={"answers": [
         {"question_id": calm["question_id"], "value": "no", "answered_at": "2026-11-28T10:00:00Z"}]}).json()
     assert a1["decision"] == "CHALLENGE" and a1["expires_at"] == d["expires_at"]
-    a2 = c.post(f"/v1/decisions/{d['decision_id']}/answers", headers=DATA, json={"answers": [
+    a2 = c.post(f"/v1/serving/decisions/{d['decision_id']}/answers", headers=DATA, json={"answers": [
         {"question_id": calm["question_id"], "value": "remote_access", "answered_at": "2026-11-28T10:01:00Z"}]}).json()
     assert a2["decision"] == "HOLD" and a2["questions"] is None and a2["expires_at"] is None
     assert a2["can_confirm_from"] is None
 
-    stored = c.get(f"/v1/decisions/{d['decision_id']}", headers=READ).json()
+    stored = c.get(f"/v1/serving/decisions/{d['decision_id']}", headers=READ).json()
     assert stored["event_type"] == "CHALLENGE_ANSWERED" and stored["decision"]["decision"] == "HOLD"
 
 
 def test_cooling_off_has_can_confirm_from(c: TestClient) -> None:
     _force(c, "COOLING_OFF")
-    d = c.post("/v1/decisions", json=req(), headers=DATA).json()
+    d = c.post("/v1/serving/decisions", json=req(), headers=DATA).json()
     assert d["decision"] == "COOLING_OFF" and d["questions"] is None and d["expires_at"] is None
     hours = d["action"]["cooling_off_hours"]
-    rec = c.get(f"/v1/decisions/{d['decision_id']}", headers=READ).json()
+    rec = c.get(f"/v1/serving/decisions/{d['decision_id']}", headers=READ).json()
     assert datetime.fromisoformat(d["can_confirm_from"]) == datetime.fromisoformat(rec["created_at"]) + timedelta(hours=hours)
 
 
@@ -106,32 +106,32 @@ def test_old_decision_without_new_fields_still_reads() -> None:
 
 def test_decisions_list_filters_paging_and_no_open_iban(c: TestClient) -> None:
     iban = req()["creditor_iban"]
-    c.post("/v1/decisions", json=req(), headers=DATA)
-    assert c.get("/v1/decisions").status_code == 401
-    r = c.get("/v1/decisions", headers=READ, params={"limit": 3})
+    c.post("/v1/serving/decisions", json=req(), headers=DATA)
+    assert c.get("/v1/serving/decisions").status_code == 401
+    r = c.get("/v1/serving/decisions", headers=READ, params={"limit": 3})
     assert r.status_code == 200
     page1 = r.json()
     assert len(page1["items"]) == 3 and page1["next_cursor"]
     assert page1["items"][0]["payment_id"] == req()["payment_id"]  # новые сначала
     assert "features" not in page1["items"][0]
-    rest = c.get("/v1/decisions", headers=READ, params={"limit": 100, "cursor": page1["next_cursor"]}).json()
+    rest = c.get("/v1/serving/decisions", headers=READ, params={"limit": 100, "cursor": page1["next_cursor"]}).json()
     assert len(page1["items"]) + len(rest["items"]) == 7 and rest["next_cursor"] is None
 
-    holds = c.get("/v1/decisions", headers=READ, params={"decision": "HOLD"}).json()["items"]
+    holds = c.get("/v1/serving/decisions", headers=READ, params={"decision": "HOLD"}).json()["items"]
     assert holds and all(x["decision"]["decision"] == "HOLD" for x in holds)
-    one = c.get("/v1/decisions", headers=READ, params={"payment_id": req()["payment_id"], "include_features": True})
+    one = c.get("/v1/serving/decisions", headers=READ, params={"payment_id": req()["payment_id"], "include_features": True})
     assert one.json()["items"][0]["features"]
-    since = c.get("/v1/decisions", headers=READ, params={"since": "2026-11-27T00:00:00Z"}).json()["items"]
+    since = c.get("/v1/serving/decisions", headers=READ, params={"since": "2026-11-27T00:00:00Z"}).json()["items"]
     assert [x["payment_id"] for x in since] == [req()["payment_id"]]
 
-    full = c.get("/v1/decisions", headers=READ, params={"limit": 100, "include_features": True}).text
+    full = c.get("/v1/serving/decisions", headers=READ, params={"limit": 100, "include_features": True}).text
     assert iban not in full and "".join(iban.split()) not in full
-    assert c.get("/v1/decisions/dec_nope", headers=READ).status_code == 404
-    assert c.get("/v1/decisions", headers=READ, params={"decision": "MAYBE"}).status_code == 422
+    assert c.get("/v1/serving/decisions/dec_nope", headers=READ).status_code == 404
+    assert c.get("/v1/serving/decisions", headers=READ, params={"decision": "MAYBE"}).status_code == 422
 
 
 def test_timeseries(c: TestClient) -> None:
-    c.post("/v1/decisions", json=req(), headers=DATA)
+    c.post("/v1/serving/decisions", json=req(), headers=DATA)
     r = c.get("/v1/monitoring/timeseries", headers=READ, params={"since": "2026-11-01T00:00:00Z"})
     assert r.status_code == 200
     pts = r.json()["points"]
@@ -149,22 +149,22 @@ def test_timeseries(c: TestClient) -> None:
 
 
 def test_account_graph(c: TestClient) -> None:
-    g = c.get("/v1/accounts/acc_student_mule/graph", headers=READ)
+    g = c.get("/v1/serving/accounts/acc_student_mule/graph", headers=READ)
     assert g.status_code == 200, g.text
     body = g.json()
     assert body["customer_id"] == "cust_student_mule" and body["iban_hash"].startswith("ih_")
     assert body["senders"] and all(s["counterparty_iban_hash"].startswith("ih_") for s in body["senders"])
     assert body["shared_devices"] and body["shared_devices"][0]["other_count"] >= 1
-    assert len(c.get("/v1/accounts/acc_student_mule/graph", headers=READ, params={"limit": 1}).json()["senders"]) == 1
-    assert c.get("/v1/accounts/acc_nope/graph", headers=READ).status_code == 404
-    assert c.get("/v1/accounts/bad id/graph", headers=READ).status_code == 400
+    assert len(c.get("/v1/serving/accounts/acc_student_mule/graph", headers=READ, params={"limit": 1}).json()["senders"]) == 1
+    assert c.get("/v1/serving/accounts/acc_nope/graph", headers=READ).status_code == 404
+    assert c.get("/v1/serving/accounts/bad id/graph", headers=READ).status_code == 400
 
 
 def test_model_report(c: TestClient) -> None:
-    r = c.get("/v1/models/fraud-0001/report", headers=READ)
+    r = c.get("/v1/training/models/fraud-0001/report", headers=READ)
     assert r.status_code == 200 and r.json()
-    assert c.get("/v1/models/fraud-0099/report", headers=READ).status_code == 404
-    assert c.get("/v1/models/evil/report", headers=READ).status_code == 400
+    assert c.get("/v1/training/models/fraud-0099/report", headers=READ).status_code == 404
+    assert c.get("/v1/training/models/evil/report", headers=READ).status_code == 400
 
 
 # --- алерты по дропам ------------------------------------------------------------------
@@ -185,16 +185,16 @@ def test_mule_alerts_respect_not_mule(c: TestClient, released: Settings) -> None
     later = now + timedelta(hours=1)
     label = LabelRow(subject_type="ACCOUNT", subject_id=target, label="NOT_MULE", case_id="case_x",
                      event_time=later, known_at=later, source="AML")
-    assert c.post("/v1/labels", headers=DATA, json={"labels": [label.model_dump(mode="json")]}).status_code == 201
+    assert c.post("/v1/serving/labels", headers=DATA, json={"labels": [label.model_dump(mode="json")]}).status_code == 201
 
-    listed = c.get("/v1/mule-alerts", headers=READ, params={"account_id": target}).json()["items"]
+    listed = c.get("/v1/serving/mule-alerts", headers=READ, params={"account_id": target}).json()["items"]
     assert [a["status"] for a in listed] == ["DISMISSED"]
-    open_ = c.get("/v1/mule-alerts", headers=READ, params={"status": "OPEN", "limit": 2}).json()
+    open_ = c.get("/v1/serving/mule-alerts", headers=READ, params={"status": "OPEN", "limit": 2}).json()
     assert len(open_["items"]) == 2 and open_["next_cursor"] == "2" and open_["total"] < len(accounts)
-    all_open = c.get("/v1/mule-alerts", headers=READ, params={"status": "OPEN", "limit": 1000}).json()["items"]
+    all_open = c.get("/v1/serving/mule-alerts", headers=READ, params={"status": "OPEN", "limit": 1000}).json()["items"]
     assert target not in {a["account_id"] for a in all_open}
     if "acc_student_mule" in accounts:  # поздняя метка MULE хранилища меток образца
-        st = c.get("/v1/mule-alerts", headers=READ, params={"account_id": "acc_student_mule"}).json()["items"]
+        st = c.get("/v1/serving/mule-alerts", headers=READ, params={"account_id": "acc_student_mule"}).json()["items"]
         assert st[0]["status"] == "CONFIRMED"
 
     # следующий день: по счёту с NOT_MULE нового алерта нет

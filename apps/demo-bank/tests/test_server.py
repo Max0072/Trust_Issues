@@ -131,7 +131,7 @@ def test_creating_cases_through_the_proxy_is_forbidden(proxied):
 
 def test_unknown_routes_are_not_forwarded(proxied):
     c, rec = proxied
-    for path in ("/api/v1/decisions", "/api/bank/v1/decisions", "/api/operator/v1/cases/x/delete",
+    for path in ("/api/v1/serving/decisions", "/api/bank/v1/serving/decisions", "/api/operator/v1/cases/x/delete",
                  "/api/bank/v1/payments/a/b/c", "/api/../admin", "/api/bank/v1/payments/bad id", "/api/admin/v1/payments"):
         assert c.post(path, json={}).status_code == 404, path
     n = len(rec.calls)

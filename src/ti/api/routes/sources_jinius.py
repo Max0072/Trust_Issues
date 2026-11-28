@@ -1,11 +1,12 @@
 """Источник Jinius (B2B-платежи поставщикам): проверка ремиттанса решением ядра и выгрузка истории.
 
-* ``POST /v1/sources/jinius/remittances/screen`` — файл ремиттанса (JSON) или список строк →
+* ``POST /v1/serving/sources/jinius/remittances/screen`` — файл ремиттанса (JSON) или список строк →
   ``screen(...)`` с функцией решения ядра → построчный результат и итог по файлу
   (``SEND_ALL`` / ``SEND_WITHOUT_STOPPED`` / ``STOP_FILE``). Ничего не отправляет.
-* ``POST /v1/sources/jinius/datasets`` — история отправленных платежей → новая загрузка (payees, payments);
-  назначение SERVING по умолчанию (история для решений: известные поставщики; меток нет — в обучение
-  не идёт), ``purpose`` в теле. Commit проходит вместе с остальными сущностями клиента (customers, accounts…).
+* ``POST /v1/serving/sources/jinius/datasets`` — история отправленных платежей → новая загрузка (payees, payments);
+  всегда в контур работы (SERVING: история для решений, известные поставщики; меток нет — в обучение
+  не идёт). Commit — ``POST /v1/serving/datasets/{upload_id}/commit``; проходит
+  вместе с остальными сущностями клиента (customers, accounts…).
 
 Ядро только решает: отправку файла в Jinius по итогу проверки делает приложение банка.
 
@@ -39,7 +40,7 @@ from ti.sources import jinius
 
 log = logging.getLogger("ti.api.sources.jinius")
 
-router = APIRouter(tags=["sources-jinius"])
+router = APIRouter(tags=["serving-sources-jinius"])
 
 BATCH_DEVICE_ID = "channel:jinius-batch"
 """Служебный device_id канала B2B-файлов: не устройство клиента. В devices его нет → признаки
@@ -176,8 +177,6 @@ class JiniusDatasetBody(BaseModel):
     session_id: str | None = None
     batch_no: str | None = None
     """Только платежи одного файла (параметр ``batchNo`` Jinius)."""
-    purpose: DatasetPurpose = DatasetPurpose.SERVING
-    """Назначение загрузки: SERVING (по умолчанию) — история для решений; TRAINING — в обучение."""
 
 
 def export_context(body: JiniusDatasetBody) -> jinius.ExportContext:
@@ -218,7 +217,7 @@ def _inputs(body: ScreenBody) -> tuple[jinius.RemittanceFile | list[jinius.Remit
                        errors=_errors_without_input(exc)) from None
 
 
-@router.post("/v1/sources/jinius/remittances/screen")
+@router.post("/v1/serving/sources/jinius/remittances/screen")
 def jinius_screen(body: ScreenBody, request: Request, svc: DataSvc) -> dict[str, Any]:
     """Проверка файла или строк до отправки: решение ядра по каждой строке и итог по файлу."""
     items, header = _inputs(body)
@@ -227,7 +226,7 @@ def jinius_screen(body: ScreenBody, request: Request, svc: DataSvc) -> dict[str,
     return screening_dump(result)
 
 
-@router.post("/v1/sources/jinius/datasets", status_code=201)
+@router.post("/v1/serving/sources/jinius/datasets", status_code=201)
 def jinius_dataset(body: JiniusDatasetBody, request: Request, svc: DataSvc) -> dict[str, Any]:
     """История отправленных платежей → файлы новой загрузки (payees, payments). Commit — отдельно."""
     client = _client(request, required=True)
@@ -237,19 +236,19 @@ def jinius_dataset(body: JiniusDatasetBody, request: Request, svc: DataSvc) -> d
     s = svc.settings
     root = paths.uploads_root(s.data_root)
     root.mkdir(parents=True, exist_ok=True)
-    upload_id = pipeline.upload_create(s, body.purpose)
+    upload_id = pipeline.upload_create(s, DatasetPurpose.SERVING)
     with tempfile.TemporaryDirectory(prefix=".source_", dir=root) as tmp:
         for entity, path in export.write(Path(tmp)).items():
             pipeline.upload_put(upload_id, entity, path, s, fmt="parquet")
     return {
         "upload_id": upload_id,
         "status": "OPEN",
-        "purpose": body.purpose.value,
+        "purpose": DatasetPurpose.SERVING.value,
         "rows": {"payees": len(export.payees), "payments": len(export.payments)},
         "skipped": {"pending": export.skipped_pending, "non_eur": export.skipped_non_eur,
                     "no_time": export.skipped_no_time},
         "missing_bic": export.missing_bic,
-        "next": f"POST /v1/datasets/{upload_id}/commit",
+        "next": f"POST /v1/serving/datasets/{upload_id}/commit",
     }
 
 

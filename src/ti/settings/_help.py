@@ -19,13 +19,13 @@ ORDER = [
 
 WITHOUT_MODELS = {
     "works": [
-        "data uploads and labels (POST /v1/datasets, /v1/labels), payment outcomes",
+        "data uploads and labels (POST /v1/training/datasets, /v1/serving/datasets, /v1/serving/labels), payment outcomes",
         "training, approval and model release",
         "settings catalog, SHADOW service mode (LIVE only with models loaded), retraining policy",
         "reads (decision log, watchlist, alerts, monitoring), audit",
     ],
     "needs_models": [
-        "payment decisions and answers (POST /v1/decisions, …/answers): without loaded models they return "
+        "payment decisions and answers (POST /v1/serving/decisions, …/answers): without loaded models they return "
         "503 not_ready and nothing is logged",
         "budgets and thresholds: fraud model",
         "question flow by scam type: scam_type model",

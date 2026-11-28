@@ -245,8 +245,8 @@ def _timed(timings: dict[str, float], step: str) -> Iterator[None]:
 
 def run_commit(src_dir: Path, s: Settings, *, source: str | None = None,
                purpose: DatasetPurpose | str = DatasetPurpose.TRAINING) -> ValidationReport:
-    """`ti datasets commit <dir> [--purpose SERVING]`: файлы каталога → загрузка → проверка → версия датасета.
-    В версию входят только файлы каталога: метки работы (POST /v1/labels) в неё не подмешиваются."""
+    """`ti datasets commit <dir> --purpose training|serving`: файлы каталога → загрузка → проверка → версия датасета.
+    В версию входят только файлы каталога: метки работы (POST /v1/serving/labels) в неё не подмешиваются."""
     return _audited_commit(s, None, lambda: datasets.commit_directory(
         src_dir,
         paths.uploads_root(s.data_root),
@@ -302,7 +302,7 @@ def upload_put(
 def upload_commit(upload_id: str, s: Settings, *, source: str | None = None,
                   progress: Callable[[Any], None] | None = None) -> ValidationReport:
     """Commit загрузки; ``progress`` — ход проверки (ti.contracts.CommitProgressCallback).
-    В версию входят только файлы загрузки: метки работы (POST /v1/labels) в неё не подмешиваются."""
+    В версию входят только файлы загрузки: метки работы (POST /v1/serving/labels) в неё не подмешиваются."""
     d = _existing_upload(upload_id, s)
     return _audited_commit(s, upload_id, lambda: datasets.commit_upload(
         d,
@@ -325,7 +325,7 @@ def run_append_labels(rows: Sequence[LabelRow], s: Settings) -> Path:
 
 def current_dataset_id(s: Settings) -> str | None:
     """«Актуальный датасет» для обучения: только TRAINING-версии (их метки и дельты между ними,
-    datasets.current_dataset). Хранилища меток и событий работы (POST /v1/labels, решения оператора,
+    datasets.current_dataset). Хранилища меток и событий работы (POST /v1/serving/labels, решения оператора,
     исходы, платежи) и SERVING-версии сюда не входят: из работы в обучение автоматически ничего не идёт;
     перенос — `ti datasets export-serving` → проверка человеком → commit как TRAINING. Если объединение не
     удалось — последняя TRAINING-версия, с предупреждением в журнале процесса."""
@@ -432,7 +432,7 @@ def read_training_run(run_id: str, s: Settings) -> TrainingRun:
 
 
 def list_training_runs(s: Settings, *, cursor: str | None = None, limit: int = 100):  # type: ignore[no-untyped-def]
-    """Страница запусков обучения, новые сверху (GET /v1/training-runs); оборванные — FAILED, как в
+    """Страница запусков обучения, новые сверху (GET /v1/training/runs); оборванные — FAILED, как в
     :func:`read_training_run`."""
     store = storage(s).training_runs
     page = store.page(descending=True, cursor=cursor, limit=limit)
@@ -897,7 +897,7 @@ _ALERTS_LOCK = threading.Lock()
 
 
 def all_labels(s: Settings, dataset_id: str | None = None) -> list[LabelRow]:
-    """Метки истории движка (SERVING, или ``dataset_id``) и хранилища POST /v1/labels (дубли не
+    """Метки истории движка (SERVING, или ``dataset_id``) и хранилища POST /v1/serving/labels (дубли не
     мешают: действующую метку выбирает потребитель по known_at)."""
     out: list[LabelRow] = []
     ds = dataset_id or serving_dataset_id(s)
@@ -955,7 +955,7 @@ def effective_alerts(alerts: Sequence[MuleAlert], labels: Sequence[LabelRow]) ->
 def apply_watchlist(
     snap: OnlineSnapshot, request: PaymentRequest, index: "watchlist_pkg.WatchlistIndex", iban_hash_key: bytes
 ) -> OnlineSnapshot:
-    """Записи watchlist (POST /v1/watchlist) → факт ``payee_on_watchlist`` для правила watchlist
+    """Записи watchlist (POST /v1/serving/watchlist) → факт ``payee_on_watchlist`` для правила watchlist
     слоя решений. Метка MULE онлайн-хранилища действует как прежде. Давность получателя для
     записи watchlist не известна (нет момента первого платежа) — считается недавним: HOLD."""
     facts = snap.facts
@@ -1016,7 +1016,7 @@ class EngineStatus(BaseModel):
 class DecisionMemory:
     """Решения процесса по decision_id и payment_id. Одна на Service: переживает перезагрузку
     движка (promote, rollback, PUT конфигурации). Чего нет в памяти, ищется в журнале решений
-    (``journal``, DecisionLogStore), так что ответы на вопросы и повтор /v1/decisions работают и
+    (``journal``, DecisionLogStore), так что ответы на вопросы и повтор /v1/serving/decisions работают и
     после рестарта процесса. В памяти — последние ``limit`` записей.
     """
 
@@ -1186,7 +1186,7 @@ class DecisionEngine:
         dataset_id = serving_dataset_id(s)  # история: только SERVING; None — пустая
         if dataset_id is None:
             log.warning("история движка пуста: SERVING-версий нет — решения как для клиентов без истории "
-                        "(загрузите данные клиентов: POST /v1/datasets?purpose=SERVING)")
+                        "(загрузите данные клиентов: POST /v1/serving/datasets)")
         else:
             try:
                 _check_fingerprint(dataset_id, s)
@@ -1366,7 +1366,7 @@ def record_outcome(
     payment_id: str, outcome: "OutcomeKind", occurred_at: datetime, *, memory: DecisionMemory,
     store: OnlineStore | None, iban_hash_key: bytes, events_dir: Path, outcomes: "OutcomeLog",
 ) -> "OutcomeResult":
-    """Исход поручения (POST /v1/payments/{id}/outcome).
+    """Исход поручения (POST /v1/serving/payments/{id}/outcome).
 
     Строка поручения с исходом (и его сессия) дописывается в хранилище событий — так её видит
     актуальный датасет и офлайн-расчёт признаков. known_at строки — когда платёж вошёл в историю
@@ -1415,7 +1415,7 @@ def record_outcome(
 
 
 # ---------------------------------------------------------------------------
-# Исход поручения (POST /v1/payments/{payment_id}/outcome)
+# Исход поручения (POST /v1/serving/payments/{payment_id}/outcome)
 # ---------------------------------------------------------------------------
 
 OutcomeKind = Literal["EXECUTED", "CANCELLED", "REJECTED"]
@@ -1762,7 +1762,7 @@ def run_bootstrap(
 
 
 # ---------------------------------------------------------------------------
-# Удаление по запросу субъекта (POST /v1/subjects/{customer_id}/erase)
+# Удаление по запросу субъекта (POST /v1/serving/subjects/{customer_id}/erase)
 # ---------------------------------------------------------------------------
 
 ERASURES_KEY = "audit.erasures"

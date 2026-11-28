@@ -101,11 +101,11 @@ def test_promote_and_rollback_whole_release(client: TestClient, fx: Settings) ->
     (ContractMismatch конфигурации) при ответе 200."""
     assert health(client)["ready"] is True
     mv2 = add_release(fx, 2)
-    r = client.post("/v1/models/mule-0002/promote", headers=ADMIN)
+    r = client.post("/v1/training/models/mule-0002/promote", headers=ADMIN)
     assert r.status_code == 200, r.text
     h = health(client)
     assert h["ready"] is True and h["models"] == mv2.as_dict() and h["decision_config_version"] == "dc-0002"
-    r = client.post("/v1/models/fraud/rollback", headers=ADMIN)
+    r = client.post("/v1/training/models/fraud/rollback", headers=ADMIN)
     assert r.status_code == 200, r.text
     h = health(client)
     assert h["ready"] is True and h["models"]["scam_type"] == "scam_type-0001"
@@ -117,7 +117,7 @@ def test_not_loadable_release_is_refused_with_409(client: TestClient, fx: Settin
     # конфигурация выпуска 3 рассчитана на чужие модели — не загрузится
     add_release(fx, 3, config_models=ModelVersions(fraud="fraud-0001", scam_type="scam_type-0001", mule="mule-0001"))
     before_registry = fx.registry.read_text()
-    r = client.post("/v1/models/fraud-0003/promote", headers=ADMIN)
+    r = client.post("/v1/training/models/fraud-0003/promote", headers=ADMIN)
     assert r.status_code == 409 and "не загружается" in r.json()["message"]
     assert "ContractMismatch" in r.json()["message"]
     assert fx.registry.read_text() == before_registry  # реестр не изменён
@@ -148,19 +148,19 @@ def test_cli_promote_refuses_like_http(fx: Settings, monkeypatch: pytest.MonkeyP
 
 def test_answers_survive_reload_and_restart(client: TestClient, fx: Settings) -> None:
     """Ответы на вопросы после PUT /v1/settings/decision-config получали 404 («нет среди недавних»)."""
-    d = client.post("/v1/decisions", json=control_requests()["maria_safe_account"], headers=DATA).json()
+    d = client.post("/v1/serving/decisions", json=control_requests()["maria_safe_account"], headers=DATA).json()
     cfg = client.get("/v1/settings/decision-config", headers=DATA).json()
     assert client.put("/v1/settings/decision-config", json=cfg, headers=ADMIN).status_code == 200
-    r = client.post(f"/v1/decisions/{d['decision_id']}/answers", json=alarming(client, d), headers=DATA)
+    r = client.post(f"/v1/serving/decisions/{d['decision_id']}/answers", json=alarming(client, d), headers=DATA)
     assert r.status_code == 200, r.text
     assert r.json()["decision"] == "HOLD"
-    d2 = client.post("/v1/decisions", json=control_requests()["andreas_new_iban"], headers=DATA).json()
+    d2 = client.post("/v1/serving/decisions", json=control_requests()["andreas_new_iban"], headers=DATA).json()
     ans2 = alarming(client, d2)
     with _app(fx) as restarted:  # новый процесс: решение ищется в журнале
-        r = restarted.post(f"/v1/decisions/{d2['decision_id']}/answers", json=ans2, headers=DATA)
+        r = restarted.post(f"/v1/serving/decisions/{d2['decision_id']}/answers", json=ans2, headers=DATA)
         assert r.status_code == 200, r.text
         assert r.json()["decision"] == "HOLD"
-        assert restarted.post("/v1/decisions/dec_nope/answers", json=ans2, headers=DATA).status_code == 404
+        assert restarted.post("/v1/serving/decisions/dec_nope/answers", json=ans2, headers=DATA).status_code == 404
 
 
 def test_decision_is_idempotent_by_payment_id(client: TestClient, fx: Settings) -> None:
@@ -168,16 +168,16 @@ def test_decision_is_idempotent_by_payment_id(client: TestClient, fx: Settings) 
     req = control_requests()["maria_safe_account"]
     log_dir = paths.decision_log_dir(fx.data_root)
     n0 = len(read_decision_log(log_dir))
-    first = client.post("/v1/decisions", json=req, headers=DATA).json()
-    second = client.post("/v1/decisions", json=req, headers=DATA).json()
+    first = client.post("/v1/serving/decisions", json=req, headers=DATA).json()
+    second = client.post("/v1/serving/decisions", json=req, headers=DATA).json()
     assert second == first
     assert len(read_decision_log(log_dir)) == n0 + 1
     # после перезагрузки движка (promote) и после рестарта процесса — то же решение
     add_release(fx, 2)
-    assert client.post("/v1/models/fraud-0002/promote", headers=ADMIN).status_code == 200
-    assert client.post("/v1/decisions", json=req, headers=DATA).json()["decision_id"] == first["decision_id"]
+    assert client.post("/v1/training/models/fraud-0002/promote", headers=ADMIN).status_code == 200
+    assert client.post("/v1/serving/decisions", json=req, headers=DATA).json()["decision_id"] == first["decision_id"]
     with _app(fx) as restarted:
-        again = restarted.post("/v1/decisions", json=req, headers=DATA).json()
+        again = restarted.post("/v1/serving/decisions", json=req, headers=DATA).json()
         assert again["decision_id"] == first["decision_id"] and again["decision"] == first["decision"]
     assert len(read_decision_log(log_dir)) == n0 + 1
 
@@ -188,10 +188,10 @@ def test_decision_is_idempotent_by_payment_id(client: TestClient, fx: Settings) 
 def test_decision_log_has_no_open_iban(client: TestClient, fx: Settings) -> None:
     reqs = control_requests()
     ibans = {r["creditor_iban"] for r in reqs.values()}
-    d = client.post("/v1/decisions", json=reqs["maria_safe_account"], headers=DATA).json()
-    r = client.post(f"/v1/decisions/{d['decision_id']}/answers", json=alarming(client, d), headers=DATA)
+    d = client.post("/v1/serving/decisions", json=reqs["maria_safe_account"], headers=DATA).json()
+    r = client.post(f"/v1/serving/decisions/{d['decision_id']}/answers", json=alarming(client, d), headers=DATA)
     assert r.status_code == 200, r.text
-    client.post("/v1/decisions", json=reqs["andreas_usual_supplier"], headers=DATA)
+    client.post("/v1/serving/decisions", json=reqs["andreas_usual_supplier"], headers=DATA)
     log_dir = paths.decision_log_dir(fx.data_root)
     written = [r for r in read_decision_log(log_dir) if r.payment_id in {q["payment_id"] for q in reqs.values()}]
     assert len(written) == 3
@@ -218,14 +218,14 @@ def test_no_open_iban_left_in_uploads_or_logs(tmp_path: Path, caplog: pytest.Log
         ibans |= {v for v in pq.read_table(UPLOAD / f"{f}.parquet").column(col).to_pylist() if v}
     caplog.set_level("DEBUG")
     with _app(s) as c:
-        up = c.post("/v1/datasets", headers=DATA).json()["upload_id"]
+        up = c.post("/v1/training/datasets", headers=DATA).json()["upload_id"]
         for f in sorted(UPLOAD.glob("*.parquet")):
-            r = c.put(f"/v1/datasets/{up}/files/{f.stem}", content=f.read_bytes(), headers=DATA)
+            r = c.put(f"/v1/training/datasets/{up}/files/{f.stem}", content=f.read_bytes(), headers=DATA)
             assert r.status_code == 200, r.text
-        c.put(f"/v1/datasets/{up}/files/control_cases", content=(UPLOAD / "control_cases.json").read_bytes(),
+        c.put(f"/v1/training/datasets/{up}/files/control_cases", content=(UPLOAD / "control_cases.json").read_bytes(),
               headers=DATA)
-        assert c.post(f"/v1/datasets/{up}/commit?wait=true", headers=DATA).status_code == 200
-        c.post("/v1/decisions", json=control_requests()["maria_safe_account"], headers=DATA)
+        assert c.post(f"/v1/training/datasets/{up}/commit?wait=true", headers=DATA).status_code == 200
+        c.post("/v1/serving/decisions", json=control_requests()["maria_safe_account"], headers=DATA)
     for f in s.data_root.rglob("*"):
         if not f.is_file():
             continue
@@ -258,20 +258,20 @@ def test_empty_iban_key_refused_without_dev_flag(tmp_path: Path, monkeypatch: py
 def test_upload_size_limit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     s = Settings(data_root=tmp_path / "data", iban_hash_key=IBAN_KEY, max_upload_bytes=1024)
     with _app(s) as c:
-        up = c.post("/v1/datasets", headers=DATA).json()["upload_id"]
+        up = c.post("/v1/training/datasets", headers=DATA).json()["upload_id"]
         big = b"customer_id,customer_type\n" + b"cust_x,RETAIL\n" * 200
-        r = c.put(f"/v1/datasets/{up}/files/customers", content=big, headers={**DATA, "Content-Type": "text/csv"})
+        r = c.put(f"/v1/training/datasets/{up}/files/customers", content=big, headers={**DATA, "Content-Type": "text/csv"})
         assert r.status_code == 413 and r.json()["error"] == "payload_too_large"
 
         def chunks():  # без Content-Length: предел проверяется по мере чтения потока
             for _ in range(200):
                 yield b"cust_x,RETAIL\n"
 
-        r = c.put(f"/v1/datasets/{up}/files/customers", content=chunks(),
+        r = c.put(f"/v1/training/datasets/{up}/files/customers", content=chunks(),
                   headers={**DATA, "Content-Type": "text/csv"})
         assert r.status_code == 413
         small = b"customer_id,customer_type\ncust_x,RETAIL\n"
-        r = c.put(f"/v1/datasets/{up}/files/customers", content=small, headers={**DATA, "Content-Type": "text/csv"})
+        r = c.put(f"/v1/training/datasets/{up}/files/customers", content=small, headers={**DATA, "Content-Type": "text/csv"})
         assert r.status_code == 200 and r.json()["bytes"] == len(small)
     leftovers = [p.name for p in paths.uploads_root(s.data_root).iterdir() if p.name.startswith(".incoming")]
     assert leftovers == []

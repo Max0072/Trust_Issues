@@ -130,5 +130,5 @@ def test_commit_rejected_prints_report(tmp_path: Path) -> None:
     shutil.copytree(UPLOAD, src)
     cust = pd.read_parquet(src / "customers.parquet")
     pd.concat([cust, cust.iloc[:1]]).to_parquet(src / "customers.parquet", index=False)  # дубликат ключа
-    r = CliRunner().invoke(app, ["datasets", "commit", str(src)], env=_env(tmp_path / "data"))
+    r = CliRunner().invoke(app, ["datasets", "commit", str(src), "--purpose", "training"], env=_env(tmp_path / "data"))
     assert r.exit_code == 1 and "REJECTED" in r.stdout and "отклонены" in r.stderr

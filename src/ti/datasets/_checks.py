@@ -462,7 +462,7 @@ def mature_labels(
     видит то, что было известно тогда.
 
     Уже существующие строки MATURATION, которым предшествует другая метка того же
-    платежа, отбрасываются (метка задним числом через POST /v1/labels).
+    платежа, отбрасываются (метка задним числом через POST /v1/serving/labels).
     """
     if payments is None or period_to is None:
         return list(labels)

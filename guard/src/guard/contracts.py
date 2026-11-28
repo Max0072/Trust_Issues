@@ -61,7 +61,7 @@ class ChallengeInfo(_M):
 
 
 class CoreDecision(_M):
-    """Ответ POST /v1/decisions (и /answers) в разборе guard.
+    """Ответ POST /v1/serving/decisions (и /answers) в разборе guard.
 
     ``applied_action`` — что применить (BUILD-2); если ядро поля ещё не шлёт: SHADOW → ALLOW,
     иначе ``decision.decision``. Поля ниже — сверх контракта ``Decision``; ядро может их вернуть
@@ -90,7 +90,7 @@ OutcomeKind = Literal["EXECUTED", "CANCELLED", "REJECTED"]
 
 
 class WatchlistEntry(_M):
-    """Тело POST /v1/watchlist.
+    """Тело POST /v1/serving/watchlist.
 
     Получатель платежа — по ``payment_id`` (+ ``decision_id``): IBAN знает только ядро (хеш в
     журнале решений), guard его не хранит. Счёт BoC — по ``account_id``. Ровно одно из двух.
@@ -221,7 +221,7 @@ class StoppedPayment(_M):
     final: FinalState | None = None
     final_at: AwareDatetime | None = None
     outcome_reported: bool = False
-    """Исход сообщён ядру (POST /v1/payments/{id}/outcome). False при final — повтор при обращении
+    """Исход сообщён ядру (POST /v1/serving/payments/{id}/outcome). False при final — повтор при обращении
     или ``POST /v1/payments/expire-due``, если ядро было недоступно."""
     outcome_rejected: OutcomeRejection | None = None
     """Ядро ответило 4xx на исход: не доставлен и не повторяется (отдельно от «ещё не дошёл»)."""

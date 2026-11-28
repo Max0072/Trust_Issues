@@ -213,7 +213,7 @@ MODEL_TRAINING_STEPS: frozenset[TrainingStep] = frozenset(
 
 
 class DatasetCommitStatus(StrEnum):
-    """Состояние загрузки (GET /v1/datasets/{upload_id})."""
+    """Состояние загрузки (GET /v1/training|serving/datasets/{upload_id})."""
 
     UPLOADING = "UPLOADING"
     """Загрузка открыта, commit не запускался."""

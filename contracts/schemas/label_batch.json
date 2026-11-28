@@ -2,7 +2,7 @@
   "$defs": {
     "LabelRow": {
       "additionalProperties": false,
-      "description": "Строка метки (data-spec.md, «Метки»; тело POST /v1/labels).",
+      "description": "Строка метки (data-spec.md, «Метки»; тело POST /v1/serving/labels).",
       "properties": {
         "subject_type": {
           "$ref": "#/$defs/SubjectType"
@@ -96,7 +96,7 @@
     }
   },
   "additionalProperties": false,
-  "description": "Обёртка для JSON-схемы и для POST /v1/labels пакетом.",
+  "description": "Обёртка для JSON-схемы и для POST /v1/serving/labels пакетом.",
   "properties": {
     "schema_version": {
       "default": "1.0",

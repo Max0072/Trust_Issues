@@ -1,4 +1,4 @@
-"""Ход commit (CommitProgressCallback) и файлы загрузки для статуса GET /v1/datasets/{upload_id}."""
+"""Ход commit (CommitProgressCallback) и файлы загрузки для статуса GET /v1/training/datasets/{upload_id}."""
 
 from __future__ import annotations
 

@@ -12,7 +12,7 @@ from ti.api.deps import DATASET_ID, RUN_ID, AdminSvc, ReadSvc, check_id
 from ti.api.pipeline import dump
 from ti.contracts import DEFAULT_PAGE_LIMIT, MAX_PAGE_LIMIT, TrainingParams
 
-router = APIRouter(tags=["training"])
+router = APIRouter(tags=["training-runs"])
 
 
 class TrainingRunRequest(BaseModel):
@@ -21,7 +21,7 @@ class TrainingRunRequest(BaseModel):
     params: TrainingParams | None = None
 
 
-@router.post("/v1/training-runs", status_code=202)
+@router.post("/v1/training/runs", status_code=202)
 def start_training(svc: AdminSvc, body: TrainingRunRequest | None = None) -> dict[str, Any]:
     body = body or TrainingRunRequest()
     if body.dataset_id is not None:
@@ -29,7 +29,7 @@ def start_training(svc: AdminSvc, body: TrainingRunRequest | None = None) -> dic
     return dump(svc.start_training(body.dataset_id, body.params))
 
 
-@router.get("/v1/training-runs")
+@router.get("/v1/training/runs")
 def list_training_runs(
     svc: ReadSvc,
     cursor: Annotated[str | None, Query(pattern=r"^\d{1,9}$")] = None,
@@ -40,7 +40,7 @@ def list_training_runs(
     return {"items": dump(page.items), "next_cursor": page.next_cursor}
 
 
-@router.get("/v1/training-runs/{run_id}")
+@router.get("/v1/training/runs/{run_id}")
 def get_training(run_id: str, svc: ReadSvc) -> dict[str, Any]:
     check_id(run_id, RUN_ID, "run_id")
     return dump(pipeline.read_training_run(run_id, svc.settings))

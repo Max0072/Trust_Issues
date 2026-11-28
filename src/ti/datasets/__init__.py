@@ -28,7 +28,7 @@ from ti.datasets._store import DatasetRejected, append_events, current_dataset
 
 
 def create_upload(uploads_root: Path, purpose: DatasetPurpose | str = DatasetPurpose.TRAINING) -> str:
-    """Создать пустую загрузку (POST /v1/datasets). Возвращает upload_id вида ``up_NNNN``.
+    """Создать пустую загрузку (POST /v1/training/datasets или /v1/serving/datasets). Возвращает upload_id вида ``up_NNNN``.
 
     ``purpose`` — назначение будущей версии: TRAINING (обучение, пороги, мониторинг) или SERVING
     (история движка решений); хранится в ``purpose.json`` загрузки."""
@@ -47,7 +47,7 @@ def put_entity_file(
     *,
     fmt: Literal["parquet", "csv"] | None = None,
 ) -> Path:
-    """Положить файл сущности в загрузку (PUT /v1/datasets/{id}/files/{entity}).
+    """Положить файл сущности в загрузку (PUT /v1/training|serving/datasets/{id}/files/{entity}).
 
     Принимает Parquet или CSV (UTF-8; формат по расширению или ``fmt``). Хранит как
     ``<upload_dir>/<entity>.parquet`` в upload-форме. Неизвестная сущность → ValueError.
@@ -100,7 +100,7 @@ def commit_upload(
 
     * все сущности в stored-форме (``ti.contracts.write_entity(..., stored=True)``): IBAN-колонки
       заменены по ``ti.contracts.IBAN_COLUMNS`` (``hash_iban``, ``iban_country``, ``iban_bank_code``);
-    * ``labels.parquet`` = метки загрузки + метки из ``labels_store_dir`` (POST /v1/labels) +
+    * ``labels.parquet`` = метки загрузки + метки из ``labels_store_dir`` (POST /v1/serving/labels) +
       созревание: платёж без метки, у которого ``event_time + maturation_days <= period.to``,
       получает HONEST с source=MATURATION, known_at = event_time + maturation_days;
       файл пишется через ``ti.contracts.write_labels``;
@@ -133,7 +133,7 @@ def commit_directory(
     source: str | None = None,
     purpose: DatasetPurpose | str = DatasetPurpose.TRAINING,
 ) -> ValidationReport:
-    """`ti datasets commit <dir> [--purpose SERVING]`: create_upload + put_entity_file для каждого
+    """`ti datasets commit <dir> --purpose training|serving`: create_upload + put_entity_file для каждого
     ``<entity>.parquet|csv`` в ``src_dir`` (+ control_cases.json) + commit_upload."""
     return _store.commit_directory(
         src_dir,
@@ -163,7 +163,7 @@ def read_upload_report(upload_dir: Path) -> ValidationReport | None:
 
 
 def append_labels(labels_store_dir: Path, rows: Sequence[LabelRow]) -> Path:
-    """POST /v1/labels: дописать метки новым файлом ``labels_NNNN.parquet`` (ti.contracts.write_labels).
+    """POST /v1/serving/labels: дописать метки новым файлом ``labels_NNNN.parquet`` (ti.contracts.write_labels).
 
     Старые строки не меняются: замена метки = новая строка с более поздним known_at.
     Ссылки на субъекты проверяются при следующем commit, не здесь.

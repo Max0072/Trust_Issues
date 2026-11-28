@@ -28,9 +28,9 @@ def _request(payment_id: str, account_id: str) -> dict:
 def test_boc_upload_commits_as_serving_and_decides(ready_client: TestClient, boc_env: None) -> None:  # noqa: F811
     c = ready_client
     c.app.state.boc_transport = SandboxLikeBoc()
-    r = c.post("/v1/sources/boc/datasets", json={"customer_id": CUSTOMER}, headers=DATA)
+    r = c.post("/v1/serving/sources/boc/datasets", json={"customer_id": CUSTOMER}, headers=DATA)
     assert r.status_code == 201, r.text
-    res = c.post(f"/v1/datasets/{r.json()['upload_id']}/commit?wait=true", headers=DATA)
+    res = c.post(f"/v1/serving/datasets/{r.json()['upload_id']}/commit?wait=true", headers=DATA)
     assert res.status_code == 200, res.text
     rep = res.json()
     assert rep["status"] == "COMMITTED"
@@ -52,13 +52,13 @@ def test_boc_upload_commits_as_serving_and_decides(ready_client: TestClient, boc
     for pid, account in (("p_boc_cur", "351012345671"), ("p_boc_card", "351092345672")):
         snap = svc.engine.store.snapshot(PaymentRequest.model_validate(_request(pid, account)))
         assert "customer" not in snap.missing and "debtor_account" not in snap.missing, snap.missing
-        d = c.post("/v1/decisions", json=_request(pid, account), headers=DATA)
+        d = c.post("/v1/serving/decisions", json=_request(pid, account), headers=DATA)
         assert d.status_code == 200, d.text
         assert 0.0 <= d.json()["risk_score"] <= 1.0
     assert pipeline.serving_dataset_id(s) is not None
 
     # граф счёта: проводки без контрагента не склеиваются в одного отправителя/получателя
     for account in ("351012345671", "351092345672"):
-        g = c.get(f"/v1/accounts/{account}/graph", headers=DATA)
+        g = c.get(f"/v1/serving/accounts/{account}/graph", headers=DATA)
         assert g.status_code == 200, g.text
         assert g.json()["senders"] == [] and g.json()["receivers"] == []

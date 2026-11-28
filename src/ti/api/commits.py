@@ -101,7 +101,7 @@ def wait(upload_id: str, timeout: float | None = None) -> None:
 
 
 def upload_status(upload_id: str, s: Settings) -> DatasetUploadStatus:
-    """GET /v1/datasets/{upload_id}: состояние, файлы, ход проверки, итог."""
+    """GET /v1/training/datasets/{upload_id} и /v1/serving/datasets/{upload_id}: состояние, файлы, ход проверки, итог."""
     d = pipeline._existing_upload(upload_id, s)
     st = read_commit_state(_state_store(s), upload_id)
     report = datasets.read_upload_report(d)

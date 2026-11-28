@@ -295,7 +295,7 @@ def s_maria() -> str:
     STATE["fraud_case"] = fraud_case
 
     # Ядро: запись watchlist по этому кейсу
-    wl = ok(core("GET", "/v1/watchlist", READ_KEY), "GET /v1/watchlist")
+    wl = ok(core("GET", "/v1/serving/watchlist", READ_KEY), "GET /v1/serving/watchlist")
     entries = [e for e in wl.get("items") or [] if e.get("case_id") == fraud_case and e.get("active", True)]
     expect(bool(entries), f"в watchlist нет активной записи по кейсу {fraud_case}: "
                           f"{[(e.get('case_id'), e.get('subject_type')) for e in wl.get('items') or []]}")
@@ -352,7 +352,7 @@ def s_shadow() -> str:
     expect(not cases_for(req["payment_id"]), "в SHADOW у платежа появился кейс")
     g = demo("GET", f"/api/bank/v1/payments/{req['payment_id']}")
     expect(g.status == 404, f"guard хранит состояние ALLOW-платежа: {g.brief(200)}")
-    rec = ok(core("GET", "/v1/decisions", READ_KEY, params={"payment_id": req["payment_id"]}), "GET /v1/decisions")
+    rec = ok(core("GET", "/v1/serving/decisions", READ_KEY, params={"payment_id": req["payment_id"]}), "GET /v1/serving/decisions")
     items = rec.get("items") or []
     expect(bool(items), "в журнале ядра нет решения SHADOW-платежа")
     d = items[0].get("decision") or {}  # запись журнала: решение — во вложенном decision
@@ -365,8 +365,8 @@ def s_shadow() -> str:
 def s_reads() -> str:
     """Маршруты чтения ядра ключом чтения."""
     out = []
-    d = ok(core("GET", "/v1/decisions", READ_KEY, params={"limit": 50}), "GET /v1/decisions")
-    expect(len(d.get("items") or []) > 0, "GET /v1/decisions: пусто")
+    d = ok(core("GET", "/v1/serving/decisions", READ_KEY, params={"limit": 50}), "GET /v1/serving/decisions")
+    expect(len(d.get("items") or []) > 0, "GET /v1/serving/decisions: пусто")
     out.append(f"decisions={len(d['items'])}")
     ts = ok(core("GET", "/v1/monitoring/timeseries", READ_KEY), "GET /v1/monitoring/timeseries")
     out.append(f"timeseries: {sorted(ts)[:6] if isinstance(ts, dict) else type(ts).__name__}")

@@ -74,22 +74,22 @@ def _no_secrets(text: str) -> None:
 def test_dataset_without_env_answers_503(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
     for k in ENV:
         monkeypatch.delenv(k, raising=False)
-    r = client.post("/v1/sources/boc/datasets", json={}, headers=DATA)
+    r = client.post("/v1/serving/sources/boc/datasets", json={}, headers=DATA)
     assert r.status_code == 503 and "BOC_CLIENT_ID" in r.json()["message"]
     assert "BOC_REDIRECT_URI" not in r.json()["message"]  # ядру адрес возврата не нужен
 
 
 def test_dataset_needs_data_key(client: TestClient, boc_env: None) -> None:
-    assert client.post("/v1/sources/boc/datasets", json={}).status_code == 401
+    assert client.post("/v1/serving/sources/boc/datasets", json={}).status_code == 401
 
 
 def test_core_has_no_boc_payment_routes(client: TestClient, boc_env: None, fake: FakeBoc) -> None:
     """Ядро только решает: создание, исполнение и статус платежа в BoC — дело приложения банка."""
-    assert client.post("/v1/sources/boc/payments", json={}, headers=DATA).status_code in (404, 405)
-    assert client.get("/v1/sources/boc/callback", params={"state": "x" * 40, "code": "c"}).status_code == 404
-    assert client.get("/v1/sources/boc/payments/PAY123", headers=DATA).status_code == 404
+    assert client.post("/v1/serving/sources/boc/payments", json={}, headers=DATA).status_code in (404, 405)
+    assert client.get("/v1/serving/sources/boc/callback", params={"state": "x" * 40, "code": "c"}).status_code == 404
+    assert client.get("/v1/serving/sources/boc/payments/PAY123", headers=DATA).status_code == 404
     paths_ = {getattr(r, "path", "") for r in client.app.routes}
-    assert not any(p.startswith("/v1/sources/boc/") and p != "/v1/sources/boc/datasets" for p in paths_)
+    assert not any(p.startswith("/v1/serving/sources/boc/") and p != "/v1/serving/sources/boc/datasets" for p in paths_)
     assert fake.calls == []
 
 
@@ -97,7 +97,7 @@ def test_dataset_export_creates_upload(
     client: TestClient, boc_env: None, fake: FakeBoc, settings, caplog: pytest.LogCaptureFixture,
 ) -> None:
     caplog.set_level(logging.DEBUG)
-    r = client.post("/v1/sources/boc/datasets", json={}, headers=DATA)
+    r = client.post("/v1/serving/sources/boc/datasets", json={}, headers=DATA)
     assert r.status_code == 201, r.text
     body = r.json()
     assert body["upload_id"].startswith("up_") and body["status"] == "OPEN"
@@ -106,7 +106,8 @@ def test_dataset_export_creates_upload(
                             "devices": 0, "sessions": 0, "payees": 0, "payments": 0, "labels": 0}
     d = paths.upload_dir(body["upload_id"], settings.data_root)
     assert (d / "accounts.parquet").is_file() and (d / "transactions.parquet").is_file()
-    assert client.get(f"/v1/datasets/{body['upload_id']}", headers=DATA).json()["purpose"] == "SERVING"
+    assert client.get(f"/v1/serving/datasets/{body['upload_id']}", headers=DATA).json()["purpose"] == "SERVING"
+    assert body["next"] == f"POST /v1/serving/datasets/{body['upload_id']}/commit"
     _no_secrets(r.text)
     _no_secrets(caplog.text)
 
@@ -129,7 +130,7 @@ class SandboxLikeBoc(FakeBoc):
 
 
 def _commit(client: TestClient, upload_id: str):  # type: ignore[no-untyped-def]
-    return client.post(f"/v1/datasets/{upload_id}/commit?wait=true", headers=DATA)
+    return client.post(f"/v1/serving/datasets/{upload_id}/commit?wait=true", headers=DATA)
 
 
 SOURCE_GAPS = {("transactions", "counterparty_iban"), ("transactions", "counterparty_name"),
@@ -147,7 +148,7 @@ def test_dataset_commit_as_serving_passes_with_source_gaps(client: TestClient, b
     """Загрузка — справочник истории (SERVING): все сущности на месте (клиент подписки, пустые
     устройства/сессии/получатели/платежи/метки), customer_id, opened_at и balance_after выведены.
     Commit проходит; поля, которых в песочнице нет (контрагент, тип платежа), — пустые, с предупреждением."""
-    r = client.post("/v1/sources/boc/datasets", json={"customer_id": "cust_boc_demo"}, headers=DATA)
+    r = client.post("/v1/serving/sources/boc/datasets", json={"customer_id": "cust_boc_demo"}, headers=DATA)
     assert r.status_code == 201, r.text
     res = _commit(client, r.json()["upload_id"])
     assert res.status_code == 200, res.text
@@ -157,18 +158,18 @@ def test_dataset_commit_as_serving_passes_with_source_gaps(client: TestClient, b
     _no_secrets(res.text)
 
 
-def test_dataset_purpose_training_is_explicit(client: TestClient, boc_env: None, fake: FakeBoc) -> None:
-    r = client.post("/v1/sources/boc/datasets", json={"purpose": "TRAINING"}, headers=DATA)
-    assert r.status_code == 201 and r.json()["purpose"] == "TRAINING"
-    up = r.json()["upload_id"]
-    assert client.get(f"/v1/datasets/{up}", headers=DATA).json()["purpose"] == "TRAINING"
-    assert client.post("/v1/sources/boc/datasets", json={"purpose": "OTHER"}, headers=DATA).status_code == 422
+def test_dataset_purpose_is_not_a_parameter(client: TestClient, boc_env: None, fake: FakeBoc) -> None:
+    """Источник пишет только в контур работы: параметра purpose нет (лишнее поле тела — 422)."""
+    for purpose in ("TRAINING", "SERVING"):
+        r = client.post("/v1/serving/sources/boc/datasets", json={"purpose": purpose}, headers=DATA)
+        assert r.status_code == 422, r.text
+    assert client.post("/v1/sources/boc/datasets", json={}, headers=DATA).status_code == 404
 
 
 def test_sandbox_accounts_without_iban_or_type(client: TestClient, boc_env: None) -> None:
     """Как в живой песочнице: счёт CARD без IBAN — допускается (account_type=CARD, iban пусто), не выдумывается."""
     client.app.state.boc_transport = SandboxLikeBoc()
-    r = client.post("/v1/sources/boc/datasets", json={}, headers=DATA)
+    r = client.post("/v1/serving/sources/boc/datasets", json={}, headers=DATA)
     res = _commit(client, r.json()["upload_id"])
     assert res.status_code == 200, res.text
     assert ("accounts", "iban") in _null_warnings(res.json())

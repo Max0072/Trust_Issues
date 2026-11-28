@@ -157,7 +157,7 @@ def test_manual_thresholds_flagged(client: TestClient) -> None:
 
 def _decide_full(c: TestClient, pid: str) -> dict:
     req = {**control_requests()["andreas_usual_supplier"], "payment_id": pid}
-    r = c.post("/v1/decisions", json=req, headers=DATA)
+    r = c.post("/v1/serving/decisions", json=req, headers=DATA)
     assert r.status_code == 200, r.text
     return r.json()
 

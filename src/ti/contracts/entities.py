@@ -265,7 +265,9 @@ TRANSACTIONS = EntitySpec(
         _c("remittance_info", S, required=False),
         _c("fraud_label", S, required=False, enum=E.FraudLabel, description="Только синтетика"),
         _c("device_id", S, required=False),
-        _c("balance_after", F),
+        _c("balance_after", F, nullable=True,
+           description="Остаток после проводки. Пусто — не известен (выписка без остатка или он не выводится "
+                       "корректно, как в песочнице BoC): признаки остатка по такой проводке — NaN (1.4)"),
         *_SERVICE,
     ),
 )

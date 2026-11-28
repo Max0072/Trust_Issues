@@ -7,14 +7,22 @@ decisions, обязательны), рядом пишутся: ``customers`` —
 
 Выводится из источника: ``customer_id`` счёта (сопоставление или клиент подписки), ``opened_at``
 (дата первой проводки счёта, без проводок — дата выгрузки), ``balance_after`` (обратным счётом от
-текущего остатка). Контрагента, его IBAN и типа платежа в песочнице нет, у карточных счетов (CARD)
-нет IBAN — они остаются пустыми, значения не выдумываются. Контракт (схема датасета 1.3) допускает
-эти пропуски: пустой контрагент ни с кем не связывается, пустой тип платежа — неизвестный.
+текущего остатка — только когда это корректно, иначе пусто, см. :func:`fill_balance_after`).
+
+Неполные проводки не дополняются выдуманными значениями: проводка без id, даты, направления
+(``dcInd``), суммы или валюты, не в EUR (курса нет) или повтор id пропускается и считается в
+:attr:`UploadTables.skipped` (причина → число) с предупреждением в журнал. Так песочница отдаёт,
+например, платежи, инициированные через API: только id, сумма и даты. Контрагента, его IBAN и типа платежа в песочнице нет, у карточных счетов (CARD)
+нет IBAN — они остаются пустыми, значения не выдумываются. Контракт (схема датасета 1.3, balance_after —
+1.4) допускает эти пропуски: пустой контрагент ни с кем не связывается, пустой тип платежа — неизвестный.
 """
 
 from __future__ import annotations
 
 import hashlib
+import logging
+import math
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -26,6 +34,18 @@ import pyarrow.parquet as pq
 from ti.contracts import enums as E
 from ti.contracts.entities import ENTITY_SPECS, arrow_type, normalize_iban
 from ti.sources.boc.client import BocClient
+
+log = logging.getLogger(__name__)
+
+# Причины пропуска проводки (ключи UploadTables.skipped).
+SKIP_NO_ID = "no_id"
+SKIP_NO_DATE = "no_booking_date"
+SKIP_NO_DIRECTION = "no_direction"
+SKIP_NO_AMOUNT = "no_amount"
+SKIP_NO_CURRENCY = "no_currency"
+SKIP_NOT_EUR = "currency_not_eur"
+SKIP_DUPLICATE = "duplicate_id"
+SKIP_UNKNOWN_ACCOUNT = "unknown_account"
 
 # Тип счёта песочницы → AccountType. Неизвестный тип → null (commit отклонит: account_type обязателен).
 _ACCOUNT_TYPES: dict[str, E.AccountType] = {
@@ -69,9 +89,10 @@ def _num(raw: Any) -> float | None:
     if raw is None or isinstance(raw, bool):
         return None
     try:
-        return float(raw)
+        x = float(raw)
     except (TypeError, ValueError):
         return None
+    return x if math.isfinite(x) else None
 
 
 def _str(raw: Any) -> str | None:
@@ -152,23 +173,44 @@ def _transactions_of(statement: Mapping[str, Any]) -> list[Mapping[str, Any]]:
     return []
 
 
+def _skip_reason(t: Mapping[str, Any], booked: date | None, amount: float | None,
+                 currency: str | None, direction: str | None) -> str | None:
+    if not _str(t.get("id")):
+        return SKIP_NO_ID
+    if booked is None:
+        return SKIP_NO_DATE
+    if direction is None:
+        return SKIP_NO_DIRECTION
+    if amount is None:
+        return SKIP_NO_AMOUNT
+    if currency is None:
+        return SKIP_NO_CURRENCY
+    if currency != "EUR":
+        return SKIP_NOT_EUR
+    return None
+
+
 def transaction_rows(
-    account_id: str, statement: Mapping[str, Any], *, fetched_at: datetime
+    account_id: str,
+    statement: Mapping[str, Any],
+    *,
+    fetched_at: datetime,
+    skipped: Counter[str] | None = None,
+    skipped_dates: list[date | None] | None = None,
 ) -> list[dict[str, Any]]:
     """Строки ``transactions`` (upload) из выписки одного счёта.
 
     ``transaction_id`` = ``boc:<account_id>:<id>``: один платёж виден в выписках обеих
     сторон, а ключ сущности — только ``transaction_id``. ``booking_datetime`` —
-    ``postingDate`` (только дата) в полночь UTC. ``amount_eur`` — только для EUR.
+    ``postingDate`` (только дата) в полночь UTC. Проводка без id, даты, направления, суммы или
+    валюты, не в EUR или с повтором id пропускается: причина считается в ``skipped``, дата
+    (может быть пустой) — в ``skipped_dates`` (по ней :func:`fill_balance_after` обрывает остаток).
     """
     known = _utc(fetched_at)
     out: list[dict[str, Any]] = []
+    seen: set[str] = set()
     for t in _transactions_of(statement):
-        raw_id = _str(t.get("id"))
         booked = parse_boc_date(t.get("postingDate"))
-        if not raw_id:
-            continue
-        booking = datetime(booked.year, booked.month, booked.day, tzinfo=timezone.utc) if booked else None
         amt = t.get("transactionAmount") if isinstance(t.get("transactionAmount"), dict) else {}
         amount = _num(amt.get("amount"))
         currency = _str(amt.get("currency"))
@@ -177,39 +219,89 @@ def transaction_rows(
         direction = direction.upper() if direction else None
         if direction not in {d.value for d in E.Direction}:
             direction = None
+        raw_id = _str(t.get("id"))
+        reason = _skip_reason(t, booked, amount, currency, direction)
+        if reason is None and raw_id in seen:
+            reason = SKIP_DUPLICATE
+        if reason is not None:
+            if skipped is not None:
+                skipped[reason] += 1
+            if skipped_dates is not None and reason != SKIP_DUPLICATE:
+                skipped_dates.append(booked)
+            continue
+        assert raw_id is not None and booked is not None and amount is not None
+        seen.add(raw_id)
+        booking = datetime(booked.year, booked.month, booked.day, tzinfo=timezone.utc)
         out.append(
             {
                 "transaction_id": f"boc:{account_id}:{raw_id}",
                 "account_id": account_id,
                 "booking_datetime": booking,
                 "direction": direction,
-                "amount": abs(amount) if amount is not None else None,
+                "amount": abs(amount),
                 "currency": currency,
-                "amount_eur": abs(amount) if amount is not None and currency == "EUR" else None,
+                "amount_eur": abs(amount),
                 "counterparty_iban": None,
                 "counterparty_name": None,
                 "payment_type": None,
                 "remittance_info": _str(t.get("description")),
                 "balance_after": None,
                 "event_time": booking,
-                "known_at": max(known, booking) if booking else known,
+                "known_at": max(known, booking),
             }
         )
     return out
 
 
-def fill_balance_after(rows: list[dict[str, Any]], balance: float | None) -> None:
+def _balance_as_of(account: Mapping[str, Any]) -> date | None:
+    """Дата, на которую песочница отдаёт остаток: ``infoTimeStamp`` (секунды или мс эпохи)."""
+    ts = _num(account.get("infoTimeStamp"))
+    if ts is None or ts <= 0:
+        return None
+    if ts > 1e11:  # миллисекунды
+        ts /= 1000.0
+    try:
+        return datetime.fromtimestamp(ts, tz=timezone.utc).date()
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
+def fill_balance_after(
+    rows: list[dict[str, Any]],
+    balance: float | None,
+    *,
+    balance_as_of: date | None = None,
+    skipped_dates: Iterable[date | None] = (),
+) -> None:
     """``balance_after`` обратным счётом: у последней проводки — текущий остаток счёта, у каждой
     предыдущей — остаток после следующей минус её движение. Порядок — (booking_datetime,
-    transaction_id), как у признаков. Нет остатка или суммы/направления — дальше назад пусто."""
-    order = sorted(rows, key=lambda r: (r["booking_datetime"] is None, r["booking_datetime"] or datetime.min,
-                                        r["transaction_id"]))
+    transaction_id), как у признаков.
+
+    Только когда это корректно, иначе пусто (не ошибка):
+
+    * нет остатка счёта — пусто у всех;
+    * остаток датирован (``balance_as_of``, ``infoTimeStamp``) раньше последней проводки — он не
+      «после последней проводки», пусто у всех (песочница отдаёт неизменный остаток 2017 года);
+    * пропущенная проводка (без направления/суммы) — её движение неизвестно: пусто у проводок не
+      позже её дня (порядок внутри дня по выписке неизвестен), пропуск без даты — у всех.
+    """
+    for r in rows:
+        r["balance_after"] = None
+    if balance is None or not rows:
+        return
+    order = sorted(rows, key=lambda r: (r["booking_datetime"], r["transaction_id"]))
+    if balance_as_of is not None and balance_as_of < order[-1]["booking_datetime"].date():
+        return
+    cutoff: date | None = None
+    for d in skipped_dates:
+        if d is None:
+            return
+        cutoff = d if cutoff is None else max(cutoff, d)
     after = balance
     for r in reversed(order):
+        if cutoff is not None and r["booking_datetime"].date() <= cutoff:
+            break
         r["balance_after"] = after
-        if after is None or r["amount"] is None or r["direction"] is None:
-            after = None
-            continue
         after = after - r["amount"] if r["direction"] == E.Direction.CREDIT.value else after + r["amount"]
 
 
@@ -303,6 +395,8 @@ class UploadTables:
     transactions: pa.Table
     customers: pa.Table | None = None
     empty: dict[str, pa.Table] = field(default_factory=dict)
+    skipped: dict[str, int] = field(default_factory=dict)
+    """Пропущенные проводки: причина (``SKIP_*``) → число. Пусто — ничего не пропущено."""
 
     def all(self) -> dict[str, pa.Table]:
         """Все таблицы загрузки (сущность → таблица)."""
@@ -326,14 +420,27 @@ def to_upload(
     accounts = list(accounts)
     txs: list[dict[str, Any]] = []
     opened: dict[str, date] = {}
-    balances = {_str(a.get("accountId")): _balance(a) for a in accounts}
+    skipped: Counter[str] = Counter()
+    by_id = {_str(a.get("accountId")): a for a in accounts}
     for account_id, st in statements.items():
-        rows = transaction_rows(account_id, st, fetched_at=fetched_at)
-        fill_balance_after(rows, balances.get(account_id))
-        dates = [r["booking_datetime"].date() for r in rows if r["booking_datetime"] is not None]
-        if dates:
-            opened[account_id] = min(dates)
+        st = st if isinstance(st, Mapping) else {}
+        if account_id not in by_id:
+            # выписка счёта, которого нет в списке: проводки нарушили бы ссылку на accounts
+            n = len(_transactions_of(st))
+            if n:
+                skipped[SKIP_UNKNOWN_ACCOUNT] += n
+            continue
+        dates: list[date | None] = []
+        rows = transaction_rows(account_id, st, fetched_at=fetched_at, skipped=skipped, skipped_dates=dates)
+        a = by_id[account_id]
+        fill_balance_after(rows, _balance(a), balance_as_of=_balance_as_of(a), skipped_dates=dates)
+        booked = [r["booking_datetime"].date() for r in rows]
+        if booked:
+            opened[account_id] = min(booked)
         txs.extend(rows)
+    if skipped:
+        log.warning("BoC: пропущено проводок %d (%s)", sum(skipped.values()),
+                    ", ".join(f"{k}={v}" for k, v in sorted(skipped.items())))
     acc = account_rows(accounts, fetched_at=fetched_at, customer_ids=customer_ids,
                        default_customer_id=default_customer_id, opened=opened)
     cust = customer_rows(acc, profile or CustomerProfile(), fetched_at=fetched_at)
@@ -342,6 +449,7 @@ def to_upload(
         transactions=_table("transactions", txs, TRANSACTION_COLUMNS),
         customers=_table("customers", cust, CUSTOMER_COLUMNS),
         empty={e: empty_table(e) for e in EMPTY_ENTITIES},
+        skipped=dict(sorted(skipped.items())),
     )
 
 

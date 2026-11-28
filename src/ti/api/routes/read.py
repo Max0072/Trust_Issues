@@ -30,7 +30,7 @@ from ti.contracts import (
     redact_decision_record,
 )
 
-router = APIRouter(tags=["read"])
+router = APIRouter()
 
 Limit = Annotated[int, Query(ge=1, le=MAX_PAGE_LIMIT)]
 ACCOUNT_ID = re.compile(r"^[A-Za-z0-9_.:\-]{1,128}$")
@@ -58,7 +58,7 @@ def record_view(rec: DecisionRecord, key: bytes, *, include_features: bool = Fal
 # ---------------------------------------------------------------------------
 
 
-@router.get("/v1/decisions")
+@router.get("/v1/serving/decisions", tags=["serving-decisions"])
 def list_decisions(
     svc: ReadSvc,
     since: datetime | None = None,
@@ -87,7 +87,7 @@ def list_decisions(
             "next_cursor": page.next_cursor}
 
 
-@router.get("/v1/decisions/{decision_id}")
+@router.get("/v1/serving/decisions/{decision_id}", tags=["serving-decisions"])
 def get_decision(decision_id: str, svc: ReadSvc, include_features: bool = True) -> dict[str, Any]:
     """Последняя запись решения (с ответами клиента, если они были)."""
     check_id(decision_id, DECISION_ID, "decision_id")
@@ -102,7 +102,7 @@ def get_decision(decision_id: str, svc: ReadSvc, include_features: bool = True) 
 # ---------------------------------------------------------------------------
 
 
-@router.get("/v1/mule-alerts")
+@router.get("/v1/serving/mule-alerts", tags=["serving-mule-alerts"])
 def list_mule_alerts(
     svc: ReadSvc,
     status: MuleAlertStatus | None = None,
@@ -184,7 +184,7 @@ def _edges(df: pd.DataFrame, key: str, amount: str, time: str, account_of: dict[
     return out[:limit]
 
 
-@router.get("/v1/accounts/{account_id}/graph")
+@router.get("/v1/serving/accounts/{account_id}/graph", tags=["serving-accounts"])
 def account_graph(
     account_id: str,
     svc: ReadSvc,
@@ -253,7 +253,7 @@ def account_graph(
 # ---------------------------------------------------------------------------
 
 
-@router.get("/v1/models/{version}/report")
+@router.get("/v1/training/models/{version}/report", tags=["training-models"])
 def model_report(version: str, svc: ReadSvc) -> dict[str, Any]:
     check_id(version, MODEL_VERSION, "version")
     pkg = paths.model_package_dir(version, svc.settings.data_root)
@@ -273,7 +273,7 @@ def _bucket(t: datetime, by: str) -> datetime:
         hour=0, minute=0, second=0, microsecond=0)
 
 
-@router.get("/v1/monitoring/timeseries")
+@router.get("/v1/monitoring/timeseries", tags=["monitoring"])
 def timeseries(
     svc: ReadSvc,
     since: datetime | None = None,

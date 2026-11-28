@@ -110,7 +110,7 @@ PAID_TO_OTHER_IBAN = {
 
 def test_screen_without_history_needs_no_env(ready_client: TestClient, no_jinius_env: None, allow: list[Any]) -> None:
     body = {"customer_id": "C1", "use_history": False, "file": remittance(line("R-1"), line("R-2"))}
-    r = ready_client.post("/v1/sources/jinius/remittances/screen", json=body, headers=DATA)
+    r = ready_client.post("/v1/serving/sources/jinius/remittances/screen", json=body, headers=DATA)
     assert r.status_code == 200, r.text
     out = r.json()
     assert out["verdict"] == "SEND_ALL" and out["sendable_lines"] == [0, 1]
@@ -123,25 +123,25 @@ def test_screen_without_history_needs_no_env(ready_client: TestClient, no_jinius
 
 def test_screen_with_history_needs_env(client: TestClient, no_jinius_env: None) -> None:
     body = {"customer_id": "C1", "file": remittance(line("R-1"))}
-    r = client.post("/v1/sources/jinius/remittances/screen", json=body, headers=DATA)
+    r = client.post("/v1/serving/sources/jinius/remittances/screen", json=body, headers=DATA)
     assert r.status_code == 503 and "JINIUS_CLIENT_ID" in r.json()["message"]
-    r = client.post("/v1/sources/jinius/datasets", json={"customer_id": "C1", "debtor_account_id": "A1"},
+    r = client.post("/v1/serving/sources/jinius/datasets", json={"customer_id": "C1", "debtor_account_id": "A1"},
                     headers=DATA)
     assert r.status_code == 503
 
 
 def test_screen_lines_and_validation(ready_client: TestClient, no_jinius_env: None, allow: list[Any]) -> None:
     body = {"customer_id": "C1", "use_history": False, "lines": [line("L-1"), line("L-2", iban=BAD_IBAN)]}
-    r = ready_client.post("/v1/sources/jinius/remittances/screen", json=body, headers=DATA)
+    r = ready_client.post("/v1/serving/sources/jinius/remittances/screen", json=body, headers=DATA)
     assert r.status_code == 200, r.text
     assert r.json()["verdict"] == "SEND_WITHOUT_STOPPED" and r.json()["stopped_lines"] == [1]
     _no_secrets(r.text)
     both = {"customer_id": "C1", "lines": [line("L-1")], "file": remittance(line("L-1"))}
-    assert ready_client.post("/v1/sources/jinius/remittances/screen", json=both, headers=DATA).status_code == 422
+    assert ready_client.post("/v1/serving/sources/jinius/remittances/screen", json=both, headers=DATA).status_code == 422
     broken = {"customer_id": "C1", "use_history": False, "lines": [{"paymentDetails": {"amount": 1}}]}
-    r = ready_client.post("/v1/sources/jinius/remittances/screen", json=broken, headers=DATA)
+    r = ready_client.post("/v1/serving/sources/jinius/remittances/screen", json=broken, headers=DATA)
     assert r.status_code == 422
-    assert ready_client.post("/v1/sources/jinius/remittances/screen", json=body).status_code == 401
+    assert ready_client.post("/v1/serving/sources/jinius/remittances/screen", json=body).status_code == 401
 
 
 def test_screen_with_history_stops_iban_change_and_sends_nothing(
@@ -154,7 +154,7 @@ def test_screen_with_history_stops_iban_change_and_sends_nothing(
     file = remittance(line("P-1"), line("P-2", iban=OTHER_IBAN, tin="CY20000000B"))
     file["payments"][1]["supplier"].update(vatNumber="CY20000000Y", companyName="Beta Ltd")
     file["payments"][1]["paymentDetails"]["creditorDetails"]["creditorName"] = "Beta Ltd"
-    r = ready_client.post("/v1/sources/jinius/remittances/screen", json={"customer_id": "C1", "file": file}, headers=DATA)
+    r = ready_client.post("/v1/serving/sources/jinius/remittances/screen", json={"customer_id": "C1", "file": file}, headers=DATA)
     assert r.status_code == 200, r.text
     out = r.json()
     assert out["verdict"] == "SEND_WITHOUT_STOPPED" and out["stopped_lines"] == [0]
@@ -170,26 +170,27 @@ def test_core_does_not_send_remittances(client: TestClient, jinius_env: None) ->
     fake = FakeJinius()
     client.app.state.jinius_transport = fake
     body = {"customer_id": "C1", "file": remittance(line("S-1"))}
-    assert client.post("/v1/sources/jinius/remittances", json=body, headers=DATA).status_code in (404, 405)
+    assert client.post("/v1/serving/sources/jinius/remittances", json=body, headers=DATA).status_code in (404, 405)
     paths_ = {getattr(r, "path", "") for r in client.app.routes}
-    assert "/v1/sources/jinius/remittances" not in paths_
+    assert "/v1/serving/sources/jinius/remittances" not in paths_
     assert fake.submitted == []
 
 
 def test_dataset_export_creates_upload(client: TestClient, jinius_env: None, settings) -> None:
     client.app.state.jinius_transport = FakeJinius(history=[PAID_TO_OTHER_IBAN])
     body = {"customer_id": "C1", "debtor_account_id": "A1", "own_ibans": [GOOD_IBAN]}
-    r = client.post("/v1/sources/jinius/datasets", json=body, headers=DATA)
+    r = client.post("/v1/serving/sources/jinius/datasets", json=body, headers=DATA)
     assert r.status_code == 201, r.text
     out = r.json()
     assert out["rows"] == {"payees": 1, "payments": 1} and out["status"] == "OPEN"
     d = paths.upload_dir(out["upload_id"], settings.data_root)
     assert (d / "payees.parquet").is_file() and (d / "payments.parquet").is_file()
     assert out["purpose"] == "SERVING"  # история поставщиков для решений, меток нет
-    assert client.get(f"/v1/datasets/{out['upload_id']}", headers=DATA).json()["purpose"] == "SERVING"
+    assert client.get(f"/v1/serving/datasets/{out['upload_id']}", headers=DATA).json()["purpose"] == "SERVING"
+    assert out["next"] == f"POST /v1/serving/datasets/{out['upload_id']}/commit"
     _no_secrets(r.text)
-    r = client.post("/v1/sources/jinius/datasets", json={**body, "purpose": "TRAINING"}, headers=DATA)
-    assert r.status_code == 201 and r.json()["purpose"] == "TRAINING"
+    r = client.post("/v1/serving/sources/jinius/datasets", json={**body, "purpose": "TRAINING"}, headers=DATA)
+    assert r.status_code == 422, r.text  # источник пишет только в контур работы: purpose не параметр
 
 
 def test_cli_sources_commands_registered() -> None:

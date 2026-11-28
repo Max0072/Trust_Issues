@@ -70,11 +70,11 @@ def events(c: TestClient, **params: Any) -> list[dict[str, Any]]:
 
 
 def upload_fixture(c: TestClient) -> str:
-    up = c.post("/v1/datasets", headers=DATA).json()["upload_id"]
+    up = c.post("/v1/training/datasets", headers=DATA).json()["upload_id"]
     for entity in ENTITY_SPECS:
         src = UPLOAD / f"{entity}.parquet"
         if src.exists():
-            r = c.put(f"/v1/datasets/{up}/files/{entity}", content=src.read_bytes(),
+            r = c.put(f"/v1/training/datasets/{up}/files/{entity}", content=src.read_bytes(),
                       headers={**DATA, "Content-Type": "application/octet-stream"})
             assert r.status_code == 200, r.text
     return up
@@ -93,29 +93,29 @@ def test_every_event_lands_in_audit(c: TestClient, fx: Settings, monkeypatch: py
     monkeypatch.setattr(pipeline, "run_training", fake_training)
 
     # решение
-    d = c.post("/v1/decisions", json=control_requests()["maria_safe_account"], headers=DATA)
+    d = c.post("/v1/serving/decisions", json=control_requests()["maria_safe_account"], headers=DATA)
     assert d.status_code == 200, d.text
     decision_id = d.json()["decision_id"]
     # загрузка, commit, метки
     up = upload_fixture(c)
-    r = c.post(f"/v1/datasets/{up}/commit?wait=true", headers=DATA)
+    r = c.post(f"/v1/training/datasets/{up}/commit?wait=true", headers=DATA)
     assert r.status_code == 200, r.text
     dataset_id = r.json()["dataset_id"]
     row = {"subject_type": "ACCOUNT", "subject_id": "acc_student_mule", "label": "MULE", "source": "ANALYST",
            "event_time": "2026-11-18T00:00:00Z", "known_at": "2026-11-28T10:00:00Z"}
-    assert c.post("/v1/labels", json={"labels": [row]}, headers=DATA).status_code == 201
+    assert c.post("/v1/serving/labels", json={"labels": [row]}, headers=DATA).status_code == 201
     # обучение
-    r = c.post("/v1/training-runs", json={"dataset_id": "ds_0001"}, headers=ADMIN)
+    r = c.post("/v1/training/runs", json={"dataset_id": "ds_0001"}, headers=ADMIN)
     assert r.status_code == 202, r.text
     run_id = r.json()["run_id"]
     svc.wait_training(timeout=30)
     # одобрение, выпуск, откат
     versions = register_release(fx, 2)
     for v in versions:
-        r = c.post(f"/v1/models/{v}/approve", json={"force": True, "reason": "тест", "actor": "alice"}, headers=ADMIN)
+        r = c.post(f"/v1/training/models/{v}/approve", json={"force": True, "reason": "тест", "actor": "alice"}, headers=ADMIN)
         assert r.status_code == 200, r.text
-    assert c.post("/v1/models/mule-0002/promote", headers=ADMIN).status_code == 200
-    assert c.post("/v1/models/fraud/rollback", headers=ADMIN).status_code == 200
+    assert c.post("/v1/training/models/mule-0002/promote", headers=ADMIN).status_code == 200
+    assert c.post("/v1/training/models/fraud/rollback", headers=ADMIN).status_code == 200
     # конфигурация решений и её откат
     cfg = c.get("/v1/settings/decision-config", headers=ADMIN).json()
     r = c.put("/v1/settings/decision-config", json=cfg, headers=ADMIN)
@@ -126,14 +126,14 @@ def test_every_event_lands_in_audit(c: TestClient, fx: Settings, monkeypatch: py
     # режим, watchlist, политика переобучения
     r = c.put("/v1/settings/mode", json={"mode": "SHADOW", "reason": "проверка"}, headers={**ADMIN, "X-Actor": "bob"})
     assert r.status_code == 200, r.text
-    r = c.post("/v1/watchlist", json={"account_id": "acc_watch_test", "source": "GUARD_OPERATOR"}, headers=DATA)
+    r = c.post("/v1/serving/watchlist", json={"account_id": "acc_watch_test", "source": "GUARD_OPERATOR"}, headers=DATA)
     assert r.status_code == 201, r.text
     entry_id = r.json()["entry"]["entry_id"]
-    assert c.delete(f"/v1/watchlist/{entry_id}", headers=ADMIN).status_code == 200
+    assert c.delete(f"/v1/serving/watchlist/{entry_id}", headers=ADMIN).status_code == 200
     r = c.put("/v1/settings/retraining-policy", json={"min_new_labels": 123}, headers=ADMIN)
     assert r.status_code == 200, r.text
     # удаление
-    r = c.post("/v1/subjects/cust_andreas/erase", headers={**ADMIN, "X-Actor": "dpo"})
+    r = c.post("/v1/serving/subjects/cust_andreas/erase", headers={**ADMIN, "X-Actor": "dpo"})
     assert r.status_code == 200, r.text
 
     evs = events(c)
@@ -187,8 +187,8 @@ def test_audit_routes_need_admin(c: TestClient) -> None:
     for headers in (READ, DATA):
         assert c.get("/v1/audit", headers=headers).status_code == 403
         assert c.get("/v1/audit/verify", headers=headers).status_code == 403
-        assert c.post("/v1/subjects/cust_maria/erase", headers=headers).status_code == 403
-    assert c.post("/v1/subjects/bad id/erase", headers=ADMIN).status_code == 400
+        assert c.post("/v1/serving/subjects/cust_maria/erase", headers=headers).status_code == 403
+    assert c.post("/v1/serving/subjects/bad id/erase", headers=ADMIN).status_code == 400
 
 
 def test_verify_reports_first_tampered_record(c: TestClient, fx: Settings) -> None:
@@ -221,16 +221,16 @@ def test_audit_failure_rejects_admin_action_not_decision(c: TestClient, fx: Sett
     assert r.status_code == 503 and r.json()["error"] == "audit_unavailable"
     assert c.get("/v1/settings/mode", headers=DATA).json()["mode"] == mode_before
 
-    r = c.post(f"/v1/models/{versions[0]}/approve", json={"force": True}, headers=ADMIN)
+    r = c.post(f"/v1/training/models/{versions[0]}/approve", json={"force": True}, headers=ADMIN)
     assert r.status_code == 503
     assert registry.get_entry(fx.registry, versions[0]).status.value == "CANDIDATE"  # реестр не изменён
 
-    r = c.post("/v1/watchlist", json={"account_id": "acc_x"}, headers=DATA)
+    r = c.post("/v1/serving/watchlist", json={"account_id": "acc_x"}, headers=DATA)
     assert r.status_code == 503
-    assert c.get("/v1/watchlist", headers=DATA).json()["items"] == []
+    assert c.get("/v1/serving/watchlist", headers=DATA).json()["items"] == []
 
-    assert c.post("/v1/subjects/cust_maria/erase", headers=ADMIN).status_code == 503
+    assert c.post("/v1/serving/subjects/cust_maria/erase", headers=ADMIN).status_code == 503
     assert "cust_maria" in (fx.data_root / "datasets" / "ds_0001" / "control_cases.json").read_text()
 
-    d = c.post("/v1/decisions", json=control_requests()["maria_safe_account"], headers=DATA)
+    d = c.post("/v1/serving/decisions", json=control_requests()["maria_safe_account"], headers=DATA)
     assert d.status_code == 200, d.text  # решение по платежу не роняется

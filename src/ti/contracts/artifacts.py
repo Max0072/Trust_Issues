@@ -1008,7 +1008,7 @@ def read_decision_log(log_dir: Path) -> list[DecisionRecord]:
 
 
 class LabelRow(_Artifact):
-    """Строка метки (data-spec.md, «Метки»; тело POST /v1/labels)."""
+    """Строка метки (data-spec.md, «Метки»; тело POST /v1/serving/labels)."""
 
     subject_type: SubjectType
     subject_id: str
@@ -1033,7 +1033,7 @@ class LabelRow(_Artifact):
 
 
 class LabelBatch(_Artifact):
-    """Обёртка для JSON-схемы и для POST /v1/labels пакетом."""
+    """Обёртка для JSON-схемы и для POST /v1/serving/labels пакетом."""
 
     schema_version: str = LABELS_SCHEMA_VERSION
     labels: list[LabelRow]

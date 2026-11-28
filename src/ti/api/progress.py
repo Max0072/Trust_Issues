@@ -179,7 +179,8 @@ STALE_AFTER_S = 120.0
 """COMMITTING без пульса дольше — процесс, который вёл commit, считается остановившимся."""
 HEARTBEAT_S = 10.0
 INTERRUPTED = ("commit прерван: процесс сервиса остановился во время проверки (перезапуск или сбой); "
-               "загрузка не изменена — повторите POST /v1/datasets/{upload_id}/commit")
+               "загрузка не изменена — повторите commit по адресу её контура: "
+               "POST /v1/training/datasets/{upload_id}/commit или /v1/serving/datasets/{upload_id}/commit")
 
 
 SINGLE_INSTANCE_ENV = "TI_SINGLE_INSTANCE"

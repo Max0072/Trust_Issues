@@ -1,6 +1,6 @@
 """Из работы в обучение автоматически ничего не идёт.
 
-Метки (POST /v1/labels) и исходы платежей (POST /v1/payments/{id}/outcome) из работы попадают только в
+Метки (POST /v1/serving/labels) и исходы платежей (POST /v1/serving/payments/{id}/outcome) из работы попадают только в
 историю движка (SERVING), но не в актуальный датасет обучения и не в счёт «новых меток» автозапуска.
 Перенос — человеком: `ti datasets export-serving` → проверка → commit как TRAINING.
 """
@@ -62,11 +62,11 @@ def test_work_labels_and_outcomes_do_not_reach_training(ready_client: TestClient
     serving_before = pipeline.serving_dataset_id(released)
 
     label = _work_label(released)
-    r = ready_client.post("/v1/labels", headers=DATA, json={"labels": [label.model_dump(mode="json")]})
+    r = ready_client.post("/v1/serving/labels", headers=DATA, json={"labels": [label.model_dump(mode="json")]})
     assert r.status_code == 201, r.text
     body = control_requests()[MARIA]
-    assert ready_client.post("/v1/decisions", json=body, headers=DATA).status_code == 200
-    r = ready_client.post(f"/v1/payments/{body['payment_id']}/outcome", headers=DATA,
+    assert ready_client.post("/v1/serving/decisions", json=body, headers=DATA).status_code == 200
+    r = ready_client.post(f"/v1/serving/payments/{body['payment_id']}/outcome", headers=DATA,
                           json={"outcome": "EXECUTED", "occurred_at": body["requested_at"]})
     assert r.status_code == 200, r.text
     assert list(paths.events_dir(released.data_root).rglob("*.parquet"))  # исход записан в хранилище событий
@@ -104,7 +104,7 @@ def test_retrain_counts_only_training_versions(ready_client: TestClient, release
 
     # метка из работы: не новая метка обучения, автозапуска нет
     label = _work_label(released)
-    assert ready_client.post("/v1/labels", headers=DATA,
+    assert ready_client.post("/v1/serving/labels", headers=DATA,
                              json={"labels": [label.model_dump(mode="json")]}).status_code == 201
     chk, calls = _check(svc, monkeypatch)
     assert svc.storage.state.get(STATE_KEY)["last_report"]["new_labels"] == 0

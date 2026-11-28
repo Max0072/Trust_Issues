@@ -27,11 +27,12 @@ def route_paths(app) -> set[str]:  # noqa: ANN001
 def test_app_importable() -> None:
     assert app.title == "Trust Issues" and callable(create_app)
     routes = route_paths(app)
-    for path in ("/healthz", "/v1/datasets", "/v1/datasets/{upload_id}/files/{entity}", "/v1/datasets/{upload_id}/commit",
-                 "/v1/labels", "/v1/training-runs", "/v1/training-runs/{run_id}", "/v1/models",
-                 "/v1/models/{version}/approve", "/v1/models/{version}/promote", "/v1/models/{version}/rollback",
-                 "/v1/settings/decision-config", "/v1/settings/decision-config/simulate", "/v1/decisions", "/v1/decisions/{decision_id}/answers",
-                 "/v1/monitoring", "/v1/monitoring/timeseries", "/v1/settings/mode", "/v1/settings/retraining-policy"):
+    for path in ("/healthz", "/v1/training/datasets", "/v1/training/datasets/{upload_id}/files/{entity}", "/v1/training/datasets/{upload_id}/commit",
+                 "/v1/serving/labels", "/v1/training/runs", "/v1/training/runs/{run_id}", "/v1/training/models",
+                 "/v1/training/models/{version}/approve", "/v1/training/models/{version}/promote", "/v1/training/models/{version}/rollback",
+                 "/v1/settings/decision-config", "/v1/settings/decision-config/simulate", "/v1/serving/decisions", "/v1/serving/decisions/{decision_id}/answers",
+                 "/v1/monitoring", "/v1/monitoring/timeseries", "/v1/settings/mode", "/v1/settings/retraining-policy",
+                 "/v1/serving/datasets", "/v1/serving/datasets/{upload_id}/files/{entity}", "/v1/serving/datasets/{upload_id}/commit"):
         assert path in routes, path
 
 

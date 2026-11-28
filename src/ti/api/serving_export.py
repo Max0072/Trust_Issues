@@ -1,9 +1,9 @@
 """`ti datasets export-serving <каталог>`: история работы → каталог в форме загрузки.
 
 Из работы в обучение автоматически ничего не идёт. Чтобы данные работы (SERVING-версии, метки
-POST /v1/labels и решений оператора, исходы и платежи из POST /v1/events) попали в обучение, человек
+POST /v1/serving/labels и решений оператора, исходы и платежи из POST /v1/events) попали в обучение, человек
 выгружает их этой командой, проверяет каталог и фиксирует обычной командой
-``ti datasets commit <каталог>`` (purpose TRAINING).
+``ti datasets commit <каталог> --purpose training``.
 
 Файлы — в stored-форме (IBAN уже хешированы ключом этого развёртывания); проверка загрузки её
 принимает. Метки созревания (source=MATURATION) не выгружаются: commit пересчитывает их сам.
@@ -65,4 +65,4 @@ def export_serving(s: Settings, out_dir: Path) -> ServingExport:
     if m.control_cases_file and (src / m.control_cases_file).exists():
         shutil.copyfile(src / m.control_cases_file, out / CONTROL_CASES_FILE)
     return ServingExport(serving_dataset_id=ds, out_dir=str(out), rows=rows,
-                         next_step=f"проверьте каталог, затем: ti datasets commit {out}")
+                         next_step=f"проверьте каталог, затем: ti datasets commit {out} --purpose training")

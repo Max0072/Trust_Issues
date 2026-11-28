@@ -113,17 +113,18 @@ def _main(verbose: bool = typer.Option(False, "--verbose", "-v", help="Подр�
 @_errors
 def datasets_commit(
     src_dir: Path = typer.Argument(..., exists=True, file_okay=False),
-    purpose: str = typer.Option("TRAINING", "--purpose",
-                                help="TRAINING (обучение, пороги, мониторинг) или SERVING (история движка решений)"),
+    purpose: str = typer.Option(..., "--purpose",
+                                help="Контур, обязательно: training (обучение, пороги, мониторинг) "
+                                     "или serving (история движка решений)"),
 ) -> None:
-    """Проверка → версия датасета; печатает id и отчёт."""
+    """Проверка → версия датасета контура --purpose; печатает id и отчёт."""
     from ti.api.pipeline import run_commit
     from ti.contracts import DatasetPurpose
 
     try:
         p = DatasetPurpose(purpose.upper())
     except ValueError:
-        raise typer.BadParameter("TRAINING или SERVING", param_hint="--purpose") from None
+        raise typer.BadParameter("training или serving", param_hint="--purpose") from None
     _print(run_commit(src_dir, _settings(), purpose=p))
 
 
@@ -139,7 +140,7 @@ def datasets_list() -> None:
 @_errors
 def datasets_export_serving(out_dir: Path = typer.Argument(..., file_okay=False)) -> None:
     """История работы (SERVING + метки и события работы) → каталог в форме загрузки. Из работы в
-    обучение автоматически ничего не идёт: проверьте каталог и зафиксируйте его `ti datasets commit`."""
+    обучение автоматически ничего не идёт: проверьте каталог и зафиксируйте его `ti datasets commit <каталог> --purpose training`."""
     from ti.api.serving_export import export_serving
 
     _print(export_serving(_settings(), out_dir))
@@ -378,7 +379,7 @@ def sources_boc_export(
     end: str | None = typer.Option(None, "--end", help="Конец выписок, YYYY-MM-DD"),
     max_count: int = typer.Option(1000, "--max-count", help="Предел операций в выписке счёта"),
 ) -> None:
-    """Счета и выписки песочницы BoC → файлы загрузки истории (дальше `ti datasets commit <dir> --purpose SERVING`)."""
+    """Счета и выписки песочницы BoC → файлы загрузки истории (дальше `ti datasets commit <dir> --purpose serving`)."""
     from datetime import date
 
     from ti.api.routes.sources_boc import missing_env, subscription_id
@@ -426,7 +427,7 @@ def sources_jinius_export(
     debtor_account: str = typer.Option(..., "--debtor-account", help="account_id счёта списания"),
     batch_no: str | None = typer.Option(None, "--batch-no", help="Только платежи одного файла"),
 ) -> None:
-    """История отправленных платежей Jinius → файлы загрузки (дальше `ti datasets commit <dir>`)."""
+    """История отправленных платежей Jinius → файлы загрузки (дальше `ti datasets commit <dir> --purpose serving`)."""
     from ti.api.routes.sources_jinius import JiniusDatasetBody, export_context, make_client
     from ti.sources import jinius
 

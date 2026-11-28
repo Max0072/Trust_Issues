@@ -118,7 +118,7 @@ run_monitor: read_decision_log + read_labels → monitoring.summarize(records, l
 
 > Генератор отложен решением владельца: в этой версии `ti.sources.generator.generate` — заглушка
 > (`NotImplementedError`), команд `ti generate` и `ti demo bootstrap` нет. Данные приходят только через
-> загрузку (`ti bootstrap <каталог>`, `POST /v1/datasets`); механика проверяется на образце
+> загрузку (`ti bootstrap <каталог>`, `POST /v1/training/datasets` и `/v1/serving/datasets`); механика проверяется на образце
 > `tests/fixtures/`. Ниже — задание на будущее.
 
 - **Отвечает за:** детерминированный датасет в upload-форме по `data-spec.md` («Синтетический датасет»: персоны, сценарии, ложные срабатывания, инварианты), метки, три контрольных случая.
@@ -131,7 +131,7 @@ run_monitor: read_decision_log + read_labels → monitoring.summarize(records, l
 
 ### datasets — приём, проверки, версии
 
-- **Отвечает за:** загрузки (`POST /v1/datasets`, `PUT …/files/{entity}`, `POST …/commit`), все проверки из `data-spec.md` («Проверки при commit»), хеширование IBAN, созревание меток, хранилище меток `POST /v1/labels`, неизменяемые версии датасета.
+- **Отвечает за:** загрузки по контурам (`POST /v1/training/datasets` | `/v1/serving/datasets`, `PUT …/files/{entity}`, `POST …/commit`), все проверки из `data-spec.md` («Проверки при commit»), хеширование IBAN, созревание меток, хранилище меток `POST /v1/serving/labels`, неизменяемые версии датасета.
 - **Функции:**
   - `create_upload(uploads_root: Path) -> str`
   - `put_entity_file(upload_dir: Path, entity: str, source: Path | bytes, *, fmt: Literal["parquet", "csv"] | None = None) -> Path`
@@ -267,7 +267,7 @@ run_monitor: read_decision_log + read_labels → monitoring.summarize(records, l
 - **Отвечает за:** журнал аудита с цепочкой хешей (`AuditLog`: запись, выборка с фильтрами, `verify`), обёртки хранилищ, которые пишут аудит при изменении (`AuditedRegistryStore`, `AuditedWatchlistStore`, `AuditedStateStore`, `AuditedDecisionLog`), удаление субъекта (`erase_subject`: сбор идентификаторов, план при `dry_run`, запись в аудит, исполнение по владельцам данных — `Eraser`), обезличивание (`Pseudonymizer`, `Scrubber`).
 - **Читает / пишет:** только то, что передал слой сборки: `AuditStore` (`svc.storage.audit`), хранилища для обёрток, список `Eraser`. Хранилищ сам не открывает.
 - **Правила:** в аудите нет персональных данных и открытых IBAN (решение — `decision_id` и действие, субъект удаления — необратимый псевдоним); сбой аудита административного действия отклоняет действие (`AuditUnavailable` → 503 `audit_unavailable`), сбой аудита решения решение не роняет. События — `ti.audit.EVENTS`.
-- **Маршруты** (`src/ti/api/routes/audit.py`, ключ администратора): `GET /v1/audit` (фильтры `event`, `subject`, `actor`, `since`, `until`; `cursor`/`limit`), `GET /v1/audit/verify` (цепочка хешей, первая повреждённая запись), `POST /v1/subjects/{customer_id}/erase[?dry_run=true]` (удаление клиента; повтор идемпотентен; модели, обученные на затронутых данных, помечаются «требует переобучения» в состоянии сервиса).
+- **Маршруты** (`src/ti/api/routes/audit.py`, ключ администратора): `GET /v1/audit` (фильтры `event`, `subject`, `actor`, `since`, `until`; `cursor`/`limit`), `GET /v1/audit/verify` (цепочка хешей, первая повреждённая запись), `POST /v1/serving/subjects/{customer_id}/erase[?dry_run=true]` (удаление клиента; повтор идемпотентен; модели, обученные на затронутых данных, помечаются «требует переобучения» в состоянии сервиса).
 - **Файлы:** `src/ti/audit/**`, `tests/audit/**`.
 
 ### api и cli — слой сборки (фаза 3)
@@ -276,7 +276,7 @@ run_monitor: read_decision_log + read_labels → monitoring.summarize(records, l
 - `src/ti/api/pipeline.py` — цепочки выше: `Settings`, `run_commit`, `upload_create/put/commit`, `run_append_labels`, `current_dataset_id` (TRAINING), `serving_dataset_id` (только SERVING, история решений; None — пустая), `history_customers`, `control_case_sets` (случаи всех версий; `run_control_cases` считает их на SERVING-истории, случай без клиента в истории — пропуск с предупреждением), `run_training`, `run_fit_thresholds`, `run_control_cases`, `run_approve(force)`, `run_promote`, `run_rollback`, `run_put_decision_config`, `run_simulate`, `run_monitor`, `run_bootstrap`, `DecisionMemory` (решения по `decision_id`/`payment_id`, одна на процесс, восстанавливается из журнала), `OutcomeLog` (записанные исходы), `NotReady`, `DecisionEngine` (`load`, `from_registry`, `from_release`, `build`, `decide`, `answer`, `record_outcome`, `clock`, `wait_mule_refresh`).
 - `src/ti/api/progress.py` — ход долгих операций: `RunProgress` (шаги `TrainingStep`, итерации и ETA запуска обучения, запись не чаще 2 с), `CommitTracker` и состояние фиксации `DatasetCommitState` в состоянии сервиса (ключ `dataset_commit:<upload_id>`, пульс; COMMITTING остановившегося процесса → FAILED), `short_error` (ошибка без IBAN и секретов). `src/ti/api/commits.py` — commit загрузки в фоне или синхронно (`wait`), `upload_status`, `sweep` при старте.
 - `src/ti/api/service.py` — `AuthConfig` (X-API-Key, `hmac.compare_digest`), `Service` (текущий движок или `NotReady`, перезагрузка, сверка выпуска с реестром и режим сервиса с TTL 15 с, фоновое обучение — одно за раз, удаление субъекта с короткой блокировкой только на подмену движка).
-- `src/ti/api/app.py` — `create_app(settings=None, auth=None)` (с шага 0 второй волны маршруты — в `src/ti/api/routes/`, см. «Шаг 0»): маршруты BUILD.md + `GET /v1/datasets`, `POST /v1/decisions/{decision_id}/answers`, `POST /v1/payments/{payment_id}/outcome`; `ti.api.app` = `create_app()` (окружение читается при старте). `GET /healthz` всегда 200: без ключа — `status`, `ready`, `reason`; подробности (`reason_detail`, версии, датасет, `mule_scores_as_of`) — с любым ключом; `GET /readyz` — 200/503; `/docs` и `/openapi.json` при включённых ключах отключены.
+- `src/ti/api/app.py` — `create_app(settings=None, auth=None)` (с шага 0 второй волны маршруты — в `src/ti/api/routes/`, см. «Шаг 0»): маршруты BUILD.md + `GET /v1/training/datasets`, `GET /v1/serving/datasets`, `POST /v1/serving/decisions/{decision_id}/answers`, `POST /v1/serving/payments/{payment_id}/outcome`; `ti.api.app` = `create_app()` (окружение читается при старте). `GET /healthz` всегда 200: без ключа — `status`, `ready`, `reason`; подробности (`reason_detail`, версии, датасет, `mule_scores_as_of`) — с любым ключом; `GET /readyz` — 200/503; `/docs` и `/openapi.json` при включённых ключах отключены.
 - `src/ti/api/entrypoint.py` — запуск в контейнере: проверка записи в `TI_DATA_DIR` (нет — код 78), при запуске от root — `chown` и понижение прав до `TI_RUN_AS`.
 - Переменные окружения: `TI_READ_KEY`, `TI_DATABASE_URL` (шаг 0 второй волны), `TI_DATA_DIR` (корень данных), `TI_IBAN_HASH_KEY` (ключ HMAC для IBAN; пустой — сервис не стартует), `TI_ALLOW_EMPTY_IBAN_KEY` (`1` — разрешить пустой ключ, только для разработки), `TI_DATA_KEY`, `TI_ADMIN_KEY`, `TI_ALLOW_NO_AUTH`, `TI_MAX_UPLOAD_MB` (предел файла загрузки, по умолчанию 200; больше → 413), `TI_RUN_AS` (пользователь entrypoint, по умолчанию `ti`), `TI_SINGLE_INSTANCE` (`1` — один процесс сервиса: sweep при старте сразу помечает FAILED активные запуски обучения и commit чужого владельца; по умолчанию выключено), `PORT`.
 
@@ -317,7 +317,7 @@ run_monitor: read_decision_log + read_labels → monitoring.summarize(records, l
 1. **Андреас — RETAIL, `SELF_EMPLOYED`.** Порог существенности 1 000 EUR. Контрольный случай `andreas_new_iban` в образце — 12 000 EUR (та же сумма, что у привычного платежа, отличается только IBAN), ожидание «не ниже CHALLENGE»; `andreas_usual_supplier` — «не выше ALLOW».
 2. **Контракты (только добавленные поля, MINOR-версии):**
    - `ControlCaseResult.threshold` — порог risk_score сегмента на границе ожидания (модель пакета 1.1);
-   - `Decision.degraded` — режим деградации в ответе `/v1/decisions` (журнал решений 1.1); **удалён во второй волне** (журнал 1.5: решений без моделей нет, при чтении старых записей поле отбрасывается). `DecisionRecord.degraded` остался и значит «нет части данных о клиенте» (`OnlineSnapshot.missing` непуст); `OnlineSnapshot.degraded` удалён;
+   - `Decision.degraded` — режим деградации в ответе `/v1/serving/decisions` (журнал решений 1.1); **удалён во второй волне** (журнал 1.5: решений без моделей нет, при чтении старых записей поле отбрасывается). `DecisionRecord.degraded` остался и значит «нет части данных о клиенте» (`OnlineSnapshot.missing` непуст); `OnlineSnapshot.degraded` удалён;
    - `ModelEntry.forced_approval` — блокирующие провалы, с которыми версию одобрили через force (реестр 1.1);
    - `TrainingRun.warnings`, `TrainingRun.timings_s` — понятные предупреждения и время шагов (запуск обучения 1.1).
 3. **Сигнатуры:** `registry.approve(..., force=False, reason="")`, `registry.set_active_decision_config(...)`, `decision.check_control_case(case, record, config=None)`.
@@ -331,7 +331,7 @@ run_monitor: read_decision_log + read_labels → monitoring.summarize(records, l
    - `ControlCase.request` — `LoggedPaymentRequest` (открытый `creditor_iban` необязателен, есть `creditor_iban_hash`, `creditor_country`, `creditor_bank_code`); контрольные случаи 1.0 → 1.1, файлы 1.0 читаются. `redact_control_cases(cases, key)`;
    - протокол `OnlineStore`: `confirm_execution(payment_id, executed_at=None, request=None)`, `cancel_payment(payment_id)`; `paths.events_dir`.
 2. **Журнал решений и контрольные случаи версии датасета без открытого IBAN.** Хеш — тем же ключом, что сущности версии; `datasets.current_dataset(..., iban_hash_key=…)` хеширует и контрольные случаи старых версий 1.0.
-3. **Исход поручения** — `POST /v1/payments/{payment_id}/outcome` (ключ данных), тело `{"outcome": "EXECUTED" | "CANCELLED" | "REJECTED", "occurred_at": …}`. Строка поручения с `outcome` (`CANCELLED` → `CANCELLED_BY_CUSTOMER`) пишется в `data/events/` и входит в историю движка (`serving_dataset_id`), поэтому офлайн-пересборка истории видит то же, что онлайн; в обучающий датасет исходы не входят.
+3. **Исход поручения** — `POST /v1/serving/payments/{payment_id}/outcome` (ключ данных), тело `{"outcome": "EXECUTED" | "CANCELLED" | "REJECTED", "occurred_at": …}`. Строка поручения с `outcome` (`CANCELLED` → `CANCELLED_BY_CUSTOMER`) пишется в `data/events/` и входит в историю движка (`serving_dataset_id`), поэтому офлайн-пересборка истории видит то же, что онлайн; в обучающий датасет исходы не входят.
 4. **Оценки модели 3 пересчитываются при смене суток** (см. «Цепочка сборки»); `EngineStatus.mule_scores_as_of` — в `/healthz` с ключом.
 5. **Утечки из будущего в признаках счёта и истории** (`dormant_then_active`, пара «поручение — проводка») исправлены, тесты — `tests/features/test_late_known_leaks.py`.
 
@@ -390,7 +390,7 @@ run_monitor: read_decision_log + read_labels → monitoring.summarize(records, l
 
 ## Шаг 1 второй волны: чтение для дашборда и watchlist
 
-- `ti.watchlist` (импортирует только `ti.contracts`): `WatchlistAdd` — тело `POST /v1/watchlist`, ровно один из
+- `ti.watchlist` (импортирует только `ti.contracts`): `WatchlistAdd` — тело `POST /v1/serving/watchlist`, ровно один из
   `account_id` | `iban` (хешируется при приёме, не хранится) | `iban_hash` | `payment_id` | `decision_id` (хеш IBAN
   получателя — из журнала решений), плюс `reference`, `source`, `reason`, `case_id`, `added_at`. `add(store, body, …)` —
   идемпотентно: `entry_id` выводится из (субъект, reference); действующая запись → прежняя (`created=False`), снятую можно
@@ -402,13 +402,13 @@ run_monitor: read_decision_log + read_labels → monitoring.summarize(records, l
   хранилища неизвестна → `payee_established=False` (HOLD). Офлайн (подбор порогов, симуляция) записи хранилища не видит.
 - Алерты по дропам строит живой движок при каждой оценке счетов (`pipeline.run_mule_alerts` → `mule/alerts.jsonl`),
   метки — история движка (SERVING) + хранилище меток. NOT_MULE по счёту подавляет алерты на `dismissed_suppress_days` (30) —
-  «не выше MONITOR». В `GET /v1/mule-alerts` статус OPEN с меткой после алерта → DISMISSED (NOT_MULE) / CONFIRMED (MULE).
-- Маршруты (`routes/read.py`, `routes/watchlist.py`, ключ чтения): `GET /v1/decisions` (фильтры `DecisionLogQuery`,
-  новые сначала, `cursor`/`limit`, признаки — `include_features=true`), `GET /v1/decisions/{id}`, `GET /v1/mule-alerts`,
-  `GET /v1/accounts/{id}/graph` (отправители, получатели, общие устройства по истории движка решений — только SERVING; `limit` на список),
-  `GET /v1/models/{version}/report`, `GET /v1/monitoring/timeseries` (`bucket=day|hour`; `stopped`, `saved_eur` — остановленные
-  с меткой FRAUD/PROBABLE_FRAUD, `would_save_eur` — по `decision`, `friction_rate`), `GET /v1/watchlist`.
-  `POST /v1/watchlist` — ключ данных (guard) или администратора, `DELETE /v1/watchlist/{id}` — администратор.
+  «не выше MONITOR». В `GET /v1/serving/mule-alerts` статус OPEN с меткой после алерта → DISMISSED (NOT_MULE) / CONFIRMED (MULE).
+- Маршруты (`routes/read.py`, `routes/watchlist.py`, ключ чтения): `GET /v1/serving/decisions` (фильтры `DecisionLogQuery`,
+  новые сначала, `cursor`/`limit`, признаки — `include_features=true`), `GET /v1/serving/decisions/{id}`, `GET /v1/serving/mule-alerts`,
+  `GET /v1/serving/accounts/{id}/graph` (отправители, получатели, общие устройства по истории движка решений — только SERVING; `limit` на список),
+  `GET /v1/training/models/{version}/report`, `GET /v1/monitoring/timeseries` (`bucket=day|hour`; `stopped`, `saved_eur` — остановленные
+  с меткой FRAUD/PROBABLE_FRAUD, `would_save_eur` — по `decision`, `friction_rate`), `GET /v1/serving/watchlist`.
+  `POST /v1/serving/watchlist` — ключ данных (guard) или администратора, `DELETE /v1/serving/watchlist/{id}` — администратор.
 - `Decision` (необязательные поля, журнал 1.3 читается): `questions` (`ClientQuestion`: текст и коды вариантов, без
   пометки «тревожный») и `expires_after_minutes` / `expires_at` — при CHALLENGE; `can_confirm_from` — при COOLING_OFF
   (момент решения + `action.cooling_off_hours`). После ответов, повысивших решение, поля пересчитываются от момента ответа.
@@ -445,7 +445,7 @@ run_monitor: read_decision_log + read_labels → monitoring.summarize(records, l
 ## Ход работы с данными и моделями
 
 - `TrainingRun.progress` (схема запуска 1.2): `step` (`TrainingStep` по порядку `run_training`: ACCOUNT_FEATURES → PAYMENT_FEATURES → MULE → MULE_SCORES → FRAUD → SCAM_TYPE → THRESHOLDS → CONTROL_CASES → REPORT), `step_number` из `steps_total`, `step_started_at`, `steps_done` (шаг, начало, конец, `duration_s`), `fit` (фаза, `iteration` из `iterations`), `eta_seconds` — только на шагах обучения CatBoost (`MODEL_TRAINING_STEPS`), по скорости итераций текущего обучения, до верхней границы итераций; иначе null. FAILED — `failed_step` и краткий `error`.
-- Маршруты (ключ чтения): `GET /v1/training-runs` (новые сверху, `cursor`/`limit`), `GET /v1/datasets/{upload_id}` (`DatasetUploadStatus`: UPLOADING / COMMITTING / COMMITTED / FAILED, файлы, ход проверки, итог), `GET /v1/status` (что идёт, режим, готовность и CHAMPION, последний запуск и датасет с `purpose`, `datasets` по контурам TRAINING / SERVING, `history` — пуста ли история движка, клиентов и счетов в ней). `POST /v1/datasets/{upload_id}/commit` — 202 и фон; `?wait=true` — прежний синхронный ответ; идёт → 409 `commit_busy`. CLI (`ti datasets commit`, `ti bootstrap`) — синхронно, мимо состояния фиксации (итог виден по `report.json`).
+- Маршруты (ключ чтения): `GET /v1/training/runs` (новые сверху, `cursor`/`limit`), `GET /v1/{training|serving}/datasets/{upload_id}` (`DatasetUploadStatus`: UPLOADING / COMMITTING / COMMITTED / FAILED, файлы, ход проверки, итог), `GET /v1/status` (что идёт, режим, готовность и CHAMPION, последний запуск и датасет с `purpose`, `datasets` по контурам TRAINING / SERVING, `history` — пуста ли история движка, клиентов и счетов в ней). `POST /v1/{training|serving}/datasets/{upload_id}/commit` — 202 и фон; `?wait=true` — прежний синхронный ответ; идёт → 409 `commit_busy`. CLI (`ti datasets commit --purpose training|serving`, `ti bootstrap`) — синхронно, мимо состояния фиксации (итог виден по `report.json`).
 
 ## Известные ограничения (несколько экземпляров сервиса)
 

@@ -61,7 +61,7 @@ def test_status_and_sweep_survive_corrupt_run_file(committed: Settings) -> None:
         assert pipeline.storage(committed).training_runs.get("tr_0001").status == TrainingRunStatus.FAILED
         st = c.get("/v1/status", headers=READ)
         assert st.status_code == 200 and st.json()["last_training_run"]["run_id"] == "tr_0001"
-        assert c.get("/v1/training-runs", headers=READ).status_code == 200
+        assert c.get("/v1/training/runs", headers=READ).status_code == 200
 
 
 def test_quality_trigger_not_allowed_when_run_unreadable(committed: Settings) -> None:  # noqa: F811
@@ -100,8 +100,8 @@ def test_single_instance_fails_fresh_foreign_work_at_start(committed: Settings, 
 
     with _app(committed) as c:  # новый контейнер
         run = pipeline.storage(committed).training_runs.get("tr_0001")
-        commit = c.get(f"/v1/datasets/{up}", headers=READ).json()
-        code = c.post(f"/v1/datasets/{up}/commit", headers=DATA).status_code
+        commit = c.get(f"/v1/training/datasets/{up}", headers=READ).json()
+        code = c.post(f"/v1/training/datasets/{up}/commit", headers=DATA).status_code
     if single:
         assert run.status == TrainingRunStatus.FAILED and run.error == progress.TRAINING_INTERRUPTED
         assert commit["status"] == "FAILED" and "прерван" in commit["error"]

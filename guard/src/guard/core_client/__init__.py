@@ -1,6 +1,6 @@
 """guard.core_client — единственное место, где вызывается HTTP API ядра.
 
-POST /v1/decisions, /v1/decisions/{id}/answers, /v1/payments/{id}/outcome, /v1/labels, /v1/watchlist;
+POST /v1/serving/decisions, /v1/serving/decisions/{id}/answers, /v1/serving/payments/{id}/outcome, /v1/serving/labels, /v1/serving/watchlist;
 GET /v1/settings/decision-config — запасной путь для вопросов сценария и срока ответа, если их нет в ответе
 решения. Ключ ядра — X-API-Key (GUARD_CORE_KEY).
 Сеть, таймаут, 5xx → CoreUnavailable с причиной (``core_timeout``, ``core_not_ready`` для 503 ``not_ready``,
@@ -185,20 +185,20 @@ class HttpCoreClient:
 
     # --- маршруты ядра ---------------------------------------------------------
     def decide(self, request: PaymentRequest) -> CoreDecision:
-        r = self._call("POST", "/v1/decisions", request.model_dump(mode="json"))
+        r = self._call("POST", "/v1/serving/decisions", request.model_dump(mode="json"))
         return parse_decision(r.json())
 
     def answer(self, decision_id: str, answers: Sequence[ChallengeAnswer]) -> CoreDecision:
         body = {"answers": [a.model_dump(mode="json") for a in answers]}
-        r = self._call("POST", f"/v1/decisions/{decision_id}/answers", body)
+        r = self._call("POST", f"/v1/serving/decisions/{decision_id}/answers", body)
         return parse_decision(r.json())
 
     def report_outcome(self, payment_id: str, outcome: OutcomeKind, occurred_at: datetime) -> None:
-        self._call("POST", f"/v1/payments/{payment_id}/outcome",
+        self._call("POST", f"/v1/serving/payments/{payment_id}/outcome",
                    {"outcome": outcome, "occurred_at": occurred_at.isoformat()})
 
     def send_label(self, label: LabelRow) -> None:
-        self._call("POST", "/v1/labels", {"labels": [label.model_dump(mode="json")]})
+        self._call("POST", "/v1/serving/labels", {"labels": [label.model_dump(mode="json")]})
 
     def add_watchlist(self, entry: WatchlistEntry) -> None:
         """Ядро принимает ровно один субъект: ``payment_id`` важнее ``decision_id`` (тот уходит, только
@@ -206,7 +206,7 @@ class HttpCoreClient:
         body = entry.model_dump(mode="json", exclude_none=True)
         if "payment_id" in body:
             body.pop("decision_id", None)
-        self._call("POST", "/v1/watchlist", body)
+        self._call("POST", "/v1/serving/watchlist", body)
 
     def challenge_info(self, flow_id: FlowId) -> ChallengeInfo | None:
         """Вопросы сценария из GET /v1/settings/decision-config. Нет конфигурации (ядро без моделей) или ядро

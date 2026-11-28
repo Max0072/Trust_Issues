@@ -229,13 +229,24 @@ const client = {
       h("div", { class: "balance", "aria-label": "Balance" }, "€" + (p ? p.balance : "0.00")));
   },
 
+  // The bank's own check, before any fraud screening: a payment above the balance never leaves the form.
+  overBalance() {
+    const p = this.persona();
+    return !!p && Number(this.form.amount) > Number(String(p.balance).replace(/,/g, ""));
+  },
   formReady() {
     const f = this.form;
-    return !!(f.name.trim() && f.iban.replace(/\s+/g, "").length >= 15 && Number(f.amount) > 0);
+    return !!(f.name.trim() && f.iban.replace(/\s+/g, "").length >= 15 && Number(f.amount) > 0 && !this.overBalance());
+  },
+  amountHint() {
+    const p = this.persona(), bal = "€" + (p ? p.balance : "0.00");
+    return this.overBalance() ? "Not enough money — " + bal + " available" : bal + " available";
   },
   syncContinue() {
     const b = $("#client .screen-actions .btn");
     if (b && !this.busy) b.disabled = !this.formReady();
+    const hint = $("#client .amount-hint");
+    if (hint) { hint.textContent = this.amountHint(); hint.classList.toggle("over", this.overBalance()); }
   },
 
   formView() {
@@ -268,7 +279,7 @@ const client = {
             h("input", { id: "f-amount", required: true, inputmode: "decimal", autocomplete: "off", placeholder: "0",
               value: formatAmount(f.amount),
               oninput: (e) => { reformat(e.target, formatAmount, /[0-9.]/); f.amount = e.target.value.replace(/,/g, ""); this.syncContinue(); } })),
-          h("span", { class: "amount-hint" }, "€" + (p ? p.balance : "0.00") + " available")),
+          h("span", { class: "amount-hint" + (this.overBalance() ? " over" : ""), "aria-live": "polite" }, this.amountHint())),
         h("div", { class: "rows" },
           row("f-ref", "Reference", h("input", { id: "f-ref", maxlength: 140, value: f.ref, oninput: set("ref"),
             placeholder: "Optional" }))),
@@ -588,7 +599,8 @@ function formatIban(v) {
   return String(v || "").replace(/[^A-Za-z0-9]/g, "").toUpperCase().slice(0, 34).replace(/(.{4})(?=.)/g, "$1 ");
 }
 function formatAmount(v) {
-  let s = String(v || "").replace(/,/g, ".").replace(/[^0-9.]/g, "");
+  // Commas are the thousands separators this function itself inserts: drop them, never read them as a decimal point.
+  let s = String(v || "").replace(/[^0-9.]/g, "");
   const dot = s.indexOf(".");
   let int = dot < 0 ? s : s.slice(0, dot);
   const frac = dot < 0 ? null : s.slice(dot + 1).replace(/\./g, "").slice(0, 2);

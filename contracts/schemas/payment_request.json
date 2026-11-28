@@ -184,7 +184,7 @@
       "type": "string"
     }
   },
-  "description": "Тело POST /v1/decisions. Лишние поля игнорируются (банк может слать больше).",
+  "description": "Тело POST /v1/serving/decisions. Лишние поля игнорируются (банк может слать больше).",
   "properties": {
     "payment_id": {
       "title": "Payment Id",

@@ -1,7 +1,7 @@
 """Генератор синтетики в формате контракта загрузки (upload-форма сущностей).
 
 ОТЛОЖЕН решением владельца: в этой версии только заглушка, ``generate`` бросает
-NotImplementedError. Данные приходят через загрузку (``ti bootstrap``, ``POST /v1/datasets``).
+NotImplementedError. Данные приходят через загрузку (``ti bootstrap``, ``POST /v1/training/datasets`` и ``/v1/serving/datasets``).
 
 Пишет в ``out_dir`` по файлу на сущность (``<entity>.parquet``, upload-схема из
 ti.contracts.entities, IBAN открытым текстом — хеширует datasets при commit) и

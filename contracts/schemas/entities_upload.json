@@ -862,9 +862,9 @@
           "name": "balance_after",
           "type": "float",
           "required": true,
-          "nullable": false,
+          "nullable": true,
           "enum": null,
-          "description": ""
+          "description": "Остаток после проводки. Пусто — не известен (выписка без остатка или он не выводится корректно, как в песочнице BoC): признаки остатка по такой проводке — NaN (1.4)"
         },
         {
           "name": "event_time",

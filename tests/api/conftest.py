@@ -66,25 +66,31 @@ def ready_client(released: Settings) -> Iterator[TestClient]:
 # ---------------------------------------------------------------------------
 
 
+def datasets_url(purpose: str = "TRAINING") -> str:
+    """Загрузки контура: назначение задаёт адрес (``/v1/training/datasets`` | ``/v1/serving/datasets``)."""
+    return {"TRAINING": "/v1/training/datasets", "SERVING": "/v1/serving/datasets"}[purpose]
+
+
 def upload_files(c: TestClient, src: Path = UPLOAD, *, purpose: str = "TRAINING",
                  control_cases: bool = True) -> str:
-    """Новая загрузка ``purpose`` с файлами каталога ``src`` (Parquet + control_cases.json) → upload_id."""
-    r = c.post(f"/v1/datasets?purpose={purpose}", headers=DATA)
-    assert r.status_code == 201, r.text
+    """Новая загрузка контура ``purpose`` с файлами каталога ``src`` (Parquet + control_cases.json) → upload_id."""
+    base = datasets_url(purpose)
+    r = c.post(base, headers=DATA)
+    assert r.status_code == 201 and r.json()["purpose"] == purpose, r.text
     up = r.json()["upload_id"]
     for f in sorted(src.glob("*.parquet")):
-        r = c.put(f"/v1/datasets/{up}/files/{f.stem}", content=f.read_bytes(),
+        r = c.put(f"{base}/{up}/files/{f.stem}", content=f.read_bytes(),
                   headers={**DATA, "Content-Type": "application/octet-stream"})
         assert r.status_code == 200, r.text
     if control_cases and (src / "control_cases.json").exists():
-        r = c.put(f"/v1/datasets/{up}/files/control_cases", content=(src / "control_cases.json").read_bytes(),
+        r = c.put(f"{base}/{up}/files/control_cases", content=(src / "control_cases.json").read_bytes(),
                   headers=DATA)
         assert r.status_code == 200, r.text
     return up
 
 
-def commit_upload(c: TestClient, up: str) -> dict:
-    r = c.post(f"/v1/datasets/{up}/commit?wait=true", headers=DATA)
+def commit_upload(c: TestClient, up: str, *, purpose: str = "TRAINING") -> dict:
+    r = c.post(f"{datasets_url(purpose)}/{up}/commit?wait=true", headers=DATA)
     assert r.status_code == 200, r.text
     return r.json()
 
@@ -92,7 +98,7 @@ def commit_upload(c: TestClient, up: str) -> dict:
 def upload_both(c: TestClient, src: Path = UPLOAD, *, control_cases: bool = True) -> tuple[dict, dict]:
     """Каталог в оба контура через HTTP: (отчёт TRAINING, отчёт SERVING)."""
     train = commit_upload(c, upload_files(c, src, purpose="TRAINING", control_cases=control_cases))
-    serve = commit_upload(c, upload_files(c, src, purpose="SERVING", control_cases=control_cases))
+    serve = commit_upload(c, upload_files(c, src, purpose="SERVING", control_cases=control_cases), purpose="SERVING")
     return train, serve
 
 

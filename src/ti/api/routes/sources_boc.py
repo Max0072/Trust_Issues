@@ -1,7 +1,8 @@
 """Источник Bank of Cyprus (песочница PSD2): выгрузка счетов и выписок в датасет.
 
-* ``POST /v1/sources/boc/datasets`` (ключ данных) — счета и выписки → новая загрузка истории
-  (назначение SERVING по умолчанию: справочник для решений, в обучение не идёт). В загрузке все
+* ``POST /v1/serving/sources/boc/datasets`` (ключ данных) — счета и выписки → новая загрузка истории
+  контура работы (SERVING: справочник для решений, в обучение не идёт; источники пишут только в
+  контур работы). Commit — ``POST /v1/serving/datasets/{upload_id}/commit``. В загрузке все
   сущности: accounts и transactions из песочницы, клиент подписки в customers, остальные пустые.
 
 Ядро только решает и платежи не исполняет: живой платёж в песочнице BoC (initiate, согласие
@@ -45,7 +46,7 @@ from ti.sources import boc
 
 log = logging.getLogger("ti.api.sources.boc")
 
-router = APIRouter(tags=["sources-boc"])
+router = APIRouter(tags=["serving-sources-boc"])
 
 ENV_SUBSCRIPTION_ID = "BOC_SUBSCRIPTION_ID"
 ENV_REDIRECT_URI = "BOC_REDIRECT_URI"
@@ -145,8 +146,6 @@ class BocDatasetBody(BaseModel):
     start: date | None = None
     end: date | None = None
     max_count: int | None = Field(default=1000, ge=1, le=10_000)
-    purpose: DatasetPurpose = DatasetPurpose.SERVING
-    """SERVING (по умолчанию) — история для решений; TRAINING — в обучение (меток в песочнице нет)."""
     customer_id: str | None = Field(default=None, min_length=1)
     """Клиент счетов без сопоставления; пусто — ``boc_<хеш подписки>``."""
     customer_ids: dict[str, str] = Field(default_factory=dict)
@@ -154,25 +153,26 @@ class BocDatasetBody(BaseModel):
     customer: BocCustomerBody = Field(default_factory=BocCustomerBody)
 
 
-@router.post("/v1/sources/boc/datasets", status_code=201)
+@router.post("/v1/serving/sources/boc/datasets", status_code=201)
 def boc_dataset(request: Request, svc: DataSvc, body: BocDatasetBody | None = None) -> dict[str, Any]:
-    """Счета и выписки песочницы → файлы новой загрузки (назначение SERVING по умолчанию). Commit — отдельно."""
+    """Счета и выписки песочницы → файлы новой загрузки контура работы (SERVING). Commit — отдельно."""
     b = body or BocDatasetBody()
     client, sub = _client(request)
     tables = boc.fetch_upload(client, sub, start=b.start, end=b.end, max_count=b.max_count,
                               customer_ids=b.customer_ids or None, default_customer_id=b.customer_id,
                               profile=b.customer.profile())
-    return put_tables(svc, tables.all(), writer=lambda d: boc.write_upload(tables, d), purpose=b.purpose)
+    out = put_tables(svc, tables.all(), writer=lambda d: boc.write_upload(tables, d))
+    out["skipped"] = dict(tables.skipped)  # проводки без обязательных полей: причина → число
+    return out
 
 
-def put_tables(svc: Service, tables: Mapping[str, Any], *, writer,
-               purpose: DatasetPurpose = DatasetPurpose.SERVING) -> dict[str, Any]:
-    """Записать файлы во временный каталог и положить их в новую загрузку ``purpose``;
+def put_tables(svc: Service, tables: Mapping[str, Any], *, writer) -> dict[str, Any]:
+    """Записать файлы во временный каталог и положить их в новую загрузку контура работы (SERVING);
     ответ — id, назначение и число строк."""
     s = svc.settings
     root = paths.uploads_root(s.data_root)
     root.mkdir(parents=True, exist_ok=True)
-    upload_id = pipeline.upload_create(s, purpose)
+    upload_id = pipeline.upload_create(s, DatasetPurpose.SERVING)
     with tempfile.TemporaryDirectory(prefix=".source_", dir=root) as tmp:
         written: Mapping[str, Path] = writer(Path(tmp))
         for entity, path in written.items():
@@ -180,9 +180,9 @@ def put_tables(svc: Service, tables: Mapping[str, Any], *, writer,
     return {
         "upload_id": upload_id,
         "status": "OPEN",
-        "purpose": DatasetPurpose(purpose).value,
+        "purpose": DatasetPurpose.SERVING.value,
         "rows": {k: int(t.num_rows) for k, t in tables.items()},
-        "next": f"POST /v1/datasets/{upload_id}/commit",
+        "next": f"POST /v1/serving/datasets/{upload_id}/commit",
     }
 
 

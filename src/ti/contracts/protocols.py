@@ -43,7 +43,7 @@ class ModelRunner(Protocol):
 
 @runtime_checkable
 class OnlineStore(Protocol):
-    """Онлайн-признаки для /v1/decisions. В v1 — в памяти процесса; позже Redis за тем же интерфейсом."""
+    """Онлайн-признаки для /v1/serving/decisions. В v1 — в памяти процесса; позже Redis за тем же интерфейсом."""
 
     feature_set_version: str
 

@@ -1,5 +1,5 @@
 """Ход работы с данными и моделями: commit в фоне и статус загрузки, шаги и итерации обучения,
-GET /v1/training-runs, GET /v1/status."""
+GET /v1/training/runs, GET /v1/status."""
 
 from __future__ import annotations
 
@@ -41,10 +41,10 @@ def _app(s: Settings) -> TestClient:
 
 
 def _upload(c: TestClient) -> str:
-    up = c.post("/v1/datasets", headers=DATA).json()["upload_id"]
+    up = c.post("/v1/training/datasets", headers=DATA).json()["upload_id"]
     for f in sorted(UPLOAD.glob("*.parquet")):
-        assert c.put(f"/v1/datasets/{up}/files/{f.stem}", content=f.read_bytes(), headers=DATA).status_code == 200
-    c.put(f"/v1/datasets/{up}/files/control_cases", content=(UPLOAD / "control_cases.json").read_bytes(),
+        assert c.put(f"/v1/training/datasets/{up}/files/{f.stem}", content=f.read_bytes(), headers=DATA).status_code == 200
+    c.put(f"/v1/training/datasets/{up}/files/control_cases", content=(UPLOAD / "control_cases.json").read_bytes(),
           headers=DATA)
     return up
 
@@ -57,34 +57,34 @@ def _upload(c: TestClient) -> str:
 def test_commit_in_background_and_status(settings: Settings) -> None:
     with _app(settings) as c:
         up = _upload(c)
-        st = c.get(f"/v1/datasets/{up}", headers=READ).json()
+        st = c.get(f"/v1/training/datasets/{up}", headers=READ).json()
         assert st["status"] == "UPLOADING" and st["dataset_id"] is None
         assert st["files"]["payments"]["rows"] > 0 and st["files"]["payments"]["bytes"] > 0
         assert st["files"]["control_cases"]["file"] == "control_cases.json"
 
-        r = c.post(f"/v1/datasets/{up}/commit", headers=DATA)
+        r = c.post(f"/v1/training/datasets/{up}/commit", headers=DATA)
         assert r.status_code == 202, r.text
-        assert r.json()["status"] == "COMMITTING" and r.json()["status_url"] == f"/v1/datasets/{up}"
+        assert r.json()["status"] == "COMMITTING" and r.json()["status_url"] == f"/v1/training/datasets/{up}"
         commits.wait(up, 60)
-        st = c.get(f"/v1/datasets/{up}", headers=READ).json()
+        st = c.get(f"/v1/training/datasets/{up}", headers=READ).json()
         assert st["status"] == "COMMITTED" and st["dataset_id"] == "ds_0001" and st["progress"] is None
         assert st["report"]["status"] == "COMMITTED" and st["started_at"] and st["finished_at"]
         assert st["files"]["payments"]["rows"] > 0  # файлы версии датасета
         # повторный commit той же загрузки — та же версия, синхронно — прежний ответ
-        r = c.post(f"/v1/datasets/{up}/commit?wait=true", headers=DATA)
+        r = c.post(f"/v1/training/datasets/{up}/commit?wait=true", headers=DATA)
         assert r.status_code == 200 and r.json()["dataset_id"] == "ds_0001"
-        assert c.get("/v1/datasets/up_9999", headers=READ).status_code == 404
-        assert c.get(f"/v1/datasets/{up}").status_code == 401
+        assert c.get("/v1/training/datasets/up_9999", headers=READ).status_code == 404
+        assert c.get(f"/v1/training/datasets/{up}").status_code == 401
 
 
 def test_rejected_commit_in_background_is_failed_with_report(settings: Settings) -> None:
     with _app(settings) as c:
-        up = c.post("/v1/datasets", headers=DATA).json()["upload_id"]
-        c.put(f"/v1/datasets/{up}/files/customers", content=b"customer_id,customer_type\ncust_x,ALIEN\n",
+        up = c.post("/v1/training/datasets", headers=DATA).json()["upload_id"]
+        c.put(f"/v1/training/datasets/{up}/files/customers", content=b"customer_id,customer_type\ncust_x,ALIEN\n",
               headers={**DATA, "Content-Type": "text/csv"})
-        assert c.post(f"/v1/datasets/{up}/commit", headers=DATA).status_code == 202
+        assert c.post(f"/v1/training/datasets/{up}/commit", headers=DATA).status_code == 202
         commits.wait(up, 60)
-        st = c.get(f"/v1/datasets/{up}", headers=READ).json()
+        st = c.get(f"/v1/training/datasets/{up}", headers=READ).json()
         assert st["status"] == "FAILED" and st["report"]["status"] == "REJECTED" and st["error"]
         assert st["dataset_id"] is None
 
@@ -108,21 +108,21 @@ def test_commit_busy_and_progress_visible(settings: Settings, monkeypatch: pytes
     monkeypatch.setattr(pipeline, "upload_commit", slow)
     with _app(settings) as c:
         up = _upload(c)
-        assert c.post(f"/v1/datasets/{up}/commit", headers=DATA).status_code == 202
+        assert c.post(f"/v1/training/datasets/{up}/commit", headers=DATA).status_code == 202
         assert in_check.wait(30)
-        st = c.get(f"/v1/datasets/{up}", headers=READ).json()
+        st = c.get(f"/v1/training/datasets/{up}", headers=READ).json()
         assert st["status"] == "COMMITTING" and st["started_at"] and st["finished_at"] is None
         p = st["progress"]
         assert p["phase"] == "entities" and p["entity"] and p["entities_done"] == 1
         assert p["entities_total"] == len(list(UPLOAD.glob("*.parquet"))) and p["rows_done"] > 0
-        r = c.post(f"/v1/datasets/{up}/commit", headers=DATA)
+        r = c.post(f"/v1/training/datasets/{up}/commit", headers=DATA)
         assert r.status_code == 409 and r.json()["error"] == "commit_busy"
-        assert c.post(f"/v1/datasets/{up}/commit?wait=true", headers=DATA).status_code == 409
+        assert c.post(f"/v1/training/datasets/{up}/commit?wait=true", headers=DATA).status_code == 409
         running = c.get("/v1/status", headers=READ).json()["running"]["commits"]
         assert [x["upload_id"] for x in running] == [up] and running[0]["progress"]["entities_done"] == 1
         release.set()
         commits.wait(up, 60)
-        assert c.get(f"/v1/datasets/{up}", headers=READ).json()["status"] == "COMMITTED"
+        assert c.get(f"/v1/training/datasets/{up}", headers=READ).json()["status"] == "COMMITTED"
         assert c.get("/v1/status", headers=READ).json()["running"]["commits"] == []
 
 
@@ -152,13 +152,13 @@ def test_commit_interrupted_by_restart_is_failed(settings: Settings, owner: str)
                             owner=who)
     pipeline.storage(settings).state.set(progress.commit_key(up), st.model_dump(mode="json"))
     with _app(settings) as c:  # новый старт сервиса
-        view = c.get(f"/v1/datasets/{up}", headers=READ).json()
+        view = c.get(f"/v1/training/datasets/{up}", headers=READ).json()
         assert view["status"] == "FAILED" and "прерван" in view["error"] and view["dataset_id"] is None
         raw = pipeline.storage(settings).state.get(progress.commit_key(up))
         assert raw["status"] == "FAILED"  # переписано при старте, а не только при показе
         # можно повторить
-        assert c.post(f"/v1/datasets/{up}/commit?wait=true", headers=DATA).status_code == 200
-        assert c.get(f"/v1/datasets/{up}", headers=READ).json()["status"] == "COMMITTED"
+        assert c.post(f"/v1/training/datasets/{up}/commit?wait=true", headers=DATA).status_code == 200
+        assert c.get(f"/v1/training/datasets/{up}", headers=READ).json()["status"] == "COMMITTED"
 
 
 def test_live_commit_of_other_host_is_not_failed(settings: Settings) -> None:
@@ -168,8 +168,8 @@ def test_live_commit_of_other_host_is_not_failed(settings: Settings) -> None:
         st = DatasetCommitState(upload_id=up, status=DatasetCommitStatus.COMMITTING, started_at=now,
                                 updated_at=now, owner="other-host:1:x")
         pipeline.storage(settings).state.set(progress.commit_key(up), st.model_dump(mode="json"))
-        assert c.get(f"/v1/datasets/{up}", headers=READ).json()["status"] == "COMMITTING"
-        assert c.post(f"/v1/datasets/{up}/commit", headers=DATA).status_code == 409
+        assert c.get(f"/v1/training/datasets/{up}", headers=READ).json()["status"] == "COMMITTING"
+        assert c.post(f"/v1/training/datasets/{up}/commit", headers=DATA).status_code == 409
 
 
 # ---------------------------------------------------------------------------
@@ -280,7 +280,7 @@ def test_failed_training_names_step_and_short_error(committed: Settings, monkeyp
 
 
 # ---------------------------------------------------------------------------
-# GET /v1/training-runs и GET /v1/status
+# GET /v1/training/runs и GET /v1/status
 # ---------------------------------------------------------------------------
 
 
@@ -299,16 +299,16 @@ def _save_runs(s: Settings) -> None:
 def test_training_runs_list_newest_first_paged(committed: Settings) -> None:
     _save_runs(committed)
     with _app(committed) as c:
-        r = c.get("/v1/training-runs?limit=2", headers=READ)
+        r = c.get("/v1/training/runs?limit=2", headers=READ)
         assert r.status_code == 200
         body = r.json()
         assert [x["run_id"] for x in body["items"]] == ["tr_0003", "tr_0002"] and body["next_cursor"]
-        nxt = c.get(f"/v1/training-runs?limit=2&cursor={body['next_cursor']}", headers=READ).json()
+        nxt = c.get(f"/v1/training/runs?limit=2&cursor={body['next_cursor']}", headers=READ).json()
         assert [x["run_id"] for x in nxt["items"]] == ["tr_0001"] and nxt["next_cursor"] is None
-        one = c.get("/v1/training-runs/tr_0003", headers=READ).json()
+        one = c.get("/v1/training/runs/tr_0003", headers=READ).json()
         assert one["progress"]["step"] == "FRAUD" and one["progress"]["eta_seconds"] == 42.0
-        assert c.get("/v1/training-runs?limit=0", headers=READ).status_code == 422
-        assert c.get("/v1/training-runs").status_code == 401
+        assert c.get("/v1/training/runs?limit=0", headers=READ).status_code == 422
+        assert c.get("/v1/training/runs").status_code == 401
 
 
 def test_status_summary(committed: Settings) -> None:
@@ -365,7 +365,7 @@ def test_live_training_of_other_host_is_not_failed(committed: Settings) -> None:
     with _app(committed) as c:
         b = c.get("/v1/status", headers=READ).json()
         assert [r["run_id"] for r in b["running"]["training"]] == ["tr_0002", "tr_0001"]
-        assert c.get("/v1/training-runs/tr_0001", headers=READ).json()["status"] == "RUNNING"
+        assert c.get("/v1/training/runs/tr_0001", headers=READ).json()["status"] == "RUNNING"
         assert pipeline.storage(committed).training_runs.get("tr_0002").status == TrainingRunStatus.QUEUED
 
 
@@ -375,8 +375,8 @@ def test_training_of_other_replica_failed_lazily_on_read(committed: Settings) ->
     with _app(committed) as c:
         for rid in ("tr_0001", "tr_0002", "tr_0003"):
             _stuck(committed, rid, TrainingRunStatus.RUNNING, "other-host:1:x", stale)
-        assert c.get("/v1/training-runs/tr_0001", headers=READ).json()["status"] == "FAILED"
-        items = c.get("/v1/training-runs", headers=READ).json()["items"]
+        assert c.get("/v1/training/runs/tr_0001", headers=READ).json()["status"] == "FAILED"
+        items = c.get("/v1/training/runs", headers=READ).json()["items"]
         assert {x["run_id"]: x["status"] for x in items} == {"tr_0001": "FAILED", "tr_0002": "FAILED",
                                                               "tr_0003": "FAILED"}
         b = c.get("/v1/status", headers=READ).json()
@@ -384,7 +384,7 @@ def test_training_of_other_replica_failed_lazily_on_read(committed: Settings) ->
         assert all(r.status == TrainingRunStatus.FAILED for r in pipeline.storage(committed).training_runs.list())
         # запись без владельца при чтении не трогается (только при старте)
         _stuck(committed, "tr_0004", TrainingRunStatus.RUNNING, None, None)
-        assert c.get("/v1/training-runs/tr_0004", headers=READ).json()["status"] == "RUNNING"
+        assert c.get("/v1/training/runs/tr_0004", headers=READ).json()["status"] == "RUNNING"
 
 
 def test_new_training_not_blocked_by_interrupted_run(committed: Settings, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -392,7 +392,7 @@ def test_new_training_not_blocked_by_interrupted_run(committed: Settings, monkey
     started: list[str] = []
     monkeypatch.setattr(pipeline, "run_training", lambda ds, s, **kw: started.append(kw["run_id"]))
     with _app(committed) as c:
-        r = c.post("/v1/training-runs", json={}, headers=ADMIN)
+        r = c.post("/v1/training/runs", json={}, headers=ADMIN)
         assert r.status_code == 202 and r.json()["run_id"] == "tr_0002"
         run = pipeline.storage(committed).training_runs.get("tr_0002")
         assert run.owner == progress.owner() and run.heartbeat_at is not None

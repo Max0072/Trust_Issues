@@ -38,7 +38,7 @@ Docker (контекст — корень репозитория): `docker build
 
 Банк (`X-API-Key: $GUARD_BANK_KEY`):
 
-- `POST /v1/payments` — тело как у `POST /v1/decisions` ядра; решение, состояние и что показать клиенту. Повтор с тем же `payment_id` и тем же телом — то же состояние; с другим телом — 409 (guard хранит HMAC-отпечаток тела, ключ — `GUARD_BANK_KEY`; после смены ключа повтор старого платежа тоже даст 409). Решения ядра нет → см. «Ядро недоступно» (по умолчанию платёж проходит без проверки). `payment_id` `unscreened` и `expire-due` заняты маршрутами (400).
+- `POST /v1/payments` — тело как у `POST /v1/serving/decisions` ядра; решение, состояние и что показать клиенту. Повтор с тем же `payment_id` и тем же телом — то же состояние; с другим телом — 409 (guard хранит HMAC-отпечаток тела, ключ — `GUARD_BANK_KEY`; после смены ключа повтор старого платежа тоже даст 409). Решения ядра нет → см. «Ядро недоступно» (по умолчанию платёж проходит без проверки). `payment_id` `unscreened` и `expire-due` заняты маршрутами (400).
 - `GET /v1/payments/{id}`, `POST /v1/payments/{id}/answers`, `/confirm`, `/cancel`, `/review-request`.
 
 Оператор (`X-API-Key: $GUARD_OPERATOR_KEY`, `X-Operator: <имя>`):
@@ -151,8 +151,8 @@ guard (до первого решения — `null`); `core_link` — `{"state"
 | `REVIEW_REQUEST` | клиент на паузе просит проверку (повтор — тот же кейс) | `release`, `keep`, `hold` |
 | `MULE_ALERT` | `POST /v1/cases` | `mule_confirmed`, `not_mule` |
 
-Метки в ядро: `fraud_confirmed` → FRAUD (платёж отклонён) + получатель в `POST /v1/watchlist` по
-`payment_id`, `honest_confirmed` → HONEST, `mule_confirmed` → MULE + `POST /v1/watchlist` по `account_id`,
+Метки в ядро: `fraud_confirmed` → FRAUD (платёж отклонён) + получатель в `POST /v1/serving/watchlist` по
+`payment_id`, `honest_confirmed` → HONEST, `mule_confirmed` → MULE + `POST /v1/serving/watchlist` по `account_id`,
 `not_mule` → NOT_MULE. `release` метку не ставит. Тело watchlist: `payment_id` или `account_id` (ровно
 один субъект, как требует ядро), `source`, `reason`, `case_id`, `added_at`.
 

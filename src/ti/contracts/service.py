@@ -100,7 +100,7 @@ class TrainingProgress(_M):
 
 
 class TrainingRun(_M):
-    """data/training_runs/<run_id>.json — статус и итоги запуска (GET /v1/training-runs/{id})."""
+    """data/training_runs/<run_id>.json — статус и итоги запуска (GET /v1/training/runs/{id})."""
 
     schema_version: str = TRAINING_RUN_SCHEMA_VERSION
     run_id: str
@@ -133,7 +133,7 @@ class TrainingRun(_M):
 
 
 # ---------------------------------------------------------------------------
-# Фиксация датасета (POST /v1/datasets/{upload_id}/commit в фоне)
+# Фиксация датасета (POST /v1/training|serving/datasets/{upload_id}/commit в фоне)
 # ---------------------------------------------------------------------------
 
 
@@ -180,7 +180,7 @@ class DatasetCommitState(_M):
 
 
 class DatasetUploadStatus(_M):
-    """GET /v1/datasets/{upload_id}."""
+    """GET /v1/training/datasets/{upload_id} и /v1/serving/datasets/{upload_id}."""
 
     upload_id: str
     status: DatasetCommitStatus
@@ -194,7 +194,7 @@ class DatasetUploadStatus(_M):
     report: ValidationReport | None = None
     error: str | None = None
     purpose: DatasetPurpose = DatasetPurpose.TRAINING
-    """Назначение загрузки (POST /v1/datasets ``purpose``) и версии, которую она дала."""
+    """Назначение загрузки (задаётся адресом: POST /v1/training/datasets — TRAINING, /v1/serving/datasets — SERVING) и версии, которую она дала."""
 
 
 # ---------------------------------------------------------------------------

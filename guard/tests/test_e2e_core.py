@@ -95,7 +95,7 @@ def test_guard_with_real_core(stack: tuple[TestClient, TestClient], tmp_path: Pa
     assert body["payment_id"] == req["payment_id"] and body["decision_id"].startswith("dec_")
     assert body["mode"] == "LIVE" and body["applied_action"] == body["decision"]
     # guard применяет ровно решение ядра: повтор в ядро по тому же payment_id отдаёт то же решение
-    core_d = core_http.post("/v1/decisions", json=req, headers={"X-API-Key": CORE_KEY}).json()
+    core_d = core_http.post("/v1/serving/decisions", json=req, headers={"X-API-Key": CORE_KEY}).json()
     assert (core_d["decision_id"], core_d["decision"], core_d["mode"]) == \
         (body["decision_id"], body["decision"], "LIVE")
     # Мария не пропускается молча: решение не ALLOW, платёж не исполняется без действия клиента
@@ -126,7 +126,7 @@ def test_core_without_models_passes_payment_unscreened(bare_stack: tuple[TestCli
     Ядро ответило на исход 4xx (решения по платежу у него нет) — это отмечено, без повтора."""
     guard, core_http = bare_stack
     req = _control_request(CONTROL_CASE)
-    assert core_http.post("/v1/decisions", json=req, headers={"X-API-Key": CORE_KEY}).status_code == 503
+    assert core_http.post("/v1/serving/decisions", json=req, headers={"X-API-Key": CORE_KEY}).status_code == 503
 
     for _ in range(2):
         r = guard.post("/v1/payments", json=req, headers=BANK)
@@ -153,6 +153,6 @@ def test_mule_confirmed_goes_to_core_watchlist(stack: tuple[TestClient, TestClie
     cid = _mule_case(guard, "ma_e2e_2")
     r = guard.post(f"/v1/cases/{cid}/resolve", headers=OP, json={"decision": "mule_confirmed"})
     if r.status_code == 200 and any(u["what"] == "watchlist" for u in r.json()["undelivered"]):
-        pytest.xfail("ядро не приняло POST /v1/watchlist (BUILD-2, шаг 1: ti.watchlist)")
+        pytest.xfail("ядро не приняло POST /v1/serving/watchlist (BUILD-2, шаг 1: ti.watchlist)")
     assert r.status_code == 200, r.text
     assert r.json()["sent"] == {"label": "MULE", "watchlist": True}

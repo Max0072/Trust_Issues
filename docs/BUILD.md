@@ -3,7 +3,7 @@
 Этот файл — задание на сборку первой версии сервиса. Полные спецификации лежат рядом:
 
 - `docs/spec/system-design.md` — системный дизайн (целевая схема и раздел «Изолированные модули»);
-- `docs/spec/data-spec.md` — сущности, поля, контракт загрузки, метки, формат `/v1/decisions`;
+- `docs/spec/data-spec.md` — сущности, поля, контракт загрузки, метки, формат `/v1/serving/decisions`;
 - `docs/spec/models-and-features.md` — три модели, списки признаков, слой решений, пайплайн обучения;
 - `docs/boc-sandbox.md`, `docs/jinius.md` — внешние API (в первой версии не используются).
 
@@ -11,7 +11,7 @@
 
 ## Суть
 
-Сервис принимает данные банка, сам обучает три модели и отвечает на `POST /v1/decisions`.
+Сервис принимает данные банка, сам обучает три модели и отвечает на `POST /v1/serving/decisions`.
 
 - Модель 1 (`fraud`): P(платёж сделан под влиянием мошенника), бинарная.
 - Модель 2 (`scam_type`): P(тип схемы | фрод), классы SAFE_ACCOUNT, INVESTMENT, ROMANCE, INVOICE, PURCHASE, OTHER.
@@ -74,14 +74,14 @@ Dockerfile
 - Признаки, для которых в данных нет полей, остаются NaN. Не выдумывать значения.
 - Обучение запускается только вручную. Мониторинг — одна сводка по журналу решений.
 - Генератор синтетики отложен: в этой версии его нет, `ti.sources.generator` остаётся заглушкой. Сервис не привязан к источнику данных: данные приходят через загрузку. Цепочка проверяется на маленьком образце `tests/fixtures/` — это проверка механики, а не качества моделей.
-- Без загруженных данных и моделей сервис стартует и отвечает на `/v1/decisions` в режиме деградации: только жёсткие правила.
+- Без загруженных данных и моделей сервис стартует и отвечает на `/v1/serving/decisions` в режиме деградации: только жёсткие правила.
 - Адаптеры BoC и Jinius, консоль аналитика, Explainer, мок-приложение — не в этой версии.
-- Вмешательство (вопросы, пауза) — только в ответе `/v1/decisions` (какой сценарий вопросов задать) и приём ответов; таймеры и вебхуки — позже.
+- Вмешательство (вопросы, пауза) — только в ответе `/v1/serving/decisions` (какой сценарий вопросов задать) и приём ответов; таймеры и вебхуки — позже.
 
 ## Команды
 
 ```
-ti datasets commit <dir>                              # проверка → версия датасета, печатает id и отчёт
+ti datasets commit <dir> --purpose training|serving  # проверка → версия датасета контура, печатает id и отчёт
 ti features build --dataset <id> --for payments|accounts
 ti train --dataset <id>                               # 3 → 1 → 2, отчёт, черновик порогов, контрольные случаи
 ti models list | approve <version> [--force] | promote <version> | rollback <name>
@@ -97,16 +97,16 @@ ti serve                                              # uvicorn ti.api:app
 
 ## HTTP API (обёртка над теми же функциями)
 
-- `POST /v1/datasets`, `PUT /v1/datasets/{id}/files/{entity}`, `POST /v1/datasets/{id}/commit`, `POST /v1/labels`
-- `POST /v1/training-runs`, `GET /v1/training-runs/{id}`
-- `GET /v1/models`, `POST /v1/models/{version}/approve|promote|rollback`
+- `POST /v1/{training|serving}/datasets`, `PUT /v1/{training|serving}/datasets/{upload_id}/files/{entity}`, `POST /v1/{training|serving}/datasets/{upload_id}/commit`, `POST /v1/serving/labels`
+- `POST /v1/training/runs`, `GET /v1/training/runs/{id}`
+- `GET /v1/training/models`, `POST /v1/training/models/{version}/approve|promote|rollback`
 - `GET/PUT /v1/settings/decision-config`, `POST /v1/settings/decision-config/simulate`
-- `POST /v1/decisions` — формат запроса и ответа строго по `data-spec.md`
-- `POST /v1/decisions/{decision_id}/answers` — ответы клиента на вопросы (только повышают решение)
-- `POST /v1/payments/{payment_id}/outcome` — исход платежа после решения: `EXECUTED` / `CANCELLED` / `REJECTED` и время; остановленный платёж входит в историю только после `EXECUTED`
+- `POST /v1/serving/decisions` — формат запроса и ответа строго по `data-spec.md`
+- `POST /v1/serving/decisions/{decision_id}/answers` — ответы клиента на вопросы (только повышают решение)
+- `POST /v1/serving/payments/{payment_id}/outcome` — исход платежа после решения: `EXECUTED` / `CANCELLED` / `REJECTED` и время; остановленный платёж входит в историю только после `EXECUTED`
 - `GET /v1/monitoring`, `GET /healthz`
 
-Доступ: заголовок `X-API-Key`. Ключ `TI_DATA_KEY` — загрузка данных и `/v1/decisions`; ключ `TI_ADMIN_KEY` — одобрение моделей и конфигурация (и всё, что можно с первым ключом). Если переменные не заданы, сервис стартует только с `TI_ALLOW_NO_AUTH=1`.
+Доступ: заголовок `X-API-Key`. Ключ `TI_DATA_KEY` — загрузка данных и `/v1/serving/decisions`; ключ `TI_ADMIN_KEY` — одобрение моделей и конфигурация (и всё, что можно с первым ключом). Если переменные не заданы, сервис стартует только с `TI_ALLOW_NO_AUTH=1`.
 
 ## Контрольные случаи (обязательны, это тесты)
 

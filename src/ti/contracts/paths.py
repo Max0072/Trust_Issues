@@ -25,7 +25,7 @@ def uploads_root(root: Path | None = None) -> Path:
 
 
 def upload_dir(upload_id: str, root: Path | None = None) -> Path:
-    """Незафиксированная загрузка (POST /v1/datasets): файлы сущностей до commit."""
+    """Незафиксированная загрузка (POST /v1/training/datasets или /v1/serving/datasets): файлы сущностей до commit."""
     return uploads_root(root) / upload_id
 
 
@@ -72,13 +72,13 @@ def decision_log_dir(root: Path | None = None) -> Path:
 
 # --- 6. Метки ---------------------------------------------------------------
 def labels_dir(root: Path | None = None) -> Path:
-    """Хранилище меток, пришедших через POST /v1/labels (дописывается файлами). commit включает их в датасет."""
+    """Хранилище меток, пришедших через POST /v1/serving/labels (дописывается файлами). commit включает их в датасет."""
     return data_dir(root) / "labels"
 
 
 def events_dir(root: Path | None = None) -> Path:
     """Сырое хранилище дописанных событий (``<entity>/events_NNNN.parquet``, stored-форма): сюда
-    POST /v1/payments/{id}/outcome пишет строку поручения с исходом. Входит в актуальный датасет."""
+    POST /v1/serving/payments/{id}/outcome пишет строку поручения с исходом. Входит в актуальный датасет."""
     return data_dir(root) / "events"
 
 

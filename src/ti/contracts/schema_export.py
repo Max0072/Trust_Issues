@@ -15,7 +15,7 @@ from ti.contracts.features import ACCOUNT_FEATURES, FEATURE_SET_VERSION, PAYMENT
 from ti.contracts.reasons import REASON_CATALOG
 from ti.contracts.versions import ARTIFACT_SCHEMA_VERSIONS
 
-# Файл → модель. Шесть артефактов + вход/выход /v1/decisions + служебные.
+# Файл → модель. Шесть артефактов + вход/выход /v1/serving/decisions + служебные.
 SCHEMA_MODELS: dict[str, type[BaseModel]] = {
     "dataset_manifest.json": A.DatasetManifest,
     "validation_report.json": A.ValidationReport,

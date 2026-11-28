@@ -54,7 +54,7 @@ SCOPE_RANK: dict[str, int] = {"read": 0, "data": 1, "admin": 2}
 @dataclass(frozen=True)
 class AuthConfig:
     """Ключи X-API-Key. TI_READ_KEY — только чтение (дашборды); TI_DATA_KEY — данные и
-    /v1/decisions (и чтение); TI_ADMIN_KEY — всё."""
+    /v1/serving/decisions (и чтение); TI_ADMIN_KEY — всё."""
 
     data_key: str | None = None
     admin_key: str | None = None
@@ -164,7 +164,7 @@ class Service:
         self.memory = DecisionMemory(self.storage.decisions, limit=DecisionEngine.RECENT_LIMIT)
         """Недавние решения: общие для всех движков процесса и восстанавливаются из журнала."""
         self.outcomes = OutcomeLog(paths.events_dir(settings.data_root))
-        """Записанные исходы поручений (идемпотентность POST /v1/payments/{id}/outcome)."""
+        """Записанные исходы поручений (идемпотентность POST /v1/serving/payments/{id}/outcome)."""
         self.watchlist = watchlist_pkg.WatchlistCache(self.storage.watchlist,
                                                       alias=audit_pkg.Pseudonymizer(settings.iban_hash_key))
         """Действующие записи watchlist для правила watchlist; после записи — ``invalidate()``. Ищет и по
@@ -472,7 +472,7 @@ class Service:
             ds = dataset_id or pipeline.current_dataset_id(self.settings)
             if ds is None:
                 raise FileNotFoundError("нет TRAINING-версий датасета: сначала загрузите обучающие данные "
-                                        "(POST /v1/datasets, purpose=TRAINING)")
+                                        "(POST /v1/training/datasets)")
             run = pipeline.new_training_run(ds, self.settings, trigger=trigger)
             self.training_run_id = run.run_id
             self._train_thread = threading.Thread(

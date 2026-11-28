@@ -1,4 +1,4 @@
-"""Вход и выход /v1/decisions (data-spec.md: PaymentRequest, Session, Decision) и связанные типы.
+"""Вход и выход /v1/serving/decisions (data-spec.md: PaymentRequest, Session, Decision) и связанные типы.
 
 Здесь же типы, которыми обмениваются модули на пути решения:
 FeatureVector, PaymentFacts, OnlineSnapshot, Reason, Prediction, ModelVersions.
@@ -65,7 +65,7 @@ class SessionInfo(BaseModel):
 
 
 class PaymentRequest(BaseModel):
-    """Тело POST /v1/decisions. Лишние поля игнорируются (банк может слать больше)."""
+    """Тело POST /v1/serving/decisions. Лишние поля игнорируются (банк может слать больше)."""
 
     model_config = ConfigDict(extra="ignore")
 
@@ -219,7 +219,7 @@ class Action(_Strict):
 
 
 class ClientQuestion(_Strict):
-    """Вопрос сценария для клиента в ответе /v1/decisions: текст и коды вариантов ответа.
+    """Вопрос сценария для клиента в ответе /v1/serving/decisions: текст и коды вариантов ответа.
     Пометки «тревожный ответ» здесь нет: её знает только ядро (DecisionConfig.challenge)."""
 
     question_id: str
@@ -229,7 +229,7 @@ class ClientQuestion(_Strict):
 
 
 class Decision(_Strict):
-    """Ответ POST /v1/decisions (data-spec.md, «Выходные данные»).
+    """Ответ POST /v1/serving/decisions (data-spec.md, «Выходные данные»).
 
     Поля ``questions``, ``expires_after_minutes``, ``expires_at``, ``can_confirm_from`` —
     необязательные (журнал 1.3 читается, старые клиенты их игнорируют)."""
