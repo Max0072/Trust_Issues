@@ -55,27 +55,21 @@ def test_schema_matches_fixture(snapshots: tuple[Path, pd.DataFrame]) -> None:
             assert df[name].dtype == "float64", name
 
 
-def test_daily_snapshots_only_for_active_accounts(snapshots: tuple[Path, pd.DataFrame]) -> None:
+def test_daily_snapshots_for_every_open_account(snapshots: tuple[Path, pd.DataFrame]) -> None:
+    """Одна сетка снимков для всех счетов: каждая полночь периода × каждый открытый к ней счёт.
+
+    По той же сетке оценивает счета онлайн (mule_grid_moment), поэтому mule_score в обучении
+    и в работе берётся из одинаковых снимков (находка №3 ревью).
+    """
     _, df = snapshots
     assert (df["as_of"].dt.hour == 0).all() and (df["as_of"].dt.minute == 0).all()
     assert not df.duplicated(["account_id", "as_of"]).any()
-    tx = pd.read_parquet(DATASET / "transactions.parquet")
-    pays = pd.read_parquet(DATASET / "payments.parquet")
-    accounts = pd.read_parquet(DATASET / "accounts.parquet").set_index("account_id")
-    act = pd.concat(
-        [
-            tx[["account_id", "event_time"]],
-            pays.rename(columns={"debtor_account_id": "account_id"})[["account_id", "event_time"]],
-            pays.merge(accounts.reset_index(), left_on="creditor_iban_hash", right_on="iban_hash")[
-                ["account_id", "event_time_x"]
-            ].rename(columns={"event_time_x": "event_time"}),
-        ]
-    )
-    for _, r in df.iterrows():
-        a = act[(act.account_id == r.account_id) & (act.event_time <= r.as_of)
-                & (act.event_time > r.as_of - pd.Timedelta(hours=48))]
-        assert len(a) > 0, (r.account_id, r.as_of)
-    # И наоборот: счёт с операцией за 48 ч до полуночи периода получил снимок.
+    accounts = pd.read_parquet(DATASET / "accounts.parquet").drop_duplicates("account_id").set_index("account_id")
+    moments = sorted(df["as_of"].unique())
+    expected = {(a, m) for m in moments for a, opened in accounts["event_time"].items() if opened <= m}
+    assert set(zip(df["account_id"], df["as_of"])) == expected
+    # Счёт без операций за 48 ч тоже получает снимок (раньше его не было).
+    assert ((df.account_id == "acc_andreas_biz") & (df.as_of == pd.Timestamp("2026-09-01", tz="UTC"))).any()
     assert ((df.account_id == "acc_student_mule") & (df.as_of == pd.Timestamp("2026-11-21", tz="UTC"))).any()
 
 

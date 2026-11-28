@@ -83,7 +83,8 @@ def commit_upload(
     * ``control_cases.json`` (если был в загрузке);
     * ``manifest.json`` (DatasetManifest: report, period, iban_key_fingerprint).
 
-    Возвращает отчёт со status=COMMITTED и dataset_id.
+    После успешного commit в ``upload_dir`` остаётся только ``report.json``: файлы сущностей и
+    ``control_cases.json`` с открытыми IBAN удаляются. Возвращает отчёт со status=COMMITTED и dataset_id.
     """
     return _store.commit_upload(
         upload_dir,

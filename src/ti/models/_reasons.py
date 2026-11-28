@@ -6,6 +6,7 @@ import math
 from typing import Mapping
 
 from ti.contracts import (
+    CAT_MISSING,
     FEATURES_BY_SUBJECT,
     FeatureVector,
     Reason,
@@ -13,6 +14,20 @@ from ti.contracts import (
     SubjectType,
     render_reason_text,
 )
+
+
+def _value_missing(v: object) -> bool:
+    if v is None or (isinstance(v, str) and v == CAT_MISSING):
+        return True
+    try:
+        return isinstance(v, (int, float)) and math.isnan(float(v))
+    except (TypeError, ValueError):
+        return False
+
+
+def _ratio_below_one(features: FeatureVector | None) -> bool:
+    v = features.get("amount_x_p95") if features is not None else None
+    return isinstance(v, (int, float)) and not _value_missing(v) and float(v) < 1.0
 
 
 def contributions_to_reasons(
@@ -32,7 +47,11 @@ def contributions_to_reasons(
         v = float(value)
         if math.isnan(v):
             continue
+        if features is not None and name in features and _value_missing(features[name]):
+            continue  # значение неизвестно: вклад пропуска — не сигнал, причиной не становится
         sums[code] = sums.get(code, 0.0) + v
+    if _ratio_below_one(features):
+        sums.pop(ReasonCode.AMOUNT_X_P95, None)  # сумма не больше обычной — такой причины нет
     positive = [(code, s) for code, s in sums.items() if s > 0]
     positive.sort(key=lambda t: (-t[1], order[t[0]]))
     return [

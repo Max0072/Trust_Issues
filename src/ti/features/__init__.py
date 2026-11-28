@@ -27,6 +27,7 @@ from ti.contracts import (
 )
 from ti.features import offline as _offline
 from ti.features import online as _online
+from ti.features.offline import mule_grid_moment
 from ti.features.online import InMemoryOnlineStore
 
 
@@ -45,13 +46,18 @@ def build_feature_table(
     feature_names(PAYMENT), PAYMENT_LABEL_COLUMNS (если with_labels).
 
     ACCOUNT: только счета BoC. При ``as_of=None`` — снимки на 00:00 UTC каждого дня периода
-    для счетов с проводками за предыдущие 48 ч; при заданном ``as_of`` — одна строка на
-    каждый счёт на этот момент (для онлайн-оценки моделью 3). Колонки: ACCOUNT_KEY_COLUMNS,
+    для каждого счёта, открытого к этому моменту (одна сетка для всех счетов); при заданном
+    ``as_of`` — одна строка на каждый счёт на этот момент (для онлайн-оценки моделью 3 слой
+    сборки передаёт ``mule_grid_moment(t)``: оценки онлайн и офлайн — по одной сетке).
+    point_in_time_violations — число строк выборки моментов, признаки которых меняются при
+    пересчёте только по строкам с known_at <= as_of (offline.count_pit_violations). Колонки: ACCOUNT_KEY_COLUMNS,
     feature_names(ACCOUNT), ACCOUNT_LABEL_COLUMNS (если with_labels).
 
     Метки: действующая на labels_cutoff (= period.to датасета) строка по субъекту
-    (ti.contracts.effective_labels). Для счёта без прямой метки: MULE с label_derived=True,
-    если на него приходил платёж с FRAUD или с него уходил платёж с FRAUD_OTHER.
+    (ti.contracts.effective_labels). Для счёта выведенная метка MULE (label_derived=True) —
+    платёж с FRAUD на него или FRAUD_OTHER с него; из прямых и выведенных действует строка
+    с самым поздним known_at (прямая MULE остаётся прямой). label_known_at — момент, с которого
+    эта метка действует непрерывно до labels_cutoff.
 
     Пишет через ti.contracts.write_feature_table; feature_set_version = FEATURE_SET_VERSION.
     """
@@ -69,7 +75,8 @@ def attach_mule_scores(
     (training.mule_oof_scores для обучения, mule.score_accounts для работы).
     payee_mule_score = максимум mule_score счёта ``payee_account_id`` среди снимков
     с as_of в (payment.as_of - 24 ч, payment.as_of]; sender_mule_score — то же для
-    ``debtor_account_id``. Нет снимка → NaN. Результат: та же схема, derived_from и
+    ``debtor_account_id``. Нет снимка → NaN. Онлайн то же правило применяет
+    InMemoryOnlineStore к истории оценок (load_mule_scores(scores, as_of)). Результат: та же схема, derived_from и
     mule_scores_from заполнены, новый feature_table_id.
     """
     return _offline.attach_mule_scores(payment_table_dir, scored_account_table_dir, out_root)
@@ -89,4 +96,10 @@ def build_online_store(
     return _online.build_online_store(dataset_dir, iban_hash_key=iban_hash_key, as_of=as_of)
 
 
-__all__ = ["build_feature_table", "attach_mule_scores", "build_online_store", "InMemoryOnlineStore"]
+__all__ = [
+    "build_feature_table",
+    "attach_mule_scores",
+    "build_online_store",
+    "mule_grid_moment",
+    "InMemoryOnlineStore",
+]

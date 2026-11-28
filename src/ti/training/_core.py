@@ -42,6 +42,7 @@ from ti.training._data import (
     TimeSplit,
     TrainingDataError,
     check_table,
+    group_time_split,
     model_input,
     select_rows,
     split_by_time,
@@ -164,9 +165,14 @@ def train_package(
         raise TrainingDataError(f"{version}: нет строк с метками для обучения")
     rows = time_order(rows, table.key_columns)
     target = target.loc[rows.index]
-    split = split_by_time(rows[AS_OF_COLUMN], list(params.split_fractions))
-    notes += split.notes
-    split = _ensure_two_train_classes(split, target, list(params.split_fractions), notes)
+    if name == ModelName.MULE:
+        # Метка у счёта одна на все его снимки: делим по счетам, иначе test — те же счета, что train.
+        split = group_time_split(rows, list(params.split_fractions), target=target)
+        notes += split.notes
+    else:
+        split = split_by_time(rows[AS_OF_COLUMN], list(params.split_fractions))
+        notes += split.notes
+        split = _ensure_two_train_classes(split, target, list(params.split_fractions), notes)
     part_rows = {s: rows.iloc[split.parts[s]] for s in SPLITS}
     part_y = {s: target.iloc[split.parts[s]] for s in SPLITS}
     part_x = {s: model_input(part_rows[s], features, categorical) for s in SPLITS}
@@ -212,7 +218,7 @@ def train_package(
         curve, ece = calibration_curve(part_y["test"].to_numpy(dtype=float), proba["test"])
 
     checks: list[CheckResult] = [
-        CheckResult(check_id="future_feature", passed=True, blocking=True,
+        CheckResult(check_id="future_feature", passed=table.point_in_time_violations == 0, blocking=True,
                     value=float(table.point_in_time_violations), threshold=0.0)
     ]
     checks.append(

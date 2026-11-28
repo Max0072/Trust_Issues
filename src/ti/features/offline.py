@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -36,9 +37,23 @@ from ti.features.engine import (
     payment_columns,
     register_all,
 )
-from ti.features.frames import connect, load_entities, to_utc
+from ti.features.frames import connect, filter_known, load_entities, to_utc
 
 FAR_FUTURE = datetime(9999, 1, 1, tzinfo=timezone.utc)
+
+PIT_CHECK_MOMENTS = 16
+"""Сколько моментов as_of (равномерно по таблице) пересчитывается на данных, отфильтрованных
+``filter_known(t)``, для счётчика point_in_time_violations."""
+
+
+def mule_grid_moment(t: datetime) -> datetime:
+    """Момент сетки снимков счетов (полночь UTC), последний не позже ``t``.
+
+    По этой сетке строятся снимки счетов для обучения (``as_of=None``) и для онлайн-оценки
+    модели 3: слой сборки считает таблицу счетов на ``mule_grid_moment(as_of)``.
+    """
+    t = to_utc(t)
+    return datetime(t.year, t.month, t.day, tzinfo=timezone.utc)
 
 
 def _ts_literal(t: datetime) -> str:
@@ -87,7 +102,9 @@ def compute_table(
     as_of: datetime | None = None,
     with_labels: bool = True,
 ) -> tuple[pd.DataFrame, list[str], datetime | None, str]:
-    """Посчитать таблицу признаков в памяти. Возвращает (данные, колонки меток, labels_cutoff, dataset_id)."""
+    """Посчитать таблицу признаков в памяти.
+
+    Возвращает (данные, колонки меток, labels_cutoff, dataset_id, point_in_time_violations)."""
     manifest = read_dataset_manifest(dataset_dir)
     tables, present = load_entities(Path(dataset_dir))
     flags = Flags.from_present(present)
@@ -96,12 +113,14 @@ def compute_table(
         register_all(con, tables)
         con.register("out_all", compute_out_all(con))
         cutoff = to_utc(manifest.period.to) if manifest.period.to is not None else None
+        violations = 0
         label_cutoff = cutoff or FAR_FUTURE
 
         if subject == SubjectType.PAYMENT:
             filt = f"requested_at <= {_ts_literal(as_of)}" if as_of is not None else ""
             df = compute_payment_frame(con, S.payment_query_from_payments_sql(filt), flags)
             df = df[payment_columns()]
+            violations = count_pit_violations(con, tables, flags, subject, df)
             label_cols = list(PAYMENT_LABEL_COLUMNS) if with_labels else []
             if with_labels:
                 lab = _payment_labels(con, label_cutoff)
@@ -112,7 +131,7 @@ def compute_table(
         elif subject == SubjectType.ACCOUNT:
             if as_of is not None:
                 qa = (
-                    f"SELECT account_id, customer_id, {_ts_literal(as_of)} AS t FROM accounts "
+                    f"SELECT DISTINCT account_id, customer_id, {_ts_literal(as_of)} AS t FROM accounts "
                     f"WHERE event_time <= {_ts_literal(as_of)}"
                 )
             else:
@@ -123,6 +142,7 @@ def compute_table(
                 qa = S.account_snapshots_sql()
             df = compute_account_frame(con, qa, flags)
             df = df[account_columns()]
+            violations = count_pit_violations(con, tables, flags, subject, df)
             label_cols = list(ACCOUNT_LABEL_COLUMNS) if with_labels else []
             if with_labels:
                 lab = _account_labels(con, label_cutoff)
@@ -137,7 +157,76 @@ def compute_table(
         con.close()
     df["as_of"] = _utc_series(df["as_of"])
     df = df.reset_index(drop=True)
-    return df, label_cols, (cutoff if with_labels else None), manifest.dataset_id
+    return df, label_cols, (cutoff if with_labels else None), manifest.dataset_id, violations
+
+
+def _same(a: object, b: object) -> bool:
+    a_na = a is None or (isinstance(a, float) and math.isnan(a)) or a is pd.NA or a is pd.NaT
+    b_na = b is None or (isinstance(b, float) and math.isnan(b)) or b is pd.NA or b is pd.NaT
+    if a_na or b_na:
+        return a_na and b_na
+    if isinstance(a, (int, float, np.floating, np.integer)) and isinstance(b, (int, float, np.floating, np.integer)):
+        return math.isclose(float(a), float(b), rel_tol=1e-9, abs_tol=1e-9)
+    return a == b
+
+
+def _pit_moments(times: pd.Series) -> list[pd.Timestamp]:
+    moments = sorted(pd.to_datetime(times, utc=True).dropna().unique())
+    if len(moments) <= PIT_CHECK_MOMENTS:
+        return [pd.Timestamp(m) for m in moments]
+    idx = sorted({int(round(i)) for i in np.linspace(0, len(moments) - 1, PIT_CHECK_MOMENTS)})
+    return [pd.Timestamp(moments[i]) for i in idx]
+
+
+def count_pit_violations(
+    con, tables: dict[str, pa.Table], flags: Flags, subject: SubjectType, df: pd.DataFrame
+) -> int:
+    """Строки, признаки которых меняются, если пересчитать их только по данным с known_at <= as_of.
+
+    Для выборки моментов (:data:`PIT_CHECK_MOMENTS`) строки таблицы с этим as_of пересчитываются
+    на сущностях, отфильтрованных ``filter_known(as_of)`` (так же строится онлайн-хранилище);
+    расхождение хотя бы в одном признаке или факте = нарушение. ``con`` — соединение с полными
+    сущностями (из него берутся запросы q / qa).
+    """
+    key = "payment_id" if subject == SubjectType.PAYMENT else "account_id"
+    cols = (
+        [*fact_columns(), *feature_names(subject)] if subject == SubjectType.PAYMENT else feature_names(subject)
+    )
+    violations = 0
+    for m in _pit_moments(df["as_of"]):
+        rows = df[pd.to_datetime(df["as_of"], utc=True) == m]
+        t = m.to_pydatetime()
+        if subject == SubjectType.PAYMENT:
+            q = con.sql(
+                f"SELECT * FROM ({S.payment_query_from_payments_sql()}) WHERE t = {_ts_literal(t)}"
+            ).to_arrow_table()
+        else:
+            q = pa.table(
+                {
+                    "account_id": pa.array(rows["account_id"].tolist(), pa.string()),
+                    "customer_id": pa.array(rows["customer_id"].tolist(), pa.string()),
+                    "t": pa.array([t] * len(rows), pa.timestamp("us", tz="UTC")),
+                }
+            )
+        c2 = connect()
+        try:
+            register_all(c2, {name: filter_known(tab, t, name) for name, tab in tables.items()})
+            c2.register("out_all", compute_out_all(c2))
+            if subject == SubjectType.PAYMENT:
+                again = compute_payment_frame(c2, q, flags)
+            else:
+                again = compute_account_frame(c2, q, flags)
+        finally:
+            c2.close()
+        again = again.drop_duplicates(key).set_index(key)
+        for _, row in rows.iterrows():
+            if row[key] not in again.index:
+                violations += 1
+                continue
+            other = again.loc[row[key]]
+            if any(not _same(row[c], other[c]) for c in cols):
+                violations += 1
+    return violations
 
 
 def build_feature_table(
@@ -149,7 +238,9 @@ def build_feature_table(
     with_labels: bool = True,
 ) -> FeatureTableManifest:
     subject = SubjectType(subject)
-    df, label_cols, cutoff, dataset_id = compute_table(dataset_dir, subject, as_of=as_of, with_labels=with_labels)
+    df, label_cols, cutoff, dataset_id, violations = compute_table(
+        dataset_dir, subject, as_of=as_of, with_labels=with_labels
+    )
     out_root = Path(out_root)
     out_root.mkdir(parents=True, exist_ok=True)
     ft_id = paths.next_id(out_root, "ft_")
@@ -169,7 +260,7 @@ def build_feature_table(
         as_of_from=df["as_of"].min().to_pydatetime() if len(df) else None,
         as_of_to=df["as_of"].max().to_pydatetime() if len(df) else None,
         labels_cutoff=cutoff,
-        point_in_time_violations=0,
+        point_in_time_violations=violations,
     )
     df = df[manifest.columns]
     write_feature_table(out_root / ft_id, df, manifest)
@@ -220,4 +311,4 @@ def attach_mule_scores(
     return manifest
 
 
-__all__ = ["build_feature_table", "attach_mule_scores", "compute_table"]
+__all__ = ["build_feature_table", "attach_mule_scores", "compute_table", "mule_grid_moment", "count_pit_violations"]

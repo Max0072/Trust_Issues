@@ -17,8 +17,8 @@ class ContractMismatch(Exception):
 DATASET_SCHEMA_VERSION = "1.0"
 FEATURE_TABLE_SCHEMA_VERSION = "1.0"
 MODEL_PACKAGE_SCHEMA_VERSION = "1.1"  # 1.1: ControlCaseResult.threshold
-DECISION_CONFIG_SCHEMA_VERSION = "1.0"
-DECISION_LOG_SCHEMA_VERSION = "1.1"  # 1.1: Decision.degraded
+DECISION_CONFIG_SCHEMA_VERSION = "1.1"  # 1.1: ThresholdFitReport.warnings, ThresholdFitSegment.unreachable_budgets
+DECISION_LOG_SCHEMA_VERSION = "1.2"  # 1.1: Decision.degraded; 1.2: request без открытого IBAN (LoggedPaymentRequest)
 LABELS_SCHEMA_VERSION = "1.0"
 # Служебные файлы (не артефакты границы, но тоже версионируются).
 CONTROL_CASES_SCHEMA_VERSION = "1.0"

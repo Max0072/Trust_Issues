@@ -10,6 +10,7 @@ import numpy as np
 
 from ti.contracts import (
     DecisionConfig,
+    DecisionMode,
     DecisionEventType,
     DecisionRecord,
     LabelRow,
@@ -95,19 +96,31 @@ def summarize(
         if r.segment is not None and r.segment not in seg_names:
             seg_names.append(r.segment)
     by_segment: list[SegmentMonitoring] = []
+
+    def _shares(rows: list[DecisionRecord]) -> tuple[float, float]:
+        return (
+            _share(sum(r.decision.decision.at_least(PA.CHALLENGE) for r in rows), len(rows)),
+            _share(sum(r.decision.decision.at_least(PA.COOLING_OFF) for r in rows), len(rows)),
+        )
+
     for name in seg_names:
         rows = [r for r in final if r.segment == name]
+        live = [r for r in rows if r.decision.mode == DecisionMode.LIVE]
+        shadow = [r for r in rows if r.decision.mode == DecisionMode.SHADOW]
         b = seg_budgets.get(name)
+        ch, co = _shares(live)
+        sh_ch, sh_co = _shares(shadow)
         by_segment.append(
             SegmentMonitoring(
                 segment=name,
-                decisions=len(rows),
-                challenge_or_above_share=_share(sum(r.decision.decision.at_least(PA.CHALLENGE) for r in rows), len(rows)),
-                cooling_off_or_above_share=_share(
-                    sum(r.decision.decision.at_least(PA.COOLING_OFF) for r in rows), len(rows)
-                ),
+                decisions=len(live),
+                challenge_or_above_share=ch,
+                cooling_off_or_above_share=co,
                 budget_challenge_or_above=b.challenge_or_above if b else None,
                 budget_cooling_off_or_above=b.cooling_off_or_above if b else None,
+                shadow_decisions=len(shadow),
+                shadow_challenge_or_above_share=sh_ch,
+                shadow_cooling_off_or_above_share=sh_co,
             )
         )
 
@@ -128,19 +141,21 @@ def summarize(
     p99 = float(np.percentile(latencies, 99)) if latencies else None
 
     eff = effective_labels(labels, cutoff=now)
-    labeled = fraud_labeled = fraud_protected = honest_intervened = 0
+    # Эффективность и трение — только LIVE: в SHADOW платёж проходит при любом решении.
+    eff_counts = {m: {"labeled": 0, "fraud": 0, "protected": 0, "intervened": 0} for m in DecisionMode}
     cal_pred: list[list[float]] = [[] for _ in range(N_BINS)]
     cal_pos: list[list[float]] = [[] for _ in range(N_BINS)]
     for r in final:
         lab = eff.get((SubjectType.PAYMENT, r.payment_id))
         if lab is None:
             continue
-        labeled += 1
+        cnt = eff_counts[r.decision.mode]
+        cnt["labeled"] += 1
         if lab.label == PaymentLabel.FRAUD:
-            fraud_labeled += 1
-            fraud_protected += r.decision.decision.at_least(PA.COOLING_OFF)
+            cnt["fraud"] += 1
+            cnt["protected"] += r.decision.decision.at_least(PA.COOLING_OFF)
         elif lab.label == PaymentLabel.HONEST:
-            honest_intervened += r.decision.decision.at_least(PA.CHALLENGE)
+            cnt["intervened"] += r.decision.decision.at_least(PA.CHALLENGE)
         if r.fraud is not None and lab.label in (PaymentLabel.FRAUD, PaymentLabel.HONEST):
             i = _bin(r.fraud.probability)
             cal_pred[i].append(r.fraud.probability)
@@ -172,10 +187,14 @@ def summarize(
         risk_score_histogram=hist,
         latency_p50_ms=p50,
         latency_p99_ms=p99,
-        labeled_decisions=labeled,
-        fraud_labeled=fraud_labeled,
-        fraud_protected=fraud_protected,
-        honest_intervened=honest_intervened,
+        labeled_decisions=eff_counts[DecisionMode.LIVE]["labeled"],
+        fraud_labeled=eff_counts[DecisionMode.LIVE]["fraud"],
+        fraud_protected=eff_counts[DecisionMode.LIVE]["protected"],
+        honest_intervened=eff_counts[DecisionMode.LIVE]["intervened"],
+        shadow_labeled_decisions=eff_counts[DecisionMode.SHADOW]["labeled"],
+        shadow_fraud_labeled=eff_counts[DecisionMode.SHADOW]["fraud"],
+        shadow_fraud_protected=eff_counts[DecisionMode.SHADOW]["protected"],
+        shadow_honest_intervened=eff_counts[DecisionMode.SHADOW]["intervened"],
         calibration=calibration,
         model_versions=sorted({r.decision.model_version for r in final}),
     )

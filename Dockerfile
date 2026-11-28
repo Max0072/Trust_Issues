@@ -27,7 +27,10 @@ RUN uv sync --frozen --no-dev \
     && mkdir -p /data && chown ti:ti /data
 
 ENV PATH="/app/.venv/bin:$PATH"
+# По умолчанию — от ti. Том /data (Railway) обычно принадлежит root: если каталог недоступен
+# для записи, entrypoint пишет понятную причину и выходит с кодом 78. Запущенный от root
+# (на Railway это настраивается), entrypoint делает chown /data и понижает права до ti.
 USER ti
 EXPOSE 8000
 
-CMD ["sh", "-c", "exec uvicorn ti.api:app --host 0.0.0.0 --port ${PORT}"]
+ENTRYPOINT ["python", "-m", "ti.api.entrypoint"]

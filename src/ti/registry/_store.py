@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fcntl
 import os
 import re
 import tempfile
@@ -9,7 +10,7 @@ import threading
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Iterator
+from typing import Callable, Iterator
 
 from ti.contracts import (
     REGISTRY_SCHEMA_VERSION,
@@ -63,10 +64,39 @@ def save_state(registry_path: Path, state: RegistryState) -> None:
         raise
 
 
+_DEPTH = threading.local()
+
+
+@contextmanager
+def _file_lock(registry_path: Path) -> Iterator[None]:
+    """Межпроцессная блокировка (fcntl.flock на ``registry.json.lock``); внутри потока — повторно входимая."""
+    depth = getattr(_DEPTH, "n", 0)
+    if depth:
+        _DEPTH.n = depth + 1
+        try:
+            yield
+        finally:
+            _DEPTH.n -= 1
+        return
+    path = Path(registry_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path.with_name(path.name + ".lock"), os.O_RDWR | os.O_CREAT, 0o644)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        _DEPTH.n = 1
+        try:
+            yield
+        finally:
+            _DEPTH.n = 0
+            fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
+
+
 @contextmanager
 def _transaction(registry_path: Path) -> Iterator[RegistryState]:
-    """Прочитать → изменить → записать. При исключении файл не меняется."""
-    with _LOCK:
+    """Прочитать → изменить → записать под блокировкой потоков и процессов. При исключении файл не меняется."""
+    with _LOCK, _file_lock(registry_path):
         state = load_state(registry_path)
         yield state
         save_state(registry_path, state)
@@ -205,66 +235,11 @@ def set_active_decision_config(registry_path: Path, decision_config_version: str
     return state
 
 
-def promote(registry_path: Path, version: str, *, actor: str) -> ModelEntry:
-    with _transaction(registry_path) as state:
-        entry = _find(state, version)
-        if entry.status != ModelStatus.CHALLENGER:
-            raise RegistryError(f"{version}: promote только из CHALLENGER, сейчас {entry.status}")
-        if entry.name == ModelName.FRAUD and not entry.decision_config_version:
-            raise RegistryError(f"{version}: к модели fraud не привязана конфигурация решений")
-        prev = _champion(state, entry.name)
-        if prev is not None:
-            prev.status = ModelStatus.RETIRED
-            _event(state, "retire", prev.version, actor, f"replaced by {version}")
-        entry.status = ModelStatus.CHAMPION
-        if entry.name == ModelName.FRAUD:
-            state.active_decision_config = entry.decision_config_version
-        _event(state, "promote", version, actor, entry.decision_config_version or "")
-    return entry
+ReleaseCheck = Callable[[ActiveRelease], None]
+"""Проверка выпуска до записи реестра: бросает исключение — реестр не меняется."""
 
 
-def _rollback_target(state: RegistryState, name: ModelName, current: ModelEntry) -> ModelEntry | None:
-    """Последний по времени RETIRED этой модели, кроме версий, снятых откатом."""
-    rolled_back = {
-        ev.version for ev in state.history if ev.action == "retire" and ev.detail.startswith(_ROLLBACK_DETAIL)
-    }
-    retired_at: dict[str, int] = {}
-    for i, ev in enumerate(state.history):
-        if ev.action == "retire":
-            retired_at[ev.version] = i
-    candidates = [
-        e
-        for e in state.entries
-        if e.name == name and e.status == ModelStatus.RETIRED and e.version != current.version
-        and e.version not in rolled_back
-    ]
-    if not candidates:
-        return None
-    return max(candidates, key=lambda e: (retired_at.get(e.version, -1), _version_number(name.value, e.version) or 0))
-
-
-def rollback(registry_path: Path, name: ModelName, *, actor: str) -> ModelEntry:
-    name = ModelName(name)
-    with _transaction(registry_path) as state:
-        current = _champion(state, name)
-        if current is None:
-            raise RegistryError(f"{name}: нет CHAMPION, откатывать нечего")
-        target = _rollback_target(state, name, current)
-        if target is None:
-            raise RegistryError(f"{name}: нет прежней версии для отката")
-        if name == ModelName.FRAUD and not target.decision_config_version:
-            raise RegistryError(f"{target.version}: нет привязанной конфигурации решений")
-        current.status = ModelStatus.RETIRED
-        _event(state, "retire", current.version, actor, f"{_ROLLBACK_DETAIL} to {target.version}")
-        target.status = ModelStatus.CHAMPION
-        if name == ModelName.FRAUD:
-            state.active_decision_config = target.decision_config_version
-        _event(state, "rollback", target.version, actor, f"from {current.version}")
-    return target
-
-
-def active_release(registry_path: Path) -> ActiveRelease:
-    state = load_state(registry_path)
+def _release_of(state: RegistryState) -> ActiveRelease:
     champs = {n: _champion(state, n) for n in ModelName}
     models = None
     if all(champs.values()):
@@ -274,6 +249,110 @@ def active_release(registry_path: Path) -> ActiveRelease:
             mule=champs[ModelName.MULE].version,  # type: ignore[union-attr]
         )
     return ActiveRelease(models=models, decision_config_version=state.active_decision_config)
+
+
+def _release_members(state: RegistryState, training_run_id: str | None, what: str) -> dict[ModelName, ModelEntry]:
+    """Три модели одного запуска обучения (последняя версия каждого имени)."""
+    if training_run_id is None:
+        raise RegistryError(f"{what}: нет training_run_id — выпуск (три модели одного запуска) не определить")
+    found: dict[ModelName, ModelEntry] = {}
+    for e in sorted((e for e in state.entries if e.training_run_id == training_run_id), key=_sort_key):
+        found[e.name] = e
+    missing = [n.value for n in ModelName if n not in found]
+    if missing:
+        raise RegistryError(f"выпуск {training_run_id}: нет моделей {', '.join(missing)}")
+    return found
+
+
+def _activate(
+    state: RegistryState, members: dict[ModelName, ModelEntry], *, actor: str, action: str, retire_detail: str
+) -> None:
+    """Сделать ``members`` CHAMPION (прежние CHAMPION → RETIRED) и активной — конфигурацию их fraud."""
+    fraud = members[ModelName.FRAUD]
+    if not fraud.decision_config_version:
+        raise RegistryError(f"{fraud.version}: к модели fraud не привязана конфигурация решений")
+    for name, entry in members.items():
+        prev = _champion(state, name)
+        if prev is not None and prev.version != entry.version:
+            prev.status = ModelStatus.RETIRED
+            _event(state, "retire", prev.version, actor, retire_detail)
+    prev_config = state.active_decision_config
+    for name in ModelName:
+        entry = members[name]
+        was = entry.status
+        entry.status = ModelStatus.CHAMPION
+        if was != ModelStatus.CHAMPION:
+            _event(state, action, entry.version, actor, f"release {entry.training_run_id}; {fraud.decision_config_version}")
+    state.active_decision_config = fraud.decision_config_version
+    if prev_config != state.active_decision_config:
+        _event(state, "set_config", fraud.decision_config_version, actor, f"{action}; from {prev_config}")
+
+
+def promote(registry_path: Path, version: str, *, actor: str, check: ReleaseCheck | None = None) -> ModelEntry:
+    with _transaction(registry_path) as state:
+        entry = _find(state, version)
+        members = _release_members(state, entry.training_run_id, version)
+        if all(m.status == ModelStatus.CHAMPION for m in members.values()):
+            return entry  # выпуск уже действует: ничего не меняем
+        not_ready = [m.version for m in members.values() if m.status not in (ModelStatus.CHALLENGER, ModelStatus.CHAMPION)]
+        if not_ready:
+            raise RegistryError(
+                f"{version}: promote выпуска {entry.training_run_id} только когда все его модели CHALLENGER; "
+                f"не одобрены: {', '.join(f'{v} ({_find(state, v).status})' for v in not_ready)}"
+            )
+        _activate(state, members, actor=actor, action="promote", retire_detail=f"replaced by release {entry.training_run_id}")
+        if check is not None:
+            check(_release_of(state))
+    return entry
+
+
+def _rollback_target(state: RegistryState, current: dict[ModelName, ModelEntry]) -> dict[ModelName, ModelEntry] | None:
+    """Последний по времени снятый выпуск (все три модели RETIRED), кроме снятых откатом и текущего."""
+    rolled_back = {
+        ev.version for ev in state.history if ev.action == "retire" and ev.detail.startswith(_ROLLBACK_DETAIL)
+    }
+    retired_at: dict[str, int] = {}
+    for i, ev in enumerate(state.history):
+        if ev.action == "retire":
+            retired_at[ev.version] = i
+    current_versions = {e.version for e in current.values()}
+    best: tuple[tuple[int, int], dict[ModelName, ModelEntry]] | None = None
+    for run_id in sorted({e.training_run_id for e in state.entries if e.training_run_id}):
+        try:
+            members = _release_members(state, run_id, run_id)
+        except RegistryError:
+            continue
+        vs = [m.version for m in members.values()]
+        if any(m.status != ModelStatus.RETIRED for m in members.values()):
+            continue
+        if set(vs) & (rolled_back | current_versions):
+            continue
+        key = (max(retired_at.get(v, -1) for v in vs), _version_number("fraud", members[ModelName.FRAUD].version) or 0)
+        if best is None or key > best[0]:
+            best = (key, members)
+    return best[1] if best else None
+
+
+def rollback(registry_path: Path, name: ModelName, *, actor: str, check: ReleaseCheck | None = None) -> ModelEntry:
+    name = ModelName(name)
+    with _transaction(registry_path) as state:
+        if _champion(state, name) is None:
+            raise RegistryError(f"{name}: нет CHAMPION, откатывать нечего")
+        current = {n: e for n in ModelName if (e := _champion(state, n)) is not None}
+        target = _rollback_target(state, current)
+        if target is None:
+            raise RegistryError(f"{name}: нет прежнего выпуска (три модели одного запуска) для отката")
+        run_id = target[ModelName.FRAUD].training_run_id
+        if not target[ModelName.FRAUD].decision_config_version:
+            raise RegistryError(f"{target[ModelName.FRAUD].version}: нет привязанной конфигурации решений")
+        _activate(state, target, actor=actor, action="rollback", retire_detail=f"{_ROLLBACK_DETAIL} to release {run_id}")
+        if check is not None:
+            check(_release_of(state))
+    return target[name]
+
+
+def active_release(registry_path: Path) -> ActiveRelease:
+    return _release_of(load_state(registry_path))
 
 
 def release_versions(registry_path: Path, training_run_id: str) -> ModelVersions:

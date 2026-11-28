@@ -29,5 +29,7 @@ def summarize(
     p50/p99 latency_ms, совпадение с метками (действующая метка по payment_id через
     ti.contracts.effective_labels): FRAUD с COOLING_OFF+ (защищён), HONEST с CHALLENGE+,
     калибровка по корзинам на размеченных. Записи CHALLENGE_ANSWERED заменяют решение
-    своей DECISION-записи (по decision_id)."""
+    своей DECISION-записи (по decision_id). Эффективность (fraud_protected, honest_intervened,
+    labeled_decisions, fraud_labeled) и доли сегментов — только по LIVE; SHADOW (платёж не
+    останавливался) — отдельно в полях shadow_*."""
     return _summary.summarize(records, labels, config, now=now)

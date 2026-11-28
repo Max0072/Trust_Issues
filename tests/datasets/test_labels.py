@@ -264,3 +264,24 @@ def test_append_events_rejects_bad_batch(roots: dict[str, Path], tmp_path: Path)
     with pytest.raises(ValueError):
         datasets.append_events(roots["events"], "labels", f, iban_hash_key=KEY)
     assert not (roots["events"] / "payments").exists() or not any((roots["events"] / "payments").iterdir())
+
+
+def test_label_files_applied_in_numeric_order(roots: dict[str, Path]) -> None:
+    """Ревью api №7: labels_10000 сортировался раньше labels_9999 — исправление FRAUD с тем же
+    known_at проигрывало старой метке HONEST."""
+    from ti.contracts import write_labels
+
+    pay = _unlabelled_payment()
+    t = pay["event_time"]
+    known = t + timedelta(days=3)
+    base = dict(subject_type=SubjectType.PAYMENT, subject_id=pay["payment_id"], event_time=t, known_at=known,
+                source=LabelSource.ANALYST)
+    roots["labels"].mkdir(parents=True, exist_ok=True)
+    write_labels(roots["labels"] / "labels_9999.parquet", [LabelRow(label="HONEST", **base)])
+    write_labels(roots["labels"] / "labels_10000.parquet", [LabelRow(label="FRAUD", **base)])
+    assert [r.label for r in read_labels(roots["labels"])] == ["HONEST", "FRAUD"]
+    rep = _commit(UPLOAD, roots, labels_store_dir=roots["labels"])
+    eff = effective_labels(_labels(roots, rep.dataset_id))
+    assert eff[(SubjectType.PAYMENT, pay["payment_id"])].label == "FRAUD"
+    # новый файл после 10000 получает следующий номер
+    assert datasets.append_labels(roots["labels"], [LabelRow(label="FRAUD", **base)]).name == "labels_10001.parquet"

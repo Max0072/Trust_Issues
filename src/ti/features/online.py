@@ -9,7 +9,7 @@
 from __future__ import annotations
 
 import math
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Iterable, Mapping, Sequence
 
@@ -24,6 +24,7 @@ from ti.contracts import (
     LabelRow,
     OnlineSnapshot,
     OnlineStore,
+    PaymentAction,
     PaymentRequest,
     SubjectType,
     arrow_schema,
@@ -34,10 +35,16 @@ from ti.contracts import (
     read_dataset_manifest,
 )
 from ti.features import sql as S
+from ti.features.definitions import MULE_SCORE_WINDOW_HOURS
 from ti.features.engine import Flags, compute_payment_records, register_all, row_to_facts, row_to_vector
 from ti.features.frames import FEATURE_ENTITIES, complete_entity, connect, empty_entity, filter_known, load_entities, to_utc
 
 _TS = pa.timestamp("us", tz="UTC")
+
+# Решения, при которых платёж уходит сразу: только он входит в историю клиента и получателя
+# без подтверждения исполнения (офлайн неисполненные исходы тоже исключены — EXCLUDED_OUTCOMES).
+RECORD_IMMEDIATELY: frozenset[PaymentAction] = frozenset({PaymentAction.ALLOW, PaymentAction.WARN})
+_MULE_WINDOW = timedelta(hours=MULE_SCORE_WINDOW_HOURS)
 
 _Q_SCHEMA = pa.schema(
     [
@@ -142,6 +149,12 @@ class InMemoryOnlineStore:
     (load_mule_scores). Хранит профили клиентов, статистику получателей (по iban_hash),
     устройства, сессии, watchlist (iban_hash счетов с действующей меткой MULE).
 
+    mule_score хранится историей ``account_id → [(as_of, score)]``; в снимок идёт максимум оценок
+    с as_of в (t − 24 ч, t] — то же правило, что у attach_mule_scores офлайн.
+
+    record_decision пишет в историю сразу только ALLOW / WARN; CHALLENGE, COOLING_OFF, HOLD ждут
+    confirm_execution(payment_id) (подтверждение, что платёж исполнен).
+
     Входящий creditor_iban хешируется тем же ключом, что и при commit
     (сверка через DatasetManifest.iban_key_fingerprint, иначе ContractMismatch).
     Признаки snapshot() должны совпадать с build_feature_table на том же моменте.
@@ -159,7 +172,8 @@ class InMemoryOnlineStore:
         }
         self._out_all = _IndexedTable(self._empty_out_all(), ("customer_id", "iban", "account_id"))
         self._recorded: set[str] = set()
-        self._mule: dict[str, float] = {}
+        self._pending: dict[str, PaymentRequest] = {}
+        self._mule: dict[str, list[tuple[datetime, float]]] = {}
         self._fx: dict[str, float] = {}
         self._clock: datetime | None = None
         # Онлайн-запрос маленький: один поток быстрее (нет ожидания планировщика потоков).
@@ -211,8 +225,8 @@ class InMemoryOnlineStore:
 
         features = row_to_vector(row, SubjectType.PAYMENT)
         payee_account_id = row.get("payee_account_id")
-        payee_score = self._mule.get(payee_account_id) if payee_account_id else None
-        sender_score = self._mule.get(request.debtor_account_id)
+        payee_score = self.mule_score_at(payee_account_id, t) if payee_account_id else None
+        sender_score = self.mule_score_at(request.debtor_account_id, t)
         features["payee_mule_score"] = float(payee_score) if payee_score is not None else math.nan
         features["sender_mule_score"] = float(sender_score) if sender_score is not None else math.nan
         row["fact_payee_mule_score"] = float(payee_score) if payee_score is not None else None
@@ -239,9 +253,33 @@ class InMemoryOnlineStore:
         )
 
     def record_decision(self, request: PaymentRequest, decision: Decision) -> None:
-        """Поручение входит в историю клиента и получателя (с known_at = requested_at)."""
+        """После решения: ALLOW / WARN — поручение сразу входит в историю клиента и получателя
+        (known_at = requested_at); CHALLENGE / COOLING_OFF / HOLD — ждёт confirm_execution."""
         if request.payment_id in self._recorded:
             return
+        if PaymentAction(decision.decision) not in RECORD_IMMEDIATELY:
+            self._pending[request.payment_id] = request
+            self._tick(to_utc(request.requested_at))
+            return
+        self._pending.pop(request.payment_id, None)
+        self._append_payment(request)
+
+    def confirm_execution(self, payment_id: str) -> bool:
+        """Платёж, остановленный решением, исполнен: он входит в историю (known_at = requested_at).
+
+        False — такого ожидающего платежа нет (или он уже в истории).
+        """
+        request = self._pending.pop(payment_id, None)
+        if request is None or payment_id in self._recorded:
+            return False
+        self._append_payment(request)
+        return True
+
+    def pending_payments(self) -> list[str]:
+        """payment_id остановленных платежей, которые ждут подтверждения исполнения."""
+        return list(self._pending)
+
+    def _append_payment(self, request: PaymentRequest) -> None:
         t = to_utc(request.requested_at)
         self._tick(t)
         iban = hash_iban(request.creditor_iban, self._iban_key)
@@ -256,11 +294,30 @@ class InMemoryOnlineStore:
         self._out_all.append(rows)
         self._recorded.add(request.payment_id)
 
-    def load_mule_scores(self, scores: Mapping[str, float]) -> None:
+    def load_mule_scores(self, scores: Mapping[str, float], as_of: datetime | None = None) -> None:
+        """Оценки модели 3 по снимку счетов на ``as_of`` (по умолчанию — текущий момент хранилища).
+
+        Слой сборки передаёт момент сетки снимков (``mule_grid_moment``), на который считалась
+        таблица счетов. Оценка видна снимкам платежей с t в [as_of, as_of + 24 ч).
+        """
+        if as_of is None:
+            as_of = self._clock if self._clock is not None else datetime.now(timezone.utc)
+        moment = to_utc(as_of)
         for account_id, score in scores.items():
             if score is None or (isinstance(score, float) and math.isnan(score)):
                 continue
-            self._mule[str(account_id)] = float(score)
+            history = self._mule.setdefault(str(account_id), [])
+            history[:] = [(m, v) for m, v in history if m != moment]
+            history.append((moment, float(score)))
+            history.sort(key=lambda mv: mv[0])
+
+    def mule_score_at(self, account_id: str | None, t: datetime) -> float | None:
+        """Максимум оценок счёта с as_of в (t − 24 ч, t]; нет таких — None."""
+        if account_id is None:
+            return None
+        t = to_utc(t)
+        values = [v for m, v in self._mule.get(str(account_id), ()) if t - _MULE_WINDOW < m <= t]
+        return max(values) if values else None
 
     def add_labels(self, labels: Sequence[LabelRow]) -> None:
         if not labels:

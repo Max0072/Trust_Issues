@@ -87,7 +87,6 @@ OUT_ALL_COLUMNS: tuple[str, ...] = (
     "category",
     "payment_type",
     "balance_before",
-    "institution_type",
     "is_own",
     "is_transfer",
 )
@@ -97,21 +96,13 @@ def out_all_sql() -> str:
     """Исходящие операции клиентов: дебетовые проводки + поручения (кроме отменённых/отклонённых).
 
     Проводка, на которую ссылается поручение (payments.transaction_id), не дублируется.
-    ``is_own`` — получатель — свой счёт клиента; ``is_transfer`` — перевод получателю
+    ``is_own`` — только то, что видно по самой операции (категория OWN_TRANSFER); «получатель —
+    свой счёт клиента» по accounts/payees зависит от момента признака и проверяется в запросах
+    через :func:`own_pairs_cte` (``own_since <= t``). ``is_transfer`` — перевод получателю
     (не CARD, не OWN_TRANSFER / CASH_WITHDRAWAL): только такие строки идут в историю клиента.
     """
     return f"""
-WITH own AS (
-    SELECT DISTINCT customer_id, iban_hash AS iban FROM accounts WHERE iban_hash IS NOT NULL
-    UNION
-    SELECT DISTINCT customer_id, iban_hash AS iban FROM payees WHERE is_own_account AND iban_hash IS NOT NULL
-),
-inst AS (
-    SELECT customer_id, iban_hash AS iban,
-           max(struct_pack(k := known_at, p := payee_id, v := institution_type)).v AS institution_type
-    FROM payees WHERE iban_hash IS NOT NULL GROUP BY ALL
-),
-linked AS (SELECT DISTINCT transaction_id FROM payments WHERE transaction_id IS NOT NULL),
+WITH linked AS (SELECT DISTINCT transaction_id FROM payments WHERE transaction_id IS NOT NULL),
 ops AS (
     SELECT 'tx' AS src, x.transaction_id AS ref_id, a.customer_id, x.account_id, x.event_time, x.known_at,
            x.amount_eur, x.counterparty_iban_hash AS iban, x.counterparty_country AS country, x.category,
@@ -129,13 +120,30 @@ ops AS (
 )
 SELECT o.src, o.ref_id, o.customer_id, o.account_id, o.event_time, o.known_at, o.amount_eur, o.iban,
        o.country, o.category, o.payment_type, o.balance_before,
-       coalesce(i.institution_type, CASE WHEN o.category = 'CASH_WITHDRAWAL' THEN NULL END) AS institution_type,
-       (own.iban IS NOT NULL OR coalesce(o.category, '') = 'OWN_TRANSFER') AS is_own,
+       (coalesce(o.category, '') = 'OWN_TRANSFER') AS is_own,
        o.is_transfer
 FROM ops o
-LEFT JOIN own ON own.customer_id = o.customer_id AND own.iban = o.iban
-LEFT JOIN inst i ON i.customer_id = o.customer_id AND i.iban = o.iban
 """
+
+
+def own_pairs_cte() -> str:
+    """CTE ``own_pairs(customer_id, iban, own_since)``: с какого момента IBAN — свой счёт клиента.
+
+    Счёт клиента (accounts) — с открытия (``event_time``, как и видимость accounts в
+    :data:`ti.features.frames.VISIBLE_FROM`); получатель с ``is_own_account`` — с ``known_at``.
+    Пара своя на момент t, если ``own_since <= t``.
+    """
+    return """own_pairs AS (
+    SELECT customer_id, iban, min(s) AS own_since FROM (
+        SELECT customer_id, iban_hash AS iban, event_time AS s FROM accounts WHERE iban_hash IS NOT NULL
+        UNION ALL
+        SELECT customer_id, iban_hash, known_at FROM payees WHERE is_own_account AND iban_hash IS NOT NULL
+    ) GROUP BY ALL
+)"""
+
+
+def _not_own(alias: str, t: str) -> str:
+    return f"({alias}.own_since IS NULL OR {alias}.own_since > {t})"
 
 
 def payment_query_from_payments_sql(as_of_filter: str = "") -> str:
@@ -173,7 +181,12 @@ def payment_features_sql(*, has_remittance: bool, has_trusted_contact: bool) -> 
     )
     return f"""
 WITH
-ev AS (SELECT * FROM out_all WHERE NOT is_own AND is_transfer),
+{own_pairs_cte()},
+ev AS (
+    SELECT o.*, op.own_since FROM out_all o
+    LEFT JOIN own_pairs op ON op.customer_id = o.customer_id AND op.iban = o.iban
+    WHERE NOT o.is_own AND o.is_transfer
+),
 cust AS (
     SELECT q.payment_id, c.* FROM q JOIN customers c ON c.customer_id = q.customer_id AND c.known_at <= q.t
 ),
@@ -223,10 +236,10 @@ H AS (
            e.balance_before
     FROM q JOIN ev e ON e.customer_id = q.customer_id
      AND e.event_time < q.t AND e.event_time > q.t - INTERVAL {H} DAY
-     AND e.known_at <= q.t AND e.ref_id <> q.payment_id
+     AND e.known_at <= q.t AND e.ref_id <> q.payment_id AND {_not_own("e", "q.t")}
 ),
 ev_pf AS (
-    SELECT customer_id, iban, known_at,
+    SELECT customer_id, iban, known_at, own_since,
            min(event_time) OVER (PARTITION BY customer_id, iban ORDER BY known_at
                                  RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS pf
     FROM ev WHERE iban IS NOT NULL
@@ -239,7 +252,7 @@ pairs AS (
     SELECT payment_id, customer_id, iban, t FROM q WHERE iban IS NOT NULL
 ),
 pf AS (
-    SELECT p.payment_id, p.iban, e.pf
+    SELECT p.payment_id, p.iban, CASE WHEN {_not_own("e", "p.t")} THEN e.pf END AS pf
     FROM pairs p ASOF LEFT JOIN ev_pf e ON e.customer_id = p.customer_id AND e.iban = p.iban AND e.known_at <= p.t
 ),
 hist AS (
@@ -284,9 +297,23 @@ ps_win AS (
                       AND INTERVAL '{NEW_SENDERS_HOURS} hours 1 microsecond' PRECEDING) AS senders_old
     FROM ps_stream
 ),
+-- Поправка оконных счётчиков: отправитель, для которого IBAN — его свой счёт на момент t,
+-- не считается (своя пара на t исключает все её события; таких пар мало, соединение дешёвое).
+ps_own AS (
+    SELECT q.payment_id,
+        count(DISTINCT e.customer_id) FILTER (WHERE e.known_at >= q.t - INTERVAL {SENDERS_SHORT_DAYS} DAY) AS o7,
+        count(DISTINCT e.customer_id) AS o30,
+        count(DISTINCT e.customer_id) FILTER (WHERE e.known_at < q.t - INTERVAL {NEW_SENDERS_HOURS} HOUR) AS o_old
+    FROM q JOIN ev e ON e.iban = q.iban AND e.own_since <= q.t
+     AND e.known_at < q.t AND e.known_at >= q.t - INTERVAL {R} DAY
+    GROUP BY q.payment_id
+),
 psend AS (
-    SELECT payment_id, senders_7d, senders_30d, senders_30d - senders_old AS new_senders_48h
-    FROM ps_win WHERE payment_id IS NOT NULL
+    SELECT w.payment_id,
+           w.senders_7d - coalesce(o.o7, 0) AS senders_7d,
+           w.senders_30d - coalesce(o.o30, 0) AS senders_30d,
+           (w.senders_30d - coalesce(o.o30, 0)) - (w.senders_old - coalesce(o.o_old, 0)) AS new_senders_48h
+    FROM ps_win w LEFT JOIN ps_own o ON o.payment_id = w.payment_id WHERE w.payment_id IS NOT NULL
 ),
 cev AS (
     SELECT a.customer_id, x.event_time, x.known_at FROM transactions x JOIN accounts a ON a.account_id = x.account_id
@@ -303,7 +330,9 @@ chist AS (
     SELECT q.payment_id, r.first_et
     FROM q ASOF JOIN cev_run r ON r.customer_id = q.customer_id AND r.known_at <= q.t
 ),
-own_ib AS (SELECT DISTINCT customer_id, iban_hash FROM accounts WHERE iban_hash IS NOT NULL),
+own_ib AS (
+    SELECT customer_id, iban_hash, min(event_time) AS since FROM accounts WHERE iban_hash IS NOT NULL GROUP BY ALL
+),
 mm AS (
     SELECT q.payment_id,
         sum(x.amount_eur) FILTER (WHERE a.account_type IN {sql_in(SAVINGS_ACCOUNT_TYPES)} AND x.direction = 'DEBIT'
@@ -314,7 +343,7 @@ mm AS (
     JOIN accounts a ON a.customer_id = q.customer_id
     JOIN transactions x ON x.account_id = a.account_id
      AND x.event_time < q.t AND x.event_time > q.t - INTERVAL {MONEY_MOVEMENT_DAYS} DAY AND x.known_at <= q.t
-    LEFT JOIN own_ib o ON o.customer_id = q.customer_id AND o.iban_hash = x.counterparty_iban_hash
+    LEFT JOIN own_ib o ON o.customer_id = q.customer_id AND o.iban_hash = x.counterparty_iban_hash AND o.since <= q.t
     GROUP BY q.payment_id
 ),
 lab AS (
@@ -471,19 +500,16 @@ GROUP BY subject_id
 
 
 def account_snapshots_sql() -> str:
-    """qa для обучения: счета с операциями за 48 ч до каждого снимка из ``snaps(t)``."""
-    return f"""
-WITH act AS (
-    SELECT account_id, event_time, known_at FROM transactions
-    UNION ALL
-    SELECT debtor_account_id, requested_at, known_at FROM payments
-    UNION ALL
-    SELECT a.account_id, p.requested_at, p.known_at FROM payments p JOIN accounts a ON a.iban_hash = p.creditor_iban_hash
-)
+    """qa для обучения: каждый счёт BoC, открытый к моменту снимка, на каждый момент из ``snaps(t)``.
+
+    Сетка одна для всех счетов (полночь UTC, :func:`ti.features.offline.mule_grid_moment`): по ней же
+    считается онлайн-оценка модели 3, поэтому payee/sender_mule_score в обоих режимах — максимум
+    оценок счёта по одним и тем же снимкам.
+    """
+    return """
 SELECT DISTINCT a.account_id, a.customer_id, m.t
 FROM snaps m
-JOIN act ON act.event_time <= m.t AND act.event_time > m.t - INTERVAL {NEW_SENDERS_HOURS} HOUR AND act.known_at <= m.t
-JOIN accounts a ON a.account_id = act.account_id AND a.event_time <= m.t
+JOIN accounts a ON a.event_time <= m.t
 """
 
 
@@ -523,11 +549,27 @@ snew AS (
     SELECT account_id, t, count(*) FILTER (WHERE first_et > t - INTERVAL {NEW_SENDERS_HOURS} HOUR) AS new_senders
     FROM sfirst GROUP BY ALL
 ),
-aout AS (SELECT * FROM out_all WHERE NOT is_own),
-O24 AS (
-    SELECT qa.account_id, qa.t, o.customer_id, o.event_time, o.amount_eur, o.iban, o.category, o.institution_type
+{own_pairs_cte()},
+aout AS (
+    SELECT o.*, op.own_since FROM out_all o
+    LEFT JOIN own_pairs op ON op.customer_id = o.customer_id AND op.iban = o.iban
+    WHERE NOT o.is_own
+),
+inst_d AS (
+    SELECT customer_id, iban_hash AS iban, known_at,
+           max(struct_pack(p := payee_id, v := institution_type)).v AS institution_type
+    FROM payees WHERE iban_hash IS NOT NULL GROUP BY ALL
+),
+O24r AS (
+    SELECT qa.account_id, qa.t, o.ref_id, o.customer_id, o.event_time, o.amount_eur, o.iban, o.category
     FROM qa JOIN aout o ON o.account_id = qa.account_id
      AND o.event_time <= qa.t AND o.event_time > qa.t - INTERVAL {SPLIT_HOURS} HOUR AND o.known_at <= qa.t
+     AND {_not_own("o", "qa.t")}
+),
+-- тип учреждения получателя — последняя строка payees с known_at <= момента снимка
+O24 AS (
+    SELECT r.account_id, r.t, r.customer_id, r.event_time, r.amount_eur, r.iban, r.category, i.institution_type
+    FROM O24r r ASOF LEFT JOIN inst_d i ON i.customer_id = r.customer_id AND i.iban = r.iban AND i.known_at <= r.t
 ),
 aout_pf AS (
     SELECT customer_id, iban, known_at,
@@ -667,7 +709,8 @@ ORDER BY qa.t, qa.account_id
 
 
 def account_labels_sql() -> str:
-    """Метка счёта на $cutoff: прямая (MULE/NOT_MULE) или выведенная из меток платежей."""
+    """Метка счёта на $cutoff: из прямых (MULE/NOT_MULE) и выведенных из меток платежей (MULE)
+    действует строка с самым поздним known_at (как ``effective_labels``)."""
     return """
 WITH
 direct AS (
@@ -688,13 +731,21 @@ der_rows AS (
     FROM peff pe JOIN payments p ON p.payment_id = pe.payment_id
     WHERE pe.r.l = 'FRAUD_OTHER'
 ),
-der AS (SELECT account_id, min(et) AS et, min(ka) AS ka FROM der_rows GROUP BY account_id)
+-- Выведенные строки, известные позже последней прямой метки (при равенстве побеждает прямая).
+-- Если такие есть, действует MULE начиная с самой ранней из них: позже прямых меток нет.
+-- Прямая MULE остаётся прямой: метка та же, а действует она раньше (её known_at точнее).
+der AS (
+    SELECT r.account_id, min(r.et) AS et, min(r.ka) AS ka
+    FROM der_rows r LEFT JOIN direct d ON d.account_id = r.account_id
+    WHERE d.account_id IS NULL OR (r.ka > d.r.k AND d.r.l <> 'MULE')
+    GROUP BY r.account_id
+)
 SELECT a.account_id,
-       coalesce(d.r.l, CASE WHEN der.account_id IS NOT NULL THEN 'MULE' END) AS label,
-       (d.account_id IS NULL AND der.account_id IS NOT NULL) AS label_derived,
-       coalesce(d.r.e, der.et) AS label_event_time,
-       coalesce(d.r.k, der.ka) AS label_known_at
-FROM accounts a
+       CASE WHEN der.account_id IS NOT NULL THEN 'MULE' ELSE d.r.l END AS label,
+       (der.account_id IS NOT NULL) AS label_derived,
+       CASE WHEN der.account_id IS NOT NULL THEN der.et ELSE d.r.e END AS label_event_time,
+       CASE WHEN der.account_id IS NOT NULL THEN der.ka ELSE d.r.k END AS label_known_at
+FROM (SELECT DISTINCT account_id FROM accounts) a
 LEFT JOIN direct d ON d.account_id = a.account_id
 LEFT JOIN der ON der.account_id = a.account_id
 """

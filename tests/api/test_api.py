@@ -62,7 +62,7 @@ def test_auth_scopes(client: TestClient) -> None:
 
 
 def test_empty_service_degraded(client: TestClient, settings: Settings) -> None:
-    h = client.get("/healthz").json()
+    h = client.get("/healthz", headers=DATA).json()
     assert h["status"] == "ok" and h["mode"] == "degraded" and h["models_loaded"] is False
     assert h["models"] is None and "нет выпущенных моделей" in h["degraded_reason"]
 

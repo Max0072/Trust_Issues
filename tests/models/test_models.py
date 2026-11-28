@@ -131,7 +131,8 @@ def test_predict_binary_with_calibration_and_reasons() -> None:
     cat_idx = [i for i, f in enumerate(r.features) if f in r.manifest.categorical_features]
     raw = cb.predict_proba(Pool(frame, cat_features=cat_idx))[0, 1]
     curve = read_calibrator(PKG / "fraud-0001").isotonic["1"]
-    assert pred.probability == pytest.approx(float(np.interp(raw, curve.x, curve.y)))
+    # калиброванная P(1) ограничена сверху 1 − 1e-6 (оценка ровно 1.0 не отсекается порогом)
+    assert pred.probability == pytest.approx(min(float(np.interp(raw, curve.x, curve.y)), 1 - 1e-6), abs=1e-9)
 
     # причины: не больше трёх, коды из справочника, по убыванию веса, веса положительные
     assert 0 < len(pred.reasons) <= 3
@@ -272,7 +273,7 @@ def test_contributions_aggregate_by_code() -> None:
     reasons = models.contributions_to_reasons(contrib, SubjectType.PAYMENT, {"amount_x_p95": 4.0})
     assert [r.code for r in reasons] == [ReasonCode.AMOUNT_X_P95, ReasonCode.ON_ACTIVE_CALL, ReasonCode.NEW_PAYEE]
     assert reasons[0].weight == 0.7
-    assert reasons[0].text == "Сумма в 4 раз больше обычной"
+    assert reasons[0].text == "Сумма в 4 раза больше обычной"
     assert reasons[1].text == "Перевод во время телефонного звонка"
 
 
@@ -291,3 +292,41 @@ def test_contributions_subject_registry() -> None:
     acc = models.contributions_to_reasons({"account_age_days": 1.0}, SubjectType.ACCOUNT, {"account_age_days": 9.0})
     assert acc[0].code == ReasonCode.NEW_ACCOUNT and acc[0].text == "Счёт открыт 9 дн. назад"
     assert models.contributions_to_reasons({"account_age_days": 1.0}, SubjectType.PAYMENT) == []
+
+
+def test_missing_feature_value_is_not_a_reason() -> None:
+    """Ревью decision №3: SHAP пропуска у on_active_call / remote_access_active (нет SDK)
+    превращался в причины «звонок» и «удалённый доступ»."""
+    contrib = {"on_active_call": 1.84, "remote_access_active": 0.119, "amount_x_p95": 0.178,
+               "payment_type": 0.5}
+    feats = {"on_active_call": float("nan"), "remote_access_active": None, "amount_x_p95": 3.0,
+             "payment_type": CAT_MISSING}
+    reasons = models.contributions_to_reasons(contrib, SubjectType.PAYMENT, feats)
+    assert [r.code for r in reasons] == [ReasonCode.AMOUNT_X_P95]
+    assert reasons[0].text == "Сумма в 3 раза больше обычной"
+    # известное значение — причина остаётся
+    known = models.contributions_to_reasons(contrib, SubjectType.PAYMENT, {**feats, "on_active_call": 1.0})
+    assert known[0].code == ReasonCode.ON_ACTIVE_CALL
+
+
+def test_runner_ignores_unknown_features_in_reasons() -> None:
+    """Пустой вектор (всё неизвестно): у образца fraud-0001 причиной выходил VULNERABILITY."""
+    r = models.load_model(PKG / "fraud-0001")
+    assert r.predict({}).reasons == []
+
+
+def test_amount_ratio_below_one_is_not_a_reason() -> None:
+    """Ревью decision №3, попутно: при amount_x_p95=0.5 текст был «Сумма в 0 раз больше обычной»."""
+    reasons = models.contributions_to_reasons({"amount_x_p95": 0.4, "payee_is_new": 0.1}, SubjectType.PAYMENT,
+                                              {"amount_x_p95": 0.5, "payee_is_new": 1.0})
+    assert [r.code for r in reasons] == [ReasonCode.NEW_PAYEE]
+    assert all("0 раз" not in r.text for r in reasons)
+
+
+def test_calibrated_probability_below_one() -> None:
+    """Ревью decision №2: isotonic с y_max=1.0 давал оценку ровно 1.0 (8 из 37 строк ft_0004),
+    которую порог (score >= min, min <= 1.0) не может отсечь."""
+    r = models.load_model(PKG / "fraud-0001")
+    scored = models.score_feature_table(r, FT_PAYMENTS)
+    assert scored["probability"].max() < 1.0
+    assert (scored["probability"] >= 0.999).any()  # верх калибровки сохранён, только не ровно 1

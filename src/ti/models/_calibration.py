@@ -29,12 +29,17 @@ def _apply_one(calibrator: Calibrator, key: str, raw: np.ndarray) -> np.ndarray:
     return raw.copy()
 
 
+P_MAX = 1.0 - 1e-6
+"""Верхняя граница калиброванной P(1): оценка ровно 1.0 не отсекается никаким порогом
+(правило срабатывает при score >= min, порог не больше 1.0)."""
+
+
 def calibrate_binary(calibrator: Calibrator, raw: np.ndarray) -> np.ndarray:
-    """raw: P(1) shape (n,) → калиброванная P(1) shape (n,)."""
+    """raw: P(1) shape (n,) → калиброванная P(1) shape (n,), в [0, P_MAX]."""
     raw = np.asarray(raw, dtype=float)
     if calibrator.method == CalibrationMethod.NONE:
-        return np.clip(raw, 0.0, 1.0)
-    return np.clip(_apply_one(calibrator, "1", raw), 0.0, 1.0)
+        return np.clip(raw, 0.0, P_MAX)
+    return np.clip(_apply_one(calibrator, "1", raw), 0.0, P_MAX)
 
 
 def calibrate_multiclass(calibrator: Calibrator, raw: np.ndarray, classes: list[str]) -> np.ndarray:

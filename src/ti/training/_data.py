@@ -192,3 +192,76 @@ def split_by_time(times: pd.Series, fractions: list[float], names: list[str] | N
         parts = build(edges[1:-1])
         notes.append("мало разных моментов as_of: границы сплитов проведены по позиции строки")
     return TimeSplit(parts=parts, notes=notes)
+
+
+GROUP_COLUMN = "account_id"
+"""Группа разбиения модели 3: все снимки одного счёта — в одной части (одна метка на счёт)."""
+
+
+def group_time_split(
+    rows: pd.DataFrame,
+    fractions: list[float],
+    names: list[str] | None = None,
+    *,
+    target: pd.Series | None = None,
+    group_col: str = GROUP_COLUMN,
+) -> TimeSplit:
+    """Разбиение по группам (счетам) с учётом времени: счета упорядочены по моменту, когда стала
+    известна их метка (``label_known_at``, нет — последний as_of), затем по id; границы частей —
+    между счетами, ближе всего к долям ``fractions`` по числу строк. Поздние метки — в valid/test,
+    поэтому test состоит из счетов, которых train не видел.
+
+    ``rows`` отсортированы по времени; части — позиции в ``rows`` (порядок по времени сохраняется).
+    С ``target``: если в train один класс, граница train сдвигается на следующие счета до первого
+    счёта другого класса (остаток делится между прочими частями в прежней пропорции).
+    """
+    names = names or list(SPLITS[: len(fractions)])
+    n = len(rows)
+    notes: list[str] = []
+    groups = rows[group_col].astype(str).to_numpy()
+    as_of = pd.to_datetime(rows[AS_OF_COLUMN], utc=True)
+    if "label_known_at" in rows.columns:
+        known = pd.to_datetime(rows["label_known_at"], utc=True).fillna(as_of)
+    else:
+        known = as_of
+    info = (
+        pd.DataFrame({"g": groups, "k": known.to_numpy(), "n": 1})
+        .groupby("g", sort=False)
+        .agg(k=("k", "max"), n=("n", "sum"))
+        .reset_index()
+        .sort_values(["k", "g"], kind="mergesort")
+        .reset_index(drop=True)
+    )
+    n_groups = len(info)
+    cum = np.concatenate([[0], np.cumsum(info["n"].to_numpy())])
+    total = sum(fractions)
+    fr_cum = np.cumsum(fractions)[:-1] / total if total > 0 else np.zeros(len(fractions) - 1)
+    cuts = [int(np.argmin(np.abs(cum - c * n))) for c in fr_cum]  # в счетах
+    # каждая часть с ненулевой долей — хотя бы один счёт (если счетов хватает)
+    if n_groups >= sum(1 for f in fractions if f > 0):
+        edges = [0, *cuts, n_groups]
+        for i in range(1, len(edges) - 1):
+            edges[i] = max(edges[i], edges[i - 1] + (1 if fractions[i - 1] > 0 else 0))
+        for i in range(len(edges) - 2, 0, -1):
+            edges[i] = min(edges[i], edges[i + 1] - (1 if fractions[i] > 0 else 0))
+        cuts = edges[1:-1]
+    if target is not None and cuts:
+        y_by_group = pd.Series(target.to_numpy(), index=groups).astype(str).groupby(level=0).first()
+        ys = y_by_group.reindex(info["g"]).to_numpy()
+        if len(set(ys[: cuts[0]])) < 2 and len(set(ys)) >= 2:
+            first_other = int(np.flatnonzero(ys != ys[0])[0])
+            new_train = first_other + 1
+            rest_fr = fractions[1:]
+            rest = n_groups - new_train
+            rest_total = sum(rest_fr)
+            inner = np.cumsum(rest_fr)[:-1] / rest_total if rest_total > 0 else np.zeros(len(rest_fr) - 1)
+            notes.append(f"в train по долям был один класс: граница train сдвинута с {cuts[0]} до {new_train} счетов")
+            cuts = [new_train, *[new_train + int(round(c * rest)) for c in inner]]
+    order = {g: i for i, g in enumerate(info["g"])}
+    rank = np.array([order[g] for g in groups], dtype=int)
+    edges = [0, *cuts, n_groups]
+    parts = {
+        nm: np.flatnonzero((rank >= edges[i]) & (rank < edges[i + 1])) for i, nm in enumerate(names)
+    }
+    notes.append(f"разбиение по счетам ({group_col}) по времени метки: {n_groups} счетов")
+    return TimeSplit(parts=parts, notes=notes)

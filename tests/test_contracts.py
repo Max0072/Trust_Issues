@@ -294,6 +294,11 @@ def test_feature_registry() -> None:
 def test_reason_texts() -> None:
     assert c.render_reason_text("AMOUNT_X_P95", {"amount_x_p95": 171.2}) == "Сумма в 171 раз больше обычной"
     assert c.render_reason_text("AMOUNT_X_P95", {"amount_x_p95": math.nan}) == "Сумма намного больше обычной для клиента"
+    # ревью decision №3: «Сумма в 0 раз больше обычной», дробные кратности округлялись до целого
+    assert c.render_reason_text("AMOUNT_X_P95", {"amount_x_p95": 0.5}) == "Сумма в пределах обычных для клиента"
+    assert c.render_reason_text("AMOUNT_X_P95", {"amount_x_p95": 1.5}) == "Сумма в 1,5 раза больше обычной"
+    assert c.render_reason_text("AMOUNT_X_P95", {"amount_x_p95": 2.0}) == "Сумма в 2 раза больше обычной"
+    assert c.render_reason_text("AMOUNT_X_P95", {"amount_x_p95": 22}) == "Сумма в 22 раза больше обычной"
     for code in c.ReasonCode:
         assert c.render_reason_text(code)
 

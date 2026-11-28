@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Mapping, Protocol, Sequence, runtime_checkable
 
 import pandas as pd
@@ -52,8 +53,11 @@ class OnlineStore(Protocol):
         """Обновить состояние после решения (поручение входит в историю получателя/клиента)."""
         ...
 
-    def load_mule_scores(self, scores: Mapping[str, float]) -> None:
-        """account_id → mule_score (выход mule.score_accounts). Источник payee/sender_mule_score."""
+    def load_mule_scores(self, scores: Mapping[str, float], as_of: datetime | None = None) -> None:
+        """account_id → mule_score (выход mule.score_accounts) на момент снимка счетов ``as_of``.
+
+        Источник payee/sender_mule_score: максимум оценок счёта с as_of в (t − 24 ч, t].
+        """
         ...
 
     def add_labels(self, labels: Sequence[LabelRow]) -> None:

@@ -10,8 +10,8 @@ from dataclasses import dataclass
 from typing import Literal
 
 from ti.api import pipeline
-from ti.api.pipeline import DecisionEngine, Settings
-from ti.contracts import TrainingParams, TrainingRun
+from ti.api.pipeline import DecisionEngine, DecisionMemory, ReleaseChange, Settings
+from ti.contracts import ModelName, TrainingParams, TrainingRun, paths
 
 log = logging.getLogger("ti.api")
 
@@ -83,6 +83,8 @@ class Service:
         self._train_lock = threading.Lock()
         self._train_thread: threading.Thread | None = None
         self.training_run_id: str | None = None
+        self.memory = DecisionMemory(paths.decision_log_dir(settings.data_root), limit=DecisionEngine.RECENT_LIMIT)
+        """Недавние решения: общие для всех движков процесса и восстанавливаются из журнала."""
 
     @property
     def engine(self) -> DecisionEngine:
@@ -93,6 +95,9 @@ class Service:
 
     def start(self) -> None:
         self.auth.validate()
+        self.settings.validate()  # пустой TI_IBAN_HASH_KEY — только с TI_ALLOW_EMPTY_IBAN_KEY=1
+        if not self.settings.iban_hash_key:
+            log.warning("TI_IBAN_HASH_KEY пуст (разрешено TI_ALLOW_EMPTY_IBAN_KEY=1): только для разработки")
         self.settings.data_root.mkdir(parents=True, exist_ok=True)
         log.info("данные: %s; авторизация: %s", self.settings.data_root,
                  "по ключам" if self.auth.enabled else "ОТКЛЮЧЕНА (TI_ALLOW_NO_AUTH=1)")
@@ -100,10 +105,27 @@ class Service:
 
     def reload(self, why: str) -> DecisionEngine:
         with self._reload_lock:
-            engine = DecisionEngine.load(self.settings)
+            engine = DecisionEngine.load(self.settings, memory=self.memory)
             self._engine = engine
         log.info("движок решений перезагружен (%s): %s", why, engine.status.mode)
         return engine
+
+    def promote(self, version: str, *, actor: str) -> ReleaseChange:
+        """Выпуск целиком; не грузится в полном режиме → ReleaseNotLoadable, движок прежний."""
+        with self._reload_lock:
+            change = pipeline.run_promote(version, self.settings, actor=actor, memory=self.memory)
+            if change.engine is not None:
+                self._engine = change.engine
+        log.info("promote %s: %s", version, "выпуск заменён" if change.engine else "выпуск уже действует")
+        return change
+
+    def rollback(self, name: ModelName, *, actor: str) -> ReleaseChange:
+        with self._reload_lock:
+            change = pipeline.run_rollback(name, self.settings, actor=actor, memory=self.memory)
+            if change.engine is not None:
+                self._engine = change.engine
+        log.info("rollback %s: выпуск заменён", name.value)
+        return change
 
     # --- обучение в фоне -------------------------------------------------
     @property

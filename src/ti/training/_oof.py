@@ -1,4 +1,11 @@
-"""Out-of-fold по времени mule_score для таблицы счетов (вход модели 1 без утечки)."""
+"""Out-of-fold по времени mule_score для таблицы счетов (вход модели 1 без утечки).
+
+Таблица делится по времени на ``oof_folds + 1`` частей; часть k оценивает модель, обученная на
+строках частей < k, у которых метка известна до начала части k (``label_known_at`` < начала):
+у такой строки метка таблицы и есть действующая на этот момент (позже неё меток нет). Счета,
+которые есть в части k, в обучение её модели не входят (группа = account_id): иначе модель
+запоминает счёт и его будущую метку. Внутри истории train/valid делятся так же по счетам.
+"""
 
 from __future__ import annotations
 
@@ -20,17 +27,25 @@ from ti.contracts import (
     write_feature_table,
 )
 from ti.training import _calibration as cal
-from ti.training._data import check_table, model_input, select_rows, split_by_time, time_order
+from ti.training._data import (
+    GROUP_COLUMN,
+    check_table,
+    group_time_split,
+    model_input,
+    select_rows,
+    split_by_time,
+    time_order,
+)
 from ti.training._fit import fit, raw_proba
 
 
 def _fold_score(
-    hist_x: pd.DataFrame, hist_y: pd.Series, hist_t: pd.Series, score_x: pd.DataFrame, categorical: list[str],
+    hist_x: pd.DataFrame, hist_y: pd.Series, hist_rows: pd.DataFrame, score_x: pd.DataFrame, categorical: list[str],
     params: TrainingParams,
 ) -> np.ndarray | None:
-    """Обучить модель 3 на истории (train/valid по времени, та же калибровка) и оценить часть."""
+    """Обучить модель 3 на истории (train/valid по счетам и времени, та же калибровка) и оценить часть."""
     f_train, f_valid = params.split_fractions[0], params.split_fractions[1]
-    split = split_by_time(hist_t, [f_train, f_valid], names=["train", "valid"])
+    split = group_time_split(hist_rows, [f_train, f_valid], names=["train", "valid"], target=hist_y)
     tr, va = split.parts["train"], split.parts["valid"]
     if hist_y.iloc[tr].nunique() < 2:
         # в train после деления один класс — учим на всей истории без valid
@@ -66,16 +81,24 @@ def mule_oof(account_table_dir: Path, out_root: Path, params: TrainingParams | N
 
     n_parts = max(int(params.oof_folds), 1) + 1
     parts = time_parts(ordered[AS_OF_COLUMN], n_parts)
+    as_of = pd.to_datetime(ordered[AS_OF_COLUMN], utc=True).to_numpy()
+    known = pd.to_datetime(ordered["label_known_at"], utc=True).to_numpy() if "label_known_at" in ordered else None
+    groups = ordered[GROUP_COLUMN].astype(str).to_numpy()
     scores = np.full(len(ordered), np.nan)
     for k in range(1, len(parts)):
         part = parts[k]
         if len(part) == 0:
             continue
+        start = as_of[part].min()
         hist = np.concatenate(parts[:k])
         hist = hist[is_labeled[hist]]
+        # метка известна до начала части k → она и действует на этот момент
+        hist = hist[known[hist] < start] if known is not None else hist[:0]
+        # счета части k в обучение её модели не входят
+        hist = hist[~np.isin(groups[hist], np.unique(groups[part]))]
         if len(hist) == 0:
             continue
-        s = _fold_score(x_all.iloc[hist], y_all.iloc[hist].astype(int), ordered[AS_OF_COLUMN].iloc[hist],
+        s = _fold_score(x_all.iloc[hist], y_all.iloc[hist].astype(int), ordered.iloc[hist],
                         x_all.iloc[part], categorical, params)
         if s is not None:
             scores[part] = s

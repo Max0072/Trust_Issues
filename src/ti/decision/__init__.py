@@ -131,13 +131,17 @@ def fit_thresholds(
     COOLING_OFF+ ≤ cooling_off_or_above, HOLD в день ≤ hold_cases_per_day;
     WARN-порог = половина CHALLENGE-порога. Результат: base_config с новыми thresholds,
     models, version, based_on=base_config.version, fit_report.
+    Если бюджет на истории недостижим ни при каком пороге (например, у честных платежей оценка
+    ровно 1.0 или жёсткие правила сами превышают бюджет), это пишется в
+    fit_report.segments[].unreachable_budgets и fit_report.warnings.
     """
     return _fit.fit_thresholds(payment_table_dir, fraud_scores, base_config, models=models, version=version, now=now)
 
 
 def simulate(payment_table_dir: Path, fraud_scores: pd.DataFrame, config: DecisionConfig) -> ThresholdFitReport:
     """POST /v1/decision-config/simulate: прогнать конфигурацию на истории без подбора —
-    доли вмешательств по сегментам, HOLD в день, спасённые EUR."""
+    доли вмешательств по сегментам, HOLD в день, спасённые EUR; превышенные бюджеты —
+    в unreachable_budgets и warnings."""
     return _fit.simulate(payment_table_dir, fraud_scores, config)
 
 

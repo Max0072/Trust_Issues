@@ -139,7 +139,7 @@ def train(dataset: str = typer.Option(..., "--dataset")) -> None:
     try:
         _print(run_training(dataset, s))
     except Exception as exc:  # noqa: BLE001 - статус запуска уже записан
-        runs = sorted((paths.data_dir(s.data_root) / "training_runs").glob("tr_*.json"))
+        runs = paths.sort_numbered((paths.data_dir(s.data_root) / "training_runs").glob("tr_*.json"))
         if runs:
             _print(read_training_run(runs[-1].stem, s))
         typer.echo(f"Ошибка: обучение не выполнено: {type(exc).__name__}: {exc}", err=True)
@@ -170,19 +170,23 @@ def models_approve(
 @models_app.command("promote")
 @_errors
 def models_promote(version: str, actor: str | None = typer.Option(None, "--actor")) -> None:
-    """CHALLENGER → CHAMPION вместе с порогами."""
+    """Выпуск (три модели запуска + пороги) CHALLENGER → CHAMPION целиком. Если выпуск не
+    загружается в полном режиме — отказ, реестр не меняется (как HTTP 409)."""
     from ti.api.pipeline import run_promote
 
-    _print(run_promote(version, _settings(), actor=_actor(actor)))
+    change = run_promote(version, _settings(), actor=_actor(actor))
+    _print({"entry": change.entry, "engine": change.engine.status if change.engine else None,
+            "changed": change.engine is not None})
 
 
 @models_app.command("rollback")
 @_errors
 def models_rollback(name: ModelName, actor: str | None = typer.Option(None, "--actor")) -> None:
-    """Вернуть прошлую пару «модель + пороги»."""
+    """Вернуть прежний выпуск целиком (три модели + пороги); проверка полного режима — как у promote."""
     from ti.api.pipeline import run_rollback
 
-    _print(run_rollback(name, _settings(), actor=_actor(actor)))
+    change = run_rollback(name, _settings(), actor=_actor(actor))
+    _print({"entry": change.entry, "engine": change.engine.status if change.engine else None, "changed": True})
 
 
 @thresholds_app.command("fit")

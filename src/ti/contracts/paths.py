@@ -6,7 +6,9 @@
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
+from typing import Iterable
 
 DATA_DIR_ENV = "TI_DATA_DIR"
 IBAN_KEY_ENV = "TI_IBAN_HASH_KEY"
@@ -121,6 +123,24 @@ def next_id(parent: Path, prefix: str, suffix: str = "", width: int = 4) -> str:
             if name.startswith(prefix) and name[len(prefix) :].isdigit():
                 best = max(best, int(name[len(prefix) :]))
     return f"{prefix}{best + 1:0{width}d}"
+
+
+_NUMBER_SUFFIX = re.compile(r"^(.*?)(\d+)$")
+
+
+def numbered_sort_key(path: Path | str) -> tuple[str, int, str]:
+    """Ключ сортировки по числовому суффиксу имени (labels_10000 после labels_9999)."""
+    p = Path(path)
+    stem = p.name[: -len("".join(p.suffixes))] if p.suffixes else p.name
+    m = _NUMBER_SUFFIX.match(stem)
+    if m is None:
+        return (stem, -1, p.name)
+    return (m.group(1), int(m.group(2)), p.name)
+
+
+def sort_numbered(paths: Iterable[Path]) -> list[Path]:
+    """Файлы вида <prefix><NNNN>.<ext> по номеру, а не по строке."""
+    return sorted(paths, key=numbered_sort_key)
 
 
 def model_version_id(name: str, number: int) -> str:

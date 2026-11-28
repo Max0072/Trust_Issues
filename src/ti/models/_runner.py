@@ -153,7 +153,8 @@ class CatBoostModelRunner:
 
     # ------------------------------------------------------------------ API
     def predict(self, x: FeatureVector) -> Prediction:
-        row = pd.DataFrame([{f: x.get(f) for f in self.features}], columns=self.features)
+        values = {f: x.get(f) for f in self.features}  # отсутствующий признак = пропуск
+        row = pd.DataFrame([values], columns=self.features)
         frame = self._frame(row)
         pool = self._pool(frame)
         proba = self._calibrated(pool)
@@ -164,7 +165,7 @@ class CatBoostModelRunner:
             k = int(np.argmax(probs))
             top = self.classes[k]
             contrib = shap[0, k, : len(self.features)]
-            reasons = contributions_to_reasons(dict(zip(self.features, contrib)), self.subject, x)
+            reasons = contributions_to_reasons(dict(zip(self.features, contrib)), self.subject, values)
             return Prediction(
                 model_name=self.name,
                 model_version=self.version,
@@ -174,7 +175,7 @@ class CatBoostModelRunner:
                 reasons=reasons,
             )
         contrib = shap[0, : len(self.features)]
-        reasons = contributions_to_reasons(dict(zip(self.features, contrib)), self.subject, x)
+        reasons = contributions_to_reasons(dict(zip(self.features, contrib)), self.subject, values)
         return Prediction(
             model_name=self.name,
             model_version=self.version,

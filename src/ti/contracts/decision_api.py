@@ -87,6 +87,20 @@ class PaymentRequest(BaseModel):
     bank_fraud_score: Probability | None = None
 
 
+class LoggedPaymentRequest(PaymentRequest):
+    """PaymentRequest в журнале решений: открытого IBAN нет (data-spec: в хранилище только iban_hash).
+
+    ``creditor_iban`` = None, вместо него хеш ``hash_iban`` и производные (страна, код банка).
+    Старые записи журнала с открытым IBAN читаются (поле осталось необязательным).
+    Строится :func:`ti.contracts.redact_payment_request`.
+    """
+
+    creditor_iban: str | None = None  # type: ignore[assignment]
+    creditor_iban_hash: str | None = None
+    creditor_country: str | None = None
+    creditor_bank_code: str | None = None
+
+
 # ---------------------------------------------------------------------------
 # Причины и оценки моделей
 # ---------------------------------------------------------------------------

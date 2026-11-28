@@ -146,7 +146,8 @@ def test_mule_oof_on_fixture(tmp_path: Path) -> None:
     first = df["as_of"] == df["as_of"].min()
     assert df.loc[first, "mule_score"].isna().all()  # первый период — NaN
     later = df.loc[~first, "mule_score"]
-    assert later.notna().all() and later.between(0, 1).all()
+    # Часть без меток, известных до её начала (или только со своими счетами), остаётся NaN.
+    assert later.notna().any() and later.dropna().between(0, 1).all()
 
 
 # ---------------------------------------------------------------------------

@@ -62,6 +62,21 @@
           ],
           "default": null,
           "title": "Budget Cooling Off Or Above"
+        },
+        "shadow_decisions": {
+          "default": 0,
+          "title": "Shadow Decisions",
+          "type": "integer"
+        },
+        "shadow_challenge_or_above_share": {
+          "default": 0.0,
+          "title": "Shadow Challenge Or Above Share",
+          "type": "number"
+        },
+        "shadow_cooling_off_or_above_share": {
+          "default": 0.0,
+          "title": "Shadow Cooling Off Or Above Share",
+          "type": "number"
         }
       },
       "required": [
@@ -205,6 +220,26 @@
     "honest_intervened": {
       "default": 0,
       "title": "Honest Intervened",
+      "type": "integer"
+    },
+    "shadow_labeled_decisions": {
+      "default": 0,
+      "title": "Shadow Labeled Decisions",
+      "type": "integer"
+    },
+    "shadow_fraud_labeled": {
+      "default": 0,
+      "title": "Shadow Fraud Labeled",
+      "type": "integer"
+    },
+    "shadow_fraud_protected": {
+      "default": 0,
+      "title": "Shadow Fraud Protected",
+      "type": "integer"
+    },
+    "shadow_honest_intervened": {
+      "default": 0,
+      "title": "Shadow Honest Intervened",
       "type": "integer"
     },
     "calibration": {

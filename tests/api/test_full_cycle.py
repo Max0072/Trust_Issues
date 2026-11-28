@@ -89,7 +89,7 @@ def test_full_cycle_over_http(client: TestClient, settings: Settings) -> None:
         assert r.status_code == 200, r.text
 
     # 4. Перезагрузка без рестарта: модели загружены
-    h = client.get("/healthz").json()
+    h = client.get("/healthz", headers=DATA).json()
     assert h["mode"] == "full" and h["models"] == versions and h["decision_config_version"] == run["decision_config_version"]
     assert h["dataset_id"] is not None
 
@@ -110,7 +110,7 @@ def test_full_cycle_over_http(client: TestClient, settings: Settings) -> None:
     assert r.status_code == 200, r.text
     new_v = r.json()["config"]["version"]
     assert new_v != cfg["version"] and r.json()["config"]["based_on"] == cfg["version"]
-    assert client.get("/healthz").json()["decision_config_version"] == new_v
+    assert client.get("/healthz", headers=DATA).json()["decision_config_version"] == new_v
     assert client.get("/v1/decision-config", headers=DATA).json()["holdout_share"] == 0.0
     bad = dict(cfg, models={"fraud": "fraud-9999", "scam_type": "scam_type-9999", "mule": "mule-9999"})
     assert client.put("/v1/decision-config", json=bad, headers=ADMIN).status_code == 409

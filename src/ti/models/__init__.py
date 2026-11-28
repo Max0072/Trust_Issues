@@ -69,6 +69,8 @@ def contributions_to_reasons(
     Вклады складываются по FeatureSpec.reason_code; признаки без кода отбрасываются;
     берутся ``top_k`` самых больших положительных сумм; weight = сумма вкладов (округление
     до 2 знаков), text = ti.contracts.render_reason_text(code, features). Пустой список,
-    если положительных нет.
+    если положительных нет. Если ``features`` передан и значение признака в нём пропущено
+    (None, NaN, CAT_MISSING), его вклад не учитывается: неизвестное значение — не сигнал.
+    AMOUNT_X_P95 не выдаётся, если amount_x_p95 < 1 (сумма не больше обычной).
     """
     return _contributions_to_reasons(contributions, subject, features, top_k=top_k)

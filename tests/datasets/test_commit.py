@@ -190,3 +190,23 @@ def test_prehashed_iban_accepted(src: Path, roots: dict[str, Path]) -> None:
     t = read_dataset_entity(roots["datasets"] / rep.dataset_id, "payees")
     assert t.column("iban_hash").to_pylist() == df["iban_hash"].tolist()
     assert t.column("bank_code").null_count == t.num_rows  # из хеша код банка не восстановить
+
+
+def test_upload_has_no_open_iban_after_commit(roots: dict[str, Path]) -> None:
+    """Ревью api №3: после commit открытые IBAN оставались в data/uploads/<up>/."""
+    rep = _commit(UPLOAD, roots)
+    up = roots["uploads"] / rep.upload_id
+    assert sorted(p.name for p in up.iterdir()) == ["report.json"]
+    ibans = [v.encode() for v in read(UPLOAD / "payments.parquet").column("creditor_iban").to_pylist()]
+    for f in roots["uploads"].rglob("*"):
+        if f.is_file():
+            assert not any(i in f.read_bytes() for i in ibans)
+    # повторный commit той же загрузки — та же версия, хотя файлов уже нет
+    again = datasets.commit_upload(up, roots["datasets"], iban_hash_key=KEY, now=NOW)
+    assert again.dataset_id == rep.dataset_id
+    # отклонённая загрузка файлы сохраняет (их можно исправить)
+    up2 = roots["uploads"] / datasets.create_upload(roots["uploads"])
+    datasets.put_entity_file(up2, "customers", b"customer_id,customer_type\ncust_x,ALIEN\n", fmt="csv")
+    with pytest.raises(datasets.DatasetRejected):
+        datasets.commit_upload(up2, roots["datasets"], iban_hash_key=KEY, now=NOW)
+    assert (up2 / "customers.parquet").exists()

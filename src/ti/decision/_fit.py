@@ -229,11 +229,49 @@ def simulate_history(history: History, config: DecisionConfig) -> list[SegmentSi
     return out
 
 
-def to_report(history: History, sims: list[SegmentSimulation], now: datetime | None) -> ThresholdFitReport:
-    return ThresholdFitReport(
-        fitted_at=now or datetime.now(timezone.utc),
-        feature_table_id=history.manifest.feature_table_id,
-        segments=[
+_EPS = 1e-9
+
+
+def unreachable_budgets(sim: SegmentSimulation, segment: SegmentPolicy) -> list[str]:
+    """Бюджеты, которые итоговые решения на истории превышают (имена полей Budgets)."""
+    b = segment.budgets
+    out: list[str] = []
+    if sim.challenge_or_above_share > b.challenge_or_above + _EPS:
+        out.append("challenge_or_above")
+    if sim.cooling_off_or_above_share > b.cooling_off_or_above + _EPS:
+        out.append("cooling_off_or_above")
+    if sim.hold_per_day > b.hold_cases_per_day + _EPS:
+        out.append("hold_cases_per_day")
+    return out
+
+
+def _budget_warning(sim: SegmentSimulation, segment: SegmentPolicy, name: str, fitted: bool) -> str:
+    b = segment.budgets
+    actual = {
+        "challenge_or_above": f"доля CHALLENGE+ {sim.challenge_or_above_share:.2%} > бюджета {b.challenge_or_above:.2%}",
+        "cooling_off_or_above": (
+            f"доля COOLING_OFF+ {sim.cooling_off_or_above_share:.2%} > бюджета {b.cooling_off_or_above:.2%}"
+        ),
+        "hold_cases_per_day": f"HOLD в день {sim.hold_per_day:.2f} > бюджета {b.hold_cases_per_day:.2f}",
+    }[name]
+    if fitted:
+        return (f"сегмент {sim.segment}: бюджет {name} недостижим на истории ({actual}): "
+                "порог не укладывается в бюджет (оценки на максимуме или правила сильнее порогов)")
+    return f"сегмент {sim.segment}: бюджет {name} превышен ({actual})"
+
+
+def to_report(
+    history: History, sims: list[SegmentSimulation], now: datetime | None,
+    config: DecisionConfig | None = None, *, fitted: bool = False,
+) -> ThresholdFitReport:
+    policies = {seg.name: seg for seg in config.segments} if config is not None else {}
+    segments: list[ThresholdFitSegment] = []
+    warnings: list[str] = []
+    for s in sims:
+        seg = policies.get(s.segment)
+        bad = unreachable_budgets(s, seg) if seg is not None else []
+        warnings += [_budget_warning(s, seg, n, fitted) for n in bad]  # type: ignore[arg-type]
+        segments.append(
             ThresholdFitSegment(
                 segment=s.segment,
                 honest_payments=s.honest_payments,
@@ -242,9 +280,14 @@ def to_report(history: History, sims: list[SegmentSimulation], now: datetime | N
                 hold_per_day=s.hold_per_day,
                 saved_eur=s.saved_eur,
                 fraud_payments=s.fraud_payments,
+                unreachable_budgets=bad,
             )
-            for s in sims
-        ],
+        )
+    return ThresholdFitReport(
+        fitted_at=now or datetime.now(timezone.utc),
+        feature_table_id=history.manifest.feature_table_id,
+        segments=segments,
+        warnings=warnings,
     )
 
 
@@ -283,13 +326,13 @@ def fit_thresholds(
             "fit_report": None,
         }
     )
-    report = to_report(history, simulate_history(history, draft), now)
+    report = to_report(history, simulate_history(history, draft), now, draft, fitted=True)
     return draft.model_copy(update={"fit_report": report})
 
 
 def simulate(payment_table_dir: Path, fraud_scores: pd.DataFrame, config: DecisionConfig) -> ThresholdFitReport:
     history = load_history(payment_table_dir, fraud_scores, config.holdout_share)
-    return to_report(history, simulate_history(history, config), None)
+    return to_report(history, simulate_history(history, config), None, config)
 
 
 def simulate_detailed(

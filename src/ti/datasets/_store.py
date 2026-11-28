@@ -51,7 +51,7 @@ from ti.contracts import (
     write_json,
     write_labels,
 )
-from ti.contracts.paths import ID_PREFIXES, next_id
+from ti.contracts.paths import ID_PREFIXES, next_id, sort_numbered
 from ti.contracts.versions import DATASET_SCHEMA_VERSION
 from ti.datasets import _checks as C
 from ti.datasets._io import HASH_RE, Fmt, atomic_write_new, detect_format, read_source
@@ -256,7 +256,7 @@ def _run_checks(
 def _store_labels(labels_store_dir: Path | None) -> list[LabelRow]:
     if labels_store_dir is None or not Path(labels_store_dir).is_dir():
         return []
-    files = sorted(Path(labels_store_dir).glob(f"{LABELS_PREFIX}*.parquet"))
+    files = sort_numbered(Path(labels_store_dir).glob(f"{LABELS_PREFIX}*.parquet"))
     out: list[LabelRow] = []
     for f in files:
         out += read_labels(f)
@@ -406,7 +406,20 @@ def commit_upload(
         control_cases_src=upload_dir / CONTROL_CASES_FILE if checked.has_control_cases else None,
     )
     write_json(upload_dir / UPLOAD_REPORT_FILE, report)
+    _purge_upload_files(upload_dir)
     return report
+
+
+def _purge_upload_files(upload_dir: Path) -> None:
+    """После успешного commit в загрузке остаётся только report.json: файлы сущностей и
+    control_cases.json содержат открытые IBAN, а версия датасета уже записана (хешированной)."""
+    for f in upload_dir.iterdir():
+        if f.name == UPLOAD_REPORT_FILE:
+            continue
+        if f.is_dir():
+            shutil.rmtree(f, ignore_errors=True)
+        else:
+            f.unlink(missing_ok=True)
 
 
 def commit_directory(
@@ -563,7 +576,7 @@ def _events_files(events_store_dir: Path | None) -> dict[str, list[Path]]:
     for entity in ENTITY_NAMES:
         d = Path(events_store_dir) / entity
         if d.is_dir():
-            files = sorted(d.glob(f"{EVENTS_PREFIX}*.parquet"))
+            files = sort_numbered(d.glob(f"{EVENTS_PREFIX}*.parquet"))
             if files:
                 out[entity] = files
     return out
@@ -609,7 +622,7 @@ def current_dataset(
     bases = [m for m in all_versions if not _is_merge(m)]
     if not bases:
         return None
-    label_files = (sorted(Path(labels_store_dir).glob(f"{LABELS_PREFIX}*.parquet"))
+    label_files = (sort_numbered(Path(labels_store_dir).glob(f"{LABELS_PREFIX}*.parquet"))
                    if labels_store_dir is not None and Path(labels_store_dir).is_dir() else [])
     events = _events_files(events_store_dir)
     if len(bases) == 1 and not label_files and not events:

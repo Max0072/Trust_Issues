@@ -98,7 +98,10 @@ def test_default_config_matches_fixture() -> None:
     fixture = read_decision_config(FIX / "config" / "decision" / "dc-0001.json")
     cfg = D.default_config(MODELS, version="dc-0001", created_at=fixture.created_at)
     assert cfg.status == ConfigStatus.DRAFT
-    assert cfg.model_dump(mode="json") == fixture.model_dump(mode="json")
+    # образец записан более старым MINOR схемы (читается); сравниваем содержимое
+    assert cfg.model_dump(mode="json", exclude={"schema_version"}) == fixture.model_dump(
+        mode="json", exclude={"schema_version"}
+    )
 
 
 def test_select_segment(config: DecisionConfig, log: list[DecisionRecord]) -> None:
@@ -489,3 +492,30 @@ def test_simulate_on_fixture_table(config: DecisionConfig) -> None:
     assert total == sum(s.payments for s in detailed.values()) > 0
     for s in rep.segments:
         assert s.saved_eur == detailed[s.segment].saved_eur
+
+
+def test_fit_reports_unreachable_budget_for_scores_at_one(tmp_path: Path, config: DecisionConfig) -> None:
+    """Ревью decision №2: 5% честных платежей с оценкой ровно 1.0, бюджет CHALLENGE+ 2% —
+    подбор выдавал порог 1.0 как «подобранный под бюджет», фактическая доля оставалась 5%."""
+    table, scores = _history_table(tmp_path, n=1000, seed=11)
+    manifest, df = read_feature_table(table)
+    df["label"] = "HONEST"
+    df["fact_customer_type"] = "RETAIL"
+    df["fact_amount_eur"] = 20000.0
+    write_feature_table(table, df[manifest.columns], manifest)
+    rng = np.random.default_rng(3)
+    prob = rng.beta(1, 8, len(df))
+    prob[: len(df) // 20] = 1.0
+    scores = pd.DataFrame({"payment_id": df["payment_id"], "probability": prob})
+    cfg = D.fit_thresholds(table, scores, config, models=MODELS, version="dc-0002", now=NOW)
+    retail = next(s for s in cfg.fit_report.segments if s.segment == "retail_payment")
+    seg = next(s for s in cfg.segments if s.name == "retail_payment")
+    assert retail.challenge_or_above_share > seg.budgets.challenge_or_above
+    assert "challenge_or_above" in retail.unreachable_budgets
+    assert "cooling_off_or_above" in retail.unreachable_budgets
+    assert any("retail_payment" in w and "challenge_or_above" in w and "недостижим" in w
+               for w in cfg.fit_report.warnings)
+    # в обычном случае предупреждений нет
+    table2, scores2 = _history_table(tmp_path / "ok")
+    ok = D.fit_thresholds(table2, scores2, config, models=MODELS, version="dc-0003", now=NOW)
+    assert ok.fit_report.warnings == [] and all(not s.unreachable_budgets for s in ok.fit_report.segments)

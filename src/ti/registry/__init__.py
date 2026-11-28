@@ -4,9 +4,10 @@
 не меняет и не копирует: хранит путь к пакету относительно корня данных.
 Каждое действие пишется в RegistryState.history с actor.
 
-Модель и её черновик порогов выпускаются вместе: promote модели fraud делает
-active_decision_config = entry.decision_config_version. rollback возвращает
-предыдущую пару «модель + конфигурация».
+Выпуск — три модели одного запуска обучения (training_run_id) и конфигурация решений,
+привязанная к его модели fraud. promote и rollback меняют выпуск целиком, одной
+транзакцией: все три CHAMPION и active_decision_config меняются вместе. Транзакции
+защищены от потоков и от других процессов (fcntl.flock на ``registry.json.lock``).
 
 Импортирует только ti.contracts.
 """
@@ -14,6 +15,7 @@ active_decision_config = entry.decision_config_version. rollback возвращ�
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Callable
 
 from ti.contracts import ActiveRelease, ModelEntry, ModelName, ModelVersions, RegistryState, TrainingReport
 
@@ -77,16 +79,25 @@ def set_active_decision_config(registry_path: Path, decision_config_version: str
     return _store.set_active_decision_config(registry_path, decision_config_version, actor=actor)
 
 
-def promote(registry_path: Path, version: str, *, actor: str) -> ModelEntry:
-    """CHALLENGER → CHAMPION; прежний CHAMPION этой модели → RETIRED. Для fraud также
-    active_decision_config = decision_config_version записи (нет привязки → RegistryError)."""
-    return _store.promote(registry_path, version, actor=actor)
+def promote(
+    registry_path: Path, version: str, *, actor: str, check: Callable[[ActiveRelease], None] | None = None
+) -> ModelEntry:
+    """Выпуск ``version`` (три модели её запуска обучения) CHALLENGER → CHAMPION целиком;
+    прежние CHAMPION → RETIRED; active_decision_config = конфигурация модели fraud выпуска.
+    Не все модели выпуска одобрены, нет конфигурации у fraud, нет training_run_id → RegistryError.
+    Выпуск уже действует → без изменений. ``check(новый выпуск)`` вызывается до записи:
+    исключение из него отменяет операцию (реестр не меняется)."""
+    return _store.promote(registry_path, version, actor=actor, check=check)
 
 
-def rollback(registry_path: Path, name: ModelName, *, actor: str) -> ModelEntry:
-    """Текущий CHAMPION → RETIRED, последний RETIRED этой модели → CHAMPION (и его конфигурация
-    для fraud). Возвращает новый CHAMPION; некуда откатываться → RegistryError."""
-    return _store.rollback(registry_path, name, actor=actor)
+def rollback(
+    registry_path: Path, name: ModelName, *, actor: str, check: Callable[[ActiveRelease], None] | None = None
+) -> ModelEntry:
+    """Откат выпуска целиком: текущие CHAMPION → RETIRED, последний снятый выпуск (три модели
+    одного запуска, не снятые откатом) → CHAMPION вместе с конфигурацией его fraud.
+    Возвращает новый CHAMPION модели ``name``; некуда откатываться → RegistryError.
+    ``check`` — как в :func:`promote`."""
+    return _store.rollback(registry_path, name, actor=actor, check=check)
 
 
 def active_release(registry_path: Path) -> ActiveRelease:

@@ -27,12 +27,20 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validato
 from ti.contracts.decision_api import (
     Decision,
     FeatureVector,
+    LoggedPaymentRequest,
     ModelVersions,
     PaymentFacts,
     PaymentRequest,
     Prediction,
 )
-from ti.contracts.entities import arrow_schema, read_entity, write_entity
+from ti.contracts.entities import (
+    arrow_schema,
+    hash_iban,
+    iban_bank_code,
+    iban_country,
+    read_entity,
+    write_entity,
+)
 from ti.contracts.enums import (
     AccountAction,
     CalibrationMethod,
@@ -53,6 +61,7 @@ from ti.contracts.enums import (
     SubjectType,
 )
 from ti.contracts.features import FACT_PREFIX
+from ti.contracts.paths import sort_numbered
 from ti.contracts.versions import (
     CONTROL_CASES_SCHEMA_VERSION,
     DATASET_SCHEMA_VERSION,
@@ -630,12 +639,17 @@ class ThresholdFitSegment(_Artifact):
     hold_per_day: float
     saved_eur: float | None = None
     fraud_payments: int | None = None
+    unreachable_budgets: list[str] = Field(default_factory=list)
+    """Бюджеты сегмента (имена полей Budgets), которые на истории не выполняются ни при
+    каком пороге: доля/число по итоговым решениям выше бюджета (1.1)."""
 
 
 class ThresholdFitReport(_Artifact):
     fitted_at: AwareDatetime
     feature_table_id: str
     segments: list[ThresholdFitSegment]
+    warnings: list[str] = Field(default_factory=list)
+    """Понятные предупреждения подбора: недостижимый бюджет и т. п. (1.1)."""
 
 
 class DecisionConfig(_Artifact):
@@ -696,7 +710,8 @@ class DecisionRecord(_Artifact):
     decision_id: str
     payment_id: str
     created_at: AwareDatetime
-    request: PaymentRequest
+    request: LoggedPaymentRequest
+    """Запрос; в журнал пишется без открытого IBAN (redact_payment_request), с 1.2."""
     feature_set_version: str
     features: FeatureVector
     """Снимок признаков на момент решения (NaN пишется как null)."""
@@ -718,6 +733,37 @@ class DecisionRecord(_Artifact):
     decision_config_version: str | None = None
     challenge_answers: list[dict[str, Any]] = Field(default_factory=list)
     """Для event_type=CHALLENGE_ANSWERED: ответы (ChallengeAnswer.model_dump())."""
+
+    @model_validator(mode="before")
+    @classmethod
+    def _request_as_dict(cls, data: Any) -> Any:
+        if isinstance(data, dict) and isinstance(data.get("request"), PaymentRequest):
+            req = data["request"]
+            if not isinstance(req, LoggedPaymentRequest):
+                data = {**data, "request": req.model_dump()}
+        return data
+
+
+def redact_payment_request(request: PaymentRequest, iban_hash_key: bytes) -> LoggedPaymentRequest:
+    """Запрос для журнала: creditor_iban → creditor_iban_hash, creditor_country, creditor_bank_code."""
+    raw = request.model_dump()
+    iban = raw.pop("creditor_iban", None)
+    if isinstance(request, LoggedPaymentRequest) and iban is None:
+        return request
+    if iban:
+        raw.update(
+            creditor_iban_hash=hash_iban(iban, iban_hash_key),
+            creditor_country=iban_country(iban),
+            creditor_bank_code=iban_bank_code(iban),
+        )
+    return LoggedPaymentRequest.model_validate({**raw, "creditor_iban": None})
+
+
+def redact_decision_record(record: "DecisionRecord", iban_hash_key: bytes) -> "DecisionRecord":
+    """Запись журнала без открытого IBAN (см. redact_payment_request)."""
+    if record.request.creditor_iban is None:
+        return record
+    return record.model_copy(update={"request": redact_payment_request(record.request, iban_hash_key)})
 
 
 def decision_log_file(log_dir: Path, created_at: datetime) -> Path:
@@ -816,7 +862,7 @@ def write_labels(path: Path, rows: Iterable[LabelRow]) -> int:
 def read_labels(path: Path) -> list[LabelRow]:
     """Прочитать метки из файла или из всех *.parquet папки."""
     path = Path(path)
-    files = sorted(path.glob("*.parquet")) if path.is_dir() else [path]
+    files = sort_numbered(path.glob("*.parquet")) if path.is_dir() else [path]
     out: list[LabelRow] = []
     for f in files:
         meta = pq.read_schema(f).metadata or {}

@@ -118,14 +118,45 @@ def _is_missing(v: object) -> bool:
     return v is None or (isinstance(v, float) and math.isnan(v))
 
 
+_AMOUNT_AT_P95 = "Сумма на уровне самых крупных обычных платежей клиента"
+_AMOUNT_WITHIN_USUAL = "Сумма в пределах обычных для клиента"
+
+
+def _times_text(value: float) -> str | None:
+    """«в 1,5 раза», «в 4 раза», «в 171 раз»; меньше 1,05 — None (не «в 1 раз»)."""
+    if value < 1.05:
+        return None
+    if value < 10:
+        r = round(value, 1)
+        if r != int(r):
+            return f"в {r:.1f}".replace(".", ",") + " раза"
+        n = int(r)
+    else:
+        n = int(round(value))
+    word = "раза" if n % 10 in (2, 3, 4) and n % 100 not in (12, 13, 14) else "раз"
+    return f"в {n} {word}"
+
+
 def render_reason_text(code: ReasonCode | str, features: Mapping[str, object] | None = None) -> str:
-    """Текст причины для клиента и аналитика. Без значения признака — запасной текст."""
+    """Текст причины для клиента и аналитика. Без значения признака — запасной текст.
+
+    AMOUNT_X_P95: кратность до 10 — с одним знаком («в 1,5 раза»), дальше — целым; от 1 до 1,05 —
+    «на уровне самых крупных обычных»; меньше 1 — «в пределах обычных» (причину в этом случае
+    не выдают, см. ti.models.contributions_to_reasons)."""
     tpl = REASON_CATALOG[ReasonCode(code)]
     if tpl.value_feature is None or features is None:
         return tpl.fallback_ru
     value = features.get(tpl.value_feature)
     if _is_missing(value):
         return tpl.fallback_ru
+    if tpl.code == ReasonCode.AMOUNT_X_P95:
+        try:
+            times = _times_text(float(value))  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            return tpl.fallback_ru
+        if times:
+            return f"Сумма {times} больше обычной"
+        return _AMOUNT_AT_P95 if float(value) >= 1.0 else _AMOUNT_WITHIN_USUAL  # type: ignore[arg-type]
     try:
         return tpl.text_ru.format(value=float(value)).replace(",", " ")  # type: ignore[arg-type]
     except (TypeError, ValueError):

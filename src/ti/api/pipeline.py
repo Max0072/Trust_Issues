@@ -6,8 +6,10 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import os
+import re
 import tempfile
 import threading
 import time
@@ -56,6 +58,7 @@ from ti.contracts import (
     read_labels,
     read_model_manifest,
     read_training_report,
+    redact_decision_record,
     write_decision_config,
     write_json,
     write_training_report,
@@ -68,6 +71,9 @@ RULES_ONLY_CONFIG_VERSION = "dc-0000"
 """Встроенная конфигурация режима деградации (decision.default_config, на диск не пишется)."""
 NO_MODEL = "none"
 _ID_LOCK = threading.Lock()
+ALLOW_EMPTY_IBAN_KEY_ENV = "TI_ALLOW_EMPTY_IBAN_KEY"
+MAX_UPLOAD_MB_ENV = "TI_MAX_UPLOAD_MB"
+DEFAULT_MAX_UPLOAD_MB = 200
 
 
 def _now() -> datetime:
@@ -80,11 +86,32 @@ class Settings:
 
     data_root: Path
     iban_hash_key: bytes
+    allow_empty_iban_key: bool = False
+    """Пустой TI_IBAN_HASH_KEY допустим только явно (разработка): TI_ALLOW_EMPTY_IBAN_KEY=1."""
+    max_upload_bytes: int = DEFAULT_MAX_UPLOAD_MB * 1024 * 1024
+    """Предел размера одного файла загрузки (TI_MAX_UPLOAD_MB, по умолчанию 200)."""
 
     @classmethod
     def from_env(cls) -> "Settings":
         key = os.environ.get(paths.IBAN_KEY_ENV, "")
-        return cls(data_root=paths.data_dir(), iban_hash_key=key.encode())
+        try:
+            max_mb = float(os.environ.get(MAX_UPLOAD_MB_ENV, "") or DEFAULT_MAX_UPLOAD_MB)
+        except ValueError:
+            raise RuntimeError(f"{MAX_UPLOAD_MB_ENV}: ожидалось число мегабайт") from None
+        return cls(
+            data_root=paths.data_dir(),
+            iban_hash_key=key.encode(),
+            allow_empty_iban_key=os.environ.get(ALLOW_EMPTY_IBAN_KEY_ENV, "") == "1",
+            max_upload_bytes=int(max_mb * 1024 * 1024),
+        )
+
+    def validate(self) -> None:
+        """Проверка перед стартом сервиса: без ключа HMAC псевдонимизации IBAN нет."""
+        if not self.iban_hash_key and not self.allow_empty_iban_key:
+            raise RuntimeError(
+                f"не задан {paths.IBAN_KEY_ENV}: без ключа хеш IBAN может пересчитать любой. "
+                f"Для разработки с пустым ключом задайте {ALLOW_EMPTY_IBAN_KEY_ENV}=1"
+            )
 
     @property
     def registry(self) -> Path:
@@ -129,7 +156,7 @@ def _existing_upload(upload_id: str, s: Settings) -> Path:
 
 
 def upload_put(
-    upload_id: str, entity: str, data: bytes, s: Settings, *, fmt: Literal["parquet", "csv"] | None = None
+    upload_id: str, entity: str, data: bytes | Path, s: Settings, *, fmt: Literal["parquet", "csv"] | None = None
 ) -> Path:
     d = _existing_upload(upload_id, s)
     if entity in ("control_cases", CONTROL_CASES_FILE):
@@ -289,6 +316,8 @@ def run_training(
         with _timed(t, "thresholds"):
             cfg = run_fit_thresholds(mv.fraud, s, models=mv)
         run.decision_config_version = cfg.version
+        if cfg.fit_report is not None:
+            run.warnings += [f"черновик порогов {cfg.version}: {w}" for w in cfg.fit_report.warnings]
 
         with _timed(t, "control_cases"):
             results = run_control_cases(dataset_id, mv, cfg, s)
@@ -385,12 +414,54 @@ def run_approve(version: str, s: Settings, *, actor: str, force: bool = False, r
     return entry
 
 
-def run_promote(version: str, s: Settings, *, actor: str) -> ModelEntry:
-    return registry.promote(s.registry, version, actor=actor)
+class ReleaseNotLoadable(registry.RegistryError):
+    """Новый выпуск не загружается в полном режиме: реестр не изменён, работающий движок не подменён."""
 
 
-def run_rollback(name: ModelName, s: Settings, *, actor: str) -> ModelEntry:
-    return registry.rollback(s.registry, name, actor=actor)
+@dataclass
+class ReleaseChange:
+    """Итог promote/rollback: запись реестра и проверенный движок нового выпуска
+    (None — выпуск уже действовал, ничего не менялось)."""
+
+    entry: ModelEntry
+    engine: "DecisionEngine | None"
+
+
+def _full_mode_check(s: Settings, memory: "DecisionMemory | None", out: list["DecisionEngine"]):  # type: ignore[no-untyped-def]
+    """registry check: собрать движок выпуска до записи реестра; не собрался → ReleaseNotLoadable."""
+
+    def check(rel: ActiveRelease) -> None:
+        try:
+            engine = DecisionEngine.from_release(s, rel, memory=memory)
+        except Exception as exc:  # noqa: BLE001 - любая причина отменяет выпуск
+            what = (f"{format_release(rel)}" if rel.models is not None else "выпуск")
+            raise ReleaseNotLoadable(
+                f"{what} не загружается в полном режиме ({type(exc).__name__}: {exc}); реестр не изменён"
+            ) from exc
+        out.append(engine)
+
+    return check
+
+
+def format_release(rel: ActiveRelease) -> str:
+    m = rel.models
+    return f"{m.fraud}+{m.scam_type}+{m.mule}@{rel.decision_config_version}" if m else f"@{rel.decision_config_version}"
+
+
+def run_promote(version: str, s: Settings, *, actor: str, memory: "DecisionMemory | None" = None) -> ReleaseChange:
+    """Выпуск ``version`` целиком (три модели запуска + конфигурация) → CHAMPION одной транзакцией.
+    Перед записью реестра движок нового выпуска собирается в полном режиме; не собрался →
+    ReleaseNotLoadable (HTTP 409, CLI код 1), реестр не меняется."""
+    built: list[DecisionEngine] = []
+    entry = registry.promote(s.registry, version, actor=actor, check=_full_mode_check(s, memory, built))
+    return ReleaseChange(entry=entry, engine=built[0] if built else None)
+
+
+def run_rollback(name: ModelName, s: Settings, *, actor: str, memory: "DecisionMemory | None" = None) -> ReleaseChange:
+    """Откат выпуска целиком к прежнему; проверка полного режима — как в :func:`run_promote`."""
+    built: list[DecisionEngine] = []
+    entry = registry.rollback(s.registry, name, actor=actor, check=_full_mode_check(s, memory, built))
+    return ReleaseChange(entry=entry, engine=built[0] if built else None)
 
 
 def active_decision_config(s: Settings) -> DecisionConfig | None:
@@ -439,13 +510,15 @@ def run_simulate(config: DecisionConfig | None, s: Settings) -> ThresholdFitRepo
 
 
 def _load_mule_scores(store: OnlineStore, dataset_dir: Path, mule_runner: ModelRunner, as_of: datetime | None) -> None:
-    """Снимок признаков счетов на as_of → модель 3 → mule_score в онлайн-хранилище."""
+    """Снимок признаков счетов на момент сетки (полночь UTC ≤ as_of) → модель 3 → mule_score
+    в онлайн-хранилище с этим моментом (та же сетка, что у офлайн-таблицы счетов)."""
+    grid = features.mule_grid_moment(as_of or _now())
     with tempfile.TemporaryDirectory() as tmp:
         snap = features.build_feature_table(
-            dataset_dir, SubjectType.ACCOUNT, Path(tmp), as_of=as_of or _now(), with_labels=False
+            dataset_dir, SubjectType.ACCOUNT, Path(tmp), as_of=grid, with_labels=False
         )
         scored = mule.score_accounts(Path(tmp) / snap.feature_table_id, mule_runner, Path(tmp))
-        store.load_mule_scores(mule.latest_scores(Path(tmp) / scored.feature_table_id))
+        store.load_mule_scores(mule.latest_scores(Path(tmp) / scored.feature_table_id), as_of=grid)
 
 
 def _check_fingerprint(dataset_id: str, s: Settings) -> None:
@@ -467,6 +540,87 @@ class EngineStatus(BaseModel):
     load_seconds: float | None = None
 
 
+_IDS_RE = re.compile(r'"decision_id":"([^"]+)","payment_id":"([^"]+)"')
+
+
+class DecisionMemory:
+    """Решения процесса по decision_id и payment_id. Одна на Service: переживает перезагрузку
+    движка (promote, rollback, PUT конфигурации). При первом обращении восстанавливается из
+    журнала решений (``log_dir``), так что ответы на вопросы и повтор /v1/decision работают и
+    после рестарта процесса. В памяти — последние ``limit`` записей; более старые ищутся в журнале.
+    """
+
+    def __init__(self, log_dir: Path | None, *, limit: int = 10_000) -> None:
+        self.log_dir = log_dir
+        self.limit = limit
+        self.lock = threading.RLock()
+        self._records: OrderedDict[str, DecisionRecord] = OrderedDict()
+        self._by_payment: dict[str, str] = {}
+        self._loaded = log_dir is None
+
+    def _ensure_loaded(self) -> None:
+        if self._loaded:
+            return
+        self._loaded = True
+        if self.log_dir is None or not self.log_dir.is_dir():
+            return
+        tail: OrderedDict[str, str] = OrderedDict()
+        for path in sorted(self.log_dir.glob("*.jsonl")):
+            for line in path.read_text(encoding="utf-8").splitlines():
+                if not line.strip():
+                    continue
+                m = _IDS_RE.search(line)
+                if m is not None:
+                    decision_id, payment_id = m.group(1), m.group(2)
+                else:
+                    raw = json.loads(line)
+                    decision_id, payment_id = raw.get("decision_id"), raw.get("payment_id")
+                if not decision_id or not payment_id:
+                    continue
+                self._by_payment.setdefault(payment_id, decision_id)
+                tail[decision_id] = line
+                tail.move_to_end(decision_id)
+                while len(tail) > self.limit:
+                    tail.popitem(last=False)
+        for decision_id, line in tail.items():
+            self._records[decision_id] = DecisionRecord.model_validate_json(line)
+
+    def _from_log(self, decision_id: str) -> DecisionRecord | None:
+        """Последняя запись decision_id в журнале (DECISION или CHALLENGE_ANSWERED)."""
+        if self.log_dir is None or not self.log_dir.is_dir():
+            return None
+        needle = f'"decision_id":"{decision_id}"'
+        for path in sorted(self.log_dir.glob("*.jsonl"), reverse=True):
+            found = None
+            for line in path.read_text(encoding="utf-8").splitlines():
+                if needle in line:
+                    found = line
+            if found is not None:
+                return DecisionRecord.model_validate_json(found)
+        return None
+
+    def get(self, decision_id: str) -> DecisionRecord | None:
+        with self.lock:
+            self._ensure_loaded()
+            rec = self._records.get(decision_id)
+            return rec if rec is not None else self._from_log(decision_id)
+
+    def by_payment(self, payment_id: str) -> DecisionRecord | None:
+        with self.lock:
+            self._ensure_loaded()
+            decision_id = self._by_payment.get(payment_id)
+            return self.get(decision_id) if decision_id is not None else None
+
+    def remember(self, record: DecisionRecord) -> None:
+        with self.lock:
+            self._ensure_loaded()
+            self._by_payment.setdefault(record.payment_id, record.decision_id)
+            self._records[record.decision_id] = record
+            self._records.move_to_end(record.decision_id)
+            while len(self._records) > self.limit:
+                self._records.popitem(last=False)
+
+
 class DecisionEngine:
     """Онлайн-признаки → predict → слой решений → журнал. Один на процесс; вызовы сериализуются.
 
@@ -485,6 +639,8 @@ class DecisionEngine:
         *,
         dataset_id: str | None = None,
         degraded_reason: str | None = None,
+        memory: DecisionMemory | None = None,
+        iban_hash_key: bytes = b"",
     ) -> None:
         if runners is not None:
             loaded = ModelVersions(
@@ -511,7 +667,8 @@ class DecisionEngine:
             loaded_at=_now(),
         )
         self._lock = threading.Lock()
-        self._recent: OrderedDict[str, DecisionRecord] = OrderedDict()
+        self.memory = memory if memory is not None else DecisionMemory(log_dir, limit=self.RECENT_LIMIT)
+        self.iban_hash_key = iban_hash_key
 
     @property
     def degraded(self) -> bool:
@@ -527,6 +684,7 @@ class DecisionEngine:
         dataset_id: str,
         as_of: datetime | None = None,
         log: bool = True,
+        memory: DecisionMemory | None = None,
     ) -> "DecisionEngine":
         root = s.data_root
         ds_dir = paths.dataset_dir(dataset_id, root)
@@ -534,13 +692,19 @@ class DecisionEngine:
         runners = {ModelName(n): models_load(paths.model_package_dir(v, root)) for n, v in models_versions.as_dict().items()}
         store = features.build_online_store(ds_dir, iban_hash_key=s.iban_hash_key, as_of=as_of)
         _load_mule_scores(store, ds_dir, runners[ModelName.MULE], as_of)
-        return cls(store, runners, config, paths.decision_log_dir(root) if log else None, dataset_id=dataset_id)
+        return cls(store, runners, config, paths.decision_log_dir(root) if log else None, dataset_id=dataset_id,
+                   memory=memory, iban_hash_key=s.iban_hash_key)
 
     @classmethod
-    def from_registry(cls, s: Settings) -> "DecisionEngine":
+    def from_registry(cls, s: Settings, *, memory: DecisionMemory | None = None) -> "DecisionEngine":
         """Текущий выпуск: CHAMPION всех трёх моделей + активная конфигурация + актуальный датасет
         (если он не собирается или хеширован другим ключом — датасет модели fraud)."""
-        rel: ActiveRelease = registry.active_release(s.registry)
+        return cls.from_release(s, registry.active_release(s.registry), memory=memory)
+
+    @classmethod
+    def from_release(cls, s: Settings, rel: ActiveRelease, *, memory: DecisionMemory | None = None) -> "DecisionEngine":
+        """Движок выпуска ``rel`` в полном режиме (не читает реестр: так promote проверяет выпуск
+        до записи). Не собирается → исключение."""
         if rel.models is None or rel.decision_config_version is None:
             raise RuntimeError("нет выпущенной модели: выполните `ti bootstrap <каталог>` или approve/promote")
         root = s.data_root
@@ -554,10 +718,12 @@ class DecisionEngine:
             fallback = read_model_manifest(paths.model_package_dir(rel.models.fraud, root)).dataset_id
             log.warning("онлайн-хранилище: %s; беру датасет модели fraud %s", exc, fallback)
             dataset_id = fallback
-        return cls.build(s, models_versions=rel.models, config=cfg, dataset_id=dataset_id)
+        return cls.build(s, models_versions=rel.models, config=cfg, dataset_id=dataset_id, memory=memory)
 
     @classmethod
-    def rules_only(cls, s: Settings, *, reason: str, log: bool = True) -> "DecisionEngine":
+    def rules_only(
+        cls, s: Settings, *, reason: str, log: bool = True, memory: DecisionMemory | None = None
+    ) -> "DecisionEngine":
         """Режим деградации: онлайн-хранилище из актуального датасета (если он есть и ключ IBAN
         тот же; иначе пустое), активная конфигурация или встроенная dc-0000."""
         store: OnlineStore = features.InMemoryOnlineStore()
@@ -582,24 +748,28 @@ class DecisionEngine:
             cfg = decision.default_config(none, version=RULES_ONLY_CONFIG_VERSION)
         return cls(
             store, None, cfg, paths.decision_log_dir(s.data_root) if log else None,
-            dataset_id=dataset_id, degraded_reason=reason,
+            dataset_id=dataset_id, degraded_reason=reason, memory=memory, iban_hash_key=s.iban_hash_key,
         )
 
     @classmethod
-    def load(cls, s: Settings, *, log_decisions: bool = True) -> "DecisionEngine":
+    def load(
+        cls, s: Settings, *, log_decisions: bool = True, memory: DecisionMemory | None = None
+    ) -> "DecisionEngine":
         """Текущий выпуск, а если его нет или он не загружается — режим деградации. Не бросает."""
         t0 = time.perf_counter()
         try:
             rel = registry.active_release(s.registry)
             if rel.models is None or rel.decision_config_version is None:
-                engine = cls.rules_only(s, reason="нет выпущенных моделей (CHAMPION)", log=log_decisions)
+                engine = cls.rules_only(s, reason="нет выпущенных моделей (CHAMPION)", log=log_decisions,
+                                        memory=memory)
             else:
-                engine = cls.from_registry(s)
+                engine = cls.from_registry(s, memory=memory)
                 if not log_decisions:
                     engine.log_dir = None
         except Exception as exc:  # noqa: BLE001 - сервис должен отвечать и без моделей
             log.exception("выпуск не загрузился, режим деградации")
-            engine = cls.rules_only(s, reason=f"выпуск не загрузился: {type(exc).__name__}: {exc}", log=log_decisions)
+            engine = cls.rules_only(s, reason=f"выпуск не загрузился: {type(exc).__name__}: {exc}", log=log_decisions,
+                                    memory=memory)
         engine.status.load_seconds = round(time.perf_counter() - t0, 3)
         if engine.degraded:
             log.warning("решения в режиме деградации (только жёсткие правила): %s", engine.status.degraded_reason)
@@ -607,14 +777,15 @@ class DecisionEngine:
             log.info("выпуск загружен: %s @ %s", engine.status.models, engine.status.decision_config_version)
         return engine
 
-    def _remember(self, record: DecisionRecord) -> None:
-        self._recent[record.decision_id] = record
-        self._recent.move_to_end(record.decision_id)
-        while len(self._recent) > self.RECENT_LIMIT:
-            self._recent.popitem(last=False)
-
     def decide_record(self, request: PaymentRequest) -> DecisionRecord:
-        with self._lock:
+        """Решение по запросу. Идемпотентно по payment_id: повтор (в том числе после перезагрузки
+        движка или рестарта процесса) возвращает прежнюю запись и не пишет в журнал второй раз.
+        В журнал и в память запрос идёт без открытого IBAN (redact_decision_record)."""
+        with self.memory.lock, self._lock:
+            prev = self.memory.by_payment(request.payment_id)
+            if prev is not None:
+                log.info("повтор платежа %s: прежнее решение %s", request.payment_id, prev.decision_id)
+                return prev
             t0 = time.perf_counter()
             snap = self.store.snapshot(request)
             fraud = scam = None
@@ -630,10 +801,11 @@ class DecisionEngine:
                 record.models = None
                 log.info("решение %s в режиме деградации (%s): %s", record.decision_id,
                          ", ".join(snap.missing), record.decision.decision)
+            record = redact_decision_record(record, self.iban_hash_key)
             if self.log_dir is not None:
                 append_decision_records(self.log_dir, [record])
             self.store.record_decision(request, record.decision)
-            self._remember(record)
+            self.memory.remember(record)
             return record
 
     def decide(self, request: PaymentRequest) -> Decision:
@@ -641,14 +813,14 @@ class DecisionEngine:
 
     def answer(self, decision_id: str, answers: Sequence[ChallengeAnswer]) -> Decision:
         """Ответы клиента на вопросы (только повышают решение); запись CHALLENGE_ANSWERED в журнал."""
-        with self._lock:
-            rec = self._recent.get(decision_id)
+        with self.memory.lock, self._lock:
+            rec = self.memory.get(decision_id)
             if rec is None:
-                raise FileNotFoundError(f"решения {decision_id} нет среди недавних в этом процессе")
-            new = decision.apply_challenge_answers(rec, answers, self.config)
+                raise FileNotFoundError(f"решения {decision_id} нет ни в памяти процесса, ни в журнале решений")
+            new = redact_decision_record(decision.apply_challenge_answers(rec, answers, self.config), self.iban_hash_key)
             if self.log_dir is not None:
                 append_decision_records(self.log_dir, [new])
-            self._remember(new)
+            self.memory.remember(new)
             return new.decision
 
     def add_labels(self, rows: Sequence[LabelRow]) -> None:

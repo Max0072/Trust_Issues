@@ -2,8 +2,11 @@
 
 
 import logging
+import os
 import re
+import tempfile
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Annotated, Any, Callable, Literal
 
 from fastapi import Depends, FastAPI, Header, Query, Request
@@ -91,13 +94,16 @@ def create_app(settings: Settings | None = None, auth: AuthConfig | None = None)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        svc = Service(settings or Settings.from_env(), auth or AuthConfig.from_env())
+        svc = Service(settings or Settings.from_env(), auth_cfg)
         svc.start()  # без ключей и без TI_ALLOW_NO_AUTH=1 — RuntimeError, процесс не стартует
         app.state.service = svc
         yield
         svc.wait_training(timeout=5)
 
-    app = FastAPI(title="Trust Issues", version="0.1.0", lifespan=lifespan)
+    auth_cfg = auth or AuthConfig.from_env()
+    # /docs и /openapi.json раскрывают устройство API: при включённых ключах они отключены
+    docs = {} if not auth_cfg.enabled else {"docs_url": None, "redoc_url": None, "openapi_url": None}
+    app = FastAPI(title="Trust Issues", version="0.1.0", lifespan=lifespan, **docs)
 
     def service(request: Request) -> Service:
         svc = getattr(request.app.state, "service", None)
@@ -175,11 +181,17 @@ def create_app(settings: Settings | None = None, auth: AuthConfig | None = None)
 
     # --- служебное --------------------------------------------------------
     @app.get("/healthz")
-    def healthz(request: Request) -> dict[str, Any]:
+    def healthz(
+        request: Request, x_api_key: Annotated[str | None, Header(alias="X-API-Key")] = None
+    ) -> dict[str, Any]:
+        """Без ключа — только status и mode; подробности (версии, датасет, причина деградации) —
+        с ключом данных или администратора (или когда авторизация отключена)."""
         svc: Service | None = getattr(request.app.state, "service", None)
         if svc is None:
-            return {"status": "starting", "feature_set_version": FEATURE_SET_VERSION}
+            return {"status": "starting"}
         st = svc.engine.status
+        if svc.auth.enabled and svc.auth.scope_of(x_api_key) is None:
+            return {"status": "ok", "mode": st.mode}
         return {
             "status": "ok",
             "mode": st.mode,
@@ -214,17 +226,42 @@ def create_app(settings: Settings | None = None, auth: AuthConfig | None = None)
     ) -> dict[str, Any]:
         _check_id(upload_id, _UPLOAD_ID, "upload_id")
         _check_id(entity, _ENTITY, "entity")
-        body = await request.body()
-        if not body:
-            raise ApiError(400, "bad_request", "пустое тело: пришлите файл сущности (Parquet или CSV)")
-        fmt = format
-        if fmt is None and entity not in ("control_cases", "control_cases.json"):
-            ctype = request.headers.get("content-type", "")
-            fmt = "csv" if "csv" in ctype else "parquet" if body[:4] == b"PAR1" else None
-            if fmt is None:
-                raise ApiError(400, "bad_request", "формат не определён: ?format=csv|parquet или Content-Type: text/csv")
-        stored = await run_in_threadpool(pipeline.upload_put, upload_id, entity, body, svc.settings, fmt=fmt)
-        return {"upload_id": upload_id, "entity": entity, "file": stored.name, "bytes": len(body)}
+        limit = svc.settings.max_upload_bytes
+        too_big = ApiError(413, "payload_too_large",
+                           f"файл больше {limit // (1024 * 1024)} МБ (TI_MAX_UPLOAD_MB); разбейте загрузку")
+        declared = request.headers.get("content-length")
+        if declared is not None and declared.isdigit() and int(declared) > limit:
+            raise too_big
+        # тело пишется потоком во временный файл (не в память), с пределом размера
+        tmp_dir = paths.uploads_root(svc.settings.data_root)
+        tmp_dir.mkdir(parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(prefix=".incoming_", dir=tmp_dir)
+        tmp = Path(tmp_name)
+        size, head = 0, b""
+        try:
+            with os.fdopen(fd, "wb") as fh:
+                async for chunk in request.stream():
+                    if not chunk:
+                        continue
+                    size += len(chunk)
+                    if size > limit:
+                        raise too_big
+                    if len(head) < 4:
+                        head = (head + chunk)[:4]
+                    fh.write(chunk)
+            if size == 0:
+                raise ApiError(400, "bad_request", "пустое тело: пришлите файл сущности (Parquet или CSV)")
+            fmt = format
+            if fmt is None and entity not in ("control_cases", "control_cases.json"):
+                ctype = request.headers.get("content-type", "")
+                fmt = "csv" if "csv" in ctype else "parquet" if head == b"PAR1" else None
+                if fmt is None:
+                    raise ApiError(400, "bad_request",
+                                   "формат не определён: ?format=csv|parquet или Content-Type: text/csv")
+            stored = await run_in_threadpool(pipeline.upload_put, upload_id, entity, tmp, svc.settings, fmt=fmt)
+        finally:
+            tmp.unlink(missing_ok=True)
+        return {"upload_id": upload_id, "entity": entity, "file": stored.name, "bytes": size}
 
     @app.post("/v1/datasets/{upload_id}/commit")
     def commit(upload_id: str, svc: DataSvc) -> dict[str, Any]:
@@ -272,9 +309,8 @@ def create_app(settings: Settings | None = None, auth: AuthConfig | None = None)
     @app.post("/v1/models/{version}/promote")
     def promote(version: str, svc: AdminSvc, body: ActorRequest | None = None) -> dict[str, Any]:
         _check_id(version, _MODEL_VERSION, "version")
-        entry = pipeline.run_promote(version, svc.settings, actor=_actor(body.actor if body else None))
-        engine = svc.reload(f"promote {version}")
-        return {"entry": dump(entry), "engine": dump(engine.status)}
+        change = svc.promote(version, actor=_actor(body.actor if body else None))
+        return {"entry": dump(change.entry), "engine": dump(svc.engine.status), "changed": change.engine is not None}
 
     @app.post("/v1/models/{version}/rollback")
     def rollback(version: str, svc: AdminSvc, body: ActorRequest | None = None) -> dict[str, Any]:
@@ -284,9 +320,8 @@ def create_app(settings: Settings | None = None, auth: AuthConfig | None = None)
             model = ModelName(name)
         except ValueError:
             raise ApiError(400, "bad_request", f"неизвестная модель: {version!r}") from None
-        entry = pipeline.run_rollback(model, svc.settings, actor=_actor(body.actor if body else None))
-        engine = svc.reload(f"rollback {model.value}")
-        return {"entry": dump(entry), "engine": dump(engine.status)}
+        change = svc.rollback(model, actor=_actor(body.actor if body else None))
+        return {"entry": dump(change.entry), "engine": dump(svc.engine.status), "changed": True}
 
     # --- конфигурация решений --------------------------------------------
     @app.get("/v1/decision-config")

@@ -162,6 +162,10 @@ class SegmentMonitoring(_M):
     cooling_off_or_above_share: float
     budget_challenge_or_above: float | None = None
     budget_cooling_off_or_above: float | None = None
+    shadow_decisions: int = 0
+    """Решения в режиме SHADOW (платёж прошёл); в decisions и долях выше не входят."""
+    shadow_challenge_or_above_share: float = 0.0
+    shadow_cooling_off_or_above_share: float = 0.0
 
 
 class MonitoringSummary(_M):
@@ -187,6 +191,12 @@ class MonitoringSummary(_M):
     """FRAUD с решением COOLING_OFF и выше."""
     honest_intervened: int = 0
     """HONEST с решением CHALLENGE и выше."""
+    shadow_labeled_decisions: int = 0
+    """labeled_decisions, fraud_labeled, fraud_protected, honest_intervened и доли сегментов
+    считаются только по LIVE; то же для SHADOW (платёж не остановлен) — в полях shadow_*."""
+    shadow_fraud_labeled: int = 0
+    shadow_fraud_protected: int = 0
+    shadow_honest_intervened: int = 0
     calibration: list[dict[str, float]] = Field(default_factory=list)
     model_versions: list[str] = Field(default_factory=list)
 

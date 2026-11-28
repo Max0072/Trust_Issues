@@ -130,3 +130,22 @@ def test_label_delay(labels) -> None:
     # поздняя жалоба по pmt_0001: 2026-09-14 → 2026-11-26 = 73 дня
     assert d["max"] == pytest.approx(73.0)
     assert MON.label_delay_days([])["count"] == 0
+
+
+def test_shadow_decisions_are_not_interventions(records, labels, config) -> None:
+    """Ревью decision №5: SHADOW HOLD (платёж прошёл) по FRAUD засчитывался как «защитили»."""
+    def shadow(r: DecisionRecord) -> DecisionRecord:
+        return r.model_copy(update={"decision": r.decision.model_copy(update={"mode": DecisionMode.SHADOW})})
+
+    rec = next(r for r in records if r.payment_id == "pmt_0026")  # SME, HOLD, метка FRAUD
+    s = MON.summarize([shadow(rec)], labels, config, now=NOW)
+    assert s.by_mode == {DecisionMode.SHADOW: 1}
+    assert s.fraud_protected == 0 and s.fraud_labeled == 0 and s.labeled_decisions == 0
+    assert s.shadow_fraud_protected == 1 and s.shadow_fraud_labeled == 1 and s.shadow_labeled_decisions == 1
+    sme = next(x for x in s.by_segment if x.segment == "sme_payment")
+    assert sme.decisions == 0 and sme.cooling_off_or_above_share == 0.0
+    assert sme.shadow_decisions == 1 and sme.shadow_cooling_off_or_above_share == 1.0
+    # LIVE и SHADOW вместе: эффективность — по LIVE
+    mixed = MON.summarize([*records[:1], shadow(rec), *[r for r in records[1:] if r is not rec]], labels, config,
+                          now=NOW)
+    assert mixed.fraud_protected == 1 and mixed.shadow_fraud_protected == 1
