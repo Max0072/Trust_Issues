@@ -16,4 +16,7 @@ ROUTE_MODULES: tuple[str, ...] = (
     "decision_config",
     "decisions",
     "monitoring",
+    "read",
+    "watchlist",
+    "settings",
 )

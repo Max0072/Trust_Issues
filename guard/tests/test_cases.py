@@ -34,6 +34,7 @@ def test_payment_case_and_priority() -> None:
     hold = cases.payment_case("case_1", CaseKind.PAYMENT_HOLD, payment(), T0)
     alarm = cases.payment_case("case_2", CaseKind.ALARMING_ANSWER, payment(), T0)
     assert hold.payment_id == "pay_1" and alarm.priority > hold.priority
+    assert (hold.amount, hold.currency, hold.core_decision) == (48000.0, "EUR", PA.HOLD)
     assert "CY14" not in hold.model_dump_json()
     with pytest.raises(ValueError):
         cases.payment_case("case_3", CaseKind.MULE_ALERT, payment(), T0)
@@ -68,9 +69,12 @@ def test_effects_payment() -> None:
     now = T0 + timedelta(hours=1)
     fx = cases.effects(c, D.FRAUD_CONFIRMED, now)
     assert fx.payment_op == PaymentOp.REJECT and fx.label.label == "FRAUD" and fx.label.scam_type == "SAFE_ACCOUNT"
+    assert (fx.watchlist.payment_id, fx.watchlist.decision_id, fx.watchlist.account_id) == ("pay_1", "dec_pay_1", None)
+    assert fx.watchlist.reason == "FRAUD_CONFIRMED" and fx.watchlist.case_id == "case_1"
     assert fx.label.subject_id == "pay_1" and fx.label.known_at == now and fx.label.case_id == "case_1"
     fx = cases.effects(c, D.HONEST_CONFIRMED, now)
     assert fx.payment_op == PaymentOp.RELEASE and fx.label.label == "HONEST" and fx.label.scam_type is None
+    assert fx.watchlist is None
     fx = cases.effects(c, D.RELEASE, now)
     assert fx.payment_op == PaymentOp.RELEASE and fx.label is None  # release ≠ HONEST
     assert cases.effects(c, D.HOLD, now).payment_op == PaymentOp.HOLD
@@ -84,6 +88,6 @@ def test_effects_account() -> None:
     m = cases.mule_case("case_9", alert(), T0)
     fx = cases.effects(m, D.MULE_CONFIRMED, T0)
     assert fx.label.label == "MULE" and fx.label.subject_type == "ACCOUNT" and fx.label.subject_id == "acc_mule"
-    assert fx.watchlist.account_id == "acc_mule" and fx.payment_op is None
+    assert fx.watchlist.account_id == "acc_mule" and fx.watchlist.payment_id is None and fx.payment_op is None
     fx = cases.effects(m, D.NOT_MULE, T0)
     assert fx.label.label == "NOT_MULE" and fx.watchlist is None

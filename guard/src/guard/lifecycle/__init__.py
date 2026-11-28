@@ -16,6 +16,7 @@ from guard.contracts import (
     FinalState,
     LifecyclePolicy,
     PaymentAction,
+    PaymentEvent,
     PaymentOp,
     PaymentRequest,
     PaymentStatus,
@@ -61,23 +62,58 @@ def _timing(p: StoppedPayment, action: PaymentAction, now: datetime, policy: Lif
     raise ValueError(f"действие {action} не останавливает платёж")
 
 
+def _with_core_timing(timing: dict[str, object], action: PaymentAction, core: CoreDecision,
+                      policy: LifecyclePolicy) -> dict[str, object]:
+    """Сроки из ответа ядра важнее вычисленных guard: ``expires_at`` для вопросов и паузы,
+    ``can_confirm_from`` для паузы (крайний срок тогда — от него, если ядро его не дало)."""
+    out = dict(timing)
+    if action == PA.CHALLENGE and core.expires_at is not None:
+        out["expires_at"] = core.expires_at
+    elif action == PA.COOLING_OFF:
+        if core.can_confirm_from is not None:
+            out["confirm_from"] = core.can_confirm_from
+            out["expires_at"] = core.expires_at or core.can_confirm_from + timedelta(hours=policy.confirm_window_hours)
+        elif core.expires_at is not None:
+            out["expires_at"] = core.expires_at
+    return out
+
+
+def _record(p: StoppedPayment, at: datetime, event: str, actor: str, operator: str | None = None) -> StoppedPayment:
+    """Добавить событие в историю; состояние — как оно вычисляется в момент события."""
+    ev = PaymentEvent(at=at, event=event, actor=actor, status=status(p, at), action=p.action,  # type: ignore[arg-type]
+                      operator=operator)
+    return p.model_copy(update={"history": [*p.history, ev]})
+
+
 def open_payment(request: PaymentRequest, core: CoreDecision, info: ChallengeInfo | None,
                  policy: LifecyclePolicy, now: datetime) -> StoppedPayment | None:
-    """Новая запись по ответу ядра; None, если applied_action = ALLOW (платёж проходит)."""
+    """Новая запись по ответу ядра; None, если applied_action = ALLOW (платёж проходит).
+
+    Вопросы — из ответа ядра, иначе из ``info`` (конфигурация решений). Открытый IBAN не хранится.
+    """
     action = core.applied_action
     if not is_stopping(action):
         return None
     d = core.decision
+    if d.action.flow_id is None:
+        questions = []
+    elif core.questions is not None:
+        questions = list(core.questions)
+    else:
+        questions = list(info.questions) if info is not None else []
     p = StoppedPayment(
         payment_id=request.payment_id, decision_id=d.decision_id, customer_id=request.customer_id,
         debtor_account_id=request.debtor_account_id, amount=request.amount, currency=request.currency,
         requested_at=request.requested_at, created_at=now, updated_at=now,
+        creditor_name=request.creditor_name or None, creditor_country=core.creditor_country,
+        creditor_iban_last4=core.creditor_iban_last4,
         core_decision=d.decision, action=action, mode=d.mode, risk_score=d.risk_score,
         reasons=list(d.reasons), scam_type_guess=d.scam_type_guess, flow_id=d.action.flow_id,
         cooling_off_hours=d.action.cooling_off_hours, notify_trusted_contact=bool(d.action.notify_trusted_contact),
-        questions=list(info.questions) if info is not None and d.action.flow_id is not None else [],
+        questions=questions,
     )
-    return p.model_copy(update=_timing(p, action, now, policy, _challenge_ttl(core, info, policy)))
+    timing = _with_core_timing(_timing(p, action, now, policy, _challenge_ttl(core, info, policy)), action, core, policy)
+    return _record(p.model_copy(update=timing), now, "opened", "core")
 
 
 def status(p: StoppedPayment, now: datetime) -> PaymentStatus:
@@ -118,7 +154,7 @@ def _finish(p: StoppedPayment, final: FinalState, at: datetime, now: datetime) -
 def expire_if_due(p: StoppedPayment, now: datetime) -> tuple[StoppedPayment, bool]:
     """Зафиксировать истечение срока (EXPIRED с final_at = expires_at). Второе — изменилась ли запись."""
     if p.final is None and p.expires_at is not None and now >= p.expires_at and p.action != PA.HOLD:
-        return _finish(p, FinalState.EXPIRED, p.expires_at, now), True
+        return _record(_finish(p, FinalState.EXPIRED, p.expires_at, now), p.expires_at, "expired", "guard"), True
     return p, False
 
 
@@ -136,7 +172,7 @@ def confirm(p: StoppedPayment, now: datetime) -> StoppedPayment:
         raise Conflict("платёж задержан до решения оператора")
     if st not in (PaymentStatus.WARNED, PaymentStatus.READY_TO_CONFIRM):
         raise Conflict(f"платёж уже завершён: {st.value}")
-    return _finish(p, FinalState.CONFIRMED, now, now)
+    return _record(_finish(p, FinalState.CONFIRMED, now, now), now, "confirmed", "client")
 
 
 def cancel(p: StoppedPayment, now: datetime) -> StoppedPayment:
@@ -146,7 +182,7 @@ def cancel(p: StoppedPayment, now: datetime) -> StoppedPayment:
         return p
     if p.final is not None or st == PaymentStatus.EXPIRED:
         raise Conflict(f"платёж уже завершён: {st.value}")
-    return _finish(p, FinalState.CANCELLED, now, now)
+    return _record(_finish(p, FinalState.CANCELLED, now, now), now, "cancelled", "client")
 
 
 def apply_core_update(p: StoppedPayment, core: CoreDecision, answers: list, policy: LifecyclePolicy,
@@ -167,13 +203,15 @@ def apply_core_update(p: StoppedPayment, core: CoreDecision, answers: list, poli
         upd["cooling_off_hours"] = d.action.cooling_off_hours
     q = p.model_copy(update=upd)
     if raised:
-        q = q.model_copy(update=_timing(q, new_action, now, policy, policy.challenge_ttl_min))
+        ttl = core.expires_after_minutes if core.expires_after_minutes is not None else policy.challenge_ttl_min
+        q = q.model_copy(update=_with_core_timing(_timing(q, new_action, now, policy, ttl), new_action, core, policy))
     elif p.action == PA.CHALLENGE:
         q = q.model_copy(update={"confirm_from": now})
-    return q, raised
+    return _record(q, now, "raised_by_answers" if raised else "answered", "client"), raised
 
 
-def apply_operator(p: StoppedPayment, op: PaymentOp, policy: LifecyclePolicy, now: datetime) -> StoppedPayment:
+def apply_operator(p: StoppedPayment, op: PaymentOp, policy: LifecyclePolicy, now: datetime,
+                   operator: str | None = None) -> StoppedPayment:
     """Решение оператора: release — подтвердить можно сразу; keep — без изменений;
     hold — платёж переходит в HOLD; reject — отклонён."""
     if op == PaymentOp.KEEP:
@@ -186,12 +224,14 @@ def apply_operator(p: StoppedPayment, op: PaymentOp, policy: LifecyclePolicy, no
         if p.action == PA.HOLD:
             expires = now + timedelta(hours=policy.confirm_window_hours)
         action = p.action if p.action != PA.HOLD else PA.COOLING_OFF
-        return p.model_copy(update={"confirm_from": now, "expires_at": expires, "action": action,
-                                    "released_by_operator": True, "updated_at": now})
+        q = p.model_copy(update={"confirm_from": now, "expires_at": expires, "action": action,
+                                 "released_by_operator": True, "updated_at": now})
+        return _record(q, now, "operator_release", "operator", operator)
     if op == PaymentOp.HOLD:
-        return p.model_copy(update={"action": PA.HOLD, "confirm_from": None, "expires_at": None, "updated_at": now})
+        q = p.model_copy(update={"action": PA.HOLD, "confirm_from": None, "expires_at": None, "updated_at": now})
+        return _record(q, now, "operator_hold", "operator", operator)
     if op == PaymentOp.REJECT:
-        return _finish(p, FinalState.REJECTED, now, now)
+        return _record(_finish(p, FinalState.REJECTED, now, now), now, "operator_reject", "operator", operator)
     raise ValueError(op)
 
 

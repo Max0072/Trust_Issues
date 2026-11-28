@@ -1,0 +1,173 @@
+"""GET /v1/settings*, PATCH /v1/decision-config (dry_run), история версий и откат — на образце выпуска 0001."""
+
+from __future__ import annotations
+
+import shutil
+from pathlib import Path
+from typing import Iterator
+
+import pytest
+from fastapi.testclient import TestClient
+
+from ti.api import create_app
+from ti.api.pipeline import Settings
+from ti.api.service import AuthConfig
+from ti.contracts import paths
+
+from .conftest import ADMIN, ADMIN_KEY, DATA, DATA_KEY, FIX, IBAN_KEY, control_requests
+
+READ_KEY = "test-read-key"
+READ = {"X-API-Key": READ_KEY}
+AUTH = AuthConfig(data_key=DATA_KEY, admin_key=ADMIN_KEY, read_key=READ_KEY)
+MAT = "segments[retail_payment].materiality_min_amount_eur"
+
+
+@pytest.fixture
+def released(tmp_path: Path) -> Settings:
+    root = tmp_path / "data"
+    shutil.copytree(FIX / "data", root)
+    return Settings(data_root=root, iban_hash_key=IBAN_KEY)
+
+
+@pytest.fixture
+def client(released: Settings) -> Iterator[TestClient]:
+    with TestClient(create_app(released, AUTH)) as c:
+        yield c
+
+
+def _configs(s: Settings) -> list[str]:
+    return sorted(p.name for p in paths.decision_config_path("dc-0001", s.data_root).parent.glob("*.json"))
+
+
+def _patch(c: TestClient, changes: list[dict], *, comment: str = "тест", dry: bool = False, headers=ADMIN):
+    return c.patch("/v1/decision-config" + ("?dry_run=true" if dry else ""),
+                   json={"comment": comment, "changes": changes}, headers=headers)
+
+
+def test_catalog_read_key_and_sections(client: TestClient) -> None:
+    r = client.get("/v1/settings", headers=READ)
+    assert r.status_code == 200
+    cat = r.json()
+    assert cat["config_version"] == "dc-0001"
+    ids = [s["id"] for s in cat["sections"]]
+    assert ids[:2] == ["mode", "budgets"] and "retrain" in ids
+    by = {e["path"]: e for s in cat["sections"] for e in s["settings"]}
+    assert by[MAT]["current"] == 1000.0 and by[MAT]["change"]["method"] == "PATCH"
+    assert by["service.mode"]["current"] == "LIVE"
+    assert by["retrain.min_new_labels"]["change"]["route"] == "/v1/monitoring/policy"
+    sec = client.get("/v1/settings/watchlist", headers=READ).json()
+    assert sec["id"] == "watchlist" and {e["path"] for e in sec["settings"]} == {
+        "watchlist.action", "watchlist.established_payee_action"}
+    assert client.get("/v1/settings/nope", headers=READ).status_code == 404
+    h = client.get("/v1/settings/help", headers=READ).json()
+    assert h["scenarios"] and h["order"]
+    assert client.get("/v1/settings").status_code == 401
+
+
+def test_catalog_without_release(tmp_path: Path) -> None:
+    s = Settings(data_root=tmp_path / "data", iban_hash_key=IBAN_KEY)
+    with TestClient(create_app(s, AUTH)) as c:
+        cat = c.get("/v1/settings", headers=READ).json()
+        assert cat["config_version"] is None
+        by = {e["path"]: e for sec in cat["sections"] for e in sec["settings"]}
+        assert by[MAT]["current"] is None and by[MAT]["default"] == 1000.0
+        assert by["service.mode"]["current"] == "SHADOW"
+        r = _patch(c, [{"path": MAT, "value": 1500}])
+        assert r.status_code == 409 and r.json()["error"] == "no_active_config"
+
+
+def test_patch_one_field_new_version(client: TestClient, released: Settings) -> None:
+    old = client.get("/v1/decision-config", headers=READ).json()
+    r = _patch(client, [{"path": MAT, "value": 1500}], comment="меньше трения на мелких суммах")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["version"] == "dc-0002" and body["changes"] == [{"path": MAT, "before": 1000.0, "after": 1500.0}]
+    new = client.get("/v1/decision-config", headers=READ).json()
+    assert new["version"] == "dc-0002" and new["based_on"] == "dc-0001"
+    for k in ("version", "created_at", "based_on", "fit_report"):
+        old.pop(k), new.pop(k)
+    seg = next(s for s in new["segments"] if s["name"] == "retail_payment")
+    seg["materiality_min_amount_eur"] = 1000.0
+    assert new == old
+    assert _configs(released) == ["dc-0001.json", "dc-0002.json"]
+    hist = client.get("/v1/decision-config/versions", headers=READ).json()
+    top = hist["items"][0]
+    assert hist["active"] == "dc-0002"
+    assert top["comment"] == "меньше трения на мелких суммах" and top["key"] == "admin" and top["source"] == "patch"
+    assert top["changes"] == body["changes"] and top["manual_thresholds"] is False
+
+
+def test_bad_value_422_with_path_and_range(client: TestClient, released: Settings) -> None:
+    r = _patch(client, [{"path": "segments[retail_payment].budgets.challenge_or_above", "value": 3}])
+    assert r.status_code == 422
+    err = r.json()["errors"][0]
+    assert err["path"] == "segments[retail_payment].budgets.challenge_or_above"
+    assert err["allowed"] == {"min": 0, "max": 1}
+    assert _configs(released) == ["dc-0001.json"]
+    assert _patch(client, [{"path": MAT, "value": 1}], comment="").status_code == 422
+
+
+def test_dry_run_writes_nothing(client: TestClient, released: Settings) -> None:
+    r = _patch(client, [{"path": "segments[*].budgets.cooling_off_or_above", "value": 0.005}], dry=True, comment="")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["dry_run"] is True and body["refit_segments"]
+    assert any(c["path"].endswith(".budgets.cooling_off_or_above") for c in body["changes"])
+    sim = body["simulation"]
+    assert set(sim["before"]["segments"]) == set(sim["after"]["segments"])
+    assert sum(sim["before"]["total"].values()) == sum(sim["after"]["total"].values()) > 0
+    assert _configs(released) == ["dc-0001.json"]
+    assert client.get("/v1/decision-config", headers=READ).json()["version"] == "dc-0001"
+    assert client.get("/v1/decision-config/versions", headers=READ).json()["total"] == 1
+
+
+def test_manual_thresholds_flagged(client: TestClient) -> None:
+    r = _patch(client, [{"path": "segments[sme_payment].thresholds",
+                         "value": [{"min": 0.5, "action": "HOLD"}, {"min": 0, "action": "ALLOW"}]}])
+    assert r.status_code == 200, r.text
+    assert r.json()["manual_thresholds"] is True
+    assert client.get("/v1/decision-config/versions", headers=READ).json()["items"][0]["manual_thresholds"] is True
+
+
+def _decide(c: TestClient, pid: str) -> str:
+    req = {**control_requests()["andreas_usual_supplier"], "payment_id": pid}
+    r = c.post("/v1/decision", json=req, headers=DATA)
+    assert r.status_code == 200, r.text
+    return r.json()["decision"]
+
+
+def test_rollback_restores_previous_behaviour(client: TestClient) -> None:
+    assert _decide(client, "pmt_settings_1") == "WARN"
+    r = _patch(client, [{"path": "segments[*].materiality_min_amount_eur", "value": 0},
+                        {"path": "segments[*].thresholds",
+                         "value": [{"min": 0.05, "action": "HOLD"}, {"min": 0, "action": "ALLOW"}]}],
+               comment="строже")
+    assert r.status_code == 200, r.text
+    assert _decide(client, "pmt_settings_2") == "HOLD"
+    r = client.post("/v1/decision-config/versions/dc-0001/activate", json={"comment": "откат"}, headers=ADMIN)
+    assert r.status_code == 200, r.text
+    assert r.json()["previous"] == "dc-0002" and r.json()["active"] == "dc-0001"
+    assert _decide(client, "pmt_settings_3") == "WARN"
+    hist = client.get("/v1/decision-config/versions", headers=READ).json()
+    assert hist["active"] == "dc-0001" and hist["activations"][0]["comment"] == "откат"
+    assert client.post("/v1/decision-config/versions/dc-0099/activate", json={"comment": "x"},
+                       headers=ADMIN).status_code == 404
+
+
+def test_read_and_data_keys_cannot_change(client: TestClient, released: Settings) -> None:
+    for h in (READ, DATA):
+        assert _patch(client, [{"path": MAT, "value": 1500}], headers=h).status_code == 403
+        assert _patch(client, [{"path": MAT, "value": 1500}], headers=h, dry=True).status_code == 403
+        assert client.post("/v1/decision-config/versions/dc-0001/activate", json={"comment": "x"},
+                           headers=h).status_code == 403
+    assert _configs(released) == ["dc-0001.json"]
+
+
+def test_put_still_works_and_is_recorded(client: TestClient) -> None:
+    cfg = client.get("/v1/decision-config", headers=READ).json()
+    cfg["holdout_share"] = 0.02
+    r = client.put("/v1/decision-config", json=cfg, headers=ADMIN)
+    assert r.status_code == 200
+    top = client.get("/v1/decision-config/versions", headers=READ).json()["items"][0]
+    assert top["source"] == "put" and top["changes"] == [{"path": "holdout_share", "before": 0.01, "after": 0.02}]
+    assert client.post("/v1/decision-config/simulate", headers=ADMIN).status_code == 200

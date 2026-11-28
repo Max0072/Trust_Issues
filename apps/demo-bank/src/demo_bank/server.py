@@ -8,7 +8,6 @@ instead (see demo_bank.fake).
 
 from __future__ import annotations
 
-import json
 import logging
 import os
 import re
@@ -41,7 +40,6 @@ PERSONAS: list[dict[str, str]] = [
 _BANK = re.compile(r"^payments(/[A-Za-z0-9_.:-]{1,128}(/(answers|confirm|cancel|review-request))?)?$")
 _OPERATOR = re.compile(r"^(cases(/[A-Za-z0-9_.:-]{1,128}(/(assign|resolve))?)?|operator-log)$")
 _FORWARD_HEADERS = ("content-type", "accept", "x-operator")
-_ID = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
 
 
 @dataclass
@@ -52,6 +50,7 @@ class Settings:
     fake: bool = False
     timeout_s: float = 10.0
     fake_cooling_off_s: int = 90
+    fake_mode: str = "LIVE"
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -62,6 +61,7 @@ class Settings:
             fake=os.environ.get("DEMO_FAKE", "") in ("1", "true", "yes"),
             timeout_s=float(os.environ.get("DEMO_GUARD_TIMEOUT_S", "10")),
             fake_cooling_off_s=int(os.environ.get("DEMO_FAKE_COOLING_OFF_S", "90")),
+            fake_mode=(os.environ.get("DEMO_FAKE_MODE", "") or "LIVE").upper(),
         )
 
 
@@ -76,14 +76,9 @@ def route_key(path: str, settings: Settings) -> tuple[str, str | None] | None:
     return None
 
 
-def _mask_iban(iban: str) -> str:
-    s = re.sub(r"\s+", "", iban or "").upper()
-    return f"{s[:4]} •••• {s[-4:]}" if len(s) > 8 else "••••"
-
-
 def create_app(settings: Settings | None = None, transport: httpx.AsyncBaseTransport | None = None) -> FastAPI:
     settings = settings or Settings.from_env()
-    fake = FakeGuard(cooling_off_s=settings.fake_cooling_off_s) if settings.fake else None
+    fake = FakeGuard(cooling_off_s=settings.fake_cooling_off_s, mode=settings.fake_mode) if settings.fake else None
     client = None if fake else httpx.AsyncClient(base_url=settings.guard_url, timeout=settings.timeout_s,
                                                  transport=transport)
 
@@ -94,41 +89,11 @@ def create_app(settings: Settings | None = None, transport: httpx.AsyncBaseTrans
             await client.aclose()
 
     app = FastAPI(title="Trust Issues demo bank", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
-    # Bank-side memory of what the client typed (the bank app knows its own payments).
-    # Only a masked IBAN is kept. Used for the operator card; lost on restart.
-    sent: dict[str, dict[str, Any]] = {}
     app.state.fake = fake
-    app.state.sent = sent
 
     @app.get("/demo/config")
     def config() -> dict[str, Any]:
         return {"fake": fake is not None, "personas": PERSONAS}
-
-    @app.get("/demo/payments/{payment_id}")
-    def bank_side(payment_id: str) -> Response:
-        info = sent.get(payment_id)
-        if info is None:
-            return JSONResponse(status_code=404, content={"error": "not_found", "message": "unknown payment"})
-        return JSONResponse(info)
-
-    def remember(body: bytes) -> None:
-        try:
-            data = json.loads(body)
-            pid = str(data.get("payment_id", ""))
-            if not _ID.match(pid):
-                return
-            persona = next((p["name"] for p in PERSONAS if p["customer_id"] == data.get("customer_id")), None)
-            sent[pid] = {
-                "payment_id": pid, "customer_id": data.get("customer_id"), "customer_name": persona,
-                "amount": data.get("amount"), "currency": data.get("currency"),
-                "creditor_name": data.get("creditor_name"), "creditor_iban_masked": _mask_iban(data.get("creditor_iban", "")),
-                "remittance_info": data.get("remittance_info"), "payment_type": data.get("payment_type"),
-                "requested_at": data.get("requested_at"),
-            }
-            if len(sent) > 1000:
-                sent.pop(next(iter(sent)))
-        except Exception:  # noqa: BLE001 — memory is best-effort, never blocks the payment
-            pass
 
     @app.api_route("/api/{path:path}", methods=["GET", "POST"])
     async def proxy(path: str, request: Request) -> Response:
@@ -137,8 +102,6 @@ def create_app(settings: Settings | None = None, transport: httpx.AsyncBaseTrans
             return JSONResponse(status_code=404, content={"error": "not_found", "message": "no such route"})
         scope, key = rk
         body = await request.body()
-        if request.method == "POST" and path == "payments":
-            remember(body)
         if fake is not None:
             status, content = fake.handle(request.method, path, dict(request.query_params), body,
                                           operator=request.headers.get("x-operator"),

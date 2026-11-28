@@ -243,6 +243,7 @@ run_monitor: read_decision_log + read_labels → monitoring.summarize(records, l
 - **Пишет:** ничего.
 - **Образцы:** `decisions/*.jsonl`, `datasets/ds_0001/labels.parquet`, `labels/`, `dc-0001.json`.
 - **Файлы:** `src/ti/monitoring/**`, `tests/monitoring/**`.
+- **Шаг 1 второй волны (дрейф и автозапуск обучения):** `drift_report(records, reference, *, features, categorical, feature_set_version, labels, config, policy, new_labels_since, now) -> DriftReport` (PSI признаков: таблица обучения fraud-выпуска против `DecisionRecord.features` недавних решений; оценки — окно против предыдущего окна; ECE на свежих метках; задержка меток; доли действий против бюджета; без векторов признаков — поля запроса и `missing_journal_fields`), `retrain_reasons(report, policy, quality=True)`, `due(last_check_at, policy, now)`, `count_new_labels`, `psi_numeric` / `psi_categorical` / `psi_from_counts`, `RetrainPolicy`, `RetrainCheck`. Ключи состояния сервиса `monitoring.retrain_policy`, `monitoring.state`. Маршруты — `src/ti/api/routes/monitoring.py`: `GET /v1/monitoring` (прежняя сводка + `drift`, `retrain`; проверка не чаще `check_interval_minutes`), `POST /v1/monitoring/check` (администратор, принудительно), `GET`/`PUT /v1/monitoring/policy` (PUT — администратор, поля тела заменяют текущие). Срабатывание → `Service.start_training(None, None)`; дрейф и калибровка запускают обучение один раз на CHAMPION (пока тот запуск не FAILED), метки считаются от момента обучения выпуска или прошлого автозапуска.
 
 ### api и cli — слой сборки (фаза 3)
 
@@ -359,3 +360,48 @@ run_monitor: read_decision_log + read_labels → monitoring.summarize(records, l
 4. Новый пакет `ti.<модуль>` правило изоляции подхватит само (`tests/test_isolation.py` находит пакеты `src/ti/*`): правок не нужно.
 5. Тесты — `tests/api/test_<область>.py` (фикстуры `tests/api/conftest.py`).
 
+
+## Шаг 1 второй волны: чтение для дашборда и watchlist
+
+- `ti.watchlist` (импортирует только `ti.contracts`): `WatchlistAdd` — тело `POST /v1/watchlist`, ровно один из
+  `account_id` | `iban` (хешируется при приёме, не хранится) | `iban_hash` | `payment_id` | `decision_id` (хеш IBAN
+  получателя — из журнала решений), плюс `reference`, `source`, `reason`, `case_id`, `added_at`. `add(store, body, …)` —
+  идемпотентно: `entry_id` выводится из (субъект, reference); действующая запись → прежняя (`created=False`), снятую можно
+  внести снова (новый id). `reason` и `case_id` лежат в `WatchlistEntry.note` (`case_id_of`). `WatchlistIndex.match` —
+  счёт BoC, хеш IBAN, «IBAN + reference» (reference ищется в `remittance_info`); `WatchlistCache` — индекс процесса
+  (`Service.watchlist`, сброс после записи, TTL 15 с).
+- Правило watchlist: `DecisionEngine` после снимка признаков ставит `facts.payee_on_watchlist` по записям хранилища
+  (`pipeline.apply_watchlist`; метка MULE онлайн-хранилища действует как прежде). Давность получателя для записи
+  хранилища неизвестна → `payee_established=False` (HOLD). Офлайн (подбор порогов, симуляция) записи хранилища не видит.
+- Алерты по дропам строит живой движок при каждой оценке счетов (`pipeline.run_mule_alerts` → `mule/alerts.jsonl`),
+  метки — актуальный датасет + хранилище меток. NOT_MULE по счёту подавляет алерты на `dismissed_suppress_days` (30) —
+  «не выше MONITOR». В `GET /v1/mule-alerts` статус OPEN с меткой после алерта → DISMISSED (NOT_MULE) / CONFIRMED (MULE).
+- Маршруты (`routes/read.py`, `routes/watchlist.py`, ключ чтения): `GET /v1/decisions` (фильтры `DecisionLogQuery`,
+  новые сначала, `cursor`/`limit`, признаки — `include_features=true`), `GET /v1/decisions/{id}`, `GET /v1/mule-alerts`,
+  `GET /v1/accounts/{id}/graph` (отправители, получатели, общие устройства по актуальному датасету; `limit` на список),
+  `GET /v1/models/{version}/report`, `GET /v1/stats/timeseries` (`bucket=day|hour`; `stopped`, `saved_eur` — остановленные
+  с меткой FRAUD/PROBABLE_FRAUD, `would_save_eur` — по `decision`, `friction_rate`), `GET /v1/watchlist`.
+  `POST /v1/watchlist` — ключ данных (guard) или администратора, `DELETE /v1/watchlist/{id}` — администратор.
+- `Decision` (необязательные поля, журнал 1.3 читается): `questions` (`ClientQuestion`: текст и коды вариантов, без
+  пометки «тревожный») и `expires_after_minutes` / `expires_at` — при CHALLENGE; `can_confirm_from` — при COOLING_OFF
+  (момент решения + `action.cooling_off_hours`). После ответов, повысивших решение, поля пересчитываются от момента ответа.
+
+## Шаг 1 второй волны: API настроек (`ti.settings`, `routes/settings.py`, `routes/decision_config.py`)
+
+- Тексты настроек — `description` полей `DecisionConfig` и вложенных типов (`ti.contracts.artifacts`), формат
+  `"<название> — <объяснение>\n[en] <title> — <text>"` (`settings.split_description`). Тест
+  `tests/settings/test_settings.py` проверяет описание у каждого поля и что каталог покрывает все поля.
+- `ti.settings` (импортирует только `ti.contracts`, ничего не хранит): `catalog(current, defaults, *, service_mode,
+  retrain)` — разделы `SECTION_IDS`, у настройки `path` (`segments[retail_payment].budgets.challenge_or_above`),
+  `pattern` (`segments[*]…`), `title`/`description` {ru, en}, `type`, `unit`, `allowed` (контракт + пределы
+  `_meta.LIMITS`), `default`, `current`, `depends_on_models`/`model`, `editable`, `change` (метод, маршрут, ключ),
+  `applies`; `help_text()`; `apply_changes(config, [Change(path, value)]) -> PatchResult` (`SettingsError.errors` —
+  `{path, message, allowed, unit, value}`; согласованность: бюджет пауз ≤ бюджета вопросов, лестница порогов не мягчает
+  вверх, сценарии вопросов существуют); `diff(before, after)`; `with_thresholds(config, fitted, segments)`.
+- `PATCH /v1/decision-config` (админ): тело `{comment, changes: [{path, value}], base_version?, actor?}`, `segments[*]`
+  — все сегменты; бюджеты → пороги этих сегментов из `decision.fit_thresholds` (как `ti thresholds fit`), ручные пороги
+  помечаются `manual_thresholds`; `fit_report` новой версии — `decision.simulate`; запись — `pipeline.run_put_decision_config`.
+  `dry_run=true` — `changes`, `simulation` (`decision.simulate_detailed` до/после, `delta`), ничего не пишет.
+- Кто/зачем/ручная ли версия — в состоянии сервиса: `decision_config.history` (версия → метаданные),
+  `decision_config.activations` (откаты). `GET /v1/decision-config/versions`, `POST …/versions/{v}/activate`
+  (`registry.set_active_decision_config`, модели версии должны совпасть с CHAMPION, иначе 409).

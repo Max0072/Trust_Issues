@@ -14,7 +14,7 @@ from helpers import BANK, IBAN, OP, T0, FakeClock, FakeCore, request_body
 
 
 def test_auth(client: TestClient) -> None:
-    assert client.get("/healthz").json() == {"status": "ok"}
+    assert client.get("/healthz").json() == {"status": "ok", "core_mode": None, "core_mode_at": None}
     assert client.post("/payments", json=request_body()).status_code == 401
     assert client.post("/payments", json=request_body(), headers={"X-API-Key": "op-key"}).status_code == 401
     assert client.get("/cases", headers=BANK).status_code == 401
@@ -183,7 +183,7 @@ def test_no_iban_on_disk(client: TestClient, core: FakeCore, store: FileStore) -
     cid = client.get("/cases", headers=OP).json()["items"][0]["case_id"]
     client.post(f"/cases/{cid}/resolve", headers=OP, json={"decision": "release"})
     blob = "".join(p.read_text() for p in store.root.rglob("*") if p.is_file())
-    assert blob and IBAN not in blob and "Student Mule" not in blob
+    assert blob and IBAN not in blob and IBAN[-4:] not in blob
 
 
 def test_no_iban_in_logs(client: TestClient, core: FakeCore, caplog: pytest.LogCaptureFixture) -> None:
@@ -193,3 +193,80 @@ def test_no_iban_in_logs(client: TestClient, core: FakeCore, caplog: pytest.LogC
     core.available = False
     client.post("/payments", json=request_body("pay_9"), headers=BANK)
     assert caplog.records and IBAN not in caplog.text
+
+
+def test_healthz_reports_mode_of_last_decision(client: TestClient, core: FakeCore) -> None:
+    core.decided["pay_1"] = __import__("helpers").make_decision("pay_1", PA.COOLING_OFF, mode="SHADOW")
+    core.applied["pay_1"] = PA.ALLOW
+    client.post("/payments", json=request_body(), headers=BANK)
+    h = client.get("/healthz").json()
+    assert h["core_mode"] == "SHADOW" and h["core_mode_at"].startswith("2026-11-27T14:05")
+    client.post("/payments", json=request_body("pay_2"), headers=BANK)
+    assert client.get("/healthz").json()["core_mode"] == "LIVE"
+
+
+def test_client_reasons_are_codes(client: TestClient, core: FakeCore) -> None:
+    core.actions["pay_1"] = PA.WARN
+    v = client.post("/payments", json=request_body(), headers=BANK).json()
+    assert v["show"]["reasons"] == [{"code": "NEW_PAYEE", "text": "Новый получатель"}]
+    assert "notify_trusted_contact" not in v["show"] and "weight" not in str(v["show"])
+
+
+def test_questions_from_core_skip_decision_config(client: TestClient, core: FakeCore) -> None:
+    from guard.contracts import ClientQuestion
+
+    core.actions["pay_1"] = PA.CHALLENGE
+    core.extra["pay_1"] = {"questions": [ClientQuestion(question_id="purpose", text="Зачем?", options=["other"])],
+                           "expires_at": T0.replace(minute=20)}
+    v = client.post("/payments", json=request_body(), headers=BANK).json()
+    assert [q["question_id"] for q in v["show"]["questions"]] == ["purpose"]
+    assert v["show"]["expires_at"].startswith("2026-11-27T14:20")
+    assert not [c for c in core.calls if c[0] == "challenge_info"]
+    core.actions["pay_2"] = PA.CHALLENGE
+    v = client.post("/payments", json=request_body("pay_2"), headers=BANK).json()
+    assert v["show"]["questions"][0]["question_id"] == "called_by"  # запасной путь: /v1/decision-config
+    assert ("challenge_info", "safe_account_scam") in core.calls
+
+
+def test_case_card_has_structured_fields(client: TestClient, core: FakeCore, clock: FakeClock) -> None:
+    core.actions["pay_1"] = PA.CHALLENGE
+    client.post("/payments", json=request_body(), headers=BANK)
+    clock.advance(minutes=1)
+    client.post("/payments/pay_1/answers", headers=BANK, json={"answers": [
+        {"question_id": "called_by", "value": "bank_police_support", "answered_at": "2026-11-27T14:06:00Z"}]})
+    cid = client.get("/cases", headers=OP).json()["items"][0]["case_id"]
+    d = client.get(f"/cases/{cid}", headers=OP).json()
+    assert (d["case"]["amount"], d["case"]["currency"], d["case"]["core_decision"]) == (48000.0, "EUR", "HOLD")
+    card = d["card"]
+    assert (card["amount"], card["currency"], card["creditor_name"]) == (48000.0, "EUR", "Student Mule")
+    assert card["creditor_iban_masked"] is None and IBAN not in str(d)
+    assert (card["core_decision"], card["applied_action"], card["status"]) == ("HOLD", "HOLD", "HOLD")
+    assert card["reasons"][0]["code"] == "NEW_PAYEE" and card["reasons"][0]["weight"] == 0.4
+    assert card["answers"] == [{"question_id": "called_by", "value": "bank_police_support",
+                                "answered_at": "2026-11-27T14:06:00Z"}]
+    assert [q["question_id"] for q in card["questions"]] == ["called_by"]
+    assert [(e["event"], e["status"]) for e in card["history"]] == [
+        ("opened", "AWAITING_ANSWERS"), ("raised_by_answers", "HOLD")]
+    r = client.post(f"/cases/{cid}/resolve", headers=OP, json={"decision": "fraud_confirmed"})
+    hist = client.get(f"/cases/{cid}", headers=OP).json()["card"]["history"]
+    assert r.status_code == 200 and hist[-1]["event"] == "operator_reject" and hist[-1]["operator"] == "olga"
+
+
+def test_label_not_resent_after_partial_failure(client: TestClient, core: FakeCore) -> None:
+    core.actions["pay_1"] = PA.HOLD
+    cid = client.post("/payments", json=request_body(), headers=BANK).json()["case_ids"][0]
+    core.watchlist_down = True
+    r = client.post(f"/cases/{cid}/resolve", headers=OP, json={"decision": "fraud_confirmed"})
+    assert r.status_code == 503 and len(core.labels) == 1 and core.watchlist == []
+    c = client.get(f"/cases/{cid}", headers=OP).json()
+    assert c["case"]["status"] == "OPEN" and c["case"]["sent"]["label"] == "FRAUD"
+    assert c["payment"]["status"] == "HOLD"
+    r = client.post(f"/cases/{cid}/resolve", headers=OP, json={"decision": "honest_confirmed"})
+    assert r.status_code == 409 and len(core.labels) == 1
+    core.watchlist_down = False
+    r = client.post(f"/cases/{cid}/resolve", headers=OP, json={"decision": "fraud_confirmed"})
+    assert r.status_code == 200 and r.json()["payment"]["status"] == "REJECTED"
+    assert len(core.labels) == 1 and len(core.watchlist) == 1 and core.watchlist[0].payment_id == "pay_1"
+    assert [p for p, _, _ in core.outcomes] == ["pay_1"]
+    log = client.get("/operator-log", headers=OP, params={"case_id": cid}).json()["items"]
+    assert [e["action"] for e in log] == ["resolve"]

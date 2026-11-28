@@ -11,10 +11,11 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Literal, Protocol, Sequence
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
 from ti.contracts import (
     AccountLabel,
+    Action,
     ChallengeAnswer,
     Decision,
     DecisionMode,
@@ -29,7 +30,7 @@ from ti.contracts import (
 )
 
 __all__ = [
-    "AccountLabel", "ChallengeAnswer", "Decision", "DecisionMode", "FlowId", "LabelRow", "MuleAlert",
+    "AccountLabel", "Action", "ChallengeAnswer", "Decision", "DecisionMode", "FlowId", "LabelRow", "MuleAlert",
     "PaymentAction", "PaymentLabel", "PaymentRequest", "Reason", "ScamTypeGuess",
 ]
 
@@ -63,29 +64,52 @@ class CoreDecision(_M):
     """Ответ POST /v1/decision (и /answers) в разборе guard.
 
     ``applied_action`` — что применить (BUILD-2); если ядро поля ещё не шлёт: SHADOW → ALLOW,
-    иначе ``decision.decision``. ``expires_after_minutes`` — срок ответа на вопросы, если ядро
-    его вернуло (``expires_after`` / ``expires_after_minutes``); иначе None.
+    иначе ``decision.decision``. Поля ниже — сверх контракта ``Decision``; ядро может их вернуть
+    в корне ответа или в ``action``. Нет поля — None, и guard берёт запасной путь
+    (``GET /v1/decision-config`` для вопросов и срока, настройки guard для паузы).
     """
 
     decision: Decision
     applied_action: PaymentAction
     applied_action_from_core: bool = False
     expires_after_minutes: int | None = None
+    """Срок ответа на вопросы в минутах (``expires_after`` / ``expires_after_minutes``)."""
+    questions: list[ClientQuestion] | None = None
+    """Вопросы сценария из ответа ядра (без пометки «тревожный»)."""
+    expires_at: AwareDatetime | None = None
+    """Крайний срок: ответа на вопросы (CHALLENGE) или подтверждения после паузы (COOLING_OFF)."""
+    can_confirm_from: AwareDatetime | None = None
+    """Пауза: подтвердить можно с этого момента."""
+    creditor_country: str | None = None
+    """Страна банка получателя (две буквы), если ядро её вернуло."""
+    creditor_iban_last4: str | None = None
+    """Последние 4 символа IBAN получателя, если ядро их вернуло. Открытого IBAN guard не хранит."""
 
 
 OutcomeKind = Literal["EXECUTED", "CANCELLED", "REJECTED"]
 
 
 class WatchlistEntry(_M):
-    """Тело POST /v1/watchlist (по BUILD-2: счёт BoC или хеш IBAN, источник, время)."""
+    """Тело POST /v1/watchlist.
 
+    Получатель платежа — по ``payment_id`` (+ ``decision_id``): IBAN знает только ядро (хеш в
+    журнале решений), guard его не хранит. Счёт BoC — по ``account_id``. Ровно одно из двух.
+    """
+
+    payment_id: str | None = None
+    decision_id: str | None = None
     account_id: str | None = None
-    iban_hash: str | None = None
-    reference: str | None = None
     source: str = "GUARD_OPERATOR"
     reason: str
     case_id: str
     added_at: AwareDatetime
+
+    @model_validator(mode="after")
+    def _one_subject(self) -> "WatchlistEntry":
+        has_payment = self.payment_id is not None or self.decision_id is not None
+        if has_payment == (self.account_id is not None):
+            raise ValueError("watchlist: нужен платёж (payment_id / decision_id) или account_id, ровно одно")
+        return self
 
 
 # ---------------------------------------------------------------------------
@@ -129,9 +153,22 @@ FINAL_TO_OUTCOME: dict[FinalState, OutcomeKind] = {
 }
 
 
+class PaymentEvent(_M):
+    """Запись истории платежа: что произошло и в каком состоянии платёж после этого."""
+
+    at: AwareDatetime
+    event: Literal["opened", "answered", "raised_by_answers", "operator_release", "operator_hold",
+                   "operator_reject", "confirmed", "cancelled", "expired"]
+    actor: Literal["core", "client", "operator", "guard"]
+    status: PaymentStatus
+    action: PaymentAction
+    """Применяемое действие после события."""
+    operator: str | None = None
+
+
 class StoppedPayment(_M):
-    """Запись остановленного платежа. Открытого IBAN и имени получателя нет: только то, что
-    вернуло ядро, и идентификаторы."""
+    """Запись остановленного платежа. Открытого IBAN нет: имя получателя из запроса банка
+    (для карточки оператора), страна и последние 4 символа IBAN — только если их вернуло ядро."""
 
     payment_id: str
     decision_id: str
@@ -142,6 +179,9 @@ class StoppedPayment(_M):
     requested_at: AwareDatetime
     created_at: AwareDatetime
     updated_at: AwareDatetime
+    creditor_name: str | None = None
+    creditor_country: str | None = None
+    creditor_iban_last4: str | None = None
 
     core_decision: PaymentAction
     """Что решило ядро (последний ответ)."""
@@ -154,6 +194,7 @@ class StoppedPayment(_M):
     flow_id: FlowId | None = None
     cooling_off_hours: int | None = None
     notify_trusted_contact: bool = False
+    """Ядро рекомендует уведомить доверенное лицо. guard уведомлений не шлёт: это подсказка оператору."""
     questions: list[ClientQuestion] = Field(default_factory=list)
     answers: list[ChallengeAnswer] = Field(default_factory=list)
 
@@ -170,6 +211,7 @@ class StoppedPayment(_M):
 
     case_ids: list[str] = Field(default_factory=list)
     review_case_id: str | None = None
+    history: list[PaymentEvent] = Field(default_factory=list)
 
 
 class LifecyclePolicy(_M):
@@ -251,6 +293,14 @@ class Resolution(_M):
     at: AwareDatetime
 
 
+class SentToCore(_M):
+    decision: OperatorDecision | None = None
+    """Решение, по которому шли вызовы ядра (повтор с другим решением после частичной отправки — 409)."""
+    label: str | None = None
+    label_at: AwareDatetime | None = None
+    watchlist_at: AwareDatetime | None = None
+
+
 class Case(_M):
     case_id: str
     kind: CaseKind
@@ -268,6 +318,10 @@ class Case(_M):
     event_time: AwareDatetime
     """Время платежа или алерта: event_time метки по итогу кейса."""
     summary: str = ""
+    """Короткая строка для людей; интерфейс берёт структурированные поля ниже."""
+    amount: float | None = None
+    currency: str | None = None
+    core_decision: PaymentAction | None = None
     risk_score: float | None = None
     reasons: list[Reason] = Field(default_factory=list)
     scam_type_guess: ScamTypeGuess | None = None
@@ -275,6 +329,9 @@ class Case(_M):
     recommended_action: str | None = None
     linked_victims: list[str] = Field(default_factory=list)
     resolution: Resolution | None = None
+    sent: SentToCore = Field(default_factory=lambda: SentToCore())
+    """Что по решению уже доставлено в ядро: повтор после сбоя не шлёт это снова."""
+
 
 
 def queue_order(case: Case) -> tuple[int, int, datetime]:

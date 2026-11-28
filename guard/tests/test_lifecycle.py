@@ -37,7 +37,41 @@ def test_allow_has_no_state() -> None:
 
 def test_stored_record_has_no_iban() -> None:
     p = opened(PA.HOLD)
-    assert "CY14" not in p.model_dump_json() and "Student Mule" not in p.model_dump_json()
+    assert "CY14" not in p.model_dump_json() and "0004" not in p.model_dump_json()
+    assert p.creditor_name == "Student Mule" and p.creditor_country is None and p.creditor_iban_last4 is None
+    assert [(e.event, e.actor, e.status) for e in p.history] == [("opened", "core", S.HOLD)]
+
+
+def test_core_timing_and_questions_win() -> None:
+    from guard.contracts import ChallengeInfo, ClientQuestion
+
+    q = ClientQuestion(question_id="purpose", text="Зачем?", options=["own_account", "other"])
+    info = ChallengeInfo(flow_id="safe_account_scam", expires_after_minutes=5,
+                         questions=[ClientQuestion(question_id="called_by", text="?", options=["nobody"])])
+    d = make_decision(REQ.payment_id, PA.CHALLENGE)
+    p = lc.open_payment(REQ, CoreDecision(decision=d, applied_action=PA.CHALLENGE, questions=[q],
+                                          expires_at=T0 + timedelta(minutes=7)), info, POLICY, T0)
+    assert [x.question_id for x in p.questions] == ["purpose"] and p.expires_at == T0 + timedelta(minutes=7)
+    p = lc.open_payment(REQ, CoreDecision(decision=d, applied_action=PA.CHALLENGE), info, POLICY, T0)
+    assert [x.question_id for x in p.questions] == ["called_by"] and p.expires_at == T0 + timedelta(minutes=5)
+
+    d = make_decision(REQ.payment_id, PA.COOLING_OFF)
+    cf = T0 + timedelta(hours=2)
+    p = lc.open_payment(REQ, CoreDecision(decision=d, applied_action=PA.COOLING_OFF, can_confirm_from=cf,
+                                          creditor_country="CY", creditor_iban_last4="0004"), None, POLICY, T0)
+    assert p.confirm_from == cf and p.expires_at == cf + timedelta(hours=48)
+    assert (p.creditor_country, p.creditor_iban_last4) == ("CY", "0004")
+
+
+def test_history_follows_transitions() -> None:
+    p = opened(PA.COOLING_OFF)
+    p = lc.apply_operator(p, PaymentOp.RELEASE, POLICY, T0 + timedelta(minutes=5), "olga")
+    p = lc.confirm(p, T0 + timedelta(minutes=6))
+    assert [(e.event, e.status, e.operator) for e in p.history] == [
+        ("opened", S.COOLING_OFF, None), ("operator_release", S.READY_TO_CONFIRM, "olga"),
+        ("confirmed", S.CONFIRMED, None)]
+    q, _ = lc.expire_if_due(opened(PA.CHALLENGE), T0 + timedelta(hours=1))
+    assert q.history[-1].event == "expired" and q.history[-1].at == T0 + timedelta(minutes=30)
 
 
 def test_warn_confirm_immediately() -> None:

@@ -53,7 +53,8 @@ def payment_case(case_id: str, kind: CaseKind, payment: StoppedPayment, now: dat
         case_id=case_id, kind=kind, subject=CASE_SUBJECT[kind], payment_id=payment.payment_id,
         decision_id=payment.decision_id, priority=BASE_PRIORITY[kind], created_at=now, updated_at=now,
         event_time=payment.requested_at, risk_score=payment.risk_score, reasons=list(payment.reasons),
-        scam_type_guess=payment.scam_type_guess,
+        scam_type_guess=payment.scam_type_guess, amount=payment.amount, currency=payment.currency,
+        core_decision=payment.core_decision,
         summary=f"{payment.amount:.2f} {payment.currency}, решение ядра {payment.core_decision.value}",
     )
 
@@ -102,8 +103,9 @@ _PAYMENT_OP = {
 
 
 def effects(case: Case, decision: OperatorDecision, now: datetime, scam_type: str | None = None) -> ResolutionEffects:
-    """Что следует из решения. Метки: fraud_confirmed → FRAUD, honest_confirmed → HONEST,
-    mule_confirmed → MULE (+ watchlist), not_mule → NOT_MULE. ``release`` меткой не считается."""
+    """Что следует из решения. Метки: fraud_confirmed → FRAUD (+ получатель в watchlist по
+    payment_id), honest_confirmed → HONEST, mule_confirmed → MULE (+ счёт в watchlist),
+    not_mule → NOT_MULE. ``release`` меткой не считается."""
     check_decision(case, decision)
     if case.kind == CaseKind.MULE_ALERT:
         assert case.account_id is not None
@@ -112,7 +114,8 @@ def effects(case: Case, decision: OperatorDecision, now: datetime, scam_type: st
                        event_time=min(case.event_time, now), known_at=now, source="AML")
         wl = None
         if decision == D.MULE_CONFIRMED:
-            wl = WatchlistEntry(account_id=case.account_id, reason="MULE_CONFIRMED", case_id=case.case_id, added_at=now)
+            wl = WatchlistEntry(account_id=case.account_id, reason="MULE_CONFIRMED", case_id=case.case_id,
+                                added_at=now)
         return ResolutionEffects(label=row, watchlist=wl)
 
     assert case.payment_id is not None
@@ -127,5 +130,10 @@ def effects(case: Case, decision: OperatorDecision, now: datetime, scam_type: st
         label_row = LabelRow(subject_type="PAYMENT", subject_id=case.payment_id, label=value.value,
                              scam_type=st if value == PaymentLabel.FRAUD else None, case_id=case.case_id,
                              event_time=min(case.event_time, now), known_at=now, source="ANALYST")
-    return ResolutionEffects(payment_op=_PAYMENT_OP[decision], label=label_row)
+    wl = None
+    if decision == D.FRAUD_CONFIRMED:
+        # Получатель — в watchlist по платежу: IBAN (хеш) ядро находит по payment_id в журнале решений
+        wl = WatchlistEntry(payment_id=case.payment_id, decision_id=case.decision_id, reason="FRAUD_CONFIRMED",
+                            case_id=case.case_id, added_at=now)
+    return ResolutionEffects(payment_op=_PAYMENT_OP[decision], label=label_row, watchlist=wl)
 

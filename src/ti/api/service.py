@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal
 
+from ti import watchlist as watchlist_pkg
 from ti.api import pipeline
 from ti.api.pipeline import (
     DecisionEngine,
@@ -119,6 +120,8 @@ class Service:
         self.memory = DecisionMemory(self.storage.decisions, limit=DecisionEngine.RECENT_LIMIT)
         """Недавние решения: общие для всех движков процесса и восстанавливаются из журнала."""
         self.outcomes = OutcomeLog(paths.events_dir(settings.data_root))
+        self.watchlist = watchlist_pkg.WatchlistCache(self.storage.watchlist)
+        """Действующие записи watchlist для правила watchlist; после записи — ``invalidate()``."""
         """Записанные исходы поручений (идемпотентность POST /v1/payments/{id}/outcome)."""
 
     @property
@@ -130,6 +133,7 @@ class Service:
 
     def _set_engine(self, engine: DecisionEngine) -> None:
         engine.service_mode = self._current_mode
+        engine.watchlist = self.watchlist.index
         self._engine = engine
 
     # --- режим сервиса SHADOW / LIVE ----------------------------------------

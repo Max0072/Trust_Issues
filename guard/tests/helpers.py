@@ -80,6 +80,10 @@ class FakeCore:
     labels: list[LabelRow] = field(default_factory=list)
     outcomes: list[tuple[str, OutcomeKind, datetime]] = field(default_factory=list)
     watchlist: list[WatchlistEntry] = field(default_factory=list)
+    watchlist_down: bool = False
+    """Ядро отвечает, но POST /v1/watchlist недоступен (метка уходит, запись — нет)."""
+    extra: dict[str, dict[str, Any]] = field(default_factory=dict)
+    """payment_id → поля CoreDecision сверх Decision (questions, expires_at, can_confirm_from, …)."""
 
     def _up(self, what: str) -> None:
         if not self.available:
@@ -93,7 +97,8 @@ class FakeCore:
             d = make_decision(request.payment_id, self.actions.get(request.payment_id, PaymentAction.ALLOW))
             self.decided[request.payment_id] = d
         applied = self.applied.get(request.payment_id, d.decision)
-        return CoreDecision(decision=d, applied_action=applied, applied_action_from_core=True)
+        return CoreDecision(decision=d, applied_action=applied, applied_action_from_core=True,
+                            **self.extra.get(request.payment_id, {}))
 
     def answer(self, decision_id: str, answers: Sequence[ChallengeAnswer]) -> CoreDecision:
         self._up("answer")
@@ -115,9 +120,12 @@ class FakeCore:
 
     def add_watchlist(self, entry: WatchlistEntry) -> None:
         self._up("watchlist")
+        if self.watchlist_down:
+            raise CoreUnavailable("ядро недоступно (watchlist)")
         self.watchlist.append(entry)
 
     def challenge_info(self, flow_id: FlowId) -> ChallengeInfo | None:
+        self.calls.append(("challenge_info", flow_id.value))
         if not self.available:
             return None
         return ChallengeInfo(flow_id=flow_id, expires_after_minutes=30, questions=[

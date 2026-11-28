@@ -253,6 +253,12 @@ ti storage migrate                          # схема Postgres + перено
 | `POST /v1/models/{name}/rollback` | админ | откат выпуска целиком к прежнему (`name` — имя модели или любая её версия); не загружается → 409 |
 | `PUT /v1/decision-config` | админ | новая версия конфигурации для текущих моделей, сразу активна |
 | `POST /v1/decision-config/simulate` | админ | прогон конфигурации на истории |
+| `GET /v1/settings` | чтение | каталог всех настроек по разделам: что делает (рус/англ), тип, единицы, диапазон, умолчание, текущее значение, как менять |
+| `GET /v1/settings/{section}` | чтение | один раздел каталога (`mode`, `budgets`, `segments`, `materiality`, `watchlist`, `challenge`, `pause`, `accounts`, `holdout`, `retrain`, `service`) |
+| `GET /v1/settings/help` | чтение | порядок слоя решений, что работает без моделей, типовые сценарии |
+| `PATCH /v1/decision-config[?dry_run=true]` | админ | правка `{"comment", "changes": [{"path", "value"}]}` по путям каталога → новая версия; бюджеты пересчитывают пороги; `dry_run` — разница и симуляция без записи |
+| `GET /v1/decision-config/versions` | чтение | история версий: кто, когда, комментарий, разница |
+| `POST /v1/decision-config/versions/{version}/activate` | админ | откат на прежнюю версию (`{"comment": "..."}`) |
 
 Ключ передаётся заголовком `X-API-Key`. Права по возрастанию: чтение (`TI_READ_KEY`) <
 данные (`TI_DATA_KEY`) < администратор (`TI_ADMIN_KEY`); старший ключ разрешает всё, что младший. Ошибки — JSON `{"error": "...", "message": "..."}` без трассировок.

@@ -117,14 +117,10 @@ def test_guard_down_gives_502():
         assert r.status_code == 502 and r.json()["error"] == "guard_unavailable"
 
 
-def test_bank_side_memory_keeps_only_masked_iban(proxied):
+def test_no_bank_side_memory(proxied):
     c, _ = proxied
     c.post("/api/payments", json=payment("demo_mem"))
-    info = c.get("/demo/payments/demo_mem").json()
-    assert info["amount"] == 48000.0 and info["customer_name"] == "Maria"
-    assert "LT601010012345678901" not in json.dumps(info)
-    assert info["creditor_iban_masked"].startswith("LT60") and info["creditor_iban_masked"].endswith("8901")
-    assert c.get("/demo/payments/nope").status_code == 404
+    assert c.get("/demo/payments/demo_mem").status_code == 404  # the operator card comes from guard only
 
 
 def test_route_key_table():
@@ -142,8 +138,9 @@ def test_settings_from_env(monkeypatch):
     monkeypatch.setenv("DEMO_GUARD_BANK_KEY", "b")
     monkeypatch.setenv("DEMO_GUARD_OPERATOR_KEY", "o")
     monkeypatch.setenv("DEMO_FAKE", "1")
+    monkeypatch.setenv("DEMO_FAKE_MODE", "shadow")
     s = Settings.from_env()
-    assert (s.guard_url, s.bank_key, s.operator_key, s.fake) == ("http://g:9", "b", "o", True)
+    assert (s.guard_url, s.bank_key, s.operator_key, s.fake, s.fake_mode) == ("http://g:9", "b", "o", True, "SHADOW")
 
 
 # ---------------------------------------------------------------------------
@@ -164,7 +161,9 @@ OP = {"X-Operator": "anna"}
 def test_fake_config_flag(fake):
     c, _ = fake
     assert c.get("/demo/config").json()["fake"] is True
-    assert c.get("/api/healthz").json()["status"] == "ok"
+    assert c.get("/api/healthz").json() == {"status": "ok", "fake": True, "core_mode": None, "core_mode_at": None}
+    c.post("/api/payments", json=payment("m1", 100))
+    assert c.get("/api/healthz").json()["core_mode"] == "LIVE"
 
 
 @pytest.mark.parametrize("scenario,status", [("ALLOW", "ALLOWED"), ("WARN", "WARNED"), ("CHALLENGE", "AWAITING_ANSWERS"),
@@ -196,7 +195,8 @@ def test_fake_repeat_payment_is_idempotent(fake):
 def test_fake_warn_confirm(fake):
     c, _ = fake
     v = c.post("/api/payments", json=payment("w", 900)).json()
-    assert v["can_confirm"] and v["show"]["reasons"]
+    assert v["can_confirm"] and [r["code"] for r in v["show"]["reasons"]] == ["NEW_PAYEE", "INSTANT_PAYMENT"]
+    assert set(v["show"]["reasons"][0]) == {"code", "text"} and "notify_trusted_contact" not in v["show"]
     v = c.post("/api/payments/w/confirm").json()
     assert v["status"] == "CONFIRMED" and v["passes"] is True
     assert c.post("/api/payments/w/cancel").status_code == 409
@@ -270,7 +270,7 @@ def test_fake_hold_case_fraud_rejects(fake):
     assert cases["total"] == 1
     cid = cases["items"][0]["case_id"]
     res = c.post(f"/api/cases/{cid}/resolve", json={"decision": "fraud_confirmed"}, headers=OP).json()
-    assert res["payment"]["status"] == "REJECTED" and res["sent"]["label"] == "FRAUD"
+    assert res["payment"]["status"] == "REJECTED" and res["sent"] == {"label": "FRAUD", "watchlist": True}
     assert c.get("/api/cases", params={"status": "RESOLVED"}, headers=OP).json()["total"] == 1
 
 
@@ -290,3 +290,40 @@ def test_fake_guard_unit_bad_input():
     assert g.handle("POST", "payments", {}, b"not json")[0] == 422
     assert g.handle("GET", "payments/none", {}, b"")[0] == 404
     assert g.handle("GET", "nothing", {}, b"")[0] == 404
+
+
+def test_fake_case_card_is_structured(fake):
+    c, _ = fake
+    c.post("/api/payments", json=payment("cc", 4200))
+    now = "2026-11-28T10:05:00Z"
+    c.post("/api/payments/cc/answers", json={"answers": [
+        {"question_id": "called_by", "value": "bank_police_support", "answered_at": now}]})
+    items = c.get("/api/cases", params={"kind": "ALARMING_ANSWER"}, headers=OP).json()["items"]
+    assert (items[0]["amount"], items[0]["currency"], items[0]["core_decision"]) == (4200.0, "EUR", "HOLD")
+    d = c.get(f"/api/cases/{items[0]['case_id']}", headers=OP).json()
+    card = d["card"]
+    assert (card["amount"], card["currency"], card["creditor_name"]) == (4200.0, "EUR", "Secure Account Services")
+    assert (card["creditor_country"], card["creditor_iban_masked"]) == ("LT", "•••• 8901")
+    assert "LT601010012345678901" not in json.dumps(d)
+    assert card["answers"][0]["question_id"] == "called_by" and card["reasons"][0]["code"] == "CUSTOMER_ANSWER"
+    assert [(e["event"], e["status"]) for e in card["history"]] == [
+        ("opened", "AWAITING_ANSWERS"), ("raised_by_answers", "HOLD")]
+
+
+def test_fake_shadow_mode_passes_payments():
+    app = create_app(Settings(fake=True, fake_mode="SHADOW"))
+    with TestClient(app) as c:
+        v = c.post("/api/payments", json=payment("sh", 48000)).json()
+        assert (v["status"], v["decision"], v["applied_action"], v["mode"]) == ("ALLOWED", "HOLD", "ALLOW", "SHADOW")
+        assert c.get("/api/healthz").json()["core_mode"] == "SHADOW"
+        assert c.get("/api/cases", params={"kind": "PAYMENT_HOLD"}, headers=OP).json()["total"] == 0
+
+
+def test_ui_has_no_false_claims_or_text_parsing(fake):
+    c, _ = fake
+    js = c.get("/static/app.js").text + c.get("/static/i18n.js").text
+    html = c.get("/").text
+    assert "trusted contact know" not in js and "will contact you" not in js
+    assert "amountFromSummary" not in js and "REASON_TEXT_RU" not in js and ".summary" not in js
+    assert not any("\u0400" <= ch <= "\u04ff" for ch in js)  # no Russian texts to match against
+    assert "Shadow mode: decisions are logged, payments pass" in html and 'id="mode-badge"' in html

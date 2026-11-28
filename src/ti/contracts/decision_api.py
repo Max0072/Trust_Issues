@@ -201,8 +201,21 @@ class Action(_Strict):
     notify_trusted_contact: bool | None = None
 
 
+class ClientQuestion(_Strict):
+    """Вопрос сценария для клиента в ответе /v1/decision: текст и коды вариантов ответа.
+    Пометки «тревожный ответ» здесь нет: её знает только ядро (DecisionConfig.challenge)."""
+
+    question_id: str
+    text: str
+    answer_type: str = "single_choice"
+    options: list[str]
+
+
 class Decision(_Strict):
-    """Ответ POST /v1/decision (data-spec.md, «Выходные данные»)."""
+    """Ответ POST /v1/decision (data-spec.md, «Выходные данные»).
+
+    Поля ``questions``, ``expires_after_minutes``, ``expires_at``, ``can_confirm_from`` —
+    необязательные (журнал 1.3 читается, старые клиенты их игнорируют)."""
 
     decision_id: str
     payment_id: str
@@ -227,6 +240,14 @@ class Decision(_Strict):
     """Что банк должен применить: в SHADOW — ALLOW, в LIVE — ``decision`` (журнал 1.3).
     Если не задано (старые записи журнала, конструктор без поля) — выводится из ``mode``;
     после смены ``decision``/``mode`` через model_copy пересчитать :func:`applied_action_for`."""
+    questions: list[ClientQuestion] | None = None
+    """Вопросы сценария ``action.flow_id``, когда ``decision`` = CHALLENGE; иначе None."""
+    expires_after_minutes: int | None = None
+    """CHALLENGE: сколько минут ждать ответов (challenge.expires_after_minutes); иначе None."""
+    expires_at: AwareDatetime | None = None
+    """CHALLENGE: до какого момента ждать ответов; без ответа платёж отменяется."""
+    can_confirm_from: AwareDatetime | None = None
+    """COOLING_OFF: подтвердить платёж можно не раньше (момент решения + ``action.cooling_off_hours``)."""
 
     @model_validator(mode="before")
     @classmethod

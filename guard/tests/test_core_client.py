@@ -61,11 +61,39 @@ def test_answers_outcome_labels_watchlist_paths() -> None:
     c.send_label(LabelRow(subject_type="ACCOUNT", subject_id="acc", label="MULE", event_time=T0, known_at=T0,
                           source="AML"))
     c.add_watchlist(WatchlistEntry(account_id="acc", reason="MULE_CONFIRMED", case_id="case_1", added_at=T0))
+    c.add_watchlist(WatchlistEntry(payment_id="pay_1", decision_id="dec_1", reason="FRAUD_CONFIRMED",
+                                   case_id="case_2", added_at=T0))
     paths = [r.url.path for r in seen]
-    assert paths == ["/v1/decision/dec_1/answers", "/v1/payments/pay_1/outcome", "/v1/labels", "/v1/watchlist"]
+    assert paths == ["/v1/decision/dec_1/answers", "/v1/payments/pay_1/outcome", "/v1/labels", "/v1/watchlist",
+                     "/v1/watchlist"]
     assert json.loads(seen[1].content)["outcome"] == "EXECUTED"
     assert json.loads(seen[2].content)["labels"][0]["label"] == "MULE"
-    assert "iban_hash" not in json.loads(seen[3].content)
+    acc, pay = json.loads(seen[3].content), json.loads(seen[4].content)
+    assert acc == {"account_id": "acc", "source": "GUARD_OPERATOR", "reason": "MULE_CONFIRMED", "case_id": "case_1",
+                   "added_at": "2026-11-27T14:05:00Z"}
+    assert pay == {"payment_id": "pay_1", "source": "GUARD_OPERATOR", "reason": "FRAUD_CONFIRMED",
+                   "case_id": "case_2", "added_at": "2026-11-27T14:05:00Z"}  # ядро: ровно один субъект
+    with pytest.raises(ValueError):
+        WatchlistEntry(reason="X", case_id="c", added_at=T0)
+    with pytest.raises(ValueError):
+        WatchlistEntry(account_id="a", payment_id="p", reason="X", case_id="c", added_at=T0)
+
+
+def test_parse_questions_and_deadlines_from_decision() -> None:
+    q = [{"question_id": "called_by", "text": "Вам звонили?",
+          "answers": [{"code": "nobody", "alarming": False}, {"code": "bank_police_support", "alarming": True}]}]
+    d = parse_decision(decision_json(PA.CHALLENGE, questions=q, expires_at="2026-11-27T14:35:00Z",
+                                     creditor_country="cy", creditor_iban_last4="0004"))
+    assert [x.options for x in d.questions] == [["nobody", "bank_police_support"]]
+    assert "alarming" not in d.model_dump_json() and d.expires_at.isoformat() == "2026-11-27T14:35:00+00:00"
+    assert (d.creditor_country, d.creditor_iban_last4) == ("CY", "0004")
+    base = decision_json(PA.COOLING_OFF)
+    base["action"] = {**base["action"], "can_confirm_from": "2026-11-28T14:05:00Z",
+                      "questions": [{"question_id": "purpose", "text": "Зачем?", "options": ["own_account", "!x"]}]}
+    d = parse_decision(base)
+    assert d.can_confirm_from.isoformat().startswith("2026-11-28T14:05") and d.questions[0].options == ["own_account", "x"]
+    d = parse_decision(decision_json(PA.COOLING_OFF))
+    assert (d.questions, d.expires_at, d.can_confirm_from, d.creditor_country) == (None, None, None, None)
 
 
 def test_errors() -> None:

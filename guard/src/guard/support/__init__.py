@@ -51,5 +51,6 @@ def review_case(
         payment_id=payment.payment_id, decision_id=payment.decision_id, priority=REVIEW_PRIORITY,
         created_at=now, updated_at=now, event_time=payment.requested_at, risk_score=payment.risk_score,
         reasons=list(payment.reasons), scam_type_guess=payment.scam_type_guess, summary=summary,
+        amount=payment.amount, currency=payment.currency, core_decision=payment.core_decision,
     )
     return case, True

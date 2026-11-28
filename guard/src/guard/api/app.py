@@ -43,9 +43,13 @@ from guard.contracts import (
     OperatorLogEntry,
     Page,
     PaymentAction,
+    PaymentEvent,
     PaymentOp,
     PaymentRequest,
     PaymentStatus,
+    Reason,
+    ResolutionEffects,
+    ScamTypeGuess,
     StoppedPayment,
     ClientQuestion,
 )
@@ -108,17 +112,25 @@ class ResolveBody(_Body):
     scam_type: str | None = None
 
 
+class ClientReason(BaseModel):
+    """Причина для клиента: код из справочника ядра и текст ядра как есть. Язык интерфейс
+    выбирает сам по коду; вес модели клиенту не показывается."""
+
+    code: str
+    text: str
+
+
 class ClientDisplay(BaseModel):
-    """Что показать клиенту."""
+    """Что показать клиенту. Тексты ядра — как есть; интерфейс переводит по кодам
+    (``reasons[].code``, ``questions[].question_id``, ``questions[].options``)."""
 
     warning: bool
-    reasons: list[str]
+    reasons: list[ClientReason] = Field(default_factory=list)
     flow_id: FlowId | None = None
     questions: list[ClientQuestion] = Field(default_factory=list)
     confirm_from: datetime | None = None
     """Пауза: подтвердить можно с этого момента."""
     expires_at: datetime | None = None
-    notify_trusted_contact: bool = False
 
 
 class PaymentView(BaseModel):
@@ -142,6 +154,56 @@ class PaymentView(BaseModel):
     outcome_reported: bool | None = None
 
 
+class PaymentCard(BaseModel):
+    """Платёж в карточке оператора (GET /cases/{id}): структурированные поля, без открытого IBAN."""
+
+    payment_id: str
+    decision_id: str
+    customer_id: str
+    debtor_account_id: str
+    amount: float
+    currency: str
+    requested_at: datetime
+    creditor_name: str | None = None
+    creditor_country: str | None = None
+    creditor_iban_masked: str | None = None
+    """«•••• 1234», только если ядро вернуло последние 4 символа IBAN."""
+    status: PaymentStatus
+    core_decision: PaymentAction
+    applied_action: PaymentAction
+    mode: str
+    risk_score: float
+    scam_type_guess: ScamTypeGuess
+    reasons: list[Reason] = Field(default_factory=list)
+    """Причины ядра: код, вес, текст."""
+    flow_id: FlowId | None = None
+    questions: list[ClientQuestion] = Field(default_factory=list)
+    answers: list[ChallengeAnswer] = Field(default_factory=list)
+    confirm_from: datetime | None = None
+    expires_at: datetime | None = None
+    released_by_operator: bool = False
+    notify_trusted_contact: bool = False
+    """Ядро рекомендует связаться с доверенным лицом клиента; guard сам никого не уведомляет."""
+    history: list[PaymentEvent] = Field(default_factory=list)
+    final_at: datetime | None = None
+    outcome_reported: bool | None = None
+
+
+def _card(p: StoppedPayment, now: datetime) -> PaymentCard:
+    return PaymentCard(
+        payment_id=p.payment_id, decision_id=p.decision_id, customer_id=p.customer_id,
+        debtor_account_id=p.debtor_account_id, amount=p.amount, currency=p.currency, requested_at=p.requested_at,
+        creditor_name=p.creditor_name, creditor_country=p.creditor_country,
+        creditor_iban_masked=f"•••• {p.creditor_iban_last4}" if p.creditor_iban_last4 else None,
+        status=lifecycle.status(p, now), core_decision=p.core_decision, applied_action=p.action, mode=p.mode.value,
+        risk_score=p.risk_score, scam_type_guess=p.scam_type_guess, reasons=list(p.reasons), flow_id=p.flow_id,
+        questions=list(p.questions), answers=list(p.answers), confirm_from=p.confirm_from, expires_at=p.expires_at,
+        released_by_operator=p.released_by_operator, notify_trusted_contact=p.notify_trusted_contact,
+        history=list(p.history), final_at=p.final_at,
+        outcome_reported=p.outcome_reported if p.final is not None else None,
+    )
+
+
 def _view(p: StoppedPayment, now: datetime) -> PaymentView:
     st = lifecycle.status(p, now)
     return PaymentView(
@@ -150,9 +212,10 @@ def _view(p: StoppedPayment, now: datetime) -> PaymentView:
         can_confirm=lifecycle.can_confirm(p, now), can_answer=lifecycle.can_answer(p, now),
         can_request_review=lifecycle.can_request_review(p, now),
         show=ClientDisplay(
-            warning=p.action != PaymentAction.ALLOW, reasons=[r.text for r in p.reasons], flow_id=p.flow_id,
+            warning=p.action != PaymentAction.ALLOW,
+            reasons=[ClientReason(code=str(r.code), text=r.text) for r in p.reasons], flow_id=p.flow_id,
             questions=p.questions if lifecycle.can_answer(p, now) else [],
-            confirm_from=p.confirm_from, expires_at=p.expires_at, notify_trusted_contact=p.notify_trusted_contact,
+            confirm_from=p.confirm_from, expires_at=p.expires_at,
         ),
         case_ids=list(p.case_ids), review_case_id=p.review_case_id, final_at=p.final_at,
         outcome_reported=p.outcome_reported if p.final is not None else None,
@@ -170,9 +233,15 @@ class GuardService:
         self.store = rt.store
         self.core = rt.core
         self.policy = rt.settings.policy
+        self.last_mode: str | None = None
+        """Режим (SHADOW/LIVE) последнего решения ядра, которое видел guard; в памяти процесса."""
+        self.last_mode_at: datetime | None = None
 
     def now(self) -> datetime:
         return self.rt.clock()
+
+    def _saw_mode(self, mode: str) -> None:
+        self.last_mode, self.last_mode_at = mode, self.now()
 
     # --- платёж: загрузка с ленивым истечением и досылкой исхода -------------
     def _load(self, payment_id: str) -> StoppedPayment:
@@ -222,8 +291,13 @@ class GuardService:
             d = core.decision
             if d.payment_id != req.payment_id:
                 raise CoreUnavailable("ядро вернуло решение по другому платежу")
-            info = self.core.challenge_info(d.action.flow_id) if (
-                d.action.flow_id is not None and lifecycle.is_stopping(core.applied_action)) else None
+            self._saw_mode(d.mode.value)
+            # Запасной путь: вопросы и срок из конфигурации решений, если их нет в ответе ядра
+            no_ttl = core.applied_action == PaymentAction.CHALLENGE and core.expires_at is None \
+                and core.expires_after_minutes is None
+            need_info = d.action.flow_id is not None and lifecycle.is_stopping(core.applied_action) \
+                and (core.questions is None or no_ttl)
+            info = self.core.challenge_info(d.action.flow_id) if need_info and d.action.flow_id else None
             now = self.now()
             p = lifecycle.open_payment(req, core, info, self.policy, now)
             if p is None:
@@ -251,6 +325,7 @@ class GuardService:
             if not lifecycle.can_answer(p, now):
                 raise Conflict(f"ответы не принимаются: {lifecycle.status(p, now).value}")
             core = self.core.answer(p.decision_id, answers)
+            self._saw_mode(core.decision.mode.value)
             p, raised = lifecycle.apply_core_update(p, core, answers, self.policy, self.now())
             if raised:
                 p, _ = self._payment_case(CaseKind.ALARMING_ANSWER, p)
@@ -306,10 +381,11 @@ class GuardService:
     def get_case(self, case_id: str) -> dict[str, Any]:
         with self.store.transaction():
             c = self._case(case_id)
-            payment = None
+            payment = card = None
             if c.payment_id is not None and self.store.get_payment(c.payment_id) is not None:
-                payment = _view(self._load(c.payment_id), self.now())
-            return {"case": c, "payment": payment}
+                p = self._load(c.payment_id)
+                payment, card = _view(p, self.now()), _card(p, self.now())
+            return {"case": c, "payment": payment, "card": card}
 
     def create_case(self, body: NewCaseBody, operator: str) -> tuple[Case, bool]:
         with self.store.transaction():
@@ -328,7 +404,27 @@ class GuardService:
             self._log(operator, case_id, "assign", comment=f"исполнитель {assignee}")
             return c
 
+    def _send(self, case: Case, fx: ResolutionEffects, decision: OperatorDecision, now: datetime) -> Case:
+        """Метка и запись watchlist в ядро, каждая не больше одного раза на кейс: после каждой
+        доставки кейс сохраняется с отметкой (``case.sent``), повтор после сбоя шлёт только недошедшее."""
+        sent = case.sent
+        if sent.decision is not None and sent.decision != decision:
+            raise Conflict(f"по кейсу {case.case_id} в ядро уже ушло решение {sent.decision.value}; "
+                           "повторите его же")
+        if fx.label is not None and sent.label_at is None:
+            self.core.send_label(fx.label)
+            sent = sent.model_copy(update={"decision": decision, "label": fx.label.label, "label_at": now})
+            case = case.model_copy(update={"sent": sent})
+            self.store.put_case(case)
+        if fx.watchlist is not None and sent.watchlist_at is None:
+            self.core.add_watchlist(fx.watchlist)
+            sent = sent.model_copy(update={"decision": decision, "watchlist_at": now})
+            case = case.model_copy(update={"sent": sent})
+            self.store.put_case(case)
+        return case
+
     def resolve(self, case_id: str, body: ResolveBody, operator: str) -> dict[str, Any]:
+        failed: GuardError | None = None
         with self.store.transaction():
             case = self._case(case_id)
             now = self.now()
@@ -342,28 +438,34 @@ class GuardService:
                     if fx.label is None:
                         raise Conflict(f"платёж уже завершён: {payment.final.value}")
                 else:
-                    new_payment = lifecycle.apply_operator(payment, fx.payment_op, self.policy, now)
-            # Сначала ядро: если оно недоступно, ничего не меняется и оператор повторит
-            if fx.label is not None:
-                self.core.send_label(fx.label)
-            if fx.watchlist is not None:
-                self.core.add_watchlist(fx.watchlist)
-            resolved = case_ops.resolve(case, body.decision, operator, body.comment, now)
-            self.store.put_case(resolved)
-            self._log(operator, case_id, "resolve", body.decision, body.comment)
-            view = None
-            if new_payment is not None:
-                if new_payment is not payment:
-                    self.store.put_payment(new_payment)
-                    if new_payment.action == PaymentAction.HOLD and payment is not None \
-                            and payment.action != PaymentAction.HOLD:
-                        new_payment, _ = self._payment_case(CaseKind.PAYMENT_HOLD, new_payment)
+                    new_payment = lifecycle.apply_operator(payment, fx.payment_op, self.policy, now, operator)
+            # Сначала ядро: если оно недоступно, кейс и платёж не меняются и оператор повторит.
+            # Ошибка не выходит из transaction(): отметки о доставленном должны сохраниться.
+            try:
+                case = self._send(case, fx, body.decision, now)
+            except (CoreUnavailable, CoreRejected) as e:
+                failed = e
+            else:
+                resolved = case_ops.resolve(case, body.decision, operator, body.comment, now)
+                self.store.put_case(resolved)
+                self._log(operator, case_id, "resolve", body.decision, body.comment)
+                view = None
+                if new_payment is not None:
+                    if new_payment is not payment:
                         self.store.put_payment(new_payment)
-                    new_payment = self._report(new_payment)
-                view = _view(new_payment, now)
-            log.info("кейс %s решён: %s", case_id, body.decision.value)
-            return {"case": resolved, "payment": view,
-                    "sent": {"label": fx.label.label if fx.label else None, "watchlist": fx.watchlist is not None}}
+                        if new_payment.action == PaymentAction.HOLD and payment is not None \
+                                and payment.action != PaymentAction.HOLD:
+                            new_payment, _ = self._payment_case(CaseKind.PAYMENT_HOLD, new_payment)
+                            self.store.put_payment(new_payment)
+                        new_payment = self._report(new_payment)
+                    view = _view(new_payment, now)
+                log.info("кейс %s решён: %s", case_id, body.decision.value)
+                return {"case": resolved, "payment": view,
+                        "sent": {"label": fx.label.label if fx.label else None,
+                                 "watchlist": fx.watchlist is not None}}
+        assert failed is not None
+        log.warning("кейс %s: ядро не приняло итог (%s), кейс не решён", case_id, failed.code)
+        raise failed
 
 
 # ---------------------------------------------------------------------------
@@ -458,7 +560,9 @@ def create_app(runtime: Runtime | None = None) -> FastAPI:
     @app.get("/healthz")
     def healthz(request: Request) -> dict[str, Any]:
         svc = getattr(request.app.state, "service", None)
-        return {"status": "ok" if svc is not None and svc.store.ping() else "starting"}
+        return {"status": "ok" if svc is not None and svc.store.ping() else "starting",
+                "core_mode": svc.last_mode if svc is not None else None,
+                "core_mode_at": svc.last_mode_at.isoformat() if svc is not None and svc.last_mode_at else None}
 
     # --- банк ----------------------------------------------------------------
     @app.post("/payments")

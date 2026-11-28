@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Sequence
 
@@ -34,6 +34,7 @@ from ti.contracts import (
     format_model_version,
     render_reason_text,
 )
+from ti.contracts.decision_api import ClientQuestion
 from ti.decision._rules import choose_flow, evaluate, scam_type_guess, segment_by_name
 
 PA = PaymentAction
@@ -75,6 +76,30 @@ def build_action(
     )
 
 
+def client_questions(config: DecisionConfig, flow: FlowId | None) -> list[ClientQuestion] | None:
+    """Вопросы сценария для клиента (без пометки «тревожный ответ»); нет сценария → None."""
+    if flow is None:
+        return None
+    questions = config.challenge.flows.get(flow)
+    if questions is None:
+        return None
+    return [ClientQuestion(question_id=q.question_id, text=q.text, answer_type=q.answer_type,
+                           options=[o.code for o in q.answers]) for q in questions]
+
+
+def intervention_fields(action: Action, config: DecisionConfig, at: datetime) -> dict:
+    """Поля Decision для применения: вопросы и срок ответа (CHALLENGE), «подтвердить можно с»
+    (COOLING_OFF). ``at`` — момент, с которого идёт срок (решение или ответ клиента)."""
+    out: dict = {"questions": None, "expires_after_minutes": None, "expires_at": None, "can_confirm_from": None}
+    if action.type == PA.CHALLENGE:
+        ttl = config.challenge.expires_after_minutes
+        out.update(questions=client_questions(config, action.flow_id), expires_after_minutes=ttl,
+                   expires_at=at + timedelta(minutes=ttl))
+    elif action.type == PA.COOLING_OFF and action.cooling_off_hours is not None:
+        out["can_confirm_from"] = at + timedelta(hours=action.cooling_off_hours)
+    return out
+
+
 def decide(
     request: PaymentRequest,
     snapshot: OnlineSnapshot,
@@ -108,6 +133,8 @@ def decide(
     shadow = config.mode == DecisionMode.SHADOW or request.mode == DecisionMode.SHADOW
     did = decision_id or f"dec_{uuid.uuid4().hex[:16]}"
     flow = choose_flow(config, scam_type)
+    created_at = _now(now)
+    action = build_action(out.final_action, out.segment, facts.has_trusted_contact, flow)
     decision = Decision(
         decision_id=did,
         payment_id=request.payment_id,
@@ -115,18 +142,19 @@ def decide(
         risk_score=fraud.probability if fraud is not None else 0.0,
         reasons=reasons[:3],
         scam_type_guess=scam_type_guess(scam_type if not own else None),
-        action=build_action(out.final_action, out.segment, facts.has_trusted_contact, flow),
+        action=action,
         override=out.override,
         model_version=format_model_version(config.models, config.version),
         mode=DecisionMode.SHADOW if shadow else DecisionMode.LIVE,
         latency_ms=0,
         degraded=degraded,
+        **intervention_fields(action, config, created_at),
     )
     return DecisionRecord(
         event_type=DecisionEventType.DECISION,
         decision_id=did,
         payment_id=request.payment_id,
-        created_at=_now(now),
+        created_at=created_at,
         request=request,
         feature_set_version=snapshot.feature_set_version,
         features=dict(snapshot.features),
@@ -189,14 +217,16 @@ def apply_challenge_answers(
     if segment is None and record.decision.action.cooling_off_hours is not None and new.at_least(PA.COOLING_OFF):
         action = action.model_copy(update={"cooling_off_hours": record.decision.action.cooling_off_hours})
 
-    decision = record.decision.model_copy(
-        update={"decision": new, "override": override, "reasons": reasons[:3], "action": action,
-                "applied_action": applied_action_for(new, record.decision.mode)}
-    )
+    at = _now(now)
+    update: dict = {"decision": new, "override": override, "reasons": reasons[:3], "action": action,
+                    "applied_action": applied_action_for(new, record.decision.mode)}
+    if new != current:  # решение повышено: вопросы и срок ответа больше не действуют, срок паузы — с ответа
+        update.update(intervention_fields(action, config, at))
+    decision = record.decision.model_copy(update=update)
     return record.model_copy(
         update={
             "event_type": DecisionEventType.CHALLENGE_ANSWERED,
-            "created_at": _now(now),
+            "created_at": at,
             "applied_rules": applied,
             "decision": decision,
             "challenge_answers": [

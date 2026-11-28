@@ -41,7 +41,9 @@ def test_maria(client: TestClient, core: FakeCore, clock: FakeClock) -> None:
     assert r["payment"]["status"] == "REJECTED" and r["payment"]["outcome_reported"]
     assert [(l.subject_id, l.label, l.scam_type, l.source.value) for l in core.labels] == [
         ("cc_maria", "FRAUD", "SAFE_ACCOUNT", "ANALYST")]
-    assert core.labels[0].case_id == hold["case_id"]
+    assert core.labels[0].case_id == hold["case_id"] and r["sent"] == {"label": "FRAUD", "watchlist": True}
+    assert [(w.payment_id, w.reason, w.case_id) for w in core.watchlist] == [
+        ("cc_maria", "FRAUD_CONFIRMED", hold["case_id"])]
     assert [(p, o) for p, o, _ in core.outcomes] == [("cc_maria", "REJECTED")]
     log = client.get("/operator-log", headers=OP).json()["items"]
     assert [e["decision"] for e in log] == ["hold", "fraud_confirmed"]

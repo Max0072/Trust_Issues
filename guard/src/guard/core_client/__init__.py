@@ -1,7 +1,8 @@
 """guard.core_client — единственное место, где вызывается HTTP API ядра.
 
 POST /v1/decision, /v1/decision/{id}/answers, /v1/payments/{id}/outcome, /v1/labels, /v1/watchlist;
-GET /v1/decision-config (вопросы сценария и срок ответа). Ключ ядра — X-API-Key (GUARD_CORE_KEY).
+GET /v1/decision-config — запасной путь для вопросов сценария и срока ответа, если их нет в ответе
+решения. Ключ ядра — X-API-Key (GUARD_CORE_KEY).
 Таймаут → CoreUnavailable; 4xx → CoreRejected с сообщением ядра. Тела запросов в логи не пишутся.
 """
 
@@ -15,6 +16,7 @@ import httpx
 from pydantic import ValidationError
 
 from guard.contracts import (
+    Action,
     ChallengeAnswer,
     ChallengeInfo,
     ClientQuestion,
@@ -34,24 +36,79 @@ from guard.contracts import (
 log = logging.getLogger("guard.core_client")
 
 _EXPIRES_KEYS = ("expires_after_minutes", "expires_after")
+_ACTION_FIELDS = frozenset(Action.model_fields)
+_EXTRA_FIELDS = frozenset({"questions", "expires_after_minutes", "expires_after", "expires_at", "can_confirm_from",
+                           "confirm_from", "creditor_country", "creditor_iban_last4"})
+"""Разбираются guard сам (терпимо к форме), в строгую валидацию Decision не идут."""
+
+
+def _questions(raw: Any) -> list[ClientQuestion] | None:
+    """Вопросы из ответа ядра: ``options`` — коды, либо ``answers`` = [{code, alarming}] как в
+    конфигурации решений. Пометка «тревожный» отбрасывается. Не список — None."""
+    if not isinstance(raw, list):
+        return None
+    out = []
+    for q in raw:
+        try:
+            if "options" in q:
+                options = [str(o["code"]) if isinstance(o, dict) else str(o) for o in q["options"]]
+            else:
+                options = [str(o["code"]) for o in q.get("answers", [])]
+            out.append(ClientQuestion(question_id=q["question_id"], text=q.get("text", ""),
+                                      options=[o.lstrip("!") for o in options]))
+        except (KeyError, TypeError, AttributeError, ValidationError):
+            continue
+    return out
+
+
+def _when(raw: Any) -> datetime | None:
+    if not isinstance(raw, str):
+        return None
+    try:
+        t = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return t if t.tzinfo is not None else None
+
+
+def _extra(data: dict[str, Any], action: dict[str, Any], *keys: str) -> Any:
+    """Поле сверх контракта: сначала в корне ответа, затем в ``action``."""
+    for src in (data, action):
+        for k in keys:
+            if src.get(k) is not None:
+                return src[k]
+    return None
 
 
 def parse_decision(data: dict[str, Any]) -> CoreDecision:
-    """Ответ ядра → CoreDecision. Поля сверх контракта Decision (applied_action, срок) берутся
-    отдельно, так что новое ядро читается и старым контрактом, и наоборот."""
-    known = {k: v for k, v in data.items() if k in Decision.model_fields}
+    """Ответ ядра → CoreDecision. Поля сверх контракта Decision (applied_action, вопросы, сроки,
+    страна и последние 4 символа IBAN) берутся отдельно, так что новое ядро читается и старым
+    контрактом, и наоборот."""
+    action = data.get("action") if isinstance(data.get("action"), dict) else {}
+    known = {k: v for k, v in data.items() if k in Decision.model_fields and k not in _EXTRA_FIELDS}
+    if action:
+        known["action"] = {k: v for k, v in action.items() if k in _ACTION_FIELDS}
     try:
-        decision = Decision.model_validate(known)
         raw_applied = data.get("applied_action")
         applied = PaymentAction(raw_applied) if raw_applied is not None else None
+        decision = Decision.model_validate(known)
     except (ValidationError, ValueError) as e:
         raise CoreUnavailable(f"ядро вернуло ответ не по контракту Decision: {e.__class__.__name__}") from None
     if applied is None:
         # До появления applied_action: SHADOW — платёж проходит (BUILD-2), иначе применяем decision
         applied = PaymentAction.ALLOW if decision.mode == DecisionMode.SHADOW else decision.decision
-    expires = next((data[k] for k in _EXPIRES_KEYS if isinstance(data.get(k), int)), None)
-    return CoreDecision(decision=decision, applied_action=applied,
-                        applied_action_from_core="applied_action" in data, expires_after_minutes=expires)
+    expires = _extra(data, action, *_EXPIRES_KEYS)
+    country = _extra(data, {}, "creditor_country")
+    last4 = _extra(data, {}, "creditor_iban_last4")
+    return CoreDecision(
+        decision=decision, applied_action=applied, applied_action_from_core="applied_action" in data,
+        expires_after_minutes=expires if isinstance(expires, int) and not isinstance(expires, bool) else None,
+        questions=_questions(_extra(data, action, "questions")),
+        expires_at=_when(_extra(data, action, "expires_at")),
+        can_confirm_from=_when(_extra(data, action, "can_confirm_from", "confirm_from")),
+        creditor_country=country.upper() if isinstance(country, str) and len(country) == 2 else None,
+        creditor_iban_last4=last4[-4:].upper() if isinstance(last4, str) and len(last4) >= 4 else None,
+    )
 
 
 class HttpCoreClient:
@@ -115,7 +172,12 @@ class HttpCoreClient:
         self._call("POST", "/v1/labels", {"labels": [label.model_dump(mode="json")]})
 
     def add_watchlist(self, entry: WatchlistEntry) -> None:
-        self._call("POST", "/v1/watchlist", entry.model_dump(mode="json", exclude_none=True))
+        """Ядро принимает ровно один субъект: ``payment_id`` важнее ``decision_id`` (тот уходит, только
+        если ``payment_id`` нет), счёт — ``account_id``."""
+        body = entry.model_dump(mode="json", exclude_none=True)
+        if "payment_id" in body:
+            body.pop("decision_id", None)
+        self._call("POST", "/v1/watchlist", body)
 
     def challenge_info(self, flow_id: FlowId) -> ChallengeInfo | None:
         """Вопросы сценария из GET /v1/decision-config. Нет конфигурации (ядро без моделей) или ядро

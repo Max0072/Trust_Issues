@@ -41,7 +41,11 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .switch { display: flex; background: var(--bg); border-radius: 10px; padding: 3px; margin: 0 auto; }
 .switch a { padding: 6px 14px; border-radius: 8px; text-decoration: none; color: var(--ink-2); font-weight: 500; }
 .switch a.active { background: #fff; color: var(--ink); box-shadow: 0 1px 2px rgba(0,0,0,.08); }
-.topbar-right { min-width: 120px; text-align: right; }
+.topbar-right { min-width: 120px; text-align: right; white-space: nowrap; }
+.shadow-banner {
+  padding: 10px 20px; text-align: center; font-weight: 700; letter-spacing: .01em;
+  background: var(--amber-soft); color: var(--amber); border-bottom: 2px solid var(--amber);
+}
 
 /* --- layout ------------------------------------------------------------- */
 .layout { padding: 24px; display: grid; gap: 24px; justify-content: center; }

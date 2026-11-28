@@ -25,6 +25,7 @@ import pyarrow.parquet as pq
 from pydantic import BaseModel, Field
 
 from ti import datasets, decision, features, models, monitoring, mule, registry, storage as storage_pkg, training
+from ti import watchlist as watchlist_pkg
 from ti.contracts import (
     CONTROL_CASES_FILE,
     ActiveRelease,
@@ -60,6 +61,12 @@ from ti.contracts import (
     read_control_cases,
     read_dataset_manifest,
     read_labels,
+    LABELS_FILE,
+    MuleAlert,
+    MuleAlertStatus,
+    AccountPolicy,
+    hash_iban,
+    OnlineSnapshot,
     read_model_manifest,
     read_training_report,
     redact_decision_record,
@@ -549,24 +556,121 @@ def run_simulate(config: DecisionConfig | None, s: Settings) -> ThresholdFitRepo
 # ---------------------------------------------------------------------------
 
 
-def _compute_mule_scores(dataset_dir: Path, mule_runner: ModelRunner, grid: datetime) -> dict[str, float]:
+ScoredHook = Callable[[Path], None]
+"""Вызывается с каталогом оценённой таблицы счетов (пока он существует): алерты по дропам."""
+
+
+def _compute_mule_scores(
+    dataset_dir: Path, mule_runner: ModelRunner, grid: datetime, on_scored: ScoredHook | None = None
+) -> dict[str, float]:
     """Снимок признаков счетов на момент сетки ``grid`` → модель 3 → account_id → mule_score."""
     with tempfile.TemporaryDirectory() as tmp:
         snap = features.build_feature_table(
             dataset_dir, SubjectType.ACCOUNT, Path(tmp), as_of=grid, with_labels=False
         )
         scored = mule.score_accounts(Path(tmp) / snap.feature_table_id, mule_runner, Path(tmp))
-        return dict(mule.latest_scores(Path(tmp) / scored.feature_table_id))
+        scored_dir = Path(tmp) / scored.feature_table_id
+        if on_scored is not None:
+            try:
+                on_scored(scored_dir)
+            except Exception:  # noqa: BLE001 - алерты не мешают оценкам и решениям
+                log.exception("алерты по дропам не построены")
+        return dict(mule.latest_scores(scored_dir))
 
 
 def _load_mule_scores(
-    store: OnlineStore, dataset_dir: Path, mule_runner: ModelRunner, as_of: datetime | None
+    store: OnlineStore, dataset_dir: Path, mule_runner: ModelRunner, as_of: datetime | None,
+    on_scored: ScoredHook | None = None,
 ) -> datetime:
     """Оценки модели 3 на момент сетки (полночь UTC ≤ as_of) → онлайн-хранилище с этим моментом
     (та же сетка, что у офлайн-таблицы счетов). Возвращает момент сетки."""
     grid = features.mule_grid_moment(as_of or _now())
-    store.load_mule_scores(_compute_mule_scores(dataset_dir, mule_runner, grid), as_of=grid)
+    scores = (_compute_mule_scores(dataset_dir, mule_runner, grid, on_scored) if on_scored is not None
+              else _compute_mule_scores(dataset_dir, mule_runner, grid))
+    store.load_mule_scores(scores, as_of=grid)
     return grid
+
+
+# ---------------------------------------------------------------------------
+# Метки, алерты по дропам, watchlist
+# ---------------------------------------------------------------------------
+
+_ALERTS_LOCK = threading.Lock()
+
+
+def all_labels(s: Settings, dataset_id: str | None = None) -> list[LabelRow]:
+    """Метки актуального датасета (или ``dataset_id``) и хранилища POST /v1/labels (дубли не мешают:
+    действующую метку выбирает потребитель по known_at)."""
+    out: list[LabelRow] = []
+    ds = dataset_id or current_dataset_id(s)
+    if ds is not None:
+        f = paths.dataset_dir(ds, s.data_root) / LABELS_FILE
+        if f.exists():
+            out.extend(read_labels(f))
+    store_dir = paths.labels_dir(s.data_root)
+    if store_dir.exists():
+        out.extend(read_labels(store_dir))
+    return out
+
+
+def run_mule_alerts(
+    s: Settings, scored_dir: Path, runner: ModelRunner, policy: AccountPolicy, *,
+    dataset_id: str | None = None, now: datetime | None = None,
+) -> list[MuleAlert]:
+    """Новые алерты по оценённой таблице счетов → ``mule/alerts.jsonl``. Метка NOT_MULE по счёту
+    (как и отклонённый алерт) подавляет алерты на ``policy.dismissed_suppress_days`` дней —
+    счёт не выше MONITOR, пока нет новой жалобы (mule.build_alerts)."""
+    path = paths.mule_alerts_path(s.data_root)
+    with _ALERTS_LOCK:
+        existing = effective_alerts(mule.read_alerts(path), all_labels(s, dataset_id))
+        new = mule.build_alerts(scored_dir, policy, model=runner, existing=existing,
+                                labels=all_labels(s, dataset_id), now=now)
+        if new:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            mule.append_alerts(path, new)
+    if new:
+        log.info("алерты по дропам: %d новых", len(new))
+    return new
+
+
+def effective_alerts(alerts: Sequence[MuleAlert], labels: Sequence[LabelRow]) -> list[MuleAlert]:
+    """Статус алерта с учётом меток после его создания: OPEN + метка счёта NOT_MULE → DISMISSED,
+    MULE → CONFIRMED (итог кейса приходит меткой, файл алертов только дописывается)."""
+    latest: dict[str, LabelRow] = {}
+    for row in labels:
+        if row.subject_type != SubjectType.ACCOUNT:
+            continue
+        prev = latest.get(row.subject_id)
+        if prev is None or to_aware(row.known_at) >= to_aware(prev.known_at):
+            latest[row.subject_id] = row
+    out: list[MuleAlert] = []
+    for a in alerts:
+        lab = latest.get(a.account_id)
+        if a.status == MuleAlertStatus.OPEN and lab is not None and to_aware(lab.known_at) >= to_aware(a.created_at):
+            status = MuleAlertStatus.DISMISSED if lab.label == "NOT_MULE" else (
+                MuleAlertStatus.CONFIRMED if lab.label == "MULE" else a.status)
+            a = a.model_copy(update={"status": status})
+        out.append(a)
+    return out
+
+
+def apply_watchlist(
+    snap: OnlineSnapshot, request: PaymentRequest, index: "watchlist_pkg.WatchlistIndex", iban_hash_key: bytes
+) -> OnlineSnapshot:
+    """Записи watchlist (POST /v1/watchlist) → факт ``payee_on_watchlist`` для правила watchlist
+    слоя решений. Метка MULE онлайн-хранилища действует как прежде. Давность получателя для
+    записи watchlist не известна (нет момента первого платежа) — считается недавним: HOLD."""
+    facts = snap.facts
+    if facts.is_own_account or facts.payee_on_watchlist:
+        return snap
+    ih = getattr(request, "creditor_iban_hash", None)
+    if not ih and request.creditor_iban:
+        ih = hash_iban(request.creditor_iban, iban_hash_key)
+    hit = index.match(iban_hash=ih, account_id=facts.payee_account_id, remittance_info=request.remittance_info)
+    if hit is None:
+        return snap
+    new = facts.model_copy(update={"payee_on_watchlist": True, "payee_established": False})
+    return snap.model_copy(update={"facts": new})
 
 
 def _check_fingerprint(dataset_id: str, s: Settings) -> None:
@@ -692,6 +796,10 @@ class DecisionEngine:
         self._mule_lock = threading.Lock()
         self._mule_thread: threading.Thread | None = None
         self._mule_failed: tuple[datetime, datetime] | None = None
+        self._on_scored: ScoredHook | None = None
+        """Живой движок: после оценки счетов строятся алерты по дропам (run_mule_alerts)."""
+        self.watchlist: Callable[[], watchlist_pkg.WatchlistIndex] | None = None
+        """Действующие записи watchlist (хранилище); None — только метки MULE онлайн-хранилища."""
 
     @property
     def degraded(self) -> bool:
@@ -714,10 +822,17 @@ class DecisionEngine:
         _check_fingerprint(dataset_id, s)
         runners = {ModelName(n): models_load(paths.model_package_dir(v, root)) for n, v in models_versions.as_dict().items()}
         store = features.build_online_store(ds_dir, iban_hash_key=s.iban_hash_key, as_of=as_of)
-        grid = _load_mule_scores(store, ds_dir, runners[ModelName.MULE], as_of)
+        on_scored: ScoredHook | None = None
+        if as_of is None and log:  # живой движок: алерты по дропам на каждой полуночи сетки
+            mule_runner, policy = runners[ModelName.MULE], config.account_policy
+
+            def on_scored(scored_dir: Path) -> None:
+                run_mule_alerts(s, scored_dir, mule_runner, policy, dataset_id=dataset_id)
+        grid = _load_mule_scores(store, ds_dir, runners[ModelName.MULE], as_of, on_scored)
         engine = cls(store, runners, config, storage(s).decisions if log else None, dataset_id=dataset_id,
                      memory=memory, iban_hash_key=s.iban_hash_key)
         engine._mule_grid = grid
+        engine._on_scored = on_scored
         engine.status.mule_scores_as_of = grid
         if as_of is None:  # живой движок: оценки пересчитываются при смене суток
             engine._mule_source = (ds_dir, runners[ModelName.MULE])
@@ -793,8 +908,9 @@ class DecisionEngine:
                                         memory=memory)
             else:
                 engine = cls.from_registry(s, memory=memory)
-                if not log_decisions:
+                if not log_decisions:  # без журнала — и без алертов по дропам
                     engine.journal = None
+                    engine._on_scored = None
         except Exception as exc:  # noqa: BLE001 - сервис должен отвечать и без моделей
             log.exception("выпуск не загрузился, режим деградации")
             engine = cls.rules_only(s, reason=f"выпуск не загрузился: {type(exc).__name__}: {exc}", log=log_decisions,
@@ -802,6 +918,7 @@ class DecisionEngine:
         engine.status.load_seconds = round(time.perf_counter() - t0, 3)
         mode = current_service_mode(s).mode  # CLI: режим на момент запуска; Service подставляет свой
         engine.service_mode = lambda: mode
+        engine.watchlist = watchlist_pkg.WatchlistCache(storage(s).watchlist).index  # Service подставляет общий
         if engine.degraded:
             log.warning("решения в режиме деградации (только жёсткие правила): %s", engine.status.degraded_reason)
         else:
@@ -835,7 +952,9 @@ class DecisionEngine:
         dataset_dir, runner = self._mule_source
         t0 = time.perf_counter()
         try:
-            scores = _compute_mule_scores(dataset_dir, runner, grid)
+            hook = self._on_scored
+            scores = (_compute_mule_scores(dataset_dir, runner, grid, hook) if hook is not None
+                      else _compute_mule_scores(dataset_dir, runner, grid))
         except Exception:  # noqa: BLE001 - решения продолжаются на прежних оценках
             log.exception("пересчёт оценок модели 3 на %s не удался", grid.isoformat())
             with self._mule_lock:
@@ -872,6 +991,7 @@ class DecisionEngine:
                 return prev
             t0 = time.perf_counter()
             snap = self.store.snapshot(request)
+            snap = self._with_watchlist(snap, request)
             fraud = scam = None
             if self.runners is None:
                 snap = snap.model_copy(update={"degraded": True, "missing": [*snap.missing, "models"]})
@@ -895,6 +1015,16 @@ class DecisionEngine:
             self.store.record_decision(request, record.decision)
             self.memory.remember(record)
             return record
+
+    def _with_watchlist(self, snap: OnlineSnapshot, request: PaymentRequest) -> OnlineSnapshot:
+        if self.watchlist is None:
+            return snap
+        try:
+            index = self.watchlist()
+        except Exception:  # noqa: BLE001 - хранилище недоступно: остаются метки MULE онлайн-хранилища
+            log.exception("watchlist не прочитан; решение без записей watchlist")
+            return snap
+        return apply_watchlist(snap, request, index, self.iban_hash_key)
 
     def decide(self, request: PaymentRequest) -> Decision:
         return self.decide_record(request).decision

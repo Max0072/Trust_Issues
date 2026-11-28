@@ -96,7 +96,25 @@ const FINAL = new Set(["ALLOWED", "CONFIRMED", "CANCELLED", "EXPIRED", "REJECTED
 // Config and view switch
 // ---------------------------------------------------------------------------
 
-const app = { fake: false, personas: [] };
+const app = { fake: false, personas: [], mode: null };
+
+// Core mode (SHADOW / LIVE): from guard's /healthz (mode of the last decision) and from payment views.
+function setMode(mode) {
+  if (mode !== "SHADOW" && mode !== "LIVE") return;
+  app.mode = mode;
+  const badge = $("#mode-badge");
+  badge.textContent = "Core: " + mode;
+  badge.className = "badge " + (mode === "SHADOW" ? "badge-amber" : "badge-green");
+  badge.hidden = false;
+  $("#shadow-banner").hidden = mode !== "SHADOW";
+}
+async function pollHealth() {
+  try {
+    const hz = await api("GET", "/healthz");
+    if (hz && hz.core_mode) setMode(hz.core_mode);
+  } catch { /* guard down: keep the last known mode */ }
+  setTimeout(pollHealth, 10000);
+}
 
 function setView() {
   const view = (location.hash || "#client").slice(1);
@@ -257,6 +275,7 @@ const client = {
 
   setPayment(view) {
     this.payment = view;
+    if (view && view.mode) setMode(view.mode);
     this.render();
     this.schedulePoll();
   },
@@ -287,7 +306,7 @@ const client = {
     try {
       if (op === "review") {
         const r = await api("POST", `/payments/${encodeURIComponent(id)}/review-request`);
-        toast(r.created ? "Request sent. Support will contact you." : "Support already has your request.");
+        toast(r.created ? "Request sent to the bank's support queue." : "Your request is already in the support queue.");
         this.payment = r.payment;
       } else if (op === "answers") {
         const qs = (this.payment.show && this.payment.show.questions) || [];
@@ -326,7 +345,7 @@ const client = {
   stateView() {
     const p = this.payment, s = p.show || {}, sent = this.sent || {};
     const reasons = (s.reasons || []).map(reasonInfo);
-    const reasonList = (tone) => reasons.length
+    const reasonList = () => reasons.length
       ? h("ul", { class: "reasons" }, reasons.map((r) => h("li", { title: r.code || "" }, r.text))) : null;
     const summary = h("div", { class: "summary" },
       h("span", { class: "muted" }, "To " + (sent.name || "payee")), h("span", { class: "amt" }, money(sent.amount, sent.currency)));
@@ -337,14 +356,17 @@ const client = {
         h("div", { class: "state" }, h("div", { class: "state-icon" }, icon), h("h2", {}, title), text ? h("p", {}, text) : null),
         ...rest);
     const questions = p.can_answer && (s.questions || []).length ? this.questionsView(s.questions) : null;
-    const trusted = s.notify_trusted_contact
-      ? h("div", { class: "note", style: "margin-top:12px" }, "We've also let your trusted contact know.") : null;
+    const shadowNote = p.mode === "SHADOW" && p.decision && p.decision !== "ALLOW"
+      ? h("div", { class: "note", style: "margin-top:12px" },
+          `Shadow mode: the check chose “${t(ACTIONS, p.decision)}”. It was only logged; the transfer was not stopped.`)
+      : null;
 
     switch (p.status) {
       case "ALLOWED":
-        return state("green", "✓", "Money sent", "Your transfer is on its way.", summary, h("div", { class: "stack", style: "margin-top:16px" }, newBtn));
+        return state("green", "✓", "Transfer approved", "Checks passed. The bank can send this transfer.", summary,
+          shadowNote, h("div", { class: "stack", style: "margin-top:16px" }, newBtn));
       case "CONFIRMED":
-        return state("green", "✓", "Money sent", "You confirmed this transfer. It's on its way.", summary,
+        return state("green", "✓", "Transfer confirmed", "You confirmed it. The bank can send this transfer.", summary,
           h("div", { class: "stack", style: "margin-top:16px" }, newBtn));
       case "WARNED":
         return state("amber", "!", "Check before you send", "This transfer has signs we often see in scams.",
@@ -364,10 +386,10 @@ const client = {
           h("div", { class: "state" }, h("div", { class: "muted small" }, "You can confirm in"),
             s.confirm_from ? h("div", { class: "countdown" }, countdown(s.confirm_from, "", "client-refresh")) : h("div", { class: "countdown" }, "—"),
             s.confirm_from ? h("div", { class: "muted small" }, "from " + fmtTime(s.confirm_from)) : null),
-          reasonList(), summary, trusted, questions,
+          reasonList(), summary, questions,
           p.review_case_id
             ? h("div", { class: "note note-green", style: "margin-top:12px" },
-                "Support has your request and will contact you. The pause stays until they finish the check.")
+                "Your request is in the support queue. The pause stays until support finishes the check or the timer runs out.")
             : null,
           h("div", { class: "stack", style: "margin-top:16px" },
             questions ? btn("Submit answers", "answers") : null,
@@ -381,13 +403,13 @@ const client = {
           h("div", { class: "stack", style: "margin-top:16px" }, btn("Send money", "confirm"), btn("Cancel transfer", "cancel", "btn-danger")));
       case "HOLD":
         return state("red", "⏸", "On hold until the bank checks it",
-          "We'll contact you. Don't share codes or move money elsewhere while you wait.",
-          reasonList(), summary, trusted,
+          "The bank's fraud team will review it. Don't share codes or move money elsewhere while you wait.",
+          reasonList(), summary,
           h("div", { class: "stack", style: "margin-top:16px" }, btn("Cancel transfer", "cancel", "btn-danger")));
       case "CANCELLED":
         return state("grey", "✕", "Transfer cancelled", "No money left your account.", summary, h("div", { class: "stack", style: "margin-top:16px" }, newBtn));
       case "EXPIRED":
-        return state("grey", "✕", "Transfer expired", "It wasn't confirmed in time, so we cancelled it. No money left your account.",
+        return state("grey", "✕", "Transfer expired", "It wasn't confirmed in time, so it was cancelled. No money left your account.",
           summary, h("div", { class: "stack", style: "margin-top:16px" }, newBtn));
       case "REJECTED":
         return state("red", "✕", "Transfer stopped", "The bank stopped this transfer to protect you. No money left your account.",
@@ -418,7 +440,7 @@ const operator = {
   filters: { status: "", kind: "", mine: false },
   cases: [], total: 0,
   selectedId: null,
-  detail: null, bankSide: null, caseLog: [], log: [],
+  detail: null, caseLog: [], log: [],
   decision: null, comment: "",
   busy: false, timer: null, lastCard: "", lastList: "",
 
@@ -454,18 +476,14 @@ const operator = {
         api("GET", "/operator-log?limit=100&case_id=" + encodeURIComponent(id), undefined, this.headers()),
       ]);
       this.detail = d; this.caseLog = log.items;
-      const pid = d.case.payment_id;
-      if (pid && (!this.bankSide || this.bankSide.payment_id !== pid)) {
-        const r = await fetch("/demo/payments/" + encodeURIComponent(pid));
-        this.bankSide = r.ok ? await r.json() : { payment_id: pid, missing: true };
-      } else if (!pid) this.bankSide = null;
+      if (d.card && d.card.mode) setMode(d.card.mode);
     } catch (e) {
       if (!quiet) toast(e.message, true);
     }
   },
 
   async select(id) {
-    if (this.selectedId !== id) { this.decision = null; this.comment = ""; this.bankSide = null; }
+    if (this.selectedId !== id) { this.decision = null; this.comment = ""; }
     this.selectedId = id;
     await this.loadCard(id);
     this.render(true);
@@ -482,13 +500,15 @@ const operator = {
     await this.run(async () => {
       const r = await api("POST", `/cases/${encodeURIComponent(this.selectedId)}/resolve`, body, this.headers());
       this.decision = null; this.comment = "";
-      return r;
-    }, "Decision saved.");
+      const sent = [r.sent && r.sent.label ? "label " + r.sent.label : null, r.sent && r.sent.watchlist ? "watchlist entry" : null]
+        .filter(Boolean);
+      return sent.length ? "Decision saved. Sent to the core: " + sent.join(", ") + "." : "Decision saved.";
+    });
   },
 
   async run(fn, okMsg) {
     this.busy = true; this.render(true);
-    try { await fn(); toast(okMsg); }
+    try { const msg = await fn(); toast(typeof msg === "string" ? msg : okMsg); }
     catch (e) { toast(e.message, true); }
     finally { this.busy = false; await this.refresh(); this.render(true); }
   },
@@ -496,7 +516,7 @@ const operator = {
   render(force) {
     const root = $("#operator");
     const listKey = JSON.stringify([this.cases, this.log, this.filters, this.selectedId, this.err, this.name]);
-    const cardKey = JSON.stringify([this.detail, this.caseLog, this.bankSide, this.busy, this.decision]);
+    const cardKey = JSON.stringify([this.detail, this.caseLog, this.busy, this.decision]);
     const typing = document.activeElement && root.contains(document.activeElement) &&
       ["TEXTAREA", "INPUT"].includes(document.activeElement.tagName);
     if (!force && listKey === this.lastList && cardKey === this.lastCard) return;
@@ -536,10 +556,10 @@ const operator = {
 
   card() {
     if (!this.detail || !this.selectedId) return h("div", { class: "card" }, h("div", { class: "card-empty" }, "Pick a case from the queue."));
-    const c = this.detail.case, p = this.detail.payment, b = this.bankSide;
+    const c = this.detail.case, p = this.detail.payment, card = this.detail.card;
     const resolved = c.status === "RESOLVED";
     const kv = (pairs) => h("div", { class: "kv" }, pairs.filter(Boolean).map(([k, v]) => h("div", {}, h("div", { class: "k" }, k), h("div", { class: "v" }, v ?? "—"))));
-    const reasons = (c.reasons || []).map(reasonInfo);
+    const reasons = ((card && card.reasons) || c.reasons || []).map(reasonInfo);
     const maxW = Math.max(0.0001, ...reasons.map((r) => Math.abs(r.weight || 0)));
 
     const parts = [
@@ -554,21 +574,22 @@ const operator = {
         c.mule_score != null ? ["Mule score", c.mule_score.toFixed(2)] : null]),
     ];
     if (c.subject === "PAYMENT") {
+      const payee = card && card.creditor_name
+        ? [card.creditor_name, card.creditor_country, card.creditor_iban_masked].filter(Boolean).join(" · ") : null;
       parts.push(h("h3", {}, "Payment"));
       parts.push(kv([
         ["Payment", h("span", { class: "mono" }, c.payment_id)],
-        b && !b.missing ? ["Amount", money(b.amount, b.currency)] : ["Amount", amountFromSummary(c.summary)],
-        b && !b.missing ? ["Customer", `${b.customer_name || b.customer_id}`] : null,
-        b && !b.missing ? ["Payee", b.creditor_name] : null,
-        b && !b.missing ? ["IBAN", b.creditor_iban_masked] : null,
-        b && !b.missing ? ["Reference", b.remittance_info || "—"] : null,
+        ["Amount", card ? money(card.amount, card.currency) : money(c.amount, c.currency)],
+        card ? ["Customer", h("span", { class: "mono" }, card.customer_id)] : null,
+        card ? ["Payee", payee] : null,
         p ? ["Status now", statusBadge(p.status)] : null,
-        p ? ["Core decision", t(ACTIONS, p.decision)] : null,
-        p ? ["Applied", t(ACTIONS, p.applied_action) + (p.mode === "SHADOW" ? " (shadow)" : "")] : null,
-        p && p.show && p.show.confirm_from ? ["Can confirm from", fmtTime(p.show.confirm_from)] : null,
-        p && p.show && p.show.expires_at ? ["Deadline", fmtTime(p.show.expires_at)] : null,
+        card ? ["Core decision", t(ACTIONS, card.core_decision)] : (c.core_decision ? ["Core decision", t(ACTIONS, c.core_decision)] : null),
+        card ? ["Applied", t(ACTIONS, card.applied_action) + (card.mode === "SHADOW" ? " (shadow)" : "")] : null,
+        card && card.confirm_from ? ["Can confirm from", fmtTime(card.confirm_from)] : null,
+        card && card.expires_at ? ["Deadline", fmtTime(card.expires_at)] : null,
       ]));
-      if (b && b.missing) parts.push(h("p", { class: "muted small" }, "Payment details were entered in another session of this demo app."));
+      if (card && card.notify_trusted_contact) parts.push(h("p", { class: "note", style: "margin-top:8px" },
+        "The core suggests contacting the client's trusted contact. Nobody has been notified automatically."));
     } else {
       parts.push(h("h3", {}, "Account"));
       parts.push(kv([["Account", h("span", { class: "mono" }, c.account_id)], ["Alert", h("span", { class: "mono" }, c.alert_id)],
@@ -581,15 +602,20 @@ const operator = {
         h("span", { style: `width:${Math.round((Math.abs(r.weight || 0) / maxW) * 100)}%` })))))
       : h("p", { class: "muted" }, "No reasons."));
 
-    if (c.subject === "PAYMENT") {
+    if (card) {
       parts.push(h("h3", {}, "Client answers"));
-      const answers = p && p.answers;
-      if (Array.isArray(answers) && answers.length) {
-        parts.push(h("ul", { class: "rlist" }, answers.map((a) => h("li", { style: "grid-template-columns:1fr auto" },
-          h("div", {}, QUESTIONS[a.question_id] || a.question_id), h("strong", {}, OPTIONS[a.value] || a.value)))));
-      } else {
-        parts.push(h("p", { class: "muted small" }, Array.isArray(answers) ? "No answers yet." : "guard does not return client answers."));
-      }
+      const qText = (id) => QUESTIONS[id] || ((card.questions || []).find((q) => q.question_id === id) || {}).text || id;
+      parts.push((card.answers || []).length
+        ? h("ul", { class: "rlist" }, card.answers.map((a) => h("li", { style: "grid-template-columns:1fr auto" },
+            h("div", {}, qText(a.question_id)), h("strong", {}, OPTIONS[a.value] || a.value))))
+        : h("p", { class: "muted small" }, card.flow_id ? "No answers yet." : "No questions were asked."));
+      parts.push(h("h3", {}, "Payment history"));
+      parts.push((card.history || []).length
+        ? h("ul", { class: "loglist" }, card.history.map((e) => h("li", {},
+            h("span", { class: "when" }, fmtTime(e.at)),
+            h("span", {}, EVENTS[e.event] || e.event, e.operator ? [" · ", h("strong", {}, e.operator)] : null,
+              " → ", statusBadge(e.status)))))
+        : h("p", { class: "muted small" }, "Nothing yet."));
     }
 
     parts.push(h("h3", {}, "Decision"));
@@ -635,13 +661,9 @@ function logList(items, withCase) {
       e.action === "resolve" && e.comment ? h("div", { class: "muted small" }, "“" + e.comment + "”") : null))));
 }
 
-function amountFromSummary(summary) {
-  const m = /([\d]+(?:\.\d+)?) ([A-Z]{3})/.exec(summary || "");
-  return m ? money(Number(m[1]), m[2]) : "—";
-}
 function caseLine(c) {
   if (c.kind === "MULE_ALERT") return `Account ${c.account_id || "?"}` + (c.mule_score != null ? ` · mule score ${c.mule_score.toFixed(2)}` : "");
-  const bits = [amountFromSummary(c.summary)];
+  const bits = [money(c.amount, c.currency)];
   if (c.scam_type_guess && c.scam_type_guess !== "UNKNOWN") bits.push(t(SCAM_TYPES, c.scam_type_guess));
   bits.push(c.payment_id);
   return bits.join(" · ");
@@ -668,6 +690,7 @@ function statusBadge(s) {
     app.personas = cfg.personas || [];
   } catch { toast("Can't load demo config.", true); }
   $("#fake-badge").hidden = !app.fake;
+  pollHealth();
   client.render();
   window.addEventListener("hashchange", setView);
   setView();

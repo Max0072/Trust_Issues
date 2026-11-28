@@ -47,7 +47,28 @@ Docker (контекст — корень репозитория): `docker build
 - `POST /cases/{id}/assign` `{"assignee": "..."}`, `POST /cases/{id}/resolve` `{"decision": "...", "comment": "..."}`
 - `GET /operator-log` — журнал действий оператора (только добавление).
 
-`GET /healthz` — без ключа.
+`GET /healthz` — без ключа: `{"status", "core_mode", "core_mode_at"}`, где `core_mode` — режим
+(`SHADOW`/`LIVE`) последнего решения ядра, которое видел guard (в памяти процесса; до первого решения — `null`).
+
+## Что показать клиенту (`show` в ответах `/payments`)
+
+- `reasons: [{code, text}]` — код из справочника ядра и текст ядра как есть; язык интерфейс выбирает по коду.
+- `questions: [{question_id, text, options}]` — `options` — коды ответов; пометки «тревожный» нет.
+- `confirm_from`, `expires_at`.
+
+Вопросы, `expires_at` и `can_confirm_from` берутся из ответа решения ядра; если их там нет —
+вопросы и срок из `GET /v1/decision-config`, пауза и крайний срок — из настроек guard.
+
+## Карточка кейса (`GET /cases/{id}`)
+
+`{"case": Case, "payment": PaymentView | null, "card": PaymentCard | null}`. В `case` — `amount`,
+`currency`, `core_decision`, `reasons` (код, вес, текст), `sent` (что уже доставлено в ядро).
+`card` (для кейсов по платежу): сумма, валюта, имя получателя, страна и `•••• 1234` (только если ядро
+вернуло `creditor_country` / `creditor_iban_last4`), решение ядра и применяемое действие, режим,
+причины, вопросы и ответы клиента, `history` — события платежа (`opened`, `answered`,
+`raised_by_answers`, `operator_release|hold|reject`, `confirmed`, `cancelled`, `expired`) с состоянием
+после события, `notify_trusted_contact` (рекомендация ядра; guard никого не уведомляет). `summary` —
+только для людей, разбирать его не нужно.
 
 ## Состояния платежа
 
@@ -72,8 +93,15 @@ Docker (контекст — корень репозитория): `docker build
 | `REVIEW_REQUEST` | клиент на паузе просит проверку (повтор — тот же кейс) | `release`, `keep`, `hold` |
 | `MULE_ALERT` | `POST /cases` | `mule_confirmed`, `not_mule` |
 
-Метки в ядро: `fraud_confirmed` → FRAUD (платёж отклонён), `honest_confirmed` → HONEST,
-`mule_confirmed` → MULE + `POST /v1/watchlist`, `not_mule` → NOT_MULE. `release` метку не ставит.
+Метки в ядро: `fraud_confirmed` → FRAUD (платёж отклонён) + получатель в `POST /v1/watchlist` по
+`payment_id`, `honest_confirmed` → HONEST, `mule_confirmed` → MULE + `POST /v1/watchlist` по `account_id`,
+`not_mule` → NOT_MULE. `release` метку не ставит. Тело watchlist: `payment_id` или `account_id` (ровно
+один субъект, как требует ядро), `source`, `reason`, `case_id`, `added_at`.
+
+Повтор после сбоя: каждая доставка (метка, watchlist) отмечается в кейсе (`case.sent`) сразу после
+успеха, так что повтор того же решения шлёт только недошедшее. Повтор с другим решением после
+частичной доставки — 409.
 `hold` по кейсу переводит платёж в HOLD и открывает кейс `PAYMENT_HOLD`.
 
-В хранилище, журнале и логах guard нет открытого IBAN: хранятся ответ ядра и идентификаторы.
+В хранилище, журнале и логах guard нет открытого IBAN: хранятся ответ ядра, идентификаторы и имя
+получателя (для карточки оператора).

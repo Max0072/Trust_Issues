@@ -1,5 +1,5 @@
-// UI texts that come from guard/core as codes (or as core's Russian texts) -> short English.
-// Unknown values are shown as they are.
+// UI texts that come from guard/core as codes -> short English. Unknown codes fall back to the
+// text guard sent (or the code itself).
 "use strict";
 
 const REASONS = {
@@ -37,56 +37,12 @@ const REASONS = {
   CUSTOMER_ANSWER: "One of your answers matches a scam pattern",
 };
 
-// guard sends client reasons as the core's Russian texts (ti.contracts.reasons); map them back to codes.
-const REASON_TEXT_RU = [
-  [/^Сумма (в .* больше обычной|намного больше обычной|на уровне самых крупных)/, "AMOUNT_X_P95"],
-  [/^Мгновенный перевод/, "INSTANT_PAYMENT"],
-  [/^Назначение платежа типично/, "SUSPICIOUS_REFERENCE"],
-  [/^Необычное для клиента поведение/, "UNUSUAL_BEHAVIOUR"],
-  [/^Новый получатель$/, "NEW_PAYEE"],
-  [/^Растущие переводы/, "REPEAT_GROWING_PAYEE"],
-  [/^Получатель — криптобиржа/, "CRYPTO_OR_EMI_PAYEE"],
-  [/^Первый перевод за рубеж/, "FIRST_FOREIGN_TRANSFER"],
-  [/^Имя получателя не совпало/, "VOP_MISMATCH_OVERRIDDEN"],
-  [/^Этому получателю/, "PAYEE_MANY_SENDERS"],
-  [/^Счёт получателя похож на счёт-дроп/, "PAYEE_MULE_SCORE"],
-  [/^Клиент в группе повышенного риска/, "VULNERABILITY"],
-  [/(Недавно переведены сбережения|со сбережений переведено)/, "SAVINGS_DRAINED"],
-  [/^Недавно получен кредит/, "NEW_LOAN"],
-  [/(Несколько переводов новым получателям|перевода новым получателям за сутки)/, "SPLIT_PAYMENTS"],
-  [/^Перевод с нового устройства/, "NEW_DEVICE_24H"],
-  [/^Перевод во время телефонного звонка/, "ON_ACTIVE_CALL"],
-  [/^Активен удалённый доступ/, "REMOTE_ACCESS"],
-  [/^Лимит переводов недавно поднят/, "LIMIT_RAISED"],
-  [/^Высокая оценка фрод-системы/, "BANK_FRAUD_SCORE"],
-  [/^Счёт отправителя похож/, "SENDER_MULE_SCORE"],
-  [/новых отправителей за 48 часов/, "MANY_NEW_SENDERS_48H"],
-  [/(Деньги быстро уходят|входящих ушло дальше)/, "PASSTHROUGH_FLOW"],
-  [/^Входящие похожи на переводы жертв/, "VICTIM_INFLOWS"],
-  [/^(Новый или долго не активный счёт|Счёт открыт)/, "NEW_ACCOUNT"],
-  [/^На счёт уже поступали жалобы/, "REPORTED_FRAUD"],
-  [/^Оборот не соответствует/, "TURNOVER_KYC_MISMATCH"],
-  [/^Устройство используется несколькими/, "SHARED_DEVICE"],
-  [/^Счёт связан с известными дропами/, "MULE_NETWORK"],
-  [/^Недавно сменились контакты/, "ACCOUNT_TAKEOVER"],
-  [/^Получатель в списке подтверждённых дропов/, "PAYEE_ON_WATCHLIST"],
-  [/^Тревожный ответ клиента/, "CUSTOMER_ANSWER"],
-];
-
-// Reason may be a code, the core's text, or {code, text}. Returns {code, text}.
+// Reason from guard: {code, text} (client) or {code, weight, text} (operator). Translated by code;
+// an unknown code shows the core's text as is.
 function reasonInfo(r) {
-  if (r && typeof r === "object") {
-    const code = r.code || reasonCode(r.text);
-    return { code, text: REASONS[code] || r.text || String(code), weight: r.weight };
-  }
-  const s = String(r ?? "");
-  const code = REASONS[s] ? s : reasonCode(s);
-  return { code, text: code ? REASONS[code] : s };
-}
-function reasonCode(text) {
-  if (!text) return null;
-  for (const [re, code] of REASON_TEXT_RU) if (re.test(text)) return code;
-  return null;
+  const code = r && r.code ? String(r.code) : null;
+  const text = (code && REASONS[code]) || (r && r.text) || code || "";
+  return { code, text, weight: r && r.weight };
 }
 
 const QUESTIONS = {
@@ -138,7 +94,7 @@ const DECISIONS = {
   release: "Release — client can send now",
   keep: "Keep the pause",
   hold: "Hold the payment",
-  fraud_confirmed: "Fraud — reject payment",
+  fraud_confirmed: "Fraud — reject payment, payee to watchlist",
   honest_confirmed: "Genuine — release",
   mule_confirmed: "Mule account — add to watchlist",
   not_mule: "Not a mule",
@@ -152,6 +108,17 @@ const DECISIONS_BY_KIND = {
 const SCAM_TYPES = {
   SAFE_ACCOUNT: "Safe-account scam", INVESTMENT: "Investment scam", ROMANCE: "Romance scam",
   INVOICE: "Invoice change", PURCHASE: "Purchase scam", OTHER: "Other", UNKNOWN: "Unknown",
+};
+const EVENTS = {
+  opened: "Core decision applied",
+  answered: "Client answered the questions",
+  raised_by_answers: "Answers raised the decision",
+  operator_release: "Operator released",
+  operator_hold: "Operator put on hold",
+  operator_reject: "Operator rejected",
+  confirmed: "Client confirmed",
+  cancelled: "Client cancelled",
+  expired: "Deadline passed",
 };
 const LOG_ACTIONS = { create: "created", assign: "took", resolve: "resolved" };
 const ERRORS = {

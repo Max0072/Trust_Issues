@@ -1,10 +1,16 @@
 """DEMO_FAKE=1: an in-memory stand-in for guard, so the UI can be shown without guard and core.
 
-Same routes and JSON shapes as guard (guard/src/guard/api/app.py). The decision is picked by
-amount (see ``pick``) or by the ``X-Demo-Scenario`` header (ALLOW, WARN, CHALLENGE,
-COOLING_OFF, HOLD). Reasons in the client view are texts, as guard sends them; case reasons
-are objects with codes, as in guard. The pause is short (``cooling_off_s``) so the
-countdown finishes during a demo. Not thread-safe beyond a single lock; state is lost on restart.
+Same routes and JSON shapes as guard (guard/src/guard/api/app.py, guard/README.md). The decision
+is picked by amount (see ``pick``) or by the ``X-Demo-Scenario`` header (ALLOW, WARN, CHALLENGE,
+COOLING_OFF, HOLD). Client reasons are ``{code, text}``, case reasons ``{code, weight, text}``,
+questions carry ``question_id`` and option codes; the UI translates by code. ``GET /cases/{id}``
+returns ``{case, payment, card}`` with structured fields and the payment history.
+
+``mode="SHADOW"`` acts like the core in shadow mode: the decision is computed and returned, but the
+applied action is ALLOW, so nothing is stopped. The fake plays the core too, so the card gets the
+payee's country and last 4 IBAN characters, as guard shows them when the core returns them.
+The pause is short (``cooling_off_s``) so the countdown finishes during a demo. Not thread-safe
+beyond a single lock; state is lost on restart.
 """
 
 from __future__ import annotations
@@ -93,7 +99,12 @@ class _Err(Exception):
 
 class FakeGuard:
     def __init__(self, cooling_off_s: int = 90, challenge_ttl_s: int = 600, confirm_window_s: int = 48 * 3600,
-                 clock: Callable[[], datetime] | None = None, seed: bool = True) -> None:
+                 clock: Callable[[], datetime] | None = None, seed: bool = True, mode: str = "LIVE") -> None:
+        if mode not in ("LIVE", "SHADOW"):
+            raise ValueError("mode must be LIVE or SHADOW")
+        self.mode = mode
+        self.last_mode: str | None = None
+        self.last_mode_at: datetime | None = None
         self.cooling_off_s = cooling_off_s
         self.challenge_ttl_s = challenge_ttl_s
         self.confirm_window_s = confirm_window_s
@@ -122,7 +133,8 @@ class FakeGuard:
                scenario: str | None) -> tuple[int, Any]:
         head = parts[0]
         if head == "healthz":
-            return 200, {"status": "ok", "fake": True}
+            return 200, {"status": "ok", "fake": True, "core_mode": self.last_mode,
+                         "core_mode_at": _iso(self.last_mode_at)}
         if head == "payments":
             if len(parts) == 1 and method == "POST":
                 return 200, self.create_payment(data, scenario)
@@ -148,8 +160,10 @@ class FakeGuard:
             cid = self._id(parts[1])
             if len(parts) == 2 and method == "GET":
                 c = self._case(cid)
-                p = self.view(self._load(c["payment_id"])) if c.get("payment_id") in self.payments else None
-                return 200, {"case": c, "payment": p}
+                if c.get("payment_id") in self.payments:
+                    p = self._load(c["payment_id"])
+                    return 200, {"case": c, "payment": self.view(p), "card": self.card(p)}
+                return 200, {"case": c, "payment": None, "card": None}
             who = self._who(operator)
             if len(parts) == 3 and method == "POST" and parts[2] == "assign":
                 return 200, self.assign(cid, (data or {}).get("assignee") or who, who)
@@ -192,18 +206,26 @@ class FakeGuard:
         if p is None:
             raise _Err(404, "not_found", f"no stopped payment {pid}")
         now = self.now()
-        if p["final"] is None and p["expires_at"] is not None and now >= p["expires_at"]:
-            self._finish(p, "EXPIRED")
+        if p["final"] is None and p["expires_at"] is not None and now >= p["expires_at"] and p["action"] != "HOLD":
+            self._finish(p, "EXPIRED", p["expires_at"])
+            self._event(p, "expired", "guard", at=p["expires_at"])
         return p
 
-    def _finish(self, p: dict[str, Any], final: str) -> None:
-        p["final"], p["final_at"] = final, self.now()
+    def _finish(self, p: dict[str, Any], final: str, at: datetime | None = None) -> None:
+        p["final"], p["final_at"] = final, at or self.now()
 
-    def status(self, p: dict[str, Any]) -> str:
+    def _event(self, p: dict[str, Any], event: str, actor: str, operator: str | None = None,
+               at: datetime | None = None) -> None:
+        """Same shape as guard.contracts.PaymentEvent: state after the event."""
+        at = at or self.now()
+        p["history"].append({"at": _iso(at), "event": event, "actor": actor, "status": self.status(p, at),
+                             "action": p["action"], "operator": operator})
+
+    def status(self, p: dict[str, Any], at: datetime | None = None) -> str:
         """Same order as guard.lifecycle.status."""
         if p["final"] is not None:
             return p["final"]
-        now = self.now()
+        now = at or self.now()
         if p["expires_at"] is not None and now >= p["expires_at"]:
             return "EXPIRED"
         if p["action"] == "HOLD":
@@ -228,15 +250,29 @@ class FakeGuard:
             "can_answer": can_answer,
             "can_request_review": st == "COOLING_OFF",
             "show": {
-                "warning": True, "reasons": [r["text"] for r in p["reasons"]], "flow_id": p["flow_id"],
-                "questions": p["questions"] if can_answer else [],
+                "warning": True, "reasons": [{"code": r["code"], "text": r["text"]} for r in p["reasons"]],
+                "flow_id": p["flow_id"], "questions": p["questions"] if can_answer else [],
                 "confirm_from": _iso(p["confirm_from"]), "expires_at": _iso(p["expires_at"]),
-                "notify_trusted_contact": p["action"] in ("COOLING_OFF", "HOLD"),
             },
             "case_ids": list(p["case_ids"]), "review_case_id": p["review_case_id"],
             "final_at": _iso(p["final_at"]), "outcome_reported": True if p["final"] else None,
-            # Not in guard's PaymentView: the fake shows what an operator card could use.
-            "answers": list(p["answers"]),
+        }
+
+    def card(self, p: dict[str, Any]) -> dict[str, Any]:
+        """guard's PaymentCard: what the operator card shows. No full IBAN."""
+        return {
+            "payment_id": p["payment_id"], "decision_id": p["decision_id"], "customer_id": p["customer_id"],
+            "debtor_account_id": p["debtor_account_id"], "amount": p["amount"], "currency": p["currency"],
+            "requested_at": _iso(p["requested_at"]), "creditor_name": p["creditor_name"],
+            "creditor_country": p["creditor_country"],
+            "creditor_iban_masked": f"•••• {p['creditor_iban_last4']}" if p["creditor_iban_last4"] else None,
+            "status": self.status(p), "core_decision": p["core_decision"], "applied_action": p["action"],
+            "mode": "LIVE", "risk_score": p["risk_score"], "scam_type_guess": p["scam_type_guess"],
+            "reasons": list(p["reasons"]), "flow_id": p["flow_id"], "questions": list(p["questions"]),
+            "answers": list(p["answers"]), "confirm_from": _iso(p["confirm_from"]), "expires_at": _iso(p["expires_at"]),
+            "released_by_operator": p["released_by_operator"], "notify_trusted_contact": p["action"] == "HOLD",
+            "history": list(p["history"]), "final_at": _iso(p["final_at"]),
+            "outcome_reported": True if p["final"] else None,
         }
 
     def _new_case(self, kind: str, p: dict[str, Any] | None = None, **extra: Any) -> dict[str, Any]:
@@ -250,9 +286,12 @@ class FakeGuard:
             "created_at": _iso(now), "updated_at": _iso(now),
             "event_time": _iso(p["requested_at"]) if p else _iso(now),
             "summary": f"{p['amount']:.2f} {p['currency']}, решение ядра {p['core_decision']}" if p else "",
+            "amount": p["amount"] if p else None, "currency": p["currency"] if p else None,
+            "core_decision": p["core_decision"] if p else None,
             "risk_score": p["risk_score"] if p else None, "reasons": list(p["reasons"]) if p else [],
             "scam_type_guess": p["scam_type_guess"] if p else None, "mule_score": None,
             "recommended_action": None, "linked_victims": [], "resolution": None,
+            "sent": {"decision": None, "label": None, "label_at": None, "watchlist_at": None},
         }
         c.update(extra)
         self.cases[c["case_id"]] = c
@@ -296,9 +335,11 @@ class FakeGuard:
         action = sc if sc in ACTIONS else pick(amount)
         spec = SCENARIOS[action]
         decision_id = f"dec_{uuid.uuid4().hex[:12]}"
-        if action == "ALLOW":
-            return {"payment_id": pid, "decision_id": decision_id, "status": "ALLOWED", "decision": "ALLOW",
-                    "applied_action": "ALLOW", "mode": "LIVE", "passes": True,
+        self.last_mode, self.last_mode_at = self.mode, self.now()
+        if action == "ALLOW" or self.mode == "SHADOW":
+            # SHADOW: the decision is only logged by the core; guard keeps no state and the payment passes
+            return {"payment_id": pid, "decision_id": decision_id, "status": "ALLOWED", "decision": action,
+                    "applied_action": "ALLOW", "mode": self.mode, "passes": True,
                     "show": {"warning": False, "reasons": [], "questions": []}}
         now = self.now()
         flow = spec["flow"] if action == "CHALLENGE" else None
@@ -312,9 +353,16 @@ class FakeGuard:
         elif action == "COOLING_OFF":
             confirm_from = now + timedelta(seconds=self.cooling_off_s)
             expires_at = confirm_from + timedelta(seconds=self.confirm_window_s)
+        iban = re.sub(r"\s+", "", str(data.get("creditor_iban") or "")).upper()
         p = {
             "payment_id": pid, "decision_id": decision_id, "customer_id": data.get("customer_id"),
+            "debtor_account_id": data.get("debtor_account_id"),
             "amount": amount, "currency": str(data.get("currency", "EUR")), "requested_at": now,
+            "creditor_name": str(data.get("creditor_name") or "") or None,
+            # As if the core returned creditor_country / creditor_iban_last4 (the full IBAN is not kept)
+            "creditor_country": iban[:2] if len(iban) > 8 else None,
+            "creditor_iban_last4": iban[-4:] if len(iban) > 8 else None,
+            "released_by_operator": False, "history": [],
             "core_decision": action, "action": action, "risk_score": spec["risk"],
             "reasons": [{"code": c, "weight": w, "text": REASON_TEXT[c]} for c, w in spec["reasons"]],
             "scam_type_guess": spec["scam"], "flow_id": flow, "questions": questions, "answers": [],
@@ -322,6 +370,7 @@ class FakeGuard:
             "case_ids": [], "review_case_id": None,
         }
         self.payments[pid] = p
+        self._event(p, "opened", "core")
         if action == "HOLD":
             self._new_case("PAYMENT_HOLD", p)
         return self.view(p)
@@ -333,6 +382,7 @@ class FakeGuard:
         answers = (data or {}).get("answers")
         if not isinstance(answers, list) or not answers:
             raise _Err(422, "validation", "answers required")
+        self.last_mode, self.last_mode_at = self.mode, self.now()
         alarming = {qid: {o.lstrip("!") for o in opts if o.startswith("!")}
                     for qid, _, opts in FLOWS.get(p["flow_id"] or "", [])}
         p["answers"] = [{"question_id": str(a["question_id"]), "value": str(a["value"]),
@@ -342,9 +392,12 @@ class FakeGuard:
             p["confirm_from"] = p["expires_at"] = None
             p["reasons"] = [{"code": "CUSTOMER_ANSWER", "weight": 1.0, "text": REASON_TEXT["CUSTOMER_ANSWER"]},
                             *p["reasons"]][:3]
+            self._event(p, "raised_by_answers", "client")
             self._new_case("ALARMING_ANSWER", p)
-        elif p["confirm_from"] is None:
-            p["confirm_from"] = self.now()
+        else:
+            if p["confirm_from"] is None:
+                p["confirm_from"] = self.now()
+            self._event(p, "answered", "client")
         return self.view(p)
 
     def confirm(self, pid: str) -> dict[str, Any]:
@@ -353,6 +406,7 @@ class FakeGuard:
         if st not in ("WARNED", "READY_TO_CONFIRM"):
             raise _Err(409, "conflict", f"cannot confirm: {st}")
         self._finish(p, "CONFIRMED")
+        self._event(p, "confirmed", "client")
         return self.view(p)
 
     def cancel(self, pid: str) -> dict[str, Any]:
@@ -362,6 +416,7 @@ class FakeGuard:
         if p["final"] is not None:
             raise _Err(409, "conflict", f"already final: {p['final']}")
         self._finish(p, "CANCELLED")
+        self._event(p, "cancelled", "client")
         return self.view(p)
 
     def review_request(self, pid: str) -> dict[str, Any]:
@@ -413,18 +468,24 @@ class FakeGuard:
                         p["expires_at"] = now + timedelta(seconds=self.confirm_window_s)
                     if p["action"] == "HOLD":
                         p["action"] = "COOLING_OFF"
-                    p["confirm_from"] = now
+                    p["confirm_from"], p["released_by_operator"] = now, True
+                    self._event(p, "operator_release", "operator", who)
                 elif decision == "hold":
                     was_hold = p["action"] == "HOLD"
                     p["action"], p["confirm_from"], p["expires_at"] = "HOLD", None, None
+                    self._event(p, "operator_hold", "operator", who)
                     if not was_hold and self._find_case("PAYMENT_HOLD", p["payment_id"]) is None:
                         self._new_case("PAYMENT_HOLD", p)
                 elif decision == "fraud_confirmed":
                     self._finish(p, "REJECTED")
+                    self._event(p, "operator_reject", "operator", who)
         label = {"fraud_confirmed": "FRAUD", "honest_confirmed": "HONEST", "mule_confirmed": "MULE",
                  "not_mule": "NOT_MULE"}.get(decision)
+        watchlist = decision in ("mule_confirmed", "fraud_confirmed")
         c.update(status="RESOLVED", updated_at=_iso(now),
-                 resolution={"decision": decision, "operator": who, "comment": comment, "at": _iso(now)})
+                 resolution={"decision": decision, "operator": who, "comment": comment, "at": _iso(now)},
+                 sent={"decision": decision if label or watchlist else None, "label": label,
+                       "label_at": _iso(now) if label else None, "watchlist_at": _iso(now) if watchlist else None})
         self._log(who, cid, "resolve", decision, comment)
         return {"case": c, "payment": self.view(p) if p else None,
-                "sent": {"label": label, "watchlist": decision == "mule_confirmed"}}
+                "sent": {"label": label, "watchlist": watchlist}}

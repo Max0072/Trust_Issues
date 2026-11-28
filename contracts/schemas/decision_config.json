@@ -15,6 +15,7 @@
       "additionalProperties": false,
       "properties": {
         "thresholds": {
+          "description": "Пороги по счетам-дропам — Лестница «оценка модели 3 → действие по счёту» по убыванию границы; ниже последней — без действия. Ниже границы — больше алертов; выше — меньше. Ограничение счёта — только решением аналитика.\n[en] Mule thresholds — Ladder 'model 3 score → account action', floors descending; below the last — no action. Lower floors mean more alerts; higher mean fewer. Restrictions need an analyst decision.",
           "items": {
             "$ref": "#/$defs/AccountThreshold"
           },
@@ -23,11 +24,13 @@
         },
         "alerts_per_day": {
           "default": 20,
+          "description": "Алертов по счетам в день — Ёмкость аналитиков на алерты по дропам. Больше — больше алертов в очереди; меньше — только самые подозрительные.\n[en] Mule alerts per day — Analyst capacity for mule alerts. Higher queues more alerts; lower keeps only the most suspicious.",
           "title": "Alerts Per Day",
           "type": "number"
         },
         "dismissed_suppress_days": {
           "default": 30,
+          "description": "Тишина после отклонения — Сколько дней после отклонённого алерта счёт не поднимается выше наблюдения (пока нет новой жалобы или общего устройства). Больше — меньше повторов; меньше — быстрее повторный алерт.\n[en] Quiet period after dismissal — Days after a dismissed alert during which the account stays at most at MONITOR (unless a new complaint or shared device). Longer means fewer repeats.",
           "title": "Dismissed Suppress Days",
           "type": "integer"
         }
@@ -42,13 +45,15 @@
       "additionalProperties": false,
       "properties": {
         "min": {
+          "description": "Нижняя граница оценки дропа — С какой оценки «счёт-дроп» действует это действие.\n[en] Mule score floor — From which mule score this action applies.",
           "maximum": 1,
           "minimum": 0,
           "title": "Min",
           "type": "number"
         },
         "action": {
-          "$ref": "#/$defs/AccountAction"
+          "$ref": "#/$defs/AccountAction",
+          "description": "Действие по счёту — Что предложить аналитику для счёта (наблюдение, задержка входящих, ограничение, заморозка).\n[en] Account action — What to suggest to the analyst (monitor, hold inbound, restrict, freeze)."
         }
       },
       "required": [
@@ -62,11 +67,13 @@
       "additionalProperties": false,
       "properties": {
         "code": {
+          "description": "Код ответа — Вариант ответа, который видит и выбирает клиент.\n[en] Answer code — Answer option shown to and chosen by the customer.",
           "title": "Code",
           "type": "string"
         },
         "alarming": {
           "default": false,
+          "description": "Тревожный ответ — Такой ответ повышает решение до действия для тревожных ответов (обычно HOLD).\n[en] Alarming answer — This answer raises the decision to the alarming-answer action (usually HOLD).",
           "title": "Alarming",
           "type": "boolean"
         }
@@ -81,18 +88,21 @@
       "additionalProperties": false,
       "properties": {
         "challenge_or_above": {
+          "description": "Бюджет вопросов — Какую долю честных платежей сегмента можно остановить вопросами (CHALLENGE) или строже. Больше — модель вмешивается чаще и ловит больше мошенничества, но больше честных клиентов видят вопросы; меньше — меньше трения, но больше пропусков. Пороги пересчитываются из бюджета.\n[en] Challenge budget — Share of honest payments in the segment that may get CHALLENGE or stricter. Higher catches more fraud but bothers more honest customers; lower means less friction and more misses. Thresholds are refitted from the budget.",
           "maximum": 1,
           "minimum": 0,
           "title": "Challenge Or Above",
           "type": "number"
         },
         "cooling_off_or_above": {
+          "description": "Бюджет пауз — Какую долю честных платежей сегмента можно поставить на паузу (COOLING_OFF) или задержать. Не больше бюджета вопросов. Больше — больше пауз у честных клиентов; меньше — паузы только в самых рискованных случаях, остальное уходит в вопросы.\n[en] Pause budget — Share of honest payments in the segment that may get COOLING_OFF or HOLD. Not above the challenge budget. Higher means more pauses for honest customers; lower keeps pauses for the riskiest payments only.",
           "maximum": 1,
           "minimum": 0,
           "title": "Cooling Off Or Above",
           "type": "number"
         },
         "hold_cases_per_day": {
+          "description": "Кейсов HOLD в день — Сколько задержанных платежей в день аналитики успевают разобрать. Больше — больше платежей задерживается до решения аналитика; меньше — HOLD только при очень высоком риске.\n[en] HOLD cases per day — How many held payments per day analysts can review. Higher holds more payments for an analyst; lower keeps HOLD for very high risk only.",
           "minimum": 0,
           "title": "Hold Cases Per Day",
           "type": "number"
@@ -112,17 +122,20 @@
         "answers_can_lower": {
           "const": false,
           "default": false,
+          "description": "Ответы понижают решение — Всегда нет: ответы клиента могут только повысить решение (мошенники учат жертв правильным ответам). Менять нельзя.\n[en] Answers can lower — Always false: customer answers can only raise the decision (fraudsters coach victims). Read-only.",
           "title": "Answers Can Lower",
           "type": "boolean"
         },
         "expires_after_minutes": {
           "default": 30,
+          "description": "Срок ответа — Сколько минут клиент может отвечать на вопросы; без ответа платёж отменяется. Больше — удобнее клиенту; меньше — платёж дольше не висит.\n[en] Answer deadline — Minutes the customer has to answer; without answers the payment is cancelled. Longer is more convenient; shorter keeps payments from hanging.",
           "title": "Expires After Minutes",
           "type": "integer"
         },
         "alarming_answer_action": {
           "$ref": "#/$defs/PaymentAction",
-          "default": "HOLD"
+          "default": "HOLD",
+          "description": "Действие при тревожном ответе — До чего повышается решение, если клиент выбрал тревожный ответ.\n[en] Alarming answer action — What the decision is raised to when the customer picks an alarming answer."
         },
         "flows": {
           "additionalProperties": {
@@ -131,6 +144,7 @@
             },
             "type": "array"
           },
+          "description": "Сценарии вопросов — Наборы вопросов по типу схемы (романтика, «безопасный счёт», инвестиции…).\n[en] Question flows — Question sets per scam type (romance, safe account, investment…).",
           "propertyNames": {
             "$ref": "#/$defs/FlowId"
           },
@@ -141,6 +155,7 @@
           "additionalProperties": {
             "$ref": "#/$defs/FlowId"
           },
+          "description": "Тип схемы → сценарий — Какой сценарий вопросов показывать для типа схемы, который назвала модель 2.\n[en] Scam type → flow — Which question flow to show for the scam type predicted by model 2.",
           "propertyNames": {
             "$ref": "#/$defs/ScamType"
           },
@@ -149,7 +164,8 @@
         },
         "default_flow": {
           "$ref": "#/$defs/FlowId",
-          "default": "general_scam"
+          "default": "general_scam",
+          "description": "Сценарий по умолчанию — Сценарий, если тип схемы неизвестен или модели 2 нет.\n[en] Default flow — Flow used when the scam type is unknown or model 2 is unavailable."
         }
       },
       "required": [
@@ -211,6 +227,7 @@
       "description": "Когда потолок существенности не действует (models-and-features.md, слой решений, п. 3).",
       "properties": {
         "institution_types": {
+          "description": "Институты без потолка — Платежи в эти типы учреждений (крипто-провайдеры, EMI) проверяются по полной лестнице при любой сумме. Добавить тип — строже к нему; убрать — мелкие платежи туда не строже WARN.\n[en] Institutions without cap — Payments to these institution types (crypto, EMI) get the full ladder at any amount. Adding a type is stricter for it; removing caps small payments at WARN.",
           "items": {
             "$ref": "#/$defs/InstitutionType"
           },
@@ -219,11 +236,13 @@
         },
         "foreign_payee": {
           "default": true,
+          "description": "Зарубежный получатель без потолка — Включено: платежи получателю в другой стране проверяются по полной лестнице при любой сумме. Выключено — мелкие зарубежные платежи не строже WARN.\n[en] Foreign payee without cap — On: payments to a payee in another country get the full ladder at any amount. Off: small foreign payments are capped at WARN.",
           "title": "Foreign Payee",
           "type": "boolean"
         },
         "payee_mule_score_min": {
           "default": 0.5,
+          "description": "Подозрительный получатель без потолка — С какой оценки «счёт-дроп» (модель 3) у получателя потолок существенности не действует. Меньше — строже к мелким платежам на сомнительные счета; больше — мягче.\n[en] Suspicious payee without cap — From which payee mule score (model 3) the materiality cap no longer applies. Lower is stricter on small payments to doubtful accounts; higher is milder.",
           "title": "Payee Mule Score Min",
           "type": "number"
         }
@@ -280,20 +299,24 @@
       "additionalProperties": false,
       "properties": {
         "question_id": {
+          "description": "Код вопроса — Постоянный идентификатор вопроса в ответах клиента.\n[en] Question id — Stable id of the question in customer answers.",
           "title": "Question Id",
           "type": "string"
         },
         "text": {
+          "description": "Текст вопроса — Что видит клиент.\n[en] Question text — What the customer sees.",
           "title": "Text",
           "type": "string"
         },
         "answer_type": {
           "const": "single_choice",
           "default": "single_choice",
+          "description": "Тип ответа — Сейчас только выбор одного варианта.\n[en] Answer type — Single choice only for now.",
           "title": "Answer Type",
           "type": "string"
         },
         "answers": {
+          "description": "Варианты ответа — Список вариантов; тревожные помечены.\n[en] Answer options — List of options; alarming ones are flagged.",
           "items": {
             "$ref": "#/$defs/AnswerOption"
           },
@@ -326,6 +349,7 @@
       "additionalProperties": false,
       "properties": {
         "customer_types": {
+          "description": "Типы клиентов — Какие типы клиентов попадают в сегмент.\n[en] Customer types — Which customer types belong to the segment.",
           "items": {
             "$ref": "#/$defs/CustomerType"
           },
@@ -333,6 +357,7 @@
           "type": "array"
         },
         "protection_modes": {
+          "description": "Режимы защиты — Какие режимы защиты клиента (обычный, усиленный) попадают в сегмент.\n[en] Protection modes — Which customer protection modes (standard, enhanced) belong to the segment.",
           "items": {
             "$ref": "#/$defs/ProtectionMode"
           },
@@ -351,16 +376,20 @@
       "additionalProperties": false,
       "properties": {
         "name": {
+          "description": "Имя сегмента — Название группы платежей со своими порогами и бюджетами; по нему адресуются настройки сегмента. Менять нельзя.\n[en] Segment name — Name of the payment group with its own thresholds and budgets; segment settings are addressed by it. Read-only.",
           "title": "Name",
           "type": "string"
         },
         "match": {
-          "$ref": "#/$defs/SegmentMatch"
+          "$ref": "#/$defs/SegmentMatch",
+          "description": "Кто в сегменте — Тип клиента и режим защиты, по которым платёж попадает в сегмент. Берётся первый подходящий сегмент по порядку.\n[en] Segment match — Customer type and protection mode that put a payment into the segment. The first matching segment wins."
         },
         "budgets": {
-          "$ref": "#/$defs/Budgets"
+          "$ref": "#/$defs/Budgets",
+          "description": "Бюджеты трения — Сколько честных платежей сегмента можно беспокоить; из них подбираются пороги.\n[en] Friction budgets — How many honest payments of the segment may be interrupted; thresholds are fitted from them."
         },
         "thresholds": {
+          "description": "Пороги — Лестница «оценка риска → действие» по убыванию границы; последняя ступень — граница 0. Решение = первая ступень, чья граница не выше оценки. Выше границы — реже вмешательство; ниже — чаще. Привязаны к шкале текущей модели fraud; обычно подбираются из бюджетов, ручная правка помечается.\n[en] Thresholds — Ladder 'risk score → action', floors descending, the last floor is 0. The first step whose floor is at or below the score decides. Higher floors mean fewer interventions; lower mean more. Tied to the current fraud model scale; usually fitted from budgets, manual edits are flagged.",
           "items": {
             "$ref": "#/$defs/Threshold"
           },
@@ -368,16 +397,19 @@
           "type": "array"
         },
         "materiality_min_amount_eur": {
+          "description": "Порог существенности — Ниже этой суммы решение не строже предупреждения (WARN), если нет исключений (крипто/EMI, зарубеж, подозрительный получатель). Больше — меньше пауз и вопросов на мелких суммах; меньше — строже к небольшим платежам.\n[en] Materiality floor — Below this amount the decision is at most WARN unless an exception applies (crypto/EMI, foreign payee, suspicious payee). Higher means fewer pauses on small amounts; lower is stricter on small payments.",
           "title": "Materiality Min Amount Eur",
           "type": "number"
         },
         "cooling_off_hours": {
+          "description": "Длительность паузы — Сколько часов платёж на паузе (COOLING_OFF) ждёт, прежде чем клиент сможет его подтвердить. Больше — у жертвы больше времени опомниться, но честный клиент ждёт дольше; меньше — быстрее для честных, меньше защиты.\n[en] Pause length — Hours a COOLING_OFF payment waits before the customer can confirm it. Longer gives a victim more time to reconsider but delays honest customers; shorter is faster, less protective.",
           "title": "Cooling Off Hours",
           "type": "integer"
         },
         "notify_trusted_contact_from": {
           "$ref": "#/$defs/PaymentAction",
-          "default": "COOLING_OFF"
+          "default": "COOLING_OFF",
+          "description": "Уведомлять доверенное лицо с — С какого действия сообщать доверенному лицу клиента (если оно указано). Строже — уведомления реже; мягче — чаще.\n[en] Notify trusted contact from — From which action the customer's trusted contact (if any) is notified. Stricter action means fewer notifications; milder means more."
         }
       },
       "required": [
@@ -395,13 +427,15 @@
       "additionalProperties": false,
       "properties": {
         "min": {
+          "description": "Нижняя граница оценки — С какой оценки риска (вероятности мошенничества) действует это действие.\n[en] Score floor — From which risk score (fraud probability) this action applies.",
           "maximum": 1,
           "minimum": 0,
           "title": "Min",
           "type": "number"
         },
         "action": {
-          "$ref": "#/$defs/PaymentAction"
+          "$ref": "#/$defs/PaymentAction",
+          "description": "Действие — Что делать с платежом, чья оценка не ниже границы.\n[en] Action — What to do with a payment whose score is at or above the floor."
         }
       },
       "required": [
@@ -516,11 +550,13 @@
       "properties": {
         "action": {
           "$ref": "#/$defs/PaymentAction",
-          "default": "HOLD"
+          "default": "HOLD",
+          "description": "Действие по watchlist — Что делать с платежом получателю из watchlist (подтверждённый дроп, внешний список) при любой сумме. Итог — строжайшее из этого и решения по порогам.\n[en] Watchlist action — What to do with a payment to a watchlisted payee (confirmed mule, external list) at any amount. The result is the stricter of this and the threshold decision."
         },
         "established_payee_action": {
           "$ref": "#/$defs/PaymentAction",
-          "default": "COOLING_OFF"
+          "default": "COOLING_OFF",
+          "description": "Давний получатель из watchlist — Мягче для привычного получателя: счёт в нашем банке, платили до алерта, сумма ниже порога существенности. Строже — меньше риска, больше трения у постоянных платежей.\n[en] Established watchlisted payee — Milder action for a familiar payee: account in our bank, paid before the alert, amount below materiality. Stricter means less risk, more friction on regular payments."
         }
       },
       "title": "WatchlistRule",
@@ -532,37 +568,45 @@
   "properties": {
     "schema_version": {
       "default": "1.1",
+      "description": "Версия схемы — Версия формата файла конфигурации. Служебное.\n[en] Schema version — Version of the config file format. Internal.",
       "title": "Schema Version",
       "type": "string"
     },
     "version": {
+      "description": "Версия конфигурации — Номер dc-NNNN; выдаёт сервис, каждая правка — новая версия.\n[en] Config version — dc-NNNN number issued by the service; every change is a new version.",
       "title": "Version",
       "type": "string"
     },
     "created_at": {
+      "description": "Создана — Когда создана версия.\n[en] Created at — When the version was created.",
       "format": "date-time",
       "title": "Created At",
       "type": "string"
     },
     "status": {
       "$ref": "#/$defs/ConfigStatus",
-      "default": "DRAFT"
+      "default": "DRAFT",
+      "description": "Статус — Черновик или действующая. Служебное.\n[en] Status — Draft or active. Internal."
     },
     "mode": {
       "$ref": "#/$defs/DecisionMode",
-      "default": "LIVE"
+      "default": "LIVE",
+      "description": "Режим конфигурации — SHADOW: решения считаются и пишутся, но банк применяет ALLOW. Итоговый режим — SHADOW, если он указан здесь, в режиме сервиса или в запросе.\n[en] Config mode — SHADOW: decisions are computed and logged but the bank applies ALLOW. The final mode is SHADOW if set here, in the service mode or in the request."
     },
     "models": {
-      "$ref": "#/$defs/ModelVersions"
+      "$ref": "#/$defs/ModelVersions",
+      "description": "Версии моделей — С какими моделями рассчитаны пороги; меняются только выпуском моделей.\n[en] Model versions — Models the thresholds were fitted for; changed only by a model release."
     },
     "holdout_share": {
       "default": 0.01,
+      "description": "Контрольная доля — Доля платежей, где действуют только жёсткие правила (свой счёт, watchlist), а решение модели только пишется в журнал. Даёт честные метки для обучения и оценки. Больше — точнее оценка, но больше платежей без защиты модели; меньше — наоборот.\n[en] Holdout share — Share of payments where only hard rules (own account, watchlist) apply and the model decision is only logged. Gives unbiased labels. Higher means better evaluation but more payments without model protection.",
       "maximum": 1,
       "minimum": 0,
       "title": "Holdout Share",
       "type": "number"
     },
     "segments": {
+      "description": "Сегменты — Группы платежей со своими бюджетами, порогами, существенностью и паузой. Порядок важен: берётся первый подходящий.\n[en] Segments — Payment groups with their own budgets, thresholds, materiality and pause. Order matters: the first match wins.",
       "items": {
         "$ref": "#/$defs/SegmentPolicy"
       },
@@ -571,19 +615,24 @@
     },
     "own_account_action": {
       "$ref": "#/$defs/PaymentAction",
-      "default": "ALLOW"
+      "default": "ALLOW",
+      "description": "Перевод себе — Действие для перевода на собственный счёт клиента; модель не вызывается.\n[en] Own account transfer — Action for a transfer to the customer's own account; no model call."
     },
     "materiality_exceptions": {
-      "$ref": "#/$defs/MaterialityExceptions"
+      "$ref": "#/$defs/MaterialityExceptions",
+      "description": "Исключения из потолка существенности — Когда мелкий платёж всё равно проверяется по полной лестнице.\n[en] Materiality exceptions — When a small payment still gets the full ladder."
     },
     "watchlist": {
-      "$ref": "#/$defs/WatchlistRule"
+      "$ref": "#/$defs/WatchlistRule",
+      "description": "Правило watchlist — Что делать с платежами получателям из watchlist.\n[en] Watchlist rule — What to do with payments to watchlisted payees."
     },
     "challenge": {
-      "$ref": "#/$defs/ChallengePolicy"
+      "$ref": "#/$defs/ChallengePolicy",
+      "description": "Вопросы клиенту — Сценарии вопросов, тревожные ответы, срок ответа.\n[en] Customer questions — Question flows, alarming answers, answer deadline."
     },
     "account_policy": {
-      "$ref": "#/$defs/AccountPolicy"
+      "$ref": "#/$defs/AccountPolicy",
+      "description": "Счета-дропы — Пороги и ёмкость алертов модели 3.\n[en] Mule accounts — Model 3 thresholds and alert capacity."
     },
     "based_on": {
       "anyOf": [
@@ -595,6 +644,7 @@
         }
       ],
       "default": null,
+      "description": "Основана на — Из какой версии получена эта.\n[en] Based on — Which version this one was derived from.",
       "title": "Based On"
     },
     "fit_report": {
@@ -606,7 +656,8 @@
           "type": "null"
         }
       ],
-      "default": null
+      "default": null,
+      "description": "Отчёт подбора — Итог подбора или симуляции порогов на истории: доли вмешательств, HOLD в день, спасённые евро, недостижимые бюджеты. Служебное.\n[en] Fit report — Result of threshold fitting or simulation on history: intervention shares, HOLD per day, saved euros, unreachable budgets. Internal."
     }
   },
   "required": [
