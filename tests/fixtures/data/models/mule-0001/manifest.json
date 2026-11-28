@@ -1,0 +1,64 @@
+{
+  "schema_version": "1.1",
+  "name": "mule",
+  "version": "mule-0001",
+  "task": "BINARY",
+  "feature_set_version": "fs-1.0",
+  "features": [
+    "new_senders_48h",
+    "passthrough_ratio_24h",
+    "dwell_minutes",
+    "inflow_24h",
+    "inflow_vs_balance",
+    "outflow_new_payees_count",
+    "outflow_crypto_share",
+    "cash_withdrawal_share",
+    "inflow_round_share",
+    "inflow_remittance_keywords",
+    "account_age_days",
+    "dormant_then_active",
+    "reported_fraud_count",
+    "turnover_30d_vs_income",
+    "shared_device_clients",
+    "hops_to_known_mule",
+    "contact_change_days",
+    "age",
+    "employment_status",
+    "income_band",
+    "customer_type",
+    "analyst_dismissed_days"
+  ],
+  "categorical_features": [
+    "employment_status",
+    "customer_type"
+  ],
+  "classes": [
+    "0",
+    "1"
+  ],
+  "calibration": "ISOTONIC",
+  "metrics": {
+    "log_loss": 0.020210794391343042,
+    "brier": 0.00040742236609176595,
+    "pr_auc": 1.0
+  },
+  "dataset_id": "ds_0001",
+  "feature_table_id": "ft_0002",
+  "training_run_id": "tr_0001",
+  "trained_at": "2026-11-27T06:00:00Z",
+  "train_period": {
+    "from": "2026-11-20T00:00:00Z",
+    "to": "2026-11-26T00:00:00Z",
+    "gaps": []
+  },
+  "params": {
+    "iterations": 20,
+    "depth": 3,
+    "learning_rate": 0.3,
+    "random_seed": 7,
+    "verbose": false,
+    "allow_writing_files": false,
+    "thread_count": 1
+  },
+  "cat_missing_token": "__NA__"
+}

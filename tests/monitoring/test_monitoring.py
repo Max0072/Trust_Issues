@@ -48,11 +48,12 @@ def test_counts_and_budgets(records, labels, config) -> None:
     assert s.by_mode == {DecisionMode.LIVE: 6}
     seg = {x.segment: x for x in s.by_segment}
     assert [x.segment for x in s.by_segment] == ["retail_enhanced", "sme_payment", "retail_payment"]
-    assert seg["retail_payment"].decisions == 4 and seg["sme_payment"].decisions == 2
+    # Андреас (pmt_0030) — RETAIL; в SME только pmt_0026 (HOLD)
+    assert seg["retail_payment"].decisions == 5 and seg["sme_payment"].decisions == 1
     assert seg["retail_enhanced"].decisions == 0
-    assert seg["retail_payment"].challenge_or_above_share == 0.25
-    assert seg["retail_payment"].cooling_off_or_above_share == 0.25
-    assert seg["sme_payment"].cooling_off_or_above_share == 0.5
+    assert seg["retail_payment"].challenge_or_above_share == 0.2
+    assert seg["retail_payment"].cooling_off_or_above_share == 0.2
+    assert seg["sme_payment"].cooling_off_or_above_share == 1.0
     assert seg["retail_payment"].budget_challenge_or_above == 0.02
     assert seg["sme_payment"].budget_cooling_off_or_above == 0.01
     assert s.override_counts == {"MATERIALITY_CAP": 1, "OWN_ACCOUNT": 1}

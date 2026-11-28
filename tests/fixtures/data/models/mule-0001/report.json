@@ -1,0 +1,155 @@
+{
+  "schema_version": "1.1",
+  "model_version": "mule-0001",
+  "name": "mule",
+  "dataset_id": "ds_0001",
+  "feature_table_id": "ft_0002",
+  "splits": {
+    "train": {
+      "rows": 12,
+      "positives": 4,
+      "class_counts": {},
+      "from": null,
+      "to": null
+    }
+  },
+  "metrics": {
+    "train": {
+      "log_loss": 0.020210794391343042,
+      "brier": 0.00040742236609176595,
+      "pr_auc": 1.0,
+      "accuracy": null,
+      "extra": {}
+    }
+  },
+  "calibration_curve": [
+    {
+      "bin_lo": 0.0,
+      "bin_hi": 0.5,
+      "mean_predicted": 0.019419485878820537,
+      "fraction_positive": 0.0,
+      "count": 8
+    },
+    {
+      "bin_lo": 0.5,
+      "bin_hi": 1.0,
+      "mean_predicted": 0.9788263025307302,
+      "fraction_positive": 1.0,
+      "count": 4
+    }
+  ],
+  "feature_importance": [
+    {
+      "feature": "dormant_then_active",
+      "importance": 34.311002097438596
+    },
+    {
+      "feature": "analyst_dismissed_days",
+      "importance": 15.53579106585579
+    },
+    {
+      "feature": "new_senders_48h",
+      "importance": 14.469750501315918
+    },
+    {
+      "feature": "outflow_new_payees_count",
+      "importance": 8.538973509589159
+    },
+    {
+      "feature": "passthrough_ratio_24h",
+      "importance": 7.581270884992405
+    },
+    {
+      "feature": "inflow_remittance_keywords",
+      "importance": 5.711961371060245
+    },
+    {
+      "feature": "cash_withdrawal_share",
+      "importance": 4.879523000835783
+    },
+    {
+      "feature": "inflow_24h",
+      "importance": 4.764785600872001
+    },
+    {
+      "feature": "employment_status",
+      "importance": 1.8600413754536524
+    },
+    {
+      "feature": "outflow_crypto_share",
+      "importance": 0.935660632584024
+    }
+  ],
+  "comparison": null,
+  "checks": [
+    {
+      "check_id": "future_feature",
+      "passed": true,
+      "blocking": true,
+      "value": 0.0,
+      "threshold": 0.0,
+      "detail": ""
+    },
+    {
+      "check_id": "calibration",
+      "passed": true,
+      "blocking": true,
+      "value": 0.01,
+      "threshold": 0.05,
+      "detail": ""
+    },
+    {
+      "check_id": "dominant_feature",
+      "passed": true,
+      "blocking": false,
+      "value": 0.343110020974386,
+      "threshold": 0.5,
+      "detail": ""
+    }
+  ],
+  "control_cases": [
+    {
+      "case_id": "maria_safe_account",
+      "passed": true,
+      "decision": "COOLING_OFF",
+      "expect_at_least": "COOLING_OFF",
+      "expect_at_most": null,
+      "risk_score": 0.81,
+      "threshold_action": "COOLING_OFF",
+      "override": null,
+      "segment": "retail_payment",
+      "threshold": null,
+      "detail": ""
+    },
+    {
+      "case_id": "andreas_usual_supplier",
+      "passed": true,
+      "decision": "ALLOW",
+      "expect_at_least": null,
+      "expect_at_most": "ALLOW",
+      "risk_score": 0.01,
+      "threshold_action": "ALLOW",
+      "override": null,
+      "segment": "retail_payment",
+      "threshold": null,
+      "detail": ""
+    },
+    {
+      "case_id": "andreas_new_iban",
+      "passed": true,
+      "decision": "CHALLENGE",
+      "expect_at_least": "CHALLENGE",
+      "expect_at_most": null,
+      "risk_score": 0.2,
+      "threshold_action": "CHALLENGE",
+      "override": null,
+      "segment": "retail_payment",
+      "threshold": null,
+      "detail": ""
+    }
+  ],
+  "decision_config_version": "dc-0001",
+  "notes": [
+    "Образец: обучено на крошечной таблице, метрики на train."
+  ]
+}

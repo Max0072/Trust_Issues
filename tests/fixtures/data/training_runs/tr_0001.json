@@ -1,0 +1,25 @@
+{
+  "schema_version": "1.1",
+  "run_id": "tr_0001",
+  "status": "SUCCEEDED",
+  "dataset_id": "ds_0001",
+  "created_at": "2026-11-27T06:00:00Z",
+  "started_at": "2026-11-27T06:00:00Z",
+  "finished_at": "2026-11-27T06:00:00Z",
+  "feature_tables": {
+    "payments": "ft_0001",
+    "accounts": "ft_0002",
+    "accounts_scored": "ft_0003",
+    "payments_with_mule": "ft_0004"
+  },
+  "models": {
+    "mule": "mule-0001",
+    "fraud": "fraud-0001",
+    "scam_type": "scam_type-0001"
+  },
+  "decision_config_version": "dc-0001",
+  "control_cases_passed": true,
+  "error": null,
+  "warnings": [],
+  "timings_s": {}
+}

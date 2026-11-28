@@ -168,7 +168,9 @@ def champion(registry_path: Path, name: ModelName) -> ModelEntry | None:
     return _champion(load_state(registry_path), ModelName(name))
 
 
-def approve(registry_path: Path, version: str, report: TrainingReport, *, actor: str) -> ModelEntry:
+def approve(
+    registry_path: Path, version: str, report: TrainingReport, *, actor: str, force: bool = False, reason: str = ""
+) -> ModelEntry:
     with _transaction(registry_path) as state:
         entry = _find(state, version)
         if entry.status != ModelStatus.CANDIDATE:
@@ -176,11 +178,31 @@ def approve(registry_path: Path, version: str, report: TrainingReport, *, actor:
         if report.model_version != version:
             raise RegistryError(f"{version}: отчёт относится к {report.model_version}")
         failures = report.blocking_failures
-        if failures:
-            raise RegistryError(f"{version}: блокирующие проверки не пройдены: {', '.join(failures)}")
+        if failures and not force:
+            raise RegistryError(
+                f"{version}: блокирующие проверки не пройдены: {', '.join(failures)} "
+                "(одобрить вопреки им можно только явным force)"
+            )
         entry.status = ModelStatus.CHALLENGER
-        _event(state, "approve", version, actor)
+        if failures:
+            entry.forced_approval = list(failures)
+            detail = f"FORCED: {', '.join(failures)}" + (f"; {reason}" if reason else "")
+        else:
+            detail = reason
+        _event(state, "approve", version, actor, detail)
     return entry
+
+
+def set_active_decision_config(registry_path: Path, decision_config_version: str, *, actor: str) -> RegistryState:
+    """Сделать конфигурацию решений активной без смены моделей (PUT /v1/decision-config).
+    Совместимость конфигурации с CHAMPION проверяет вызывающий (check_config_models)."""
+    with _transaction(registry_path) as state:
+        if _champion(state, ModelName.FRAUD) is None:
+            raise RegistryError("нет CHAMPION модели fraud: конфигурацию решений выпускает promote")
+        prev = state.active_decision_config
+        state.active_decision_config = decision_config_version
+        _event(state, "set_config", decision_config_version, actor, f"from {prev}")
+    return state
 
 
 def promote(registry_path: Path, version: str, *, actor: str) -> ModelEntry:

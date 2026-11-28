@@ -24,6 +24,7 @@ from ti.registry._store import RegistryError, champion, save_state
 __all__ = [
     "RegistryError", "load_state", "next_model_version", "register", "attach_decision_config", "list_models",
     "get_entry", "approve", "promote", "rollback", "active_release", "release_versions", "champion", "save_state",
+    "set_active_decision_config",
 ]
 
 
@@ -60,10 +61,20 @@ def get_entry(registry_path: Path, version: str) -> ModelEntry:
     return _store.get_entry(registry_path, version)
 
 
-def approve(registry_path: Path, version: str, report: TrainingReport, *, actor: str) -> ModelEntry:
-    """CANDIDATE → CHALLENGER. Отказ (RegistryError), если report.blocking_failures не пуст
-    или report.model_version != version."""
-    return _store.approve(registry_path, version, report, actor=actor)
+def approve(
+    registry_path: Path, version: str, report: TrainingReport, *, actor: str, force: bool = False, reason: str = ""
+) -> ModelEntry:
+    """CANDIDATE → CHALLENGER. Отказ (RegistryError), если report.model_version != version или
+    report.blocking_failures не пуст. ``force=True`` одобряет вопреки блокирующим провалам:
+    их список пишется в ModelEntry.forced_approval, а в history — событие approve с detail
+    ``FORCED: ...`` (и ``reason``)."""
+    return _store.approve(registry_path, version, report, actor=actor, force=force, reason=reason)
+
+
+def set_active_decision_config(registry_path: Path, decision_config_version: str, *, actor: str) -> RegistryState:
+    """Активная конфигурация решений = ``decision_config_version`` (модели не меняются);
+    событие set_config в history. Нет CHAMPION модели fraud → RegistryError."""
+    return _store.set_active_decision_config(registry_path, decision_config_version, actor=actor)
 
 
 def promote(registry_path: Path, version: str, *, actor: str) -> ModelEntry:

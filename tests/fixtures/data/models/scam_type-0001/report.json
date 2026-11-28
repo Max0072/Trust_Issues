@@ -1,0 +1,140 @@
+{
+  "schema_version": "1.1",
+  "model_version": "scam_type-0001",
+  "name": "scam_type",
+  "dataset_id": "ds_0001",
+  "feature_table_id": "ft_0004",
+  "splits": {
+    "train": {
+      "rows": 8,
+      "positives": null,
+      "class_counts": {},
+      "from": null,
+      "to": null
+    }
+  },
+  "metrics": {
+    "train": {
+      "log_loss": null,
+      "brier": null,
+      "pr_auc": null,
+      "accuracy": 1.0,
+      "extra": {}
+    }
+  },
+  "calibration_curve": [],
+  "feature_importance": [
+    {
+      "feature": "password_reset_7d",
+      "importance": 10.407801877829993
+    },
+    {
+      "feature": "channel",
+      "importance": 8.532014831294465
+    },
+    {
+      "feature": "payee_added_in_session",
+      "importance": 7.8452747087185895
+    },
+    {
+      "feature": "savings_moved_7d",
+      "importance": 6.211693667437479
+    },
+    {
+      "feature": "income_band",
+      "importance": 5.482154521591814
+    },
+    {
+      "feature": "digital_days",
+      "importance": 5.113548200220821
+    },
+    {
+      "feature": "minutes_since_payee_added",
+      "importance": 4.805823713441626
+    },
+    {
+      "feature": "payee_boc_senders_7d",
+      "importance": 4.327630563963691
+    },
+    {
+      "feature": "amount_eur_log",
+      "importance": 3.4606615240556717
+    },
+    {
+      "feature": "protection_mode",
+      "importance": 3.3738635618136135
+    }
+  ],
+  "comparison": null,
+  "checks": [
+    {
+      "check_id": "future_feature",
+      "passed": true,
+      "blocking": true,
+      "value": 0.0,
+      "threshold": 0.0,
+      "detail": ""
+    },
+    {
+      "check_id": "calibration",
+      "passed": true,
+      "blocking": true,
+      "value": 0.01,
+      "threshold": 0.05,
+      "detail": ""
+    },
+    {
+      "check_id": "dominant_feature",
+      "passed": true,
+      "blocking": false,
+      "value": 0.10407801877829993,
+      "threshold": 0.5,
+      "detail": ""
+    }
+  ],
+  "control_cases": [
+    {
+      "case_id": "maria_safe_account",
+      "passed": true,
+      "decision": "COOLING_OFF",
+      "expect_at_least": "COOLING_OFF",
+      "expect_at_most": null,
+      "risk_score": 0.81,
+      "threshold_action": "COOLING_OFF",
+      "override": null,
+      "segment": "retail_payment",
+      "threshold": null,
+      "detail": ""
+    },
+    {
+      "case_id": "andreas_usual_supplier",
+      "passed": true,
+      "decision": "ALLOW",
+      "expect_at_least": null,
+      "expect_at_most": "ALLOW",
+      "risk_score": 0.01,
+      "threshold_action": "ALLOW",
+      "override": null,
+      "segment": "retail_payment",
+      "threshold": null,
+      "detail": ""
+    },
+    {
+      "case_id": "andreas_new_iban",
+      "passed": true,
+      "decision": "CHALLENGE",
+      "expect_at_least": "CHALLENGE",
+      "expect_at_most": null,
+      "risk_score": 0.2,
+      "threshold_action": "CHALLENGE",
+      "override": null,
+      "segment": "retail_payment",
+      "threshold": null,
+      "detail": ""
+    }
+  ],
+  "decision_config_version": "dc-0001",
+  "notes": [
+    "Образец: обучено на крошечной таблице, метрики на train."
+  ]
+}

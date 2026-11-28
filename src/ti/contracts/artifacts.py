@@ -237,6 +237,10 @@ class ControlCaseResult(_Artifact):
     """Решение по порогам до правил."""
     override: OverrideCode | None = None
     segment: str | None = None
+    threshold: float | None = None
+    """Порог risk_score сегмента на границе ожидания: для expect_at_least — минимум, с которого
+    по порогам выходит ожидаемое действие; для expect_at_most — минимум следующего, более
+    строгого действия (risk_score должен быть ниже). None — порог не применим (свой счёт и т. п.)."""
     detail: str = ""
 
 

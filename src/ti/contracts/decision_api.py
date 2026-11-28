@@ -204,6 +204,9 @@ class Decision(_Strict):
     """format_model_version(...): версии моделей и конфигурации решений."""
     mode: DecisionMode
     latency_ms: int = 0
+    degraded: bool = False
+    """Режим деградации: модели не вызывались (нет выпущенных моделей) или нет части данных
+    о клиенте; решение принято только жёсткими правилами и тем, что известно."""
 
 
 class ChallengeAnswer(_Strict):

@@ -141,6 +141,9 @@ def simulate(payment_table_dir: Path, fraud_scores: pd.DataFrame, config: Decisi
     return _fit.simulate(payment_table_dir, fraud_scores, config)
 
 
-def check_control_case(case: ControlCase, record: DecisionRecord) -> ControlCaseResult:
-    """Сравнить решение с ожиданием контрольного случая (ControlCase.check)."""
-    return _decide.check_control_case(case, record)
+def check_control_case(
+    case: ControlCase, record: DecisionRecord, config: DecisionConfig | None = None
+) -> ControlCaseResult:
+    """Сравнить решение с ожиданием контрольного случая (ControlCase.check). С ``config``
+    результат показывает порог сегмента на границе ожидания (ControlCaseResult.threshold)."""
+    return _decide.check_control_case(case, record, config)

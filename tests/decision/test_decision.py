@@ -165,7 +165,7 @@ def test_own_account_skips_model(config: DecisionConfig, log: list[DecisionRecor
     assert out.decision.override == OverrideCode.OWN_ACCOUNT
     assert out.decision.risk_score == 0.0 and out.decision.reasons == []
     assert out.decision.scam_type_guess == ScamTypeGuess.UNKNOWN
-    assert out.fraud is None and not out.degraded
+    assert out.fraud is None and not out.degraded and not out.decision.degraded
     assert out.decision_id.startswith("dec_") and len(out.decision_id) == 20
 
 
@@ -176,6 +176,7 @@ def test_missing_model_requires_degraded(config: DecisionConfig, log: list[Decis
     degraded = snap(rec).model_copy(update={"degraded": True})
     out = D.decide(rec.request, degraded, None, None, config)
     assert out.degraded and out.threshold_action is None
+    assert out.decision.degraded  # режим деградации виден и в ответе
     assert out.decision.decision == PA.ALLOW  # только жёсткие правила
     wl = snap(rec, payee_on_watchlist=True).model_copy(update={"degraded": True})
     assert D.decide(rec.request, wl, None, None, config).decision.decision == PA.HOLD
@@ -346,19 +347,30 @@ def test_control_cases(config: DecisionConfig, log: list[DecisionRecord]) -> Non
     assert not res.passed and res.decision == PA.CHALLENGE and res.detail.startswith("FAIL")
 
     andreas = cases["andreas_usual_supplier"]
-    sme = base.model_copy(update={"customer_type": CustomerType.SME, "amount_eur": andreas.request.amount,
-                                  "payee_established": True})
-    ok = D.check_control_case(andreas, D.decide(andreas.request, _case_snapshot(andreas, sme), fraud(0.01), None, config))
-    assert ok.passed and ok.decision == PA.ALLOW and ok.expect_at_most == PA.ALLOW
-    bad = D.check_control_case(andreas, D.decide(andreas.request, _case_snapshot(andreas, sme), fraud(0.2), None, config))
-    assert not bad.passed
+    # Андреас — RETAIL (самозанятый), порог существенности 1000 EUR
+    retail = base.model_copy(update={"customer_type": CustomerType.RETAIL, "amount_eur": andreas.request.amount,
+                                     "payee_established": True})
+    ok = D.check_control_case(andreas, D.decide(andreas.request, _case_snapshot(andreas, retail), fraud(0.01), None,
+                                                config), config)
+    assert ok.passed and ok.decision == PA.ALLOW and ok.expect_at_most == PA.ALLOW and ok.segment == "retail_payment"
+    assert ok.threshold == 0.04  # первое действие строже ALLOW — WARN с 0.04
+    bad = D.check_control_case(andreas, D.decide(andreas.request, _case_snapshot(andreas, retail), fraud(0.2), None,
+                                                 config))
+    assert not bad.passed and bad.threshold is None  # без config порог не показывается
 
     new_iban = cases["andreas_new_iban"]
-    sme = sme.model_copy(update={"amount_eur": new_iban.request.amount, "payee_established": False})
-    res = D.check_control_case(new_iban, D.decide(new_iban.request, _case_snapshot(new_iban, sme), fraud(0.15), None, config))
-    assert res.passed and res.decision == PA.CHALLENGE
+    assert new_iban.request.amount >= 1000
+    retail = retail.model_copy(update={"amount_eur": new_iban.request.amount, "payee_established": False})
+    res = D.check_control_case(new_iban, D.decide(new_iban.request, _case_snapshot(new_iban, retail), fraud(0.15),
+                                                  None, config), config)
+    assert res.passed and res.decision == PA.CHALLENGE and res.threshold == 0.12
+    assert "порог >= 0.1200" in res.detail
+    # Ниже порога существенности RETAIL тот же случай упёрся бы в WARN
+    small = retail.model_copy(update={"amount_eur": 999.0, "payee_mule_score": None, "payee_country_differs": False,
+                                      "payee_institution_type": "BANK"})
+    assert D.decide(new_iban.request, _case_snapshot(new_iban, small), fraud(0.9), None, config).decision.decision == PA.WARN
 
-    andreas_rec = D.decide(andreas.request, _case_snapshot(andreas, sme), fraud(0.01), None, config)
+    andreas_rec = D.decide(andreas.request, _case_snapshot(andreas, retail), fraud(0.01), None, config)
     with pytest.raises(ValueError):
         D.check_control_case(maria, andreas_rec)
 

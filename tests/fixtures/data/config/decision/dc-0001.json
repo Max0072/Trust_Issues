@@ -1,0 +1,405 @@
+{
+  "schema_version": "1.0",
+  "version": "dc-0001",
+  "created_at": "2026-11-27T06:00:00Z",
+  "status": "DRAFT",
+  "mode": "LIVE",
+  "models": {
+    "fraud": "fraud-0001",
+    "scam_type": "scam_type-0001",
+    "mule": "mule-0001"
+  },
+  "holdout_share": 0.01,
+  "segments": [
+    {
+      "name": "retail_enhanced",
+      "match": {
+        "customer_types": [
+          "RETAIL"
+        ],
+        "protection_modes": [
+          "ENHANCED"
+        ]
+      },
+      "budgets": {
+        "challenge_or_above": 0.04,
+        "cooling_off_or_above": 0.02,
+        "hold_cases_per_day": 10.0
+      },
+      "thresholds": [
+        {
+          "min": 0.62,
+          "action": "HOLD"
+        },
+        {
+          "min": 0.31,
+          "action": "COOLING_OFF"
+        },
+        {
+          "min": 0.12,
+          "action": "CHALLENGE"
+        },
+        {
+          "min": 0.04,
+          "action": "WARN"
+        },
+        {
+          "min": 0.0,
+          "action": "ALLOW"
+        }
+      ],
+      "materiality_min_amount_eur": 1000.0,
+      "cooling_off_hours": 48,
+      "notify_trusted_contact_from": "COOLING_OFF"
+    },
+    {
+      "name": "sme_payment",
+      "match": {
+        "customer_types": [
+          "SME",
+          "CORPORATE"
+        ],
+        "protection_modes": [
+          "STANDARD",
+          "ENHANCED"
+        ]
+      },
+      "budgets": {
+        "challenge_or_above": 0.02,
+        "cooling_off_or_above": 0.01,
+        "hold_cases_per_day": 10.0
+      },
+      "thresholds": [
+        {
+          "min": 0.62,
+          "action": "HOLD"
+        },
+        {
+          "min": 0.31,
+          "action": "COOLING_OFF"
+        },
+        {
+          "min": 0.12,
+          "action": "CHALLENGE"
+        },
+        {
+          "min": 0.04,
+          "action": "WARN"
+        },
+        {
+          "min": 0.0,
+          "action": "ALLOW"
+        }
+      ],
+      "materiality_min_amount_eur": 5000.0,
+      "cooling_off_hours": 24,
+      "notify_trusted_contact_from": "COOLING_OFF"
+    },
+    {
+      "name": "retail_payment",
+      "match": {
+        "customer_types": [
+          "RETAIL"
+        ],
+        "protection_modes": [
+          "STANDARD"
+        ]
+      },
+      "budgets": {
+        "challenge_or_above": 0.02,
+        "cooling_off_or_above": 0.01,
+        "hold_cases_per_day": 40.0
+      },
+      "thresholds": [
+        {
+          "min": 0.62,
+          "action": "HOLD"
+        },
+        {
+          "min": 0.31,
+          "action": "COOLING_OFF"
+        },
+        {
+          "min": 0.12,
+          "action": "CHALLENGE"
+        },
+        {
+          "min": 0.04,
+          "action": "WARN"
+        },
+        {
+          "min": 0.0,
+          "action": "ALLOW"
+        }
+      ],
+      "materiality_min_amount_eur": 1000.0,
+      "cooling_off_hours": 24,
+      "notify_trusted_contact_from": "COOLING_OFF"
+    }
+  ],
+  "own_account_action": "ALLOW",
+  "materiality_exceptions": {
+    "institution_types": [
+      "CRYPTO_VASP",
+      "EMI"
+    ],
+    "foreign_payee": true,
+    "payee_mule_score_min": 0.5
+  },
+  "watchlist": {
+    "action": "HOLD",
+    "established_payee_action": "COOLING_OFF"
+  },
+  "challenge": {
+    "answers_can_lower": false,
+    "expires_after_minutes": 30,
+    "alarming_answer_action": "HOLD",
+    "flows": {
+      "safe_account_scam": [
+        {
+          "question_id": "called_by",
+          "text": "Вам звонили и просили перевести деньги?",
+          "answer_type": "single_choice",
+          "answers": [
+            {
+              "code": "no",
+              "alarming": false
+            },
+            {
+              "code": "bank_police_support",
+              "alarming": true
+            },
+            {
+              "code": "other_person",
+              "alarming": false
+            }
+          ]
+        },
+        {
+          "question_id": "purpose",
+          "text": "Зачем этот перевод?",
+          "answer_type": "single_choice",
+          "answers": [
+            {
+              "code": "purchase",
+              "alarming": false
+            },
+            {
+              "code": "family",
+              "alarming": false
+            },
+            {
+              "code": "safe_or_new_account",
+              "alarming": true
+            },
+            {
+              "code": "other",
+              "alarming": false
+            }
+          ]
+        },
+        {
+          "question_id": "helper",
+          "text": "Вам кто-то помогает с этим переводом?",
+          "answer_type": "single_choice",
+          "answers": [
+            {
+              "code": "no",
+              "alarming": false
+            },
+            {
+              "code": "relative",
+              "alarming": false
+            },
+            {
+              "code": "remote_access",
+              "alarming": true
+            }
+          ]
+        }
+      ],
+      "investment_scam": [
+        {
+          "question_id": "purpose",
+          "text": "Зачем этот перевод?",
+          "answer_type": "single_choice",
+          "answers": [
+            {
+              "code": "own_account",
+              "alarming": false
+            },
+            {
+              "code": "purchase",
+              "alarming": false
+            },
+            {
+              "code": "promised_income_or_recovery",
+              "alarming": true
+            },
+            {
+              "code": "other",
+              "alarming": false
+            }
+          ]
+        },
+        {
+          "question_id": "helper",
+          "text": "Вам кто-то помогает с этим переводом?",
+          "answer_type": "single_choice",
+          "answers": [
+            {
+              "code": "no",
+              "alarming": false
+            },
+            {
+              "code": "relative",
+              "alarming": false
+            },
+            {
+              "code": "remote_access",
+              "alarming": true
+            }
+          ]
+        }
+      ],
+      "romance_scam": [
+        {
+          "question_id": "met_payee",
+          "text": "Вы встречались с получателем лично?",
+          "answer_type": "single_choice",
+          "answers": [
+            {
+              "code": "yes",
+              "alarming": false
+            },
+            {
+              "code": "online_only",
+              "alarming": true
+            }
+          ]
+        },
+        {
+          "question_id": "purpose",
+          "text": "Зачем этот перевод?",
+          "answer_type": "single_choice",
+          "answers": [
+            {
+              "code": "family",
+              "alarming": false
+            },
+            {
+              "code": "purchase",
+              "alarming": false
+            },
+            {
+              "code": "promised_income_or_recovery",
+              "alarming": true
+            },
+            {
+              "code": "other",
+              "alarming": false
+            }
+          ]
+        }
+      ],
+      "invoice_change": [
+        {
+          "question_id": "details_source",
+          "text": "Откуда у вас эти реквизиты?",
+          "answer_type": "single_choice",
+          "answers": [
+            {
+              "code": "contract_or_known",
+              "alarming": false
+            },
+            {
+              "code": "new_details_by_message",
+              "alarming": true
+            }
+          ]
+        }
+      ],
+      "general_scam": [
+        {
+          "question_id": "called_by",
+          "text": "Вам звонили и просили перевести деньги?",
+          "answer_type": "single_choice",
+          "answers": [
+            {
+              "code": "no",
+              "alarming": false
+            },
+            {
+              "code": "bank_police_support",
+              "alarming": true
+            },
+            {
+              "code": "other_person",
+              "alarming": false
+            }
+          ]
+        },
+        {
+          "question_id": "purpose",
+          "text": "Зачем этот перевод?",
+          "answer_type": "single_choice",
+          "answers": [
+            {
+              "code": "purchase",
+              "alarming": false
+            },
+            {
+              "code": "family",
+              "alarming": false
+            },
+            {
+              "code": "safe_or_new_account",
+              "alarming": true
+            },
+            {
+              "code": "promised_income_or_recovery",
+              "alarming": true
+            },
+            {
+              "code": "other",
+              "alarming": false
+            }
+          ]
+        }
+      ]
+    },
+    "scam_type_flows": {
+      "SAFE_ACCOUNT": "safe_account_scam",
+      "INVESTMENT": "investment_scam",
+      "ROMANCE": "romance_scam",
+      "INVOICE": "invoice_change",
+      "PURCHASE": "general_scam",
+      "OTHER": "general_scam"
+    },
+    "default_flow": "general_scam"
+  },
+  "account_policy": {
+    "thresholds": [
+      {
+        "min": 0.9,
+        "action": "FREEZE_AND_REPORT"
+      },
+      {
+        "min": 0.75,
+        "action": "RESTRICT_OUTBOUND"
+      },
+      {
+        "min": 0.5,
+        "action": "HOLD_INBOUND"
+      },
+      {
+        "min": 0.3,
+        "action": "MONITOR"
+      }
+    ],
+    "alerts_per_day": 20.0,
+    "dismissed_suppress_days": 30
+  },
+  "based_on": null,
+  "fit_report": null
+}

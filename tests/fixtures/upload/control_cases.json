@@ -44,7 +44,7 @@
     },
     {
       "case_id": "andreas_usual_supplier",
-      "description": "Андреас (SME) платит привычному поставщику",
+      "description": "Андреас (RETAIL, самозанятый) платит привычному поставщику",
       "request": {
         "payment_id": "cc_andreas_usual",
         "customer_id": "cust_andreas",
@@ -84,12 +84,12 @@
     },
     {
       "case_id": "andreas_new_iban",
-      "description": "Андреас платит тому же поставщику на новый IBAN (выше потолка существенности SME)",
+      "description": "Андреас платит тому же поставщику на новый IBAN, сумма от 1 000 EUR (порог существенности RETAIL)",
       "request": {
         "payment_id": "cc_andreas_new_iban",
         "customer_id": "cust_andreas",
         "debtor_account_id": "acc_andreas_biz",
-        "amount": 18000.0,
+        "amount": 12000.0,
         "currency": "EUR",
         "creditor_iban": "CY75005001280000000000000777",
         "creditor_name": "Olive Supplies Ltd",

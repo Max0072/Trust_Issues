@@ -16,14 +16,14 @@ class ContractMismatch(Exception):
 
 DATASET_SCHEMA_VERSION = "1.0"
 FEATURE_TABLE_SCHEMA_VERSION = "1.0"
-MODEL_PACKAGE_SCHEMA_VERSION = "1.0"
+MODEL_PACKAGE_SCHEMA_VERSION = "1.1"  # 1.1: ControlCaseResult.threshold
 DECISION_CONFIG_SCHEMA_VERSION = "1.0"
-DECISION_LOG_SCHEMA_VERSION = "1.0"
+DECISION_LOG_SCHEMA_VERSION = "1.1"  # 1.1: Decision.degraded
 LABELS_SCHEMA_VERSION = "1.0"
 # Служебные файлы (не артефакты границы, но тоже версионируются).
 CONTROL_CASES_SCHEMA_VERSION = "1.0"
-REGISTRY_SCHEMA_VERSION = "1.0"
-TRAINING_RUN_SCHEMA_VERSION = "1.0"
+REGISTRY_SCHEMA_VERSION = "1.1"  # 1.1: ModelEntry.forced_approval
+TRAINING_RUN_SCHEMA_VERSION = "1.1"  # 1.1: TrainingRun.warnings, timings_s
 
 ARTIFACT_SCHEMA_VERSIONS: dict[str, str] = {
     "dataset": DATASET_SCHEMA_VERSION,

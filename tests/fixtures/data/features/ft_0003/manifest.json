@@ -1,0 +1,58 @@
+{
+  "schema_version": "1.0",
+  "feature_table_id": "ft_0003",
+  "subject": "ACCOUNT",
+  "feature_set_version": "fs-1.0",
+  "dataset_id": "ds_0001",
+  "created_at": "2026-11-27T06:00:00Z",
+  "key_columns": [
+    "account_id",
+    "customer_id",
+    "as_of"
+  ],
+  "fact_columns": [],
+  "feature_columns": [
+    "new_senders_48h",
+    "passthrough_ratio_24h",
+    "dwell_minutes",
+    "inflow_24h",
+    "inflow_vs_balance",
+    "outflow_new_payees_count",
+    "outflow_crypto_share",
+    "cash_withdrawal_share",
+    "inflow_round_share",
+    "inflow_remittance_keywords",
+    "account_age_days",
+    "dormant_then_active",
+    "reported_fraud_count",
+    "turnover_30d_vs_income",
+    "shared_device_clients",
+    "hops_to_known_mule",
+    "contact_change_days",
+    "age",
+    "employment_status",
+    "income_band",
+    "customer_type",
+    "analyst_dismissed_days"
+  ],
+  "categorical_features": [
+    "employment_status",
+    "customer_type"
+  ],
+  "label_columns": [
+    "label",
+    "label_derived",
+    "label_event_time",
+    "label_known_at"
+  ],
+  "extra_columns": [
+    "mule_score"
+  ],
+  "rows": 52,
+  "as_of_from": "2026-11-20T00:00:00Z",
+  "as_of_to": "2026-11-26T00:00:00Z",
+  "labels_cutoff": "2026-11-26T23:00:00Z",
+  "point_in_time_violations": 0,
+  "derived_from": "ft_0002",
+  "mule_scores_from": "mule-0001"
+}

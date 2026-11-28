@@ -1,0 +1,107 @@
+{
+  "schema_version": "1.1",
+  "entries": [
+    {
+      "name": "mule",
+      "version": "mule-0001",
+      "status": "CHAMPION",
+      "package_dir": "models/mule-0001",
+      "training_run_id": "tr_0001",
+      "feature_set_version": "fs-1.0",
+      "decision_config_version": "dc-0001",
+      "registered_at": "2026-11-27T06:00:00Z",
+      "metrics": {},
+      "forced_approval": []
+    },
+    {
+      "name": "fraud",
+      "version": "fraud-0001",
+      "status": "CHAMPION",
+      "package_dir": "models/fraud-0001",
+      "training_run_id": "tr_0001",
+      "feature_set_version": "fs-1.0",
+      "decision_config_version": "dc-0001",
+      "registered_at": "2026-11-27T06:00:00Z",
+      "metrics": {},
+      "forced_approval": []
+    },
+    {
+      "name": "scam_type",
+      "version": "scam_type-0001",
+      "status": "CHAMPION",
+      "package_dir": "models/scam_type-0001",
+      "training_run_id": "tr_0001",
+      "feature_set_version": "fs-1.0",
+      "decision_config_version": "dc-0001",
+      "registered_at": "2026-11-27T06:00:00Z",
+      "metrics": {},
+      "forced_approval": []
+    }
+  ],
+  "active_decision_config": "dc-0001",
+  "history": [
+    {
+      "at": "2026-11-27T06:00:00Z",
+      "action": "register",
+      "version": "mule-0001",
+      "actor": "fixture",
+      "detail": ""
+    },
+    {
+      "at": "2026-11-27T06:00:00Z",
+      "action": "approve",
+      "version": "mule-0001",
+      "actor": "fixture",
+      "detail": ""
+    },
+    {
+      "at": "2026-11-27T06:00:00Z",
+      "action": "promote",
+      "version": "mule-0001",
+      "actor": "fixture",
+      "detail": ""
+    },
+    {
+      "at": "2026-11-27T06:00:00Z",
+      "action": "register",
+      "version": "fraud-0001",
+      "actor": "fixture",
+      "detail": ""
+    },
+    {
+      "at": "2026-11-27T06:00:00Z",
+      "action": "approve",
+      "version": "fraud-0001",
+      "actor": "fixture",
+      "detail": ""
+    },
+    {
+      "at": "2026-11-27T06:00:00Z",
+      "action": "promote",
+      "version": "fraud-0001",
+      "actor": "fixture",
+      "detail": ""
+    },
+    {
+      "at": "2026-11-27T06:00:00Z",
+      "action": "register",
+      "version": "scam_type-0001",
+      "actor": "fixture",
+      "detail": ""
+    },
+    {
+      "at": "2026-11-27T06:00:00Z",
+      "action": "approve",
+      "version": "scam_type-0001",
+      "actor": "fixture",
+      "detail": ""
+    },
+    {
+      "at": "2026-11-27T06:00:00Z",
+      "action": "promote",
+      "version": "scam_type-0001",
+      "actor": "fixture",
+      "detail": ""
+    }
+  ]
+}

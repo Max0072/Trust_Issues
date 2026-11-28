@@ -1,0 +1,155 @@
+{
+  "schema_version": "1.1",
+  "model_version": "fraud-0001",
+  "name": "fraud",
+  "dataset_id": "ds_0001",
+  "feature_table_id": "ft_0004",
+  "splits": {
+    "train": {
+      "rows": 23,
+      "positives": 8,
+      "class_counts": {},
+      "from": null,
+      "to": null
+    }
+  },
+  "metrics": {
+    "train": {
+      "log_loss": 0.012544853138501197,
+      "brier": 0.0001868462240292202,
+      "pr_auc": 1.0,
+      "accuracy": null,
+      "extra": {}
+    }
+  },
+  "calibration_curve": [
+    {
+      "bin_lo": 0.0,
+      "bin_hi": 0.5,
+      "mean_predicted": 0.010308093254630817,
+      "fraction_positive": 0.0,
+      "count": 15
+    },
+    {
+      "bin_lo": 0.5,
+      "bin_hi": 1.0,
+      "mean_predicted": 0.9835330775340747,
+      "fraction_positive": 1.0,
+      "count": 8
+    }
+  ],
+  "feature_importance": [
+    {
+      "feature": "bank_fraud_score",
+      "importance": 42.1121856074157
+    },
+    {
+      "feature": "amount_eur_log",
+      "importance": 13.046922111127348
+    },
+    {
+      "feature": "payee_prior_payments_60d",
+      "importance": 12.8652269516769
+    },
+    {
+      "feature": "payee_new_senders_48h",
+      "importance": 11.529759709317814
+    },
+    {
+      "feature": "currency_differs",
+      "importance": 5.706159359584818
+    },
+    {
+      "feature": "amount_to_new_payees_24h",
+      "importance": 3.325956367107973
+    },
+    {
+      "feature": "screen_sharing_active",
+      "importance": 2.769258609150441
+    },
+    {
+      "feature": "payee_boc_senders_7d",
+      "importance": 2.50470166066167
+    },
+    {
+      "feature": "minutes_since_payee_added",
+      "importance": 1.4659670729709762
+    },
+    {
+      "feature": "device_age_hours",
+      "importance": 0.6429241574321193
+    }
+  ],
+  "comparison": null,
+  "checks": [
+    {
+      "check_id": "future_feature",
+      "passed": true,
+      "blocking": true,
+      "value": 0.0,
+      "threshold": 0.0,
+      "detail": ""
+    },
+    {
+      "check_id": "calibration",
+      "passed": true,
+      "blocking": true,
+      "value": 0.01,
+      "threshold": 0.05,
+      "detail": ""
+    },
+    {
+      "check_id": "dominant_feature",
+      "passed": true,
+      "blocking": false,
+      "value": 0.421121856074157,
+      "threshold": 0.5,
+      "detail": ""
+    }
+  ],
+  "control_cases": [
+    {
+      "case_id": "maria_safe_account",
+      "passed": true,
+      "decision": "COOLING_OFF",
+      "expect_at_least": "COOLING_OFF",
+      "expect_at_most": null,
+      "risk_score": 0.81,
+      "threshold_action": "COOLING_OFF",
+      "override": null,
+      "segment": "retail_payment",
+      "threshold": null,
+      "detail": ""
+    },
+    {
+      "case_id": "andreas_usual_supplier",
+      "passed": true,
+      "decision": "ALLOW",
+      "expect_at_least": null,
+      "expect_at_most": "ALLOW",
+      "risk_score": 0.01,
+      "threshold_action": "ALLOW",
+      "override": null,
+      "segment": "retail_payment",
+      "threshold": null,
+      "detail": ""
+    },
+    {
+      "case_id": "andreas_new_iban",
+      "passed": true,
+      "decision": "CHALLENGE",
+      "expect_at_least": "CHALLENGE",
+      "expect_at_most": null,
+      "risk_score": 0.2,
+      "threshold_action": "CHALLENGE",
+      "override": null,
+      "segment": "retail_payment",
+      "threshold": null,
+      "detail": ""
+    }
+  ],
+  "decision_config_version": "dc-0001",
+  "notes": [
+    "Образец: обучено на крошечной таблице, метрики на train."
+  ]
+}

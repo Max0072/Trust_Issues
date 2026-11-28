@@ -1,14 +1,22 @@
-"""Команды `ti ...` (BUILD.md, «Команды»). Слой сборки: тела вызывают ti.api.pipeline и модули."""
+"""Команды `ti ...` (BUILD.md, «Команды»). Слой сборки: тела вызывают ti.api.pipeline и модули.
+
+Ошибки (данные отклонены, обучение невозможно, реестр отказал) печатаются одной строкой
+в stderr без трассировки; код выхода 1. `ti bootstrap`, остановленный на approve, — код 2.
+"""
 
 from __future__ import annotations
 
+import functools
 import getpass
 import json
+import logging
+import os
 from enum import StrEnum
 from pathlib import Path
+from typing import Callable, TypeVar
 
 import typer
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from ti.contracts import ModelName, PaymentRequest, SubjectType, paths
 
@@ -17,19 +25,18 @@ datasets_app = typer.Typer(help="Версии датасета.", no_args_is_hel
 features_app = typer.Typer(help="Таблицы признаков.", no_args_is_help=True)
 models_app = typer.Typer(help="Реестр моделей.", no_args_is_help=True)
 thresholds_app = typer.Typer(help="Пороги слоя решений.", no_args_is_help=True)
-demo_app = typer.Typer(help="Демо.", no_args_is_help=True)
 contracts_app = typer.Typer(help="Контракты и JSON Schema.", no_args_is_help=True)
 for sub, name in (
     (datasets_app, "datasets"),
     (features_app, "features"),
     (models_app, "models"),
     (thresholds_app, "thresholds"),
-    (demo_app, "demo"),
     (contracts_app, "contracts"),
 ):
     app.add_typer(sub, name=name)
 
 DEFAULT_SCHEMAS_DIR = Path(__file__).resolve().parents[2] / "contracts" / "schemas"
+F = TypeVar("F", bound=Callable[..., object])
 
 
 class FeatureSubject(StrEnum):
@@ -44,44 +51,59 @@ def _settings():
 
 
 def _print(obj: object) -> None:
+    from ti.api.pipeline import dump
+
     if isinstance(obj, BaseModel):
         typer.echo(obj.model_dump_json(indent=2, by_alias=True))
-    elif isinstance(obj, list) and all(isinstance(o, BaseModel) for o in obj):
-        typer.echo(json.dumps([o.model_dump(mode="json", by_alias=True) for o in obj], ensure_ascii=False, indent=2))
     else:
-        typer.echo(json.dumps(obj, ensure_ascii=False, indent=2, default=str))
+        typer.echo(json.dumps(dump(obj), ensure_ascii=False, indent=2, default=str))
 
 
 def _actor(actor: str | None) -> str:
-    return actor or getpass.getuser()
+    return actor or os.environ.get("USER") or getpass.getuser()
 
 
-# --- generate / datasets / features ----------------------------------------
+def _errors(fn: F) -> F:
+    """Известные ошибки → одна строка в stderr и код 1, без трассировки."""
+
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        from ti.datasets import DatasetRejected
+        from ti.registry import RegistryError
+        from ti.contracts.versions import ContractMismatch
+        from ti.training import TrainingDataError
+
+        try:
+            return fn(*args, **kwargs)
+        except (typer.Exit, typer.Abort):
+            raise
+        except DatasetRejected as exc:
+            _print(exc.report)
+            typer.echo("Ошибка: данные отклонены проверками (см. отчёт выше)", err=True)
+            raise typer.Exit(code=1)
+        except (RegistryError, ContractMismatch, TrainingDataError, ValueError, FileNotFoundError,
+                RuntimeError, ValidationError) as exc:
+            typer.echo(f"Ошибка: {type(exc).__name__}: {exc}", err=True)
+            raise typer.Exit(code=1)
+
+    return wrapper  # type: ignore[return-value]
 
 
-@app.command()
-def generate(
-    out: Path = typer.Option(..., "--out", help="Папка для файлов сущностей"),
-    customers: int = typer.Option(2000, "--customers"),
-    seed: int = typer.Option(42, "--seed"),
-) -> None:
-    """Синтетика в формате контракта загрузки."""
-    from ti.api.pipeline import run_generate
+@app.callback()
+def _main(verbose: bool = typer.Option(False, "--verbose", "-v", help="Подробный журнал процесса")) -> None:
+    logging.basicConfig(level=logging.INFO if verbose else logging.WARNING, format="%(levelname)s %(name)s: %(message)s")
 
-    _print(run_generate(out, customers=customers, seed=seed))
+
+# --- datasets / features ----------------------------------------------------
 
 
 @datasets_app.command("commit")
+@_errors
 def datasets_commit(src_dir: Path = typer.Argument(..., exists=True, file_okay=False)) -> None:
     """Проверка → версия датасета; печатает id и отчёт."""
     from ti.api.pipeline import run_commit
-    from ti.datasets import DatasetRejected
 
-    try:
-        _print(run_commit(src_dir, _settings()))
-    except DatasetRejected as exc:
-        _print(exc.report)
-        raise typer.Exit(code=1)
+    _print(run_commit(src_dir, _settings()))
 
 
 @datasets_app.command("list")
@@ -93,6 +115,7 @@ def datasets_list() -> None:
 
 
 @features_app.command("build")
+@_errors
 def features_build(
     dataset: str = typer.Option(..., "--dataset"),
     for_: FeatureSubject = typer.Option(..., "--for"),
@@ -110,9 +133,17 @@ def features_build(
 @app.command()
 def train(dataset: str = typer.Option(..., "--dataset")) -> None:
     """3 → 1 → 2, отчёт, черновик порогов, контрольные случаи."""
-    from ti.api.pipeline import run_training
+    from ti.api.pipeline import read_training_run, run_training
 
-    _print(run_training(dataset, _settings()))
+    s = _settings()
+    try:
+        _print(run_training(dataset, s))
+    except Exception as exc:  # noqa: BLE001 - статус запуска уже записан
+        runs = sorted((paths.data_dir(s.data_root) / "training_runs").glob("tr_*.json"))
+        if runs:
+            _print(read_training_run(runs[-1].stem, s))
+        typer.echo(f"Ошибка: обучение не выполнено: {type(exc).__name__}: {exc}", err=True)
+        raise typer.Exit(code=1)
 
 
 @models_app.command("list")
@@ -123,14 +154,21 @@ def models_list() -> None:
 
 
 @models_app.command("approve")
-def models_approve(version: str, actor: str | None = typer.Option(None, "--actor")) -> None:
-    """CANDIDATE → CHALLENGER (если проверки и контрольные случаи пройдены)."""
+@_errors
+def models_approve(
+    version: str,
+    actor: str | None = typer.Option(None, "--actor"),
+    force: bool = typer.Option(False, "--force", help="Одобрить вопреки блокирующим провалам (пишется в реестр)"),
+    reason: str = typer.Option("", "--reason", help="Почему одобрено (в историю реестра)"),
+) -> None:
+    """CANDIDATE → CHALLENGER (если проверки и контрольные случаи пройдены, иначе только с --force)."""
     from ti.api.pipeline import run_approve
 
-    _print(run_approve(version, _settings(), actor=_actor(actor)))
+    _print(run_approve(version, _settings(), actor=_actor(actor), force=force, reason=reason))
 
 
 @models_app.command("promote")
+@_errors
 def models_promote(version: str, actor: str | None = typer.Option(None, "--actor")) -> None:
     """CHALLENGER → CHAMPION вместе с порогами."""
     from ti.api.pipeline import run_promote
@@ -139,6 +177,7 @@ def models_promote(version: str, actor: str | None = typer.Option(None, "--actor
 
 
 @models_app.command("rollback")
+@_errors
 def models_rollback(name: ModelName, actor: str | None = typer.Option(None, "--actor")) -> None:
     """Вернуть прошлую пару «модель + пороги»."""
     from ti.api.pipeline import run_rollback
@@ -147,6 +186,7 @@ def models_rollback(name: ModelName, actor: str | None = typer.Option(None, "--a
 
 
 @thresholds_app.command("fit")
+@_errors
 def thresholds_fit(model: str = typer.Option(..., "--model", help="Версия модели fraud, например fraud-0001")) -> None:
     """Пороги из бюджетов → черновик конфигурации решений."""
     from ti.api.pipeline import run_fit_thresholds
@@ -154,16 +194,20 @@ def thresholds_fit(model: str = typer.Option(..., "--model", help="Версия 
     _print(run_fit_thresholds(model, _settings()))
 
 
-# --- decide / monitor -------------------------------------------------------
+# --- decide / monitor / bootstrap ------------------------------------------
 
 
 @app.command()
+@_errors
 def decide(request: Path = typer.Option(..., "--request", exists=True, dir_okay=False)) -> None:
-    """Решение по PaymentRequest из JSON-файла (текущий выпуск из реестра)."""
+    """Решение по PaymentRequest из JSON-файла (текущий выпуск; без него — режим деградации)."""
     from ti.api.pipeline import DecisionEngine
 
     req = PaymentRequest.model_validate_json(request.read_text(encoding="utf-8"))
-    _print(DecisionEngine.from_registry(_settings()).decide(req))
+    engine = DecisionEngine.load(_settings())
+    if engine.degraded:
+        typer.echo(f"Внимание: режим деградации — {engine.status.degraded_reason}", err=True)
+    _print(engine.decide(req))
 
 
 @app.command()
@@ -174,18 +218,21 @@ def monitor() -> None:
     _print(run_monitor(_settings()))
 
 
-# --- demo / serve / contracts ----------------------------------------------
-
-
-@demo_app.command("bootstrap")
-def demo_bootstrap(
-    customers: int = typer.Option(2000, "--customers"),
-    seed: int = typer.Option(42, "--seed"),
+@app.command()
+@_errors
+def bootstrap(
+    src_dir: Path = typer.Argument(..., exists=True, file_okay=False, help="Каталог с файлами загрузки"),
+    force: bool = typer.Option(False, "--force", help="Одобрить вопреки блокирующим провалам (пишется в реестр)"),
+    actor: str | None = typer.Option(None, "--actor"),
 ) -> None:
-    """generate → commit → train → approve → promote одной командой."""
-    from ti.api.pipeline import demo_bootstrap as run
+    """commit → признаки → обучение 3 → 1 → 2 → пороги → контрольные случаи → approve → promote."""
+    from ti.api.pipeline import run_bootstrap
 
-    _print(run(_settings(), customers=customers, seed=seed))
+    res = run_bootstrap(src_dir, _settings(), actor=_actor(actor), force=force)
+    _print(res)
+    if res.stopped:
+        typer.echo(f"Остановлено: {res.stopped}", err=True)
+        raise typer.Exit(code=2)
 
 
 @app.command()

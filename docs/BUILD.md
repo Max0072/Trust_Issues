@@ -84,11 +84,12 @@ Dockerfile
 ti datasets commit <dir>                              # проверка → версия датасета, печатает id и отчёт
 ti features build --dataset <id> --for payments|accounts
 ti train --dataset <id>                               # 3 → 1 → 2, отчёт, черновик порогов, контрольные случаи
-ti models list | approve <version> | promote <version> | rollback <name>
+ti models list | approve <version> [--force] | promote <version> | rollback <name>
 ti thresholds fit --model <version>                   # пороги из бюджетов
 ti decide --request <file.json>                       # решение из командной строки
 ti monitor
-ti bootstrap <dir>                                    # commit → train → approve → promote одной командой для каталога с файлами загрузки
+ti bootstrap <dir> [--force]                          # commit → train → approve → promote одной командой для каталога с файлами загрузки
+                                                      # (--force: одобрить вопреки провалам проверок и контрольных случаев; пишется в реестр)
 ti serve                                              # uvicorn ti.api:app
 ```
 

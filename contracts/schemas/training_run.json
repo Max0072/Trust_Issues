@@ -24,7 +24,7 @@
   "description": "data/training_runs/<run_id>.json — статус и итоги запуска (GET /v1/training-runs/{id}).",
   "properties": {
     "schema_version": {
-      "default": "1.0",
+      "default": "1.1",
       "title": "Schema Version",
       "type": "string"
     },
@@ -122,6 +122,20 @@
       ],
       "default": null,
       "title": "Error"
+    },
+    "warnings": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Warnings",
+      "type": "array"
+    },
+    "timings_s": {
+      "additionalProperties": {
+        "type": "number"
+      },
+      "title": "Timings S",
+      "type": "object"
     }
   },
   "required": [

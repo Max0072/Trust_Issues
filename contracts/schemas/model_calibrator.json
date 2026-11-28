@@ -60,7 +60,7 @@
   "description": "calibrator.json. Для MULTICLASS — кривая на класс (one-vs-rest), затем нормировка на сумму 1.",
   "properties": {
     "schema_version": {
-      "default": "1.0",
+      "default": "1.1",
       "title": "Schema Version",
       "type": "string"
     },

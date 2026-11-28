@@ -1,0 +1,237 @@
+# Trust Issues
+
+Сервис оценки платежей на APP-фрод (мошенник уговорил клиента перевести деньги) и поиска
+дропов. Принимает данные банка через загрузку, сам обучает три модели CatBoost и отвечает на
+`POST /v1/decision` действием (`ALLOW` / `WARN` / `CHALLENGE` / `COOLING_OFF` / `HOLD`) с
+причинами.
+
+- Модель 3 (`mule`) — P(счёт BoC — дроп); её оценка идёт в модель 1.
+- Модель 1 (`fraud`) — P(платёж сделан под влиянием мошенника).
+- Модель 2 (`scam_type`) — тип схемы; выбирает сценарий вопросов клиенту.
+- Слой решений не обучается: свой счёт → ALLOW; пороги из бюджетов трения; потолок
+  существенности (RETAIL 1 000 EUR, SME 5 000 EUR); watchlist → HOLD; ответы клиента
+  только повышают решение.
+
+Первая версия: один процесс FastAPI, данные и модели — файлы в `TI_DATA_DIR`. Генератор
+синтетики отложен: данные приходят только через загрузку. В репозитории есть маленький образец
+`tests/fixtures/upload/` — на нём проверяется механика, а не качество моделей.
+
+Документация: [`docs/BUILD.md`](docs/BUILD.md) (что строим),
+[`docs/MODULES.md`](docs/MODULES.md) (модули и контракты),
+[`docs/spec/`](docs/spec/) (полные спецификации).
+
+## Запуск локально
+
+```sh
+uv sync
+export TI_DATA_DIR=./data                # корень данных (по умолчанию ./data)
+export TI_IBAN_HASH_KEY=...              # ключ HMAC для IBAN; для образца — ti-fixture-iban-key
+export TI_DATA_KEY=... TI_ADMIN_KEY=...  # ключи X-API-Key
+uv run ti serve                          # http://127.0.0.1:8000, uvicorn ti.api:app
+```
+
+Без ключей сервис стартует только с `TI_ALLOW_NO_AUTH=1` (для разработки).
+
+Без данных и моделей сервис тоже стартует: `/healthz` показывает `"mode": "degraded"`, а
+`/v1/decision` решает только жёсткими правилами и пишет `"degraded": true` в ответ и в журнал.
+
+Всё одной командой, без HTTP:
+
+```sh
+uv run ti bootstrap tests/fixtures/upload          # commit → обучение → контрольные случаи → approve → promote
+uv run ti decide --request request.json
+```
+
+На образце калибровка и один контрольный случай ожидаемо не проходят (данных — десятки строк),
+поэтому `ti bootstrap` останавливается перед approve с кодом 2 и объясняет почему.
+`--force` одобряет вопреки провалам; это записывается в реестр (`forced_approval` и событие
+`approve` с `FORCED: ...`).
+
+## Данные и обучение через API
+
+Ключ данных — `$DK`, ключ администратора — `$AK`, адрес — `$URL`.
+
+```sh
+# 1. Загрузка: создать, положить файлы сущностей (Parquet или CSV), зафиксировать версию
+UP=$(curl -s -X POST $URL/v1/datasets -H "X-API-Key: $DK" | jq -r .upload_id)
+for f in tests/fixtures/upload/*.parquet; do
+  e=$(basename $f .parquet)
+  curl -s -X PUT $URL/v1/datasets/$UP/files/$e -H "X-API-Key: $DK" --data-binary @$f
+done
+curl -s -X PUT $URL/v1/datasets/$UP/files/control_cases -H "X-API-Key: $DK" \
+  --data-binary @tests/fixtures/upload/control_cases.json
+# CSV: -H "Content-Type: text/csv" или ?format=csv
+curl -s -X POST $URL/v1/datasets/$UP/commit -H "X-API-Key: $DK"       # → отчёт проверки, dataset_id
+
+# 2. Обучение в фоне (3 → 1 → 2, пороги из бюджетов, контрольные случаи)
+RUN=$(curl -s -X POST $URL/v1/training-runs -H "X-API-Key: $AK" \
+  -H "Content-Type: application/json" -d '{"dataset_id":"ds_0001"}' | jq -r .run_id)
+curl -s $URL/v1/training-runs/$RUN -H "X-API-Key: $DK"                # QUEUED → RUNNING → SUCCEEDED|FAILED
+
+# 3. Одобрить и выпустить три модели (force — только осознанно, пишется в реестр)
+for v in mule-0001 fraud-0001 scam_type-0001; do
+  curl -s -X POST $URL/v1/models/$v/approve -H "X-API-Key: $AK" \
+    -H "Content-Type: application/json" -d '{"force": true, "reason": "образец"}'
+done
+for v in mule-0001 fraud-0001 scam_type-0001; do
+  curl -s -X POST $URL/v1/models/$v/promote -H "X-API-Key: $AK"
+done
+curl -s $URL/healthz                                                  # "mode": "full", версии моделей
+```
+
+После promote, rollback и `PUT /v1/decision-config` сервис перезагружает модели и пороги без
+рестарта.
+
+## Пример `/v1/decision`
+
+Запрос (`PaymentRequest`, формат — `docs/spec/data-spec.md`; это контрольный случай Марии из
+образца):
+
+```sh
+curl -s -X POST $URL/v1/decision -H "X-API-Key: $DK" -H "Content-Type: application/json" -d '{
+  "payment_id": "cc_maria", "customer_id": "cust_maria", "debtor_account_id": "acc_maria_cur",
+  "amount": 48000.0, "currency": "EUR",
+  "creditor_iban": "CY14002001280000000000000004", "creditor_name": "Student Mule",
+  "payment_type": "SEPA_INSTANT", "vop_result": "MATCH", "vop_overridden": false,
+  "channel": "MOBILE", "device_id": "dev_maria_new",
+  "session": {"session_id": "ses_cc_maria", "login_at": "2026-11-27T14:02:00Z",
+              "payee_added_in_session": true, "iban_pasted": true, "on_active_call": true},
+  "requested_at": "2026-11-27T14:05:00Z", "mode": "LIVE"
+}'
+```
+
+Ответ после обучения на образце:
+
+```json
+{
+  "decision_id": "dec_641d239a13604fc3",
+  "payment_id": "cc_maria",
+  "decision": "HOLD",
+  "risk_score": 0.6282515686487952,
+  "reasons": [
+    {
+      "code": "AMOUNT_X_P95",
+      "weight": 0.99,
+      "text": "Сумма в 600 раз больше обычной"
+    },
+    {
+      "code": "NEW_PAYEE",
+      "weight": 0.71,
+      "text": "Новый получатель"
+    },
+    {
+      "code": "ON_ACTIVE_CALL",
+      "weight": 0.28,
+      "text": "Перевод во время телефонного звонка"
+    }
+  ],
+  "scam_type_guess": "SAFE_ACCOUNT",
+  "action": {
+    "type": "HOLD",
+    "flow_id": "safe_account_scam",
+    "cooling_off_hours": 24,
+    "notify_trusted_contact": true
+  },
+  "override": null,
+  "analyst_summary": null,
+  "model_version": "fraud-0001+scam_type-0001+mule-0001@dc-0001",
+  "mode": "LIVE",
+  "latency_ms": 52,
+  "degraded": false
+}
+```
+
+Тот же запрос на пустом сервисе (режим деградации):
+
+```json
+{
+  "decision_id": "dec_3d7057edf83040aa",
+  "payment_id": "cc_maria",
+  "decision": "ALLOW",
+  "risk_score": 0.0,
+  "reasons": [],
+  "scam_type_guess": "UNKNOWN",
+  "action": {
+    "type": "ALLOW",
+    "flow_id": null,
+    "cooling_off_hours": null,
+    "notify_trusted_contact": false
+  },
+  "override": null,
+  "analyst_summary": null,
+  "model_version": "rules-only@dc-0000",
+  "mode": "LIVE",
+  "latency_ms": 74,
+  "degraded": true
+}
+```
+
+## Команды
+
+```
+ti datasets commit <dir>                    # проверка → версия датасета, печатает id и отчёт
+ti datasets list
+ti features build --dataset <id> --for payments|accounts
+ti train --dataset <id>                     # 3 → 1 → 2, отчёт, черновик порогов, контрольные случаи
+ti models list | approve <version> [--force] [--reason ...] | promote <version> | rollback <name>
+ti thresholds fit --model <fraud-version>   # пороги из бюджетов
+ti decide --request <file.json>             # решение из командной строки
+ti monitor                                  # сводка по журналу решений
+ti bootstrap <dir> [--force]                # commit → train → approve → promote
+ti serve [--host] [--port]                  # uvicorn ti.api:app
+ti contracts export                         # JSON Schema контрактов → contracts/schemas/
+```
+
+## Маршруты
+
+| Маршрут | Ключ | Что делает |
+| --- | --- | --- |
+| `GET /healthz` | — | статус, режим (`full`/`degraded`), версии моделей и конфигурации |
+| `POST /v1/datasets` | данные | создать загрузку → `upload_id` |
+| `GET /v1/datasets` | данные | версии датасета |
+| `PUT /v1/datasets/{upload_id}/files/{entity}` | данные | файл сущности (Parquet/CSV) или `control_cases` |
+| `POST /v1/datasets/{upload_id}/commit` | данные | проверка → версия датасета (422 с отчётом при отказе) |
+| `POST /v1/labels` | данные | метки пакетом (`{"labels": [...]}`) |
+| `POST /v1/decision` | данные | решение по платежу |
+| `POST /v1/decision/{decision_id}/answers` | данные | ответы клиента на вопросы (только повышают решение) |
+| `GET /v1/training-runs/{run_id}` | данные | статус обучения |
+| `GET /v1/models` | данные | реестр и текущий выпуск |
+| `GET /v1/decision-config` | данные | активная конфигурация решений |
+| `GET /v1/monitoring` | данные | сводка по журналу решений |
+| `POST /v1/training-runs` | админ | запустить обучение в фоне (одно за раз) |
+| `POST /v1/models/{version}/approve` | админ | CANDIDATE → CHALLENGER; `{"force": true}` — вопреки провалам |
+| `POST /v1/models/{version}/promote` | админ | CHALLENGER → CHAMPION, перезагрузка |
+| `POST /v1/models/{name}/rollback` | админ | вернуть прошлую пару «модель + пороги» |
+| `PUT /v1/decision-config` | админ | новая версия конфигурации для текущих моделей, сразу активна |
+| `POST /v1/decision-config/simulate` | админ | прогон конфигурации на истории |
+
+Ключ передаётся заголовком `X-API-Key`. Ключ администратора разрешает и всё, что разрешает
+ключ данных. Ошибки — JSON `{"error": "...", "message": "..."}` без трассировок.
+
+## Переменные окружения
+
+| Имя | Назначение |
+| --- | --- |
+| `TI_DATA_DIR` | корень данных: датасеты, признаки, модели, реестр, журнал (по умолчанию `./data`, в образе `/data`) |
+| `TI_IBAN_HASH_KEY` | ключ HMAC для IBAN; должен совпадать с ключом, которым зафиксированы данные |
+| `TI_DATA_KEY` | ключ X-API-Key для загрузки данных и `/v1/decision` |
+| `TI_ADMIN_KEY` | ключ X-API-Key для обучения, одобрения моделей и конфигурации |
+| `TI_ALLOW_NO_AUTH` | `1` — разрешить старт без ключей (только для разработки) |
+| `PORT` | порт uvicorn в контейнере (Railway задаёт сам) |
+
+## Docker
+
+```sh
+docker build -t trust-issues .
+docker run --rm -p 8000:8000 -v ti-data:/data \
+  -e TI_DATA_KEY -e TI_ADMIN_KEY -e TI_IBAN_HASH_KEY trust-issues
+```
+
+В образе нет данных и моделей: они в томе `/data`.
+
+## Тесты
+
+```sh
+uv run pytest -q                 # всё (включая полный цикл через HTTP и ti bootstrap)
+uv run pytest -q -m "not slow"   # быстрые
+```

@@ -1,0 +1,15 @@
+# В образ попадают только pyproject.toml, uv.lock, src/, contracts/, docs/BUILD.md
+data/
+dryrun*
+datalab/
+.env
+.env.*
+.venv
+.git
+.gitignore
+tests
+**/__pycache__
+**/*.pyc
+.pytest_cache
+.DS_Store
+*.html

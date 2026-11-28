@@ -74,6 +74,11 @@ class TrainingRun(_M):
     decision_config_version: str | None = None
     control_cases_passed: bool | None = None
     error: str | None = None
+    warnings: list[str] = Field(default_factory=list)
+    """Понятные предупреждения запуска: мало данных, провалы проверок и контрольных случаев,
+    заметки обучения каждой модели (``<version>: ...``)."""
+    timings_s: dict[str, float] = Field(default_factory=dict)
+    """Шаг → длительность в секундах (features, mule, mule_oof, fraud, scam_type, thresholds, control_cases)."""
 
 
 # ---------------------------------------------------------------------------
@@ -102,6 +107,9 @@ class ModelEntry(_M):
     """Черновик порогов, который выпускается вместе с моделью."""
     registered_at: AwareDatetime
     metrics: dict[str, float] = Field(default_factory=dict)
+    forced_approval: list[str] = Field(default_factory=list)
+    """Блокирующие провалы (проверки, контрольные случаи), с которыми версию одобрили явным
+    force; пусто — одобрена штатно. Само действие — в history (action=approve, detail FORCED)."""
 
 
 class ActiveRelease(_M):

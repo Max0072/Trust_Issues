@@ -1,0 +1,138 @@
+"""Состояние процесса HTTP-сервиса: ключи доступа, текущий DecisionEngine, фоновое обучение."""
+
+from __future__ import annotations
+
+import hmac
+import logging
+import os
+import threading
+from dataclasses import dataclass
+from typing import Literal
+
+from ti.api import pipeline
+from ti.api.pipeline import DecisionEngine, Settings
+from ti.contracts import TrainingParams, TrainingRun
+
+log = logging.getLogger("ti.api")
+
+DATA_KEY_ENV = "TI_DATA_KEY"
+ADMIN_KEY_ENV = "TI_ADMIN_KEY"
+ALLOW_NO_AUTH_ENV = "TI_ALLOW_NO_AUTH"
+
+Scope = Literal["data", "admin"]
+
+
+@dataclass(frozen=True)
+class AuthConfig:
+    """Ключи X-API-Key. TI_DATA_KEY — данные и /v1/decision; TI_ADMIN_KEY — всё."""
+
+    data_key: str | None = None
+    admin_key: str | None = None
+    allow_no_auth: bool = False
+
+    def __repr__(self) -> str:  # ключи не попадают в логи и трассировки
+        return f"AuthConfig(data_key={'set' if self.data_key else None}, admin_key={'set' if self.admin_key else None}, " \
+               f"allow_no_auth={self.allow_no_auth})"
+
+    @classmethod
+    def from_env(cls) -> "AuthConfig":
+        return cls(
+            data_key=os.environ.get(DATA_KEY_ENV) or None,
+            admin_key=os.environ.get(ADMIN_KEY_ENV) or None,
+            allow_no_auth=os.environ.get(ALLOW_NO_AUTH_ENV, "") == "1",
+        )
+
+    @property
+    def enabled(self) -> bool:
+        return bool(self.data_key or self.admin_key)
+
+    def validate(self) -> None:
+        if not self.enabled and not self.allow_no_auth:
+            raise RuntimeError(
+                f"не заданы {DATA_KEY_ENV} / {ADMIN_KEY_ENV}: сервис без авторизации стартует только с "
+                f"{ALLOW_NO_AUTH_ENV}=1"
+            )
+
+    def scope_of(self, key: str | None) -> Scope | None:
+        """Права ключа. Сравнение постоянного времени (hmac.compare_digest), проверяются оба ключа."""
+        if not key:
+            return None
+        given = key.encode()
+        is_admin = bool(self.admin_key) and hmac.compare_digest(given, (self.admin_key or "").encode())
+        is_data = bool(self.data_key) and hmac.compare_digest(given, (self.data_key or "").encode())
+        if is_admin:
+            return "admin"
+        if is_data:
+            return "data"
+        return None
+
+
+class TrainingBusy(Exception):
+    """Обучение уже идёт: одновременно — один запуск."""
+
+
+class Service:
+    """Один на процесс. Решения идут через ``engine``; promote/rollback/PUT конфигурации
+    вызывают :meth:`reload` — новый движок собирается и подменяет старый без рестарта."""
+
+    def __init__(self, settings: Settings, auth: AuthConfig) -> None:
+        self.settings = settings
+        self.auth = auth
+        self._engine: DecisionEngine | None = None
+        self._reload_lock = threading.Lock()
+        self._train_lock = threading.Lock()
+        self._train_thread: threading.Thread | None = None
+        self.training_run_id: str | None = None
+
+    @property
+    def engine(self) -> DecisionEngine:
+        if self._engine is None:
+            self.reload("first use")
+        assert self._engine is not None
+        return self._engine
+
+    def start(self) -> None:
+        self.auth.validate()
+        self.settings.data_root.mkdir(parents=True, exist_ok=True)
+        log.info("данные: %s; авторизация: %s", self.settings.data_root,
+                 "по ключам" if self.auth.enabled else "ОТКЛЮЧЕНА (TI_ALLOW_NO_AUTH=1)")
+        self.reload("startup")
+
+    def reload(self, why: str) -> DecisionEngine:
+        with self._reload_lock:
+            engine = DecisionEngine.load(self.settings)
+            self._engine = engine
+        log.info("движок решений перезагружен (%s): %s", why, engine.status.mode)
+        return engine
+
+    # --- обучение в фоне -------------------------------------------------
+    @property
+    def training_active(self) -> bool:
+        return self._train_thread is not None and self._train_thread.is_alive()
+
+    def start_training(self, dataset_id: str | None, params: TrainingParams | None) -> TrainingRun:
+        with self._train_lock:
+            if self.training_active:
+                raise TrainingBusy(f"уже идёт обучение {self.training_run_id}")
+            ds = dataset_id or pipeline.current_dataset_id(self.settings)
+            if ds is None:
+                raise FileNotFoundError("нет версий датасета: сначала загрузите данные (POST /v1/datasets)")
+            run = pipeline.new_training_run(ds, self.settings)
+            self.training_run_id = run.run_id
+            self._train_thread = threading.Thread(
+                target=self._train, args=(run.run_id, ds, params), name=f"train-{run.run_id}", daemon=True
+            )
+            self._train_thread.start()
+            return run
+
+    def _train(self, run_id: str, dataset_id: str, params: TrainingParams | None) -> None:
+        try:
+            pipeline.run_training(dataset_id, self.settings, params=params, run_id=run_id)
+            log.info("обучение %s завершено", run_id)
+        except Exception as exc:  # noqa: BLE001 - статус FAILED уже записан в запуск
+            log.warning("обучение %s не выполнено: %s: %s", run_id, type(exc).__name__, exc)
+
+    def wait_training(self, timeout: float | None = None) -> None:
+        t = self._train_thread
+        if t is not None:
+            t.join(timeout)

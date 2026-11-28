@@ -10,6 +10,7 @@ import pytest
 
 from ti import registry as R
 from ti.contracts import (
+    REGISTRY_SCHEMA_VERSION,
     CheckResult,
     ContractMismatch,
     ControlCaseResult,
@@ -210,4 +211,44 @@ def test_atomic_write_and_failed_transaction(reg: Path, root: Path) -> None:
     assert reg.read_text() == before  # отказ не меняет файл
     assert [p.name for p in reg.parent.iterdir()] == ["registry.json"]  # временных файлов нет
     raw = json.loads(before)
-    assert raw["schema_version"] == "1.0" and raw["entries"][0]["version"] == "fraud-0001"
+    assert raw["schema_version"] == REGISTRY_SCHEMA_VERSION and raw["entries"][0]["version"] == "fraud-0001"
+
+
+def test_force_approve_is_recorded(reg: Path, root: Path) -> None:
+    register_all(reg, root, ["fraud-0001"])
+    rep = report(root, "fraud-0001")
+    failed = rep.model_copy(update={
+        "checks": [CheckResult(check_id="calibration", passed=False, blocking=True)],
+        "control_cases": [ControlCaseResult(case_id="maria", passed=False, decision=PaymentAction.WARN, risk_score=0.1,
+                                            threshold=0.31)],
+    })
+    with pytest.raises(R.RegistryError, match="force"):
+        R.approve(reg, "fraud-0001", failed, actor="a")
+    entry = R.approve(reg, "fraud-0001", failed, actor="bob", force=True, reason="демо")
+    assert entry.status == ModelStatus.CHALLENGER
+    assert entry.forced_approval == ["calibration", "control_case:maria"]
+    ev = [h for h in R.load_state(reg).history if h.action == "approve"][-1]
+    assert ev.actor == "bob" and ev.detail == "FORCED: calibration, control_case:maria; демо"
+    assert R.get_entry(reg, "fraud-0001").forced_approval == entry.forced_approval
+
+
+def test_force_without_failures_is_plain_approve(reg: Path, root: Path) -> None:
+    register_all(reg, root, ["mule-0001"])
+    rep = report(root, "mule-0001").model_copy(update={"checks": [], "control_cases": []})
+    entry = R.approve(reg, "mule-0001", rep, actor="a", force=True)
+    assert entry.forced_approval == []
+    assert [h for h in R.load_state(reg).history if h.action == "approve"][-1].detail == ""
+
+
+def test_set_active_decision_config(reg: Path, root: Path) -> None:
+    with pytest.raises(R.RegistryError):
+        R.set_active_decision_config(reg, "dc-0002", actor="a")  # нет CHAMPION fraud
+    register_all(reg, root, ["fraud-0001"])
+    rep = report(root, "fraud-0001").model_copy(update={"checks": [], "control_cases": []})
+    R.approve(reg, "fraud-0001", rep, actor="a")
+    R.attach_decision_config(reg, "fraud-0001", "dc-0001")
+    R.promote(reg, "fraud-0001", actor="a")
+    state = R.set_active_decision_config(reg, "dc-0002", actor="carol")
+    assert state.active_decision_config == "dc-0002"
+    assert R.load_state(reg).history[-1].action == "set_config"
+    assert R.active_release(reg).decision_config_version == "dc-0002"

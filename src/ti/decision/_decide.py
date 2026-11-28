@@ -103,6 +103,7 @@ def decide(
     if out.watchlist_hit:
         reasons = [_rule_reason(ReasonCode.PAYEE_ON_WATCHLIST), *reasons]
 
+    degraded = bool(snapshot.degraded or (fraud is None and not own))
     shadow = config.mode == DecisionMode.SHADOW or request.mode == DecisionMode.SHADOW
     did = decision_id or f"dec_{uuid.uuid4().hex[:16]}"
     flow = choose_flow(config, scam_type)
@@ -118,6 +119,7 @@ def decide(
         model_version=format_model_version(config.models, config.version),
         mode=DecisionMode.SHADOW if shadow else DecisionMode.LIVE,
         latency_ms=0,
+        degraded=degraded,
     )
     return DecisionRecord(
         event_type=DecisionEventType.DECISION,
@@ -128,7 +130,7 @@ def decide(
         feature_set_version=snapshot.feature_set_version,
         features=dict(snapshot.features),
         facts=facts,
-        degraded=bool(snapshot.degraded or (fraud is None and not own)),
+        degraded=degraded,
         fraud=fraud,
         scam_type=scam_type,
         segment=out.segment.name if out.segment is not None else None,
@@ -204,7 +206,22 @@ def apply_challenge_answers(
     )
 
 
-def check_control_case(case: ControlCase, record: DecisionRecord) -> ControlCaseResult:
+def boundary_threshold(case: ControlCase, segment: SegmentPolicy | None) -> float | None:
+    """Порог risk_score сегмента на границе ожидания случая (см. ControlCaseResult.threshold)."""
+    if segment is None:
+        return None
+    if case.expect_at_least is not None:
+        mins = [t.min for t in segment.thresholds if t.action.at_least(case.expect_at_least)]
+    elif case.expect_at_most is not None:
+        mins = [t.min for t in segment.thresholds if t.action.rank > case.expect_at_most.rank]
+    else:
+        return None
+    return float(min(mins)) if mins else None
+
+
+def check_control_case(
+    case: ControlCase, record: DecisionRecord, config: DecisionConfig | None = None
+) -> ControlCaseResult:
     if record.payment_id != case.request.payment_id:
         raise ValueError(f"запись {record.payment_id} не относится к случаю {case.case_id}")
     action = record.decision.decision
@@ -215,9 +232,15 @@ def check_control_case(case: ControlCase, record: DecisionRecord) -> ControlCase
     if case.expect_at_most is not None:
         expect.append(f"<= {case.expect_at_most}")
     rules = ",".join(r.value for r in record.applied_rules) or "-"
+    threshold = None
+    if config is not None and not record.facts.is_own_account:
+        threshold = boundary_threshold(case, segment_by_name(config, record.segment))
+    thr_text = ""
+    if threshold is not None:
+        thr_text = (f" (порог {'>=' if case.expect_at_least is not None else '<'} {threshold:.4f})")
     detail = (
         f"{'OK' if passed else 'FAIL'}: решение {action} (ожидалось {' и '.join(expect) or 'любое'}); "
-        f"risk_score={record.decision.risk_score:.4f}, по порогам {record.threshold_action}, "
+        f"risk_score={record.decision.risk_score:.4f}{thr_text}, по порогам {record.threshold_action}, "
         f"сегмент {record.segment}, правила {rules}"
         + (", holdout" if record.holdout else "")
         + (", degraded" if record.degraded else "")
@@ -232,6 +255,7 @@ def check_control_case(case: ControlCase, record: DecisionRecord) -> ControlCase
         threshold_action=record.threshold_action,
         override=record.decision.override,
         segment=record.segment,
+        threshold=threshold,
         detail=detail,
     )
 

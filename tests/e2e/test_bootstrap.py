@@ -1,0 +1,114 @@
+"""`ti bootstrap` на каталоге загрузки образца, затем `ti decide`; мало данных — понятная ошибка."""
+
+from __future__ import annotations
+
+import json
+import shutil
+from pathlib import Path
+
+import pandas as pd
+import pytest
+from typer.testing import CliRunner
+
+from ti.cli import app
+from ti.contracts import paths, read_control_cases, read_training_report
+from ti.registry import active_release, load_state
+
+pytestmark = pytest.mark.slow
+
+FIX = Path(__file__).resolve().parents[1] / "fixtures"
+UPLOAD = FIX / "upload"
+KEY = json.loads((FIX / "fixture_info.json").read_text())["iban_hash_key"]
+
+
+def _env(root: Path) -> dict[str, str]:
+    return {"TI_DATA_DIR": str(root), "TI_IBAN_HASH_KEY": KEY}
+
+
+def _json(output: str):
+    return json.loads(output[output.index("{"):output.rindex("}") + 1])
+
+
+def test_bootstrap_blocked_without_force(tmp_path: Path) -> None:
+    root = tmp_path / "data"
+    r = CliRunner().invoke(app, ["bootstrap", str(UPLOAD)], env=_env(root))
+    assert r.exit_code == 2, r.output
+    res = _json(r.stdout)
+    assert res["promoted"] is False and "approve запрещён" in res["stopped"] and "--force" in res["stopped"]
+    assert active_release(paths.registry_path(root)).models is None
+    assert all(not a["approved"] for a in res["approvals"])
+    # контрольные случаи: оценка, порог и итог по каждому
+    assert {c["case_id"] for c in res["control_cases"]} == {"maria_safe_account", "andreas_usual_supplier",
+                                                             "andreas_new_iban"}
+    for c in res["control_cases"]:
+        assert isinstance(c["risk_score"], float) and c["threshold"] is not None and isinstance(c["passed"], bool)
+
+
+def test_bootstrap_force_then_decide(tmp_path: Path) -> None:
+    root = tmp_path / "data"
+    runner = CliRunner()
+    r = runner.invoke(app, ["bootstrap", str(UPLOAD), "--force", "--actor", "tester"], env=_env(root))
+    assert r.exit_code == 0, r.output
+    res = _json(r.stdout)
+    assert res["promoted"] is True and res["stopped"] is None
+    for step in ("commit", "train", "train.features", "train.mule", "train.mule_oof", "train.fraud",
+                 "train.scam_type", "train.thresholds", "train.control_cases", "total"):
+        assert step in res["timings_s"]
+    rel = active_release(paths.registry_path(root))
+    assert rel.models is not None and rel.decision_config_version == res["run"]["decision_config_version"]
+
+    # принудительное одобрение записано в реестр
+    state = load_state(paths.registry_path(root))
+    for e in state.entries:
+        rep = read_training_report(paths.model_package_dir(e.version, root))
+        assert e.forced_approval == rep.blocking_failures
+    approves = [h for h in state.history if h.action == "approve"]
+    assert len(approves) == 3 and all(h.actor == "tester" for h in approves)
+    by_version = {e.version: e for e in state.entries}
+    assert all(h.detail.startswith("FORCED") == bool(by_version[h.version].forced_approval) for h in approves)
+
+    # решение с причинами из командной строки
+    req = read_control_cases(UPLOAD / "control_cases.json").cases[0].request
+    req_file = tmp_path / "req.json"
+    req_file.write_text(req.model_dump_json(), encoding="utf-8")
+    r = runner.invoke(app, ["decide", "--request", str(req_file)], env=_env(root))
+    assert r.exit_code == 0, r.output
+    d = _json(r.stdout)
+    assert d["payment_id"] == req.payment_id and d["reasons"] and d["degraded"] is False
+    assert d["model_version"] == f"{rel.models.fraud}+{rel.models.scam_type}+{rel.models.mule}@{rel.decision_config_version}"
+
+    r = runner.invoke(app, ["monitor"], env=_env(root))
+    assert r.exit_code == 0 and _json(r.stdout)["decisions_total"] == 1
+
+
+def test_decide_without_models_is_degraded(tmp_path: Path) -> None:
+    req = read_control_cases(UPLOAD / "control_cases.json").cases[1].request
+    req_file = tmp_path / "req.json"
+    req_file.write_text(req.model_dump_json(), encoding="utf-8")
+    r = CliRunner().invoke(app, ["decide", "--request", str(req_file)], env=_env(tmp_path / "data"))
+    assert r.exit_code == 0, r.output
+    assert _json(r.stdout)["degraded"] is True and "режим деградации" in r.stderr
+
+
+def test_train_with_one_class_fails_clearly(tmp_path: Path) -> None:
+    """Нет меток счетов → модель 3 обучить нельзя: запуск FAILED с понятной причиной, без трассировки."""
+    src = tmp_path / "upload"
+    shutil.copytree(UPLOAD, src)
+    lab = pd.read_parquet(src / "labels.parquet")
+    lab[lab.subject_type != "ACCOUNT"].to_parquet(src / "labels.parquet", index=False)
+    root = tmp_path / "data"
+    r = CliRunner().invoke(app, ["bootstrap", str(src)], env=_env(root))
+    assert r.exit_code == 1
+    assert "TrainingDataError" in r.stderr and "Traceback" not in r.output
+    run = json.loads((root / "training_runs" / "tr_0001.json").read_text())
+    assert run["status"] == "FAILED" and "минимум два" in run["error"]
+    assert any("недостаточно размеченных данных" in w for w in run["warnings"])
+
+
+def test_commit_rejected_prints_report(tmp_path: Path) -> None:
+    src = tmp_path / "upload"
+    shutil.copytree(UPLOAD, src)
+    cust = pd.read_parquet(src / "customers.parquet")
+    pd.concat([cust, cust.iloc[:1]]).to_parquet(src / "customers.parquet", index=False)  # дубликат ключа
+    r = CliRunner().invoke(app, ["datasets", "commit", str(src)], env=_env(tmp_path / "data"))
+    assert r.exit_code == 1 and "REJECTED" in r.stdout and "отклонены" in r.stderr

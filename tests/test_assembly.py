@@ -1,31 +1,41 @@
-"""Слой сборки импортируется и /healthz отвечает (цепочки модулей проверяет фаза 3)."""
+"""Слой сборки импортируется, команды и точки входа на месте; генератора в CLI нет."""
 
 from __future__ import annotations
 
 import inspect
 
-from fastapi.testclient import TestClient
 from typer.testing import CliRunner
 
 import ti.api.pipeline as pipeline
-from ti.api import app
+from ti.api import app, create_app
 from ti.cli import app as cli_app
 
 
-def test_healthz() -> None:
-    r = TestClient(app).get("/healthz")
-    assert r.status_code == 200 and r.json()["status"] == "ok"
+def test_app_importable() -> None:
+    assert app.title == "Trust Issues" and callable(create_app)
+    routes = {getattr(r, "path", "") for r in app.routes}
+    for path in ("/healthz", "/v1/datasets", "/v1/datasets/{upload_id}/files/{entity}", "/v1/datasets/{upload_id}/commit",
+                 "/v1/labels", "/v1/training-runs", "/v1/training-runs/{run_id}", "/v1/models",
+                 "/v1/models/{version}/approve", "/v1/models/{version}/promote", "/v1/models/{version}/rollback",
+                 "/v1/decision-config", "/v1/decision-config/simulate", "/v1/decision", "/v1/monitoring"):
+        assert path in routes, path
 
 
 def test_cli_commands_registered() -> None:
     out = CliRunner().invoke(cli_app, ["--help"]).output
-    for cmd in ("generate", "datasets", "features", "train", "models", "thresholds", "decide", "monitor", "demo",
+    for cmd in ("datasets", "features", "train", "models", "thresholds", "decide", "monitor", "bootstrap",
                 "serve", "contracts"):
         assert cmd in out
+    for gone in ("generate", "demo"):
+        assert f" {gone} " not in out
+    assert "--force" in CliRunner().invoke(cli_app, ["models", "approve", "--help"]).output
 
 
 def test_pipeline_entrypoints_exist() -> None:
-    for name in ("run_generate", "run_commit", "run_features", "run_training", "run_fit_thresholds",
-                 "run_control_cases", "run_approve", "run_promote", "run_rollback", "run_monitor", "demo_bootstrap"):
+    for name in ("run_commit", "run_features", "run_training", "run_fit_thresholds", "run_control_cases",
+                 "run_approve", "run_promote", "run_rollback", "run_monitor", "run_bootstrap", "run_simulate",
+                 "run_put_decision_config", "upload_create", "upload_put", "upload_commit", "current_dataset_id"):
         assert inspect.isfunction(getattr(pipeline, name))
-    assert hasattr(pipeline.DecisionEngine, "from_registry")
+    for gone in ("run_generate", "demo_bootstrap"):
+        assert not hasattr(pipeline, gone)
+    assert hasattr(pipeline.DecisionEngine, "from_registry") and hasattr(pipeline.DecisionEngine, "load")

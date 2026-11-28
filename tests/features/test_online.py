@@ -86,7 +86,7 @@ def test_control_cases_facts(store: InMemoryOnlineStore) -> None:
     assert maria.facts.amount_eur == 48000.0
     usual = store.snapshot(cases["andreas_usual_supplier"].request)
     assert usual.features["payee_is_new"] == 0.0 and usual.facts.payee_established
-    assert usual.facts.customer_type.value == "SME"
+    assert usual.facts.customer_type.value == "RETAIL"  # самозанятый, как в data-spec.md
     new = store.snapshot(cases["andreas_new_iban"].request)
     assert new.features["payee_is_new"] == 1.0 and not new.facts.payee_established
 

@@ -1,5 +1,8 @@
 """Генератор синтетики в формате контракта загрузки (upload-форма сущностей).
 
+ОТЛОЖЕН решением владельца: в этой версии только заглушка, ``generate`` бросает
+NotImplementedError. Данные приходят через загрузку (``ti bootstrap``, ``POST /v1/datasets``).
+
 Пишет в ``out_dir`` по файлу на сущность (``<entity>.parquet``, upload-схема из
 ti.contracts.entities, IBAN открытым текстом — хеширует datasets при commit) и
 ``control_cases.json`` (ti.contracts.ControlCaseSet) с тремя контрольными случаями BUILD.md.
@@ -46,9 +49,9 @@ def generate(
     Контрольные случаи (requested_at после конца истории, as_of = конец истории):
     ``maria_safe_account`` — Мария, 48 000 EUR на счёт студента-дропа, открытый 9 дней назад,
     on_active_call=True → expect_at_least COOLING_OFF;
-    ``andreas_usual_supplier`` — Андреас (SME) платит привычному поставщику → expect_at_most ALLOW;
-    ``andreas_new_iban`` — тот же поставщик, новый IBAN, сумма от 5 000 EUR (выше потолка
-    существенности SME), VoP CLOSE_MATCH → expect_at_least CHALLENGE.
+    ``andreas_usual_supplier`` — Андреас (RETAIL, самозанятый) платит привычному поставщику → expect_at_most ALLOW;
+    ``andreas_new_iban`` — тот же поставщик, новый IBAN, сумма от 1 000 EUR (порог
+    существенности RETAIL), VoP CLOSE_MATCH → expect_at_least CHALLENGE.
 
     Возвращает сводку: число строк по сущностям, период, id персонажей.
     """
