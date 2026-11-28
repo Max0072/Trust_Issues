@@ -159,6 +159,8 @@ def render_reason_text(code: ReasonCode | str, features: Mapping[str, object] | 
         if times:
             return f"Сумма {times} больше обычной"
         return _AMOUNT_AT_P95 if float(value) >= 1.0 else _AMOUNT_WITHIN_USUAL  # type: ignore[arg-type]
+    if tpl.code == ReasonCode.PAYEE_MANY_SENDERS and isinstance(value, (int, float)) and float(value) < 2:
+        return tpl.fallback_ru  # «многие» — за 30 дней или 48 ч; не «за 7 дней платили 0 клиентов»
     try:
         return tpl.text_ru.format(value=float(value)).replace(",", " ")  # type: ignore[arg-type]
     except (TypeError, ValueError):

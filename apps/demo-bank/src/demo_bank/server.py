@@ -42,17 +42,18 @@ log = logging.getLogger("demo_bank")
 
 STATIC = Path(__file__).parent / "static"
 
-# Demo customers. The client screen shows only name, account_name, iban_last4 and balance; the ids go into
+# Demo customers: customer, account and device ids as in the training dataset (synth-train-10k-c33), so the core
+# sees their history (a device it has never seen is a "new device"). The client screen shows only name, account_name, iban_last4 and balance; the ids go into
 # the request to guard. "note" describes the persona on the presenter's demo controls, outside the phone.
 PERSONAS: list[dict[str, str]] = [
     {"key": "maria", "name": "Maria", "note": "78, retired", "customer_id": "cust_maria",
-     "account_id": "acc_maria_cur", "device_id": "dev_maria_phone", "balance": "52,340.18",
+     "account_id": "acc_maria_cur", "device_id": "dev_maria", "balance": "52,340.18",
      "account_name": "Current account", "iban_last4": "4417"},
     {"key": "andreas", "name": "Andreas", "note": "41, runs a small business", "customer_id": "cust_andreas",
-     "account_id": "acc_andreas_biz", "device_id": "dev_andreas_phone", "balance": "18,905.40",
+     "account_id": "acc_andreas_biz", "device_id": "dev_andreas", "balance": "18,905.40",
      "account_name": "Business account", "iban_last4": "8203"},
     {"key": "student", "name": "Alex", "note": "20, student", "customer_id": "cust_student_mule",
-     "account_id": "acc_student_mule", "device_id": "dev_student_phone", "balance": "1,212.07",
+     "account_id": "acc_student_mule", "device_id": "dev_student_mule", "balance": "1,212.07",
      "account_name": "Student account", "iban_last4": "0659"},
 ]
 

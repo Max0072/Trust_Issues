@@ -166,13 +166,16 @@ function fitPhone() {
 // Client screen
 // ---------------------------------------------------------------------------
 
+// Payees, accounts and devices are the ones in the training dataset (synth-train-10k-c33): "Usual supplier" is
+// the payee Andreas pays every two weeks (16 payments, ~10–14k, SEPA_CT, control case andreas_usual_supplier);
+// "Supplier invoice" is the same supplier with new bank details (control case andreas_new_iban).
 const PRESETS = [
-  { label: "Rent", persona: "andreas", name: "Elena Georgiou", iban: "CY17 0020 0128 0000 0012 0052 7600", amount: 450,
-    ref: "Rent, November", signals: {} },
+  { label: "Usual supplier", persona: "andreas", name: "Kition Olive Supplies Ltd", iban: "CY10 0050 0000 0000 9084 5362 4619",
+    amount: 12000, ref: "INV 51207", type: "SEPA_CT", signals: {} },
   { label: "Concert tickets", persona: "student", name: "Ticket Point Ltd", iban: "DE89 3704 0044 0532 0130 00", amount: 850,
     ref: "Tickets x2", signals: { payee_added_in_session: true } },
-  { label: "Supplier invoice", persona: "andreas", name: "Kypros Supplies Ltd", iban: "GR16 0110 1250 0000 0001 2300 695",
-    amount: 4200, ref: "Invoice 2026-118, new bank details", signals: { payee_added_in_session: true, iban_pasted: true } },
+  { label: "Supplier invoice", persona: "andreas", name: "Kition Olive Supplies Ltd", iban: "CY03 0180 0000 0000 8582 7071 5695",
+    amount: 12000, ref: "INV 51208, new bank details", type: "SEPA_CT", signals: { payee_added_in_session: true, iban_pasted: true } },
   { label: "Investment", persona: "maria", name: "CoinVault Markets", iban: "LT12 1000 0111 0100 1000", amount: 15000,
     ref: "Deposit to trading account", signals: { payee_added_in_session: true } },
   { label: "“Safe account” call", persona: "maria", name: "Secure Account Services", iban: "LT60 3250 0974 4372 9471",
@@ -292,7 +295,7 @@ const client = {
     this.preset = pr.label;
     this.personaKey = pr.persona;
     this.backToForm();
-    Object.assign(this.form, { name: pr.name, iban: pr.iban, amount: String(pr.amount), ref: pr.ref });
+    Object.assign(this.form, { name: pr.name, iban: pr.iban, amount: String(pr.amount), ref: pr.ref, type: pr.type || "SEPA_INSTANT" });
     this.form.signals = { payee_added_in_session: false, on_active_call: false, remote_access_active: false, iban_pasted: false, ...pr.signals };
     this.render();
   },

@@ -343,6 +343,44 @@ def test_amount_ratio_below_one_is_not_a_reason() -> None:
     assert all("0 раз" not in r.text for r in reasons)
 
 
+def test_reason_shown_only_when_fact_holds() -> None:
+    """Стенд, демо «Rent»: SHAP у payee_institution_type=UNKNOWN и кода банка давал
+    CRYPTO_OR_EMI_PAYEE первым у кипрского банковского IBAN; «Rent, November» — SUSPICIOUS_REFERENCE;
+    первый зарубежный перевод — у клиента, уже платившему за рубеж; INSTANT_PAYMENT — у INTERNAL."""
+    contrib = {"payee_institution_type": 1.2, "payee_bank_code": 0.5, "remittance_keywords": 0.4,
+               "remittance_empty": 0.3, "payee_country_differs": 0.6, "first_foreign_180d": 0.1,
+               "payment_type": 0.2, "payee_amount_growth": 0.2, "payee_boc_senders_7d": 0.2, "age": 0.3,
+               "on_active_call": 0.25}
+    feats = {"payee_institution_type": "UNKNOWN", "payee_bank_code": "CY:002", "remittance_keywords": "NONE",
+             "remittance_empty": 0.0, "remittance_name_mismatch": float("nan"), "payee_country_differs": 1.0,
+             "first_foreign_180d": 0.0, "payment_type": "INTERNAL", "payee_amount_growth": float("nan"),
+             "payee_boc_senders_7d": 0.0, "payee_boc_senders_30d": 0.0, "payee_new_senders_48h": 0.0,
+             "age": 41.0, "protection_mode": "STANDARD", "on_active_call": 1.0}
+    reasons = models.contributions_to_reasons(contrib, SubjectType.PAYMENT, feats)
+    assert [r.code for r in reasons] == [ReasonCode.ON_ACTIVE_CALL]
+
+    true_facts = {**feats, "payee_institution_type": "CRYPTO_VASP", "remittance_keywords": "SAFE_ACCOUNT",
+                  "first_foreign_180d": 1.0, "payment_type": "SEPA_INSTANT", "age": 78.0}
+    codes = [r.code for r in models.contributions_to_reasons(contrib, SubjectType.PAYMENT, true_facts, top_k=10)]
+    assert codes[:3] == [ReasonCode.CRYPTO_OR_EMI_PAYEE, ReasonCode.SUSPICIOUS_REFERENCE,  # 1.7, 0.7
+                         ReasonCode.FIRST_FOREIGN_TRANSFER]  # 0.7: при равенстве — порядок справочника
+    assert {ReasonCode.INSTANT_PAYMENT, ReasonCode.VULNERABILITY} <= set(codes)
+    assert ReasonCode.REPEAT_GROWING_PAYEE not in codes and ReasonCode.PAYEE_MANY_SENDERS not in codes
+    # EMI тоже факт; неизвестный тип (CAT_MISSING) — нет
+    emi = models.contributions_to_reasons({"payee_institution_type": 1.0}, SubjectType.PAYMENT,
+                                          {"payee_institution_type": "EMI"})
+    assert [r.code for r in emi] == [ReasonCode.CRYPTO_OR_EMI_PAYEE]
+    assert models.contributions_to_reasons({"payee_bank_code": 1.0}, SubjectType.PAYMENT,
+                                           {"payee_bank_code": "LT:10000", "payee_institution_type": CAT_MISSING}) == []
+
+
+def test_many_senders_text_without_7d_count() -> None:
+    r = models.contributions_to_reasons({"payee_boc_senders_30d": 1.0}, SubjectType.PAYMENT,
+                                        {"payee_boc_senders_7d": 0.0, "payee_boc_senders_30d": 6.0})
+    assert r[0].code == ReasonCode.PAYEE_MANY_SENDERS
+    assert r[0].text == "Этому получателю недавно платили многие разные клиенты"
+
+
 def test_probability_below_one(monkeypatch: pytest.MonkeyPatch) -> None:
     """Ревью decision №2: оценка ровно 1.0 не отсекается порогом (score >= min, min <= 1.0) —
     бинарная P(1) ограничена сверху 1 − 1e-6."""

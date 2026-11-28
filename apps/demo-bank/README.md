@@ -59,7 +59,7 @@ EXECUTED при CONFIRMED, а по ALLOW состояния не хранит.
 (`http://localhost:8000/bank/boc/callback` при локальном запуске). Счёт плательщика —
 `BOC_DEBTOR_ACCOUNT_ID` (счёт песочницы; у персонажей демо счета выдуманные). Получатель — IBAN из
 формы, банк получателя — `BOC_CREDITOR_BANK_ID` (по умолчанию BIC BoC), так что в песочнице
-надёжнее всего пресет **Rent** (кипрский IBAN).
+надёжнее всего пресет **Usual supplier** (кипрский IBAN).
 
 ## Запуск
 
@@ -117,11 +117,11 @@ Docker (контекст — корень репозитория, в образ 
 
 Откройте `http://localhost:8000/#both` — клиент слева, оператор справа (или две вкладки `#client` и `#operator`).
 
-1. **Rent** (Andreas, 450 €) → «Transfer approved» и статус исполнения в банке: ссылка «Approve in the
+1. **Usual supplier** (Andreas, 12 000 € привычному поставщику) → «Transfer approved» и статус исполнения в банке: ссылка «Approve in the
    bank» (BoC настроен) или «Executed (simulated — bank sandbox not configured)». Ядро пропустило, guard
    ничего не хранит, платёж исполняет банк.
 2. **Concert tickets** (850 €) → предупреждение с причинами → «Send anyway» или «Cancel».
-3. **Supplier invoice** (4 200 €) → вопросы. Честные ответы → «You can send it now». Ответ
+3. **Supplier invoice** (тот же поставщик, 12 000 €, новый IBAN) → вопросы. Честные ответы → «You can send it now». Ответ
    «Yes — the bank, police or support» → платёж на удержании, у оператора кейс «Alarming answer».
 4. **Investment** (Maria, 15 000 €) → пауза с обратным отсчётом. «Contact support to speed this up»
    → у оператора кейс «Speed-up request» с приоритетом. Оператор: «Take case» → «Release» с
