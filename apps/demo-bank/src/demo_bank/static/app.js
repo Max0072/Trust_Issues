@@ -136,17 +136,25 @@ function setView() {
 
 // Layout only: the phone is a device of fixed proportions (390 px screen, up to 844 px tall) that always fits
 // the window. On low windows it gets a bit shorter (down to 720 px), then the whole device is zoomed out.
+// The demo controls stand beside the phone when there is room (client view), otherwise they fold into a strip
+// above it (side by side, narrow windows, phones).
+const DEMO_W = 320, DEMO_GAP = 32;
 function fitPhone() {
   const pane = $("#client-pane"), phone = pane && pane.querySelector(".phone");
   if (!phone) return;
   const root = document.documentElement.style;
-  if (!pane.clientHeight || window.matchMedia("(max-width: 480px)").matches) {
+  const mobile = window.matchMedia("(max-width: 480px)").matches;
+  const sideBySide = $("#layout").classList.contains("view-both") && !window.matchMedia("(max-width: 960px)").matches;
+  const BEZEL = 20, W = 390 + BEZEL, MAX_H = 844 + BEZEL, MIN_H = 720 + BEZEL;
+  const compact = mobile || sideBySide || pane.clientWidth < W + DEMO_GAP + DEMO_W + 32;
+  if (pane.classList.contains("demo-compact") !== compact) { pane.classList.toggle("demo-compact", compact); demo.render(); }
+  if (!pane.clientHeight || mobile) {
     phone.style.removeProperty("--phone-h"); phone.style.zoom = ""; root.removeProperty("--phone-col");
     return;
   }
-  const BEZEL = 20, W = 390 + BEZEL, MAX_H = 844 + BEZEL, MIN_H = 720 + BEZEL;
-  const sideBySide = $("#layout").classList.contains("view-both") && !window.matchMedia("(max-width: 960px)").matches;
-  const availH = pane.clientHeight, availW = sideBySide ? Infinity : pane.clientWidth;
+  const strip = compact ? $("#demo").offsetHeight + 12 : 0;
+  const availH = pane.clientHeight - strip;
+  const availW = sideBySide ? Infinity : pane.clientWidth - (compact ? 0 : DEMO_W + DEMO_GAP);
   const height = Math.max(MIN_H, Math.min(MAX_H, availH));
   const s = Math.min(1, availH / height, availW / W);
   phone.style.setProperty("--phone-h", height + "px");
@@ -194,76 +202,68 @@ const client = {
     const sc = root.querySelector(".screen-scroll");
     if (sc && keepScroll && this.lastScreen === this.screenKey()) sc.scrollTop = top;
     this.lastScreen = this.screenKey();
+    demo.render();
   },
   screenKey() { return this.payment ? this.payment.payment_id + ":" + this.payment.status : this.error ? "error" : "form"; },
 
+  // What the customer sees: a greeting, their name and the balance. No account or customer ids.
   header() {
-    const p = this.persona();
+    const p = this.persona(), hr = new Date().getHours();
+    const hello = hr < 5 ? "Good evening" : hr < 12 ? "Good morning" : hr < 18 ? "Good afternoon" : "Good evening";
     return h("div", { class: "app-head" },
       h("div", { class: "who" },
         h("div", { class: "avatar", "aria-hidden": "true" }, p ? p.name.slice(0, 1) : "·"),
-        h("div", {}, h("div", { class: "hello" }, "Good afternoon"), h("h1", {}, p ? p.name : "—"))),
-      h("div", { class: "balance" },
-        h("div", { class: "acc" }, "Current account · " + (p ? p.account_id : "")),
-        h("div", { class: "amt" }, "€" + (p ? p.balance : "0.00"))));
+        h("div", { class: "who-text" }, h("div", { class: "hello" }, hello), h("h1", {}, p ? p.name : "—"))),
+      h("div", { class: "balance", "aria-label": "Balance" }, "€" + (p ? p.balance : "0.00")));
+  },
+
+  formReady() {
+    const f = this.form;
+    return !!(f.name.trim() && f.iban.replace(/\s+/g, "").length >= 15 && Number(f.amount) > 0);
+  },
+  syncContinue() {
+    const b = $("#client .screen-actions .btn");
+    if (b && !this.busy) b.disabled = !this.formReady();
   },
 
   formView() {
-    const f = this.form;
-    const set = (k) => (e) => { f[k] = e.target.value; };
-    const sig = (k, label) => h("label", { class: "check" },
-      h("input", { type: "checkbox", checked: f.signals[k], onchange: (e) => { f.signals[k] = e.target.checked; } }), label);
-    const presets = h("div", { class: "chips", role: "group", "aria-label": "Try a scenario" }, PRESETS.map((pr) =>
-      h("button", { class: "chip" + (this.preset === pr.label ? " active" : ""), type: "button",
-        onclick: () => this.applyPreset(pr) }, pr.label)));
-    const demo = h("details", { class: "demo" },
-      h("summary", {}, h("span", { class: "tag" }, "Demo"), "Session signals"),
-      h("p", { class: "muted small" }, "What a real banking app would detect on the device."),
-      sig("payee_added_in_session", "Payee added just now"),
-      sig("on_active_call", "On a phone call"),
-      sig("remote_access_active", "Remote access / screen sharing"),
-      sig("iban_pasted", "IBAN pasted"),
-      h("div", { class: "field" }, h("label", { for: "f-vop" }, "Name check (VoP)"),
-        h("select", { id: "f-vop", onchange: set("vop") },
-          ["MATCH", "CLOSE_MATCH", "NO_MATCH", "NOT_AVAILABLE"].map((v) =>
-            h("option", { value: v, selected: f.vop === v ? "selected" : null }, v.replace("_", " ").toLowerCase())))),
-      app.fake ? h("div", { class: "field" }, h("label", { for: "f-sc" }, "Fake guard decision"),
-        h("select", { id: "f-sc", onchange: set("scenario") },
-          h("option", { value: "" }, "Auto (by amount)"),
-          ["ALLOW", "WARN", "CHALLENGE", "COOLING_OFF", "HOLD"].map((a) =>
-            h("option", { value: a, selected: f.scenario === a ? "selected" : null }, a)))) : null);
-    if (this.demoOpen) demo.open = true;
-    demo.addEventListener("toggle", () => { this.demoOpen = demo.open; });
-    return h("form", { class: "screen", onsubmit: (e) => { e.preventDefault(); this.send(); } },
-      h("div", { class: "screen-scroll" },
+    const f = this.form, p = this.persona();
+    const set = (k) => (e) => { f[k] = e.target.value; this.syncContinue(); };
+    // One list of rows (label left, value right, hairline between), the amount as the centre of the screen.
+    const row = (id, label, input) => h("label", { class: "row", for: id }, h("span", { class: "row-label" }, label), input);
+    const SPEEDS = [["SEPA_INSTANT", "Instant", "Arrives in seconds"], ["SEPA_CT", "Standard", "Arrives next business day"]];
+    const cur = SPEEDS.find(([v]) => v === f.type) || SPEEDS[0];
+    return h("form", { class: "screen", novalidate: true, onsubmit: (e) => { e.preventDefault(); if (this.formReady()) this.send(); } },
+      h("div", { class: "screen-scroll form-scroll" },
         h("h2", { class: "screen-title" }, "New transfer"),
-        h("div", { class: "chips-label" }, "Try a scenario"),
-        presets,
-        h("div", { class: "group" },
-          h("div", { class: "field" }, h("label", { for: "f-from" }, "From"),
-            h("select", { id: "f-from", onchange: (e) => { this.personaKey = e.target.value; this.render(); } },
-              app.personas.map((p) => h("option", { value: p.key, selected: p.key === this.personaKey ? "selected" : null },
-                `${p.name} (${p.note}) · ${p.account_id}`))))),
-        h("div", { class: "group" },
-          h("div", { class: "field" }, h("label", { for: "f-name" }, "Payee name"),
-            h("input", { id: "f-name", required: true, maxlength: 140, value: f.name, oninput: set("name"), autocomplete: "off" })),
-          h("div", { class: "field" }, h("label", { for: "f-iban" }, "IBAN"),
-            h("input", { id: "f-iban", required: true, maxlength: 42, value: f.iban, oninput: set("iban"), autocomplete: "off",
-              placeholder: "CY17 0020 0128 …", pattern: "[A-Za-z]{2}[0-9]{2}[A-Za-z0-9 ]{8,38}" }))),
-        h("div", { class: "group" },
-          h("div", { class: "field" }, h("label", { for: "f-amount" }, "Amount, EUR"),
-            h("div", { class: "amount-wrap" },
-              h("input", { id: "f-amount", class: "amount-input", required: true, type: "number", min: "0.01", step: "0.01",
-                value: f.amount, oninput: set("amount"), inputmode: "decimal", placeholder: "0.00" }))),
-          h("div", { class: "field" }, h("label", { for: "f-ref" }, "Reference"),
-            h("input", { id: "f-ref", maxlength: 140, value: f.ref, oninput: set("ref") })),
-          h("div", { class: "field" }, h("label", { for: "f-type" }, "Speed"),
-            h("select", { id: "f-type", onchange: set("type") },
-              h("option", { value: "SEPA_INSTANT", selected: f.type === "SEPA_INSTANT" ? "selected" : null }, "Instant (seconds)"),
-              h("option", { value: "SEPA_CT", selected: f.type === "SEPA_CT" ? "selected" : null }, "Standard (next business day)")))),
-        demo),
+        h("div", { class: "rows" },
+          h("div", { class: "row account" },
+            h("span", { class: "row-label" }, "From"),
+            h("span", { class: "account-line" },
+              h("span", { class: "account-name" }, p ? p.account_name || "Current account" : "—"),
+              p && p.iban_last4 ? h("span", { class: "account-iban" }, "•••• " + p.iban_last4) : null)),
+          row("f-name", "To", h("input", { id: "f-name", required: true, maxlength: 140, value: f.name, oninput: set("name"),
+            autocomplete: "off", placeholder: "Payee name" })),
+          row("f-iban", "IBAN", h("input", { id: "f-iban", class: "iban", required: true, maxlength: 42, value: formatIban(f.iban),
+            autocomplete: "off", autocapitalize: "characters", spellcheck: "false", placeholder: "CY17 0020 0128 …",
+            oninput: (e) => { reformat(e.target, formatIban, /[A-Za-z0-9]/); f.iban = e.target.value; this.syncContinue(); } }))),
+        h("label", { class: "amount", for: "f-amount" },
+          h("span", { class: "sr-only" }, "Amount in euro"),
+          h("span", { class: "amount-line" },
+            h("span", { class: "cur", "aria-hidden": "true" }, "€"),
+            h("input", { id: "f-amount", required: true, inputmode: "decimal", autocomplete: "off", placeholder: "0",
+              value: formatAmount(f.amount),
+              oninput: (e) => { reformat(e.target, formatAmount, /[0-9.]/); f.amount = e.target.value.replace(/,/g, ""); this.syncContinue(); } })),
+          h("span", { class: "amount-hint" }, "€" + (p ? p.balance : "0.00") + " available")),
+        h("div", { class: "rows" },
+          row("f-ref", "Reference", h("input", { id: "f-ref", maxlength: 140, value: f.ref, oninput: set("ref"),
+            placeholder: "Optional" }))),
+        h("div", { class: "seg", role: "radiogroup", "aria-label": "Speed" },
+          SPEEDS.map(([v, title]) => h("button", { type: "button", class: "seg-btn", role: "radio",
+            "aria-checked": f.type === v ? "true" : "false", onclick: () => { f.type = v; this.render(); } }, title))),
+        h("p", { class: "seg-note" }, cur[2])),
       h("div", { class: "screen-actions" },
-        h("button", { class: "btn", type: "submit", disabled: this.busy }, this.busy ? "Checking…" : "Continue")));
+        h("button", { class: "btn", type: "submit", disabled: this.busy || !this.formReady() }, this.busy ? "Checking…" : "Continue")));
   },
 
   errorView() {
@@ -277,11 +277,30 @@ const client = {
     ]);
   },
 
+  // Demo controls (outside the phone) drive these: they bring the phone back to the transfer form.
+  backToForm() {
+    clearTimeout(this.pollTimer);
+    this.error = null; this.payment = null; this.sent = null;
+  },
+  setPersona(key) {
+    if (key !== this.personaKey) this.preset = null;
+    this.personaKey = key;
+    this.backToForm();
+    this.render();
+  },
   applyPreset(pr) {
     this.preset = pr.label;
     this.personaKey = pr.persona;
+    this.backToForm();
     Object.assign(this.form, { name: pr.name, iban: pr.iban, amount: String(pr.amount), ref: pr.ref });
     this.form.signals = { payee_added_in_session: false, on_active_call: false, remote_access_active: false, iban_pasted: false, ...pr.signals };
+    this.render();
+  },
+  clearForm() {
+    this.preset = null;
+    this.backToForm();
+    Object.assign(this.form, { name: "", iban: "", amount: "", ref: "", type: "SEPA_INSTANT", vop: "MATCH", scenario: "" });
+    this.form.signals = { payee_added_in_session: true, on_active_call: false, remote_access_active: false, iban_pasted: false };
     this.render();
   },
 
@@ -436,14 +455,10 @@ const client = {
     const newBtn = h("button", { class: "btn", onclick: () => this.reset() }, "New transfer");
     const state = (tone, icon, title, text, body, actions) => screenView(tone, icon, title, text, body, actions);
     const questions = p.can_answer && (s.questions || []).length ? this.questionsView(s.questions) : null;
-    const shadowNote = p.mode === "SHADOW" && p.decision && p.decision !== "ALLOW"
-      ? h("div", { class: "note note-amber" },
-          `Shadow mode: the check chose “${t(ACTIONS, p.decision)}”. It was only logged; the transfer was not stopped.`)
-      : null;
 
     switch (p.status) {
       case "ALLOWED":
-        return state("green", "✓", "Transfer approved", "Checks passed.", [summary, shadowNote, executionView(p)], [newBtn]);
+        return state("green", "✓", "Transfer approved", "Checks passed.", [summary, executionView(p)], [newBtn]);
       case "CONFIRMED":
         return state("green", "✓", "Transfer confirmed", "You confirmed it.", [summary, executionView(p)], [newBtn]);
       case "WARNED":
@@ -514,28 +529,138 @@ function screenView(tone, icon, title, text, body, actions) {
     acts.length ? h("div", { class: "screen-actions" }, acts) : null);
 }
 
-// Execution in the bank (demo_bank.bank): shown once guard let the payment pass.
+// Execution in the bank (demo_bank.bank): shown once guard let the payment pass. The customer sees plain words;
+// how it was executed (simulated or the bank sandbox) is shown on the demo controls.
 const executionPending = (p) => !!(p && p.execution && (!p.execution.status || p.execution.status === "AWAITING_CONSENT"));
 function executionView(p) {
   const ex = p.execution;
-  if (!ex) return h("p", { class: "hint" }, "Not sent to the bank from this screen.");
+  if (!ex) return null;
   const box = (cls, ...kids) => h("div", { class: "note " + cls }, ...kids);
   switch (ex.status) {
     case "SIMULATED":
-      return box("note-green", ex.text);
+      return box("note-green", "Money sent. It will arrive shortly.");
     case "AWAITING_CONSENT":
       return box("", h("div", {}, ex.text),
         ex.consent_url ? h("a", { class: "btn", style: "margin-top:12px",
           href: ex.consent_url, target: "_blank", rel: "noopener noreferrer" }, "Approve in the bank") : null,
         h("div", { class: "small muted", style: "margin-top:6px" }, "Opens the bank's page in a new tab. This screen updates by itself."));
     case "EXECUTED":
-      return box("note-green", ex.text, ex.bank_reference ? h("div", { class: "small" }, "Bank reference: " + ex.bank_reference) : null);
+      return box("note-green", "Money sent.", ex.bank_reference ? h("div", { class: "small" }, "Reference: " + ex.bank_reference) : null);
     case "FAILED": case "NOT_AUTHORISED": case "EXPIRED":
       return box("note-red", ex.text + ". No money left your account.");
     default:
       return box("", "Sending to the bank…");
   }
 }
+
+// Inputs that format while typing (IBAN in groups of 4, amount with thousands separators): keep the caret after
+// the same number of meaningful characters.
+function reformat(input, fmt, keep) {
+  const pos = input.selectionStart == null ? input.value.length : input.selectionStart;
+  const before = [...input.value.slice(0, pos)].filter((c) => keep.test(c)).length;
+  input.value = fmt(input.value);
+  let i = 0, seen = 0;
+  while (i < input.value.length && seen < before) { if (keep.test(input.value[i])) seen++; i++; }
+  input.setSelectionRange(i, i);
+}
+function formatIban(v) {
+  return String(v || "").replace(/[^A-Za-z0-9]/g, "").toUpperCase().slice(0, 34).replace(/(.{4})(?=.)/g, "$1 ");
+}
+function formatAmount(v) {
+  let s = String(v || "").replace(/,/g, ".").replace(/[^0-9.]/g, "");
+  const dot = s.indexOf(".");
+  let int = dot < 0 ? s : s.slice(0, dot);
+  const frac = dot < 0 ? null : s.slice(dot + 1).replace(/\./g, "").slice(0, 2);
+  int = int.replace(/^0+(?=\d)/, "").slice(0, 9);
+  if (frac !== null && !int) int = "0";
+  return int.replace(/\B(?=(\d{3})+(?!\d))/g, ",") + (frac !== null ? "." + frac : "");
+}
+
+// ---------------------------------------------------------------------------
+// Demo controls: the presenter's remote, outside the phone. Who the customer is, ready-made scenarios and the
+// device signals a real banking app would detect. They change only what goes into the request.
+// ---------------------------------------------------------------------------
+
+const SIGNALS = [
+  ["payee_added_in_session", "Payee added just now"],
+  ["on_active_call", "On a phone call"],
+  ["remote_access_active", "Remote access / screen sharing"],
+  ["iban_pasted", "IBAN pasted"],
+];
+const VOP = [["MATCH", "Match"], ["CLOSE_MATCH", "Close"], ["NO_MATCH", "No match"], ["NOT_AVAILABLE", "N/A"]];
+
+const demo = {
+  open: false,
+
+  compact() { return $("#client-pane").classList.contains("demo-compact"); },
+
+  render() {
+    const root = $("#demo");
+    if (!root) return;
+    const body = root.querySelector(".demo-body");
+    const top = body ? body.scrollTop : 0;
+    const compact = this.compact(), open = !compact || this.open;
+    const f = client.form, p = client.persona();
+    root.classList.toggle("open", open);
+    const head = h(compact ? "button" : "div", compact
+      ? { type: "button", class: "demo-head", "aria-expanded": open ? "true" : "false",
+          onclick: () => { this.open = !this.open; this.render(); fitPhone(); } }
+      : { class: "demo-head" },
+      h("span", { class: "demo-dot", "aria-hidden": "true" }),
+      h("span", { class: "demo-title" }, "Demo controls"),
+      compact ? h("span", { class: "demo-now" }, [p ? p.name : null, client.preset].filter(Boolean).join(" · ")) : null,
+      compact ? h("span", { class: "demo-chev", "aria-hidden": "true" }) : h("span", { class: "demo-sub" }, "Presenter only"));
+    if (!open) { root.replaceChildren(head); return; }
+
+    const section = (title, ...kids) => h("section", { class: "demo-sec" }, h("h3", {}, title), ...kids);
+    const people = h("div", { class: "demo-people", role: "radiogroup", "aria-label": "Customer" }, app.personas.map((q) =>
+      h("button", { type: "button", role: "radio", class: "demo-person", "aria-checked": q.key === client.personaKey ? "true" : "false",
+        onclick: () => client.setPersona(q.key) },
+        h("span", { class: "demo-ava", "aria-hidden": "true" }, q.name.slice(0, 1)),
+        h("strong", {}, q.name), h("small", {}, q.note))));
+    const scenarios = h("div", { class: "demo-list" }, PRESETS.map((pr) => {
+      const who = app.personas.find((q) => q.key === pr.persona);
+      return h("button", { type: "button", class: "demo-scn" + (client.preset === pr.label ? " active" : ""),
+        onclick: () => client.applyPreset(pr) },
+        h("span", {}, pr.label), h("small", {}, (who ? who.name + " · " : "") + money(pr.amount, "EUR").replace(/\.00$/, "")));
+    }));
+    const toggles = SIGNALS.map(([k, label]) => h("label", { class: "demo-toggle" },
+      h("span", {}, label),
+      h("input", { type: "checkbox", role: "switch", checked: f.signals[k],
+        onchange: (e) => { f.signals[k] = e.target.checked; } })));
+    const seg = (items, cur, onpick, label) => h("div", { class: "demo-seg", role: "radiogroup", "aria-label": label },
+      items.map(([v, l]) => h("button", { type: "button", role: "radio", "aria-checked": cur === v ? "true" : "false",
+        onclick: () => { onpick(v); this.render(); } }, l)));
+
+    const kids = [
+      this.resultView(),
+      section("Customer", people),
+      section("Scenarios", scenarios),
+      section("Device signals", toggles,
+        h("div", { class: "demo-field" }, h("span", {}, "Name check (VoP)"), seg(VOP, f.vop, (v) => { f.vop = v; }, "Name check"))),
+      app.fake ? section("Fake guard decision",
+        seg([["", "Auto"], ["ALLOW", "Allow"], ["WARN", "Warn"], ["CHALLENGE", "Ask"], ["COOLING_OFF", "Pause"], ["HOLD", "Hold"]],
+          f.scenario, (v) => { f.scenario = v; }, "Fake guard decision")) : null,
+      h("div", { class: "demo-foot" }, h("button", { type: "button", class: "demo-link", onclick: () => client.clearForm() }, "Clear the form")),
+    ];
+    const newBody = h("div", { class: "demo-body" }, kids);
+    root.replaceChildren(head, newBody);
+    newBody.scrollTop = top;
+  },
+
+  // What happened to the last transfer, in the terms the presenter needs (the phone shows plain words only).
+  resultView() {
+    const p = client.payment;
+    if (!p) return null;
+    const lines = [
+      ["Status", t(STATUS, p.status)],
+      p.decision ? ["Core decision", t(ACTIONS, p.decision) + (p.mode === "SHADOW" ? " (shadow: logged only)" : "")] : null,
+      p.execution && p.execution.text ? ["Bank", p.execution.text] : null,
+    ].filter(Boolean);
+    return h("section", { class: "demo-sec" }, h("h3", {}, "Last transfer"),
+      h("dl", { class: "demo-kv" }, lines.map(([k, v]) => [h("dt", {}, k), h("dd", {}, v)])));
+  },
+};
 
 // ---------------------------------------------------------------------------
 // Operator screen
@@ -807,11 +932,14 @@ function statusBadge(s) {
   if (window.ResizeObserver) new ResizeObserver(fitPhone).observe($("#client-pane"));
   window.addEventListener("resize", fitPhone);
   setView();
-  demoState(new URLSearchParams(location.search).get("demo_state"));
+  const qp = new URLSearchParams(location.search);
+  if (app.fake && qp.get("demo_persona")) client.setPersona(qp.get("demo_persona"));
+  demoState(qp.get("demo_state"));
 })();
 
 // Screenshots only, and only with the fake guard (DEMO_FAKE=1): ?demo_state=warn|challenge|cooling_off|hold|allow|
 // confirmed|cancelled|rejected|ready|form|signals|error opens the client in that state through the normal requests.
+// "form" fills the form with a scenario; "signals" also unfolds the demo controls where they are folded.
 async function demoState(name) {
   if (!app.fake || !name) return;
   const SC = { allow: "ALLOW", warn: "WARN", challenge: "CHALLENGE", cooling_off: "COOLING_OFF", hold: "HOLD",
@@ -820,11 +948,7 @@ async function demoState(name) {
   if (!sc) return;
   client.applyPreset(PRESETS[["ALLOW", "WARN", "CHALLENGE", "COOLING_OFF", "HOLD"].indexOf(sc)]);
   if (name === "form") return;
-  if (name === "signals") {
-    client.demoOpen = true; client.render();
-    const sc = $("#client .screen-scroll"); sc.scrollTop = sc.scrollHeight;
-    return;
-  }
+  if (name === "signals") { demo.open = true; demo.render(); fitPhone(); return; }
   if (name === "error") { client.error = ERRORS.guard_unavailable; client.render(); return; }
   client.form.scenario = sc;
   await client.send();
