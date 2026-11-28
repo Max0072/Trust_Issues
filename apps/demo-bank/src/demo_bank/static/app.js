@@ -125,9 +125,33 @@ function setView() {
   const view = (location.hash || "#client").slice(1);
   const v = ["client", "operator", "both"].includes(view) ? view : "client";
   $("#layout").className = "layout view-" + v;
-  document.querySelectorAll(".switch a").forEach((a) => a.classList.toggle("active", a.dataset.view === v));
+  document.querySelectorAll(".switch a").forEach((a) => {
+    a.classList.toggle("active", a.dataset.view === v);
+    a.setAttribute("aria-selected", a.dataset.view === v ? "true" : "false");
+  });
   operator.active = v !== "client";
   if (operator.active) operator.refresh();
+  fitPhone();
+}
+
+// Layout only: the phone is a device of fixed proportions (390 px screen, up to 844 px tall) that always fits
+// the window. On low windows it gets a bit shorter (down to 720 px), then the whole device is zoomed out.
+function fitPhone() {
+  const pane = $("#client-pane"), phone = pane && pane.querySelector(".phone");
+  if (!phone) return;
+  const root = document.documentElement.style;
+  if (!pane.clientHeight || window.matchMedia("(max-width: 480px)").matches) {
+    phone.style.removeProperty("--phone-h"); phone.style.zoom = ""; root.removeProperty("--phone-col");
+    return;
+  }
+  const BEZEL = 20, W = 390 + BEZEL, MAX_H = 844 + BEZEL, MIN_H = 720 + BEZEL;
+  const sideBySide = $("#layout").classList.contains("view-both") && !window.matchMedia("(max-width: 960px)").matches;
+  const availH = pane.clientHeight, availW = sideBySide ? Infinity : pane.clientWidth;
+  const height = Math.max(MIN_H, Math.min(MAX_H, availH));
+  const s = Math.min(1, availH / height, availW / W);
+  phone.style.setProperty("--phone-h", height + "px");
+  phone.style.zoom = s < 1 ? s.toFixed(4) : "";
+  root.setProperty("--phone-col", Math.ceil(W * s) + "px");
 }
 
 // ---------------------------------------------------------------------------
@@ -162,14 +186,23 @@ const client = {
 
   render() {
     const root = $("#client");
-    root.replaceChildren(this.header(), h("div", { class: "app-main" }, this.payment ? this.stateView() : this.formView()));
+    const keepScroll = root.querySelector(".screen-scroll");
+    const top = keepScroll ? keepScroll.scrollTop : 0;
+    const view = this.payment ? this.stateView() : this.error ? this.errorView() : this.formView();
+    root.replaceChildren(this.header(), view);
+    // the same screen re-rendered (busy, poll): keep where the user was in it
+    const sc = root.querySelector(".screen-scroll");
+    if (sc && keepScroll && this.lastScreen === this.screenKey()) sc.scrollTop = top;
+    this.lastScreen = this.screenKey();
   },
+  screenKey() { return this.payment ? this.payment.payment_id + ":" + this.payment.status : this.error ? "error" : "form"; },
 
   header() {
     const p = this.persona();
     return h("div", { class: "app-head" },
-      h("div", { class: "hello" }, "Good afternoon"),
-      h("h1", {}, p ? p.name : "—"),
+      h("div", { class: "who" },
+        h("div", { class: "avatar", "aria-hidden": "true" }, p ? p.name.slice(0, 1) : "·"),
+        h("div", {}, h("div", { class: "hello" }, "Good afternoon"), h("h1", {}, p ? p.name : "—"))),
       h("div", { class: "balance" },
         h("div", { class: "acc" }, "Current account · " + (p ? p.account_id : "")),
         h("div", { class: "amt" }, "€" + (p ? p.balance : "0.00"))));
@@ -180,50 +213,72 @@ const client = {
     const set = (k) => (e) => { f[k] = e.target.value; };
     const sig = (k, label) => h("label", { class: "check" },
       h("input", { type: "checkbox", checked: f.signals[k], onchange: (e) => { f.signals[k] = e.target.checked; } }), label);
-    const presets = h("div", { class: "chips" }, PRESETS.map((pr) =>
-      h("button", { class: "chip", type: "button", onclick: () => this.applyPreset(pr) }, pr.label)));
-    return h("form", { class: "sheet", onsubmit: (e) => { e.preventDefault(); this.send(); } },
-      h("h2", {}, "New transfer"),
-      h("div", { class: "label", style: "margin-bottom:6px" }, "Try a scenario"),
-      presets,
-      h("div", { class: "field" }, h("label", { for: "f-from" }, "From"),
-        h("select", { id: "f-from", onchange: (e) => { this.personaKey = e.target.value; this.render(); } },
-          app.personas.map((p) => h("option", { value: p.key, selected: p.key === this.personaKey ? "selected" : null },
-            `${p.name} (${p.note}) · ${p.account_id}`)))),
-      h("div", { class: "field" }, h("label", { for: "f-name" }, "Payee name"),
-        h("input", { id: "f-name", required: true, maxlength: 140, value: f.name, oninput: set("name"), autocomplete: "off" })),
-      h("div", { class: "field" }, h("label", { for: "f-iban" }, "IBAN"),
-        h("input", { id: "f-iban", required: true, maxlength: 42, value: f.iban, oninput: set("iban"), autocomplete: "off",
-          placeholder: "CY17 0020 0128 …", pattern: "[A-Za-z]{2}[0-9]{2}[A-Za-z0-9 ]{8,38}" })),
-      h("div", { class: "field" }, h("label", { for: "f-amount" }, "Amount, EUR"),
-        h("input", { id: "f-amount", class: "amount-input", required: true, type: "number", min: "0.01", step: "0.01",
-          value: f.amount, oninput: set("amount"), inputmode: "decimal" })),
-      h("div", { class: "field" }, h("label", { for: "f-ref" }, "Reference"),
-        h("input", { id: "f-ref", maxlength: 140, value: f.ref, oninput: set("ref") })),
-      h("div", { class: "field" }, h("label", { for: "f-type" }, "Speed"),
-        h("select", { id: "f-type", onchange: set("type") },
-          h("option", { value: "SEPA_INSTANT", selected: f.type === "SEPA_INSTANT" ? "selected" : null }, "Instant (seconds)"),
-          h("option", { value: "SEPA_CT", selected: f.type === "SEPA_CT" ? "selected" : null }, "Standard (next business day)"))),
-      h("button", { class: "btn", type: "submit", disabled: this.busy }, this.busy ? "Checking…" : "Continue"),
-      h("details", { class: "signals" },
-        h("summary", {}, "Demo: session signals"),
-        h("p", { class: "muted small" }, "What a real banking app would detect on the device."),
-        sig("payee_added_in_session", "Payee added just now"),
-        sig("on_active_call", "On a phone call"),
-        sig("remote_access_active", "Remote access / screen sharing"),
-        sig("iban_pasted", "IBAN pasted"),
-        h("div", { class: "field", style: "margin-top:8px" }, h("label", { for: "f-vop" }, "Name check (VoP)"),
-          h("select", { id: "f-vop", onchange: set("vop") },
-            ["MATCH", "CLOSE_MATCH", "NO_MATCH", "NOT_AVAILABLE"].map((v) =>
-              h("option", { value: v, selected: f.vop === v ? "selected" : null }, v.replace("_", " ").toLowerCase())))),
-        app.fake ? h("div", { class: "field" }, h("label", { for: "f-sc" }, "Fake guard decision"),
-          h("select", { id: "f-sc", onchange: set("scenario") },
-            h("option", { value: "" }, "Auto (by amount)"),
-            ["ALLOW", "WARN", "CHALLENGE", "COOLING_OFF", "HOLD"].map((a) =>
-              h("option", { value: a, selected: f.scenario === a ? "selected" : null }, a)))) : null));
+    const presets = h("div", { class: "chips", role: "group", "aria-label": "Try a scenario" }, PRESETS.map((pr) =>
+      h("button", { class: "chip" + (this.preset === pr.label ? " active" : ""), type: "button",
+        onclick: () => this.applyPreset(pr) }, pr.label)));
+    const demo = h("details", { class: "demo" },
+      h("summary", {}, h("span", { class: "tag" }, "Demo"), "Session signals"),
+      h("p", { class: "muted small" }, "What a real banking app would detect on the device."),
+      sig("payee_added_in_session", "Payee added just now"),
+      sig("on_active_call", "On a phone call"),
+      sig("remote_access_active", "Remote access / screen sharing"),
+      sig("iban_pasted", "IBAN pasted"),
+      h("div", { class: "field" }, h("label", { for: "f-vop" }, "Name check (VoP)"),
+        h("select", { id: "f-vop", onchange: set("vop") },
+          ["MATCH", "CLOSE_MATCH", "NO_MATCH", "NOT_AVAILABLE"].map((v) =>
+            h("option", { value: v, selected: f.vop === v ? "selected" : null }, v.replace("_", " ").toLowerCase())))),
+      app.fake ? h("div", { class: "field" }, h("label", { for: "f-sc" }, "Fake guard decision"),
+        h("select", { id: "f-sc", onchange: set("scenario") },
+          h("option", { value: "" }, "Auto (by amount)"),
+          ["ALLOW", "WARN", "CHALLENGE", "COOLING_OFF", "HOLD"].map((a) =>
+            h("option", { value: a, selected: f.scenario === a ? "selected" : null }, a)))) : null);
+    if (this.demoOpen) demo.open = true;
+    demo.addEventListener("toggle", () => { this.demoOpen = demo.open; });
+    return h("form", { class: "screen", onsubmit: (e) => { e.preventDefault(); this.send(); } },
+      h("div", { class: "screen-scroll" },
+        h("h2", { class: "screen-title" }, "New transfer"),
+        h("div", { class: "chips-label" }, "Try a scenario"),
+        presets,
+        h("div", { class: "group" },
+          h("div", { class: "field" }, h("label", { for: "f-from" }, "From"),
+            h("select", { id: "f-from", onchange: (e) => { this.personaKey = e.target.value; this.render(); } },
+              app.personas.map((p) => h("option", { value: p.key, selected: p.key === this.personaKey ? "selected" : null },
+                `${p.name} (${p.note}) · ${p.account_id}`))))),
+        h("div", { class: "group" },
+          h("div", { class: "field" }, h("label", { for: "f-name" }, "Payee name"),
+            h("input", { id: "f-name", required: true, maxlength: 140, value: f.name, oninput: set("name"), autocomplete: "off" })),
+          h("div", { class: "field" }, h("label", { for: "f-iban" }, "IBAN"),
+            h("input", { id: "f-iban", required: true, maxlength: 42, value: f.iban, oninput: set("iban"), autocomplete: "off",
+              placeholder: "CY17 0020 0128 …", pattern: "[A-Za-z]{2}[0-9]{2}[A-Za-z0-9 ]{8,38}" }))),
+        h("div", { class: "group" },
+          h("div", { class: "field" }, h("label", { for: "f-amount" }, "Amount, EUR"),
+            h("div", { class: "amount-wrap" },
+              h("input", { id: "f-amount", class: "amount-input", required: true, type: "number", min: "0.01", step: "0.01",
+                value: f.amount, oninput: set("amount"), inputmode: "decimal", placeholder: "0.00" }))),
+          h("div", { class: "field" }, h("label", { for: "f-ref" }, "Reference"),
+            h("input", { id: "f-ref", maxlength: 140, value: f.ref, oninput: set("ref") })),
+          h("div", { class: "field" }, h("label", { for: "f-type" }, "Speed"),
+            h("select", { id: "f-type", onchange: set("type") },
+              h("option", { value: "SEPA_INSTANT", selected: f.type === "SEPA_INSTANT" ? "selected" : null }, "Instant (seconds)"),
+              h("option", { value: "SEPA_CT", selected: f.type === "SEPA_CT" ? "selected" : null }, "Standard (next business day)")))),
+        demo),
+      h("div", { class: "screen-actions" },
+        h("button", { class: "btn", type: "submit", disabled: this.busy }, this.busy ? "Checking…" : "Continue")));
+  },
+
+  errorView() {
+    const f = this.form;
+    return screenView("red", "!", "Service unavailable", this.error, [
+      h("div", { class: "summary" }, h("span", { class: "muted" }, "To " + (f.name || "payee")),
+        h("span", { class: "amt" }, money(Number(f.amount) || null, "EUR"))),
+    ], [
+      h("button", { class: "btn", disabled: this.busy, onclick: () => { this.error = null; this.send(); } }, "Try again"),
+      h("button", { class: "btn btn-ghost", onclick: () => { this.error = null; this.render(); } }, "Back"),
+    ]);
   },
 
   applyPreset(pr) {
+    this.preset = pr.label;
     this.personaKey = pr.persona;
     Object.assign(this.form, { name: pr.name, iban: pr.iban, amount: String(pr.amount), ref: pr.ref });
     this.form.signals = { payee_added_in_session: false, on_active_call: false, remote_access_active: false, iban_pasted: false, ...pr.signals };
@@ -271,7 +326,10 @@ const client = {
       this.answers = {};
       this.setPayment(view);
     } catch (e) {
-      toast(e.message, true);
+      // service down (5xx, no answer): a full error screen; anything else (validation, 409): a toast
+      if (!(e instanceof ApiError)) this.error = ERRORS.guard_unavailable;
+      else if (e.status >= 500) this.error = e.message;
+      else toast(e.message, true);
     } finally {
       this.busy = false;
       this.render();
@@ -279,6 +337,7 @@ const client = {
   },
 
   setPayment(view) {
+    this.error = null;
     this.payment = view;
     if (view && view.mode) setMode(view.mode);
     this.render();
@@ -360,6 +419,7 @@ const client = {
 
   reset() {
     clearTimeout(this.pollTimer);
+    this.error = null;
     this.payment = null;
     this.sent = null;
     this.render();
@@ -373,77 +433,66 @@ const client = {
     const summary = h("div", { class: "summary" },
       h("span", { class: "muted" }, "To " + (sent.name || "payee")), h("span", { class: "amt" }, money(sent.amount, sent.currency)));
     const btn = (label, op, cls) => h("button", { class: "btn " + (cls || ""), disabled: this.busy, onclick: () => this.act(op) }, label);
-    const newBtn = h("button", { class: "btn btn-ghost", onclick: () => this.reset() }, "New transfer");
-    const state = (tone, icon, title, text, ...rest) =>
-      h("div", { class: "sheet tone-" + tone },
-        h("div", { class: "state" }, h("div", { class: "state-icon" }, icon), h("h2", {}, title), text ? h("p", {}, text) : null),
-        ...rest);
+    const newBtn = h("button", { class: "btn", onclick: () => this.reset() }, "New transfer");
+    const state = (tone, icon, title, text, body, actions) => screenView(tone, icon, title, text, body, actions);
     const questions = p.can_answer && (s.questions || []).length ? this.questionsView(s.questions) : null;
     const shadowNote = p.mode === "SHADOW" && p.decision && p.decision !== "ALLOW"
-      ? h("div", { class: "note", style: "margin-top:12px" },
+      ? h("div", { class: "note note-amber" },
           `Shadow mode: the check chose “${t(ACTIONS, p.decision)}”. It was only logged; the transfer was not stopped.`)
       : null;
 
     switch (p.status) {
       case "ALLOWED":
-        return state("green", "✓", "Transfer approved", "Checks passed.", summary,
-          shadowNote, executionView(p), h("div", { class: "stack", style: "margin-top:16px" }, newBtn));
+        return state("green", "✓", "Transfer approved", "Checks passed.", [summary, shadowNote, executionView(p)], [newBtn]);
       case "CONFIRMED":
-        return state("green", "✓", "Transfer confirmed", "You confirmed it.", summary,
-          executionView(p), h("div", { class: "stack", style: "margin-top:16px" }, newBtn));
+        return state("green", "✓", "Transfer confirmed", "You confirmed it.", [summary, executionView(p)], [newBtn]);
       case "WARNED":
         return state("amber", "!", "Check before you send", "This transfer has signs we often see in scams.",
-          reasonList(), summary, h("div", { class: "note", style: "margin-top:12px" },
-            "A bank will never ask you to move money to keep it safe."),
-          h("div", { class: "stack", style: "margin-top:16px" }, btn("Send anyway", "confirm", "btn-amber"), btn("Cancel transfer", "cancel", "btn-danger")));
+          [reasonList(), summary, h("div", { class: "note" }, "A bank will never ask you to move money to keep it safe.")],
+          [btn("Send anyway", "confirm", "btn-amber"), btn("Cancel transfer", "cancel", "btn-danger")]);
       case "AWAITING_ANSWERS":
         return state("amber", "?", "A few quick questions", "Answer honestly. Nobody from the bank will tell you what to pick.",
-          reasonList(), summary,
-          s.expires_at ? h("p", { class: "muted small", style: "text-align:center;margin-top:10px" },
-            "Answer within ", countdown(s.expires_at, "", "client-refresh")) : null,
-          questions || h("p", { class: "muted small" }, "No questions available."),
-          h("div", { class: "stack", style: "margin-top:16px" },
-            questions ? btn("Submit answers", "answers") : null, btn("Cancel transfer", "cancel", "btn-danger")));
+          [reasonList(), summary,
+            s.expires_at ? h("p", { class: "hint" }, "Answer within ", countdown(s.expires_at, "", "client-refresh")) : null,
+            questions || h("p", { class: "hint" }, "No questions available.")],
+          [questions ? btn("Submit answers", "answers") : null, btn("Cancel transfer", "cancel", "btn-danger")]);
       case "COOLING_OFF":
         return state("blue", "⏸", "We paused this transfer", "Scammers rush you. A short pause protects your money.",
-          h("div", { class: "state" }, h("div", { class: "muted small" }, "You can confirm in"),
+          [h("div", { class: "timer" }, h("div", { class: "muted small" }, "You can confirm in"),
             s.confirm_from ? h("div", { class: "countdown" }, countdown(s.confirm_from, "", "client-refresh")) : h("div", { class: "countdown" }, "—"),
             s.confirm_from ? h("div", { class: "muted small" }, "from " + fmtTime(s.confirm_from)) : null),
           reasonList(), summary, questions,
           p.review_case_id
-            ? h("div", { class: "note note-green", style: "margin-top:12px" },
+            ? h("div", { class: "note note-green" },
                 "Your request is in the support queue. The pause stays until support finishes the check or the timer runs out.")
-            : null,
-          h("div", { class: "stack", style: "margin-top:16px" },
-            questions ? btn("Submit answers", "answers") : null,
+            : null],
+          [questions ? btn("Submit answers", "answers") : null,
             p.can_request_review && !p.review_case_id ? btn("Contact support to speed this up", "review", "btn-ghost") : null,
-            btn("Cancel transfer", "cancel", "btn-danger")));
+            btn("Cancel transfer", "cancel", "btn-danger")]);
       case "READY_TO_CONFIRM":
         return state("blue", "✓", "You can send it now", "Still sure? Only send money to people you know and trust.",
-          reasonList(), summary, questions,
-          s.expires_at ? h("p", { class: "muted small", style: "text-align:center;margin-top:10px" },
-            "Confirm before " + fmtTime(s.expires_at)) : null,
-          h("div", { class: "stack", style: "margin-top:16px" }, btn("Send money", "confirm"), btn("Cancel transfer", "cancel", "btn-danger")));
+          [reasonList(), summary, questions,
+            s.expires_at ? h("p", { class: "hint" }, "Confirm before " + fmtTime(s.expires_at)) : null],
+          [btn("Send money", "confirm"), btn("Cancel transfer", "cancel", "btn-danger")]);
       case "HOLD":
         return state("red", "⏸", "On hold until the bank checks it",
           "The bank's fraud team will review it. Don't share codes or move money elsewhere while you wait.",
-          reasonList(), summary,
-          h("div", { class: "stack", style: "margin-top:16px" }, btn("Cancel transfer", "cancel", "btn-danger")));
+          [reasonList(), summary], [btn("Cancel transfer", "cancel", "btn-danger")]);
       case "CANCELLED":
-        return state("grey", "✕", "Transfer cancelled", "No money left your account.", summary, h("div", { class: "stack", style: "margin-top:16px" }, newBtn));
+        return state("grey", "✕", "Transfer cancelled", "No money left your account.", [summary], [newBtn]);
       case "EXPIRED":
         return state("grey", "✕", "Transfer expired", "It wasn't confirmed in time, so it was cancelled. No money left your account.",
-          summary, h("div", { class: "stack", style: "margin-top:16px" }, newBtn));
+          [summary], [newBtn]);
       case "REJECTED":
         return state("red", "✕", "Transfer stopped", "The bank stopped this transfer to protect you. No money left your account.",
-          summary, h("div", { class: "stack", style: "margin-top:16px" }, newBtn));
+          [summary], [newBtn]);
       default:
-        return state("grey", "?", String(p.status), "", summary, h("div", { class: "stack", style: "margin-top:16px" }, newBtn));
+        return state("grey", "?", String(p.status), "", [summary], [newBtn]);
     }
   },
 
   questionsView(questions) {
-    return h("div", {}, questions.map((q) => h("fieldset", { class: "question", style: "border:0;padding:0;margin:14px 0 0" },
+    return h("div", {}, questions.map((q) => h("fieldset", { class: "question" },
       h("legend", { class: "q" }, QUESTIONS[q.question_id] || q.text),
       (q.options || []).map((o) => h("label", { class: "option" },
         h("input", { type: "radio", name: "q_" + q.question_id, value: o, checked: this.answers[q.question_id] === o,
@@ -453,18 +502,30 @@ const client = {
 };
 zeroHandlers["client-refresh"] = () => client.refreshNow();
 
+// One layout for every client screen after "Continue": state icon, title, text, then the body (reasons, amount
+// and payee, notes, questions) scrolling inside the phone, and the actions pinned to the bottom of the screen.
+function screenView(tone, icon, title, text, body, actions) {
+  const acts = (actions || []).filter(Boolean);
+  return h("div", { class: "screen tone-" + tone },
+    h("div", { class: "screen-scroll" },
+      h("div", { class: "state", role: "status" },
+        h("div", { class: "state-icon", "aria-hidden": "true" }, icon), h("h2", {}, title), text ? h("p", {}, text) : null),
+      body),
+    acts.length ? h("div", { class: "screen-actions" }, acts) : null);
+}
+
 // Execution in the bank (demo_bank.bank): shown once guard let the payment pass.
 const executionPending = (p) => !!(p && p.execution && (!p.execution.status || p.execution.status === "AWAITING_CONSENT"));
 function executionView(p) {
   const ex = p.execution;
-  if (!ex) return h("p", { class: "muted small", style: "margin-top:12px" }, "Not sent to the bank from this screen.");
-  const box = (cls, ...kids) => h("div", { class: "note " + cls, style: "margin-top:12px" }, ...kids);
+  if (!ex) return h("p", { class: "hint" }, "Not sent to the bank from this screen.");
+  const box = (cls, ...kids) => h("div", { class: "note " + cls }, ...kids);
   switch (ex.status) {
     case "SIMULATED":
-      return box("", ex.text);
+      return box("note-green", ex.text);
     case "AWAITING_CONSENT":
       return box("", h("div", {}, ex.text),
-        ex.consent_url ? h("a", { class: "btn", style: "display:block;text-align:center;margin-top:10px;text-decoration:none",
+        ex.consent_url ? h("a", { class: "btn", style: "margin-top:12px",
           href: ex.consent_url, target: "_blank", rel: "noopener noreferrer" }, "Approve in the bank") : null,
         h("div", { class: "small muted", style: "margin-top:6px" }, "Opens the bank's page in a new tab. This screen updates by itself."));
     case "EXECUTED":
@@ -580,14 +641,17 @@ const operator = {
         sel("kind", [["", "All"], ...Object.entries(CASE_KINDS)])),
       h("label", { class: "check small" }, h("input", { type: "checkbox", checked: this.filters.mine,
         onchange: (e) => { this.filters.mine = e.target.checked; this.refresh(); } }), "Mine only"),
-      h("div", { class: "field", style: "margin-left:auto" }, h("span", { class: "label" }, "Signed in as"),
-        h("strong", { title: "Set on the server (DEMO_OPERATOR_NAME)" }, this.name)),
-      this.err ? h("span", { class: "badge badge-red" }, this.err) : null);
+      this.err ? h("span", { class: "badge badge-red" }, this.err) : null,
+      h("div", { class: "who" }, h("span", { class: "who-label" }, "Signed in as "),
+        h("strong", { title: "Set on the server (DEMO_OPERATOR_NAME)" }, this.name)));
   },
 
   queue() {
-    if (!this.cases.length) return h("div", { class: "queue" }, h("div", { class: "queue-empty" }, "No cases. Send a risky transfer from the client screen."));
-    return h("div", { class: "queue" }, this.cases.map((c) =>
+    const head = h("div", { class: "queue-head" }, `Cases · ${this.total}`);
+    if (!this.cases.length) return h("div", { class: "queue" }, head, h("div", { class: "empty" },
+      h("div", { class: "empty-icon", "aria-hidden": "true" }, "✓"), h("strong", {}, "No cases."),
+      h("span", { class: "small" }, "Send a risky transfer from the client screen.")));
+    return h("div", { class: "queue" }, head, this.cases.map((c) =>
       h("div", { class: "queue-item" + (c.case_id === this.selectedId ? " selected" : "") + (c.status === "RESOLVED" ? " resolved" : ""),
         onclick: () => this.select(c.case_id), role: "button", tabindex: "0",
         onkeydown: (e) => { if (e.key === "Enter") this.select(c.case_id); } },
@@ -598,7 +662,9 @@ const operator = {
   },
 
   card() {
-    if (!this.detail || !this.selectedId) return h("div", { class: "card" }, h("div", { class: "card-empty" }, "Pick a case from the queue."));
+    if (!this.detail || !this.selectedId) return h("div", { class: "card" }, h("div", { class: "empty card-empty" },
+      h("div", { class: "empty-icon", "aria-hidden": "true" }, "☰"), h("strong", {}, "Pick a case from the queue."),
+      h("span", { class: "small" }, "Held payments, alarming answers, speed-up requests and mule alerts land here.")));
     const c = this.detail.case, p = this.detail.payment, card = this.detail.card;
     const resolved = c.status === "RESOLVED";
     const kv = (pairs) => h("div", { class: "kv" }, pairs.filter(Boolean).map(([k, v]) => h("div", {}, h("div", { class: "k" }, k), h("div", { class: "v" }, v ?? "—"))));
@@ -608,7 +674,7 @@ const operator = {
     const parts = [
       h("div", { class: "card-head" },
         h("div", {}, h("h2", {}, t(CASE_KINDS, c.kind) + " · " + c.case_id), h("div", { class: "muted small" }, caseLine(c))),
-        h("div", {}, kindBadge(c), " ", statusBadge(c.status))),
+        h("div", { class: "badges" }, kindBadge(c), statusBadge(c.status))),
       h("h3", {}, "Case"),
       kv([["Priority", "P" + c.priority], ["Status", t(CASE_STATUS, c.status)], ["Assignee", c.assignee || "nobody"],
         ["Opened", fmtTime(c.created_at)], ["Event time", fmtTime(c.event_time)],
@@ -738,5 +804,40 @@ function statusBadge(s) {
   pollHealth();
   client.render();
   window.addEventListener("hashchange", setView);
+  if (window.ResizeObserver) new ResizeObserver(fitPhone).observe($("#client-pane"));
+  window.addEventListener("resize", fitPhone);
   setView();
+  demoState(new URLSearchParams(location.search).get("demo_state"));
 })();
+
+// Screenshots only, and only with the fake guard (DEMO_FAKE=1): ?demo_state=warn|challenge|cooling_off|hold|allow|
+// confirmed|cancelled|rejected|ready|form|signals|error opens the client in that state through the normal requests.
+async function demoState(name) {
+  if (!app.fake || !name) return;
+  const SC = { allow: "ALLOW", warn: "WARN", challenge: "CHALLENGE", cooling_off: "COOLING_OFF", hold: "HOLD",
+    confirmed: "WARN", cancelled: "WARN", rejected: "HOLD", ready: "COOLING_OFF", form: "HOLD", error: "HOLD", signals: "HOLD" };
+  const sc = SC[name];
+  if (!sc) return;
+  client.applyPreset(PRESETS[["ALLOW", "WARN", "CHALLENGE", "COOLING_OFF", "HOLD"].indexOf(sc)]);
+  if (name === "form") return;
+  if (name === "signals") {
+    client.demoOpen = true; client.render();
+    const sc = $("#client .screen-scroll"); sc.scrollTop = sc.scrollHeight;
+    return;
+  }
+  if (name === "error") { client.error = ERRORS.guard_unavailable; client.render(); return; }
+  client.form.scenario = sc;
+  await client.send();
+  const p = client.payment;
+  if (!p) return;
+  if (name === "confirmed") await client.act("confirm");
+  if (name === "cancelled") await client.act("cancel");
+  if (name === "ready") await client.act("review");
+  const caseId = name === "ready" ? client.payment.review_case_id : (p.case_ids || [])[0];
+  if (caseId && (name === "rejected" || name === "ready")) {
+    await opApi("POST", `/v1/cases/${encodeURIComponent(caseId)}/resolve`,
+      { decision: name === "ready" ? "release" : "fraud_confirmed", comment: "" });
+    await client.refreshNow();
+  }
+  if (caseId && operator.active) await operator.select(caseId);
+}
