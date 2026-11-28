@@ -32,8 +32,10 @@ from ti.contracts import (
     write_feature_table,
 )
 
-# Признаки, рост которых после отказа аналитика снимает подавление
+# Колонки таблицы счетов, рост которых после отказа аналитика снимает подавление
 # («пока нет новой жалобы или общего устройства», models-and-features.md).
+# reported_fraud_count — служебная колонка (ACCOUNT_SIGNAL_COLUMNS), не признак модели;
+# shared_device_clients — признак.
 _REOPEN_FEATURES = ("reported_fraud_count", "shared_device_clients")
 
 

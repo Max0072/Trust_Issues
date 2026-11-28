@@ -1,6 +1,7 @@
 """GET /v1/status — сводка для дашборда: что выполняется, режим, готовность моделей, последние итоги.
 
-Только чтение (ключ чтения): ничего не запускает и не пишет.
+Только чтение (ключ чтения): ничего не запускает. Единственная запись — запуск обучения без живого владельца
+(процесс остановился в QUEUED/RUNNING) переписывается FAILED, как при старте сервиса (ti.api.progress).
 """
 
 from __future__ import annotations
@@ -11,7 +12,7 @@ from typing import Any
 from fastapi import APIRouter
 
 from ti import datasets, registry
-from ti.api import commits
+from ti.api import commits, progress
 from ti.api.deps import ReadSvc
 from ti.api.pipeline import dump
 from ti.contracts import ModelName, TrainingRun, TrainingRunStatus, paths
@@ -46,6 +47,7 @@ def _runs(svc: ReadSvc) -> tuple[list[TrainingRun], TrainingRun | None]:
     while seen < SCAN_RUNS:
         page = store.page(descending=True, cursor=cursor, limit=50)
         for r in page.items:
+            r = progress.resolve_run(store, r)  # оборванный (владельца нет) → FAILED
             if r.status in ACTIVE:
                 active.append(r)
             elif last is None:

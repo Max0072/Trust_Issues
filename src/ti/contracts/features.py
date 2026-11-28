@@ -19,11 +19,15 @@ from pydantic import BaseModel, ConfigDict, computed_field
 from ti.contracts.enums import SubjectType
 from ti.contracts.reasons import ReasonCode as R
 
-FEATURE_SET_VERSION = "fs-1.1"
+FEATURE_SET_VERSION = "fs-1.2"
 """Версия набора признаков. Меняется при любом изменении списка, смысла или типа признака.
 
 fs-1.1: признаки поставщика supplier_* и iban_new_for_known_supplier (модели 1 и 2); из признаков
-модели 3 убран analyst_dismissed_days (считался из меток NOT_MULE — класса 0 её цели)."""
+модели 3 убран analyst_dismissed_days (считался из меток NOT_MULE — класса 0 её цели).
+
+fs-1.2: из признаков модели 3 убран reported_fraud_count — утечка разметки: метка MULE выводится
+из тех же жалоб FRAUD на счёт, а в жизни жалобы приходят после вывода денег. Счётчик остался
+служебной колонкой таблицы счетов (:data:`ACCOUNT_SIGNAL_COLUMNS`), в модель не идёт."""
 
 CAT_MISSING = "__NA__"
 """Значение категориального признака для CatBoost, когда признак неизвестен."""
@@ -172,7 +176,6 @@ ACCOUNT_FEATURES: tuple[FeatureSpec, ...] = (
     _f("inflow_remittance_keywords", N, "flow", R.VICTIM_INFLOWS, "Доля входящих за 7 дней с ключевыми словами схем в назначении"),
     _f("account_age_days", N, "profile", R.NEW_ACCOUNT, "Дней с opened_at"),
     _f("dormant_then_active", N, "profile", R.NEW_ACCOUNT, "Дней без операций перед текущей активностью"),
-    _f("reported_fraud_count", N, "links", R.REPORTED_FRAUD, "Подтверждённых кейсов жертв на счёт, известных на момент оценки"),
     _f("turnover_30d_vs_income", N, "profile", R.TURNOVER_KYC_MISMATCH, "Приток за 30 дней / верхняя граница дохода"),
     _f("shared_device_clients", N, "links", R.SHARED_DEVICE, "Других клиентов на тех же устройствах или IP"),
     _f("hops_to_known_mule", N, "links", R.MULE_NETWORK, "Расстояние до известного дропа; NaN, если не считается"),
@@ -235,6 +238,13 @@ ACCOUNT_LABEL_COLUMNS: tuple[str, ...] = (
     "label_event_time",  # datetime | null — начало активности дропа
     "label_known_at",  # datetime | null
 )
+
+ACCOUNT_SIGNAL_COLUMNS: tuple[str, ...] = (
+    "reported_fraud_count",  # float: кейсов FRAUD на платежи на этот счёт, известных на as_of (known_at <= as_of)
+)
+"""Служебные колонки таблицы счетов (в extra_columns): считаются тем же SQL, что и признаки, в модель
+не идут. reported_fraud_count — сигнал «новой жалобы» для снятия подавления алерта (mule.build_alerts);
+как признак это утечка: из тех же жалоб выводится метка MULE."""
 
 MULE_SCORE_COLUMN = "mule_score"
 """Колонка оценённой таблицы счетов (выход mule.score_accounts и training.mule_oof_scores)."""

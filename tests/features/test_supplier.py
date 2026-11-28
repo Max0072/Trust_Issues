@@ -67,7 +67,7 @@ def _features(ds: Path) -> pd.DataFrame:
 
 
 def test_registry_and_reason() -> None:
-    assert FEATURE_SET_VERSION == "fs-1.1"
+    assert FEATURE_SET_VERSION == "fs-1.2"
     spec = feature_spec(SubjectType.PAYMENT, "iban_new_for_known_supplier")
     assert spec.reason_code == ReasonCode.SUPPLIER_IBAN_CHANGED and spec.kind.value == "bool"
     assert REASON_CATALOG[ReasonCode.SUPPLIER_IBAN_CHANGED].fallback_ru

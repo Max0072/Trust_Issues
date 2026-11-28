@@ -258,11 +258,14 @@ class UnscreenedPayment(_M):
     outcome_rejected: OutcomeRejection | None = None
     outcome_attempt_at: AwareDatetime | None = None
     """Последняя попытка доставить исход в ядро."""
+    outcome_not_sent: str | None = None
+    """Исход в ядро не шлётся: ядро этого платежа не видело (core_unavailable, core_not_ready) или
+    после таймаута ответило 404 — решения по нему у ядра нет. Не ошибка и не повторяется."""
 
     @property
     def outcome_pending(self) -> bool:
-        """Исход ещё не доставлен и ядро его не отклоняло (отметка ``undelivered``)."""
-        return not self.outcome_reported and self.outcome_rejected is None
+        """Исход ещё не доставлен, ядро его не отклоняло и слать его есть кому (отметка ``undelivered``)."""
+        return not self.outcome_reported and self.outcome_rejected is None and self.outcome_not_sent is None
 
 
 class FailMode(StrEnum):

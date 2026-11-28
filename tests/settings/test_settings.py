@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import re
 from pathlib import Path
 
 import pytest
@@ -11,6 +13,17 @@ from ti import settings
 from ti.contracts import DecisionConfig, ModelVersions, read_decision_config
 from ti.contracts import artifacts as A
 from ti.settings import Change, SettingsError
+
+CYRILLIC = re.compile("[а-яА-ЯёЁ]")
+
+
+def _texts_only(o):
+    """Ответ каталога без значений настроек: тексты вопросов клиенту (default/current) — данные, не подписи."""
+    if isinstance(o, dict):
+        return {k: _texts_only(v) for k, v in o.items() if k not in ("default", "current")}
+    if isinstance(o, list):
+        return [_texts_only(v) for v in o]
+    return o
 
 FIX = Path(__file__).resolve().parents[1] / "fixtures"
 SETTING_TYPES: list[type[BaseModel]] = [
@@ -42,12 +55,14 @@ def _all_fields(cat: dict) -> set[str]:
 
 
 @pytest.mark.parametrize("model", SETTING_TYPES, ids=lambda m: m.__name__)
-def test_every_field_has_bilingual_description(model: type[BaseModel]) -> None:
+def test_every_field_has_english_description(model: type[BaseModel]) -> None:
     for name, fi in model.model_fields.items():
         parsed = settings.split_description(fi.description)
-        assert parsed is not None, f"{model.__name__}.{name}: нет описания «название — текст\\n[en] title — text»"
+        assert parsed is not None, f"{model.__name__}.{name}: нет описания «Title — text»"
         title, desc = parsed
-        assert all(title.values()) and all(desc.values()), f"{model.__name__}.{name}"
+        assert title and desc, f"{model.__name__}.{name}"
+        assert not CYRILLIC.search(fi.description or "") and "[en]" not in (fi.description or ""), (
+            f"{model.__name__}.{name}")
 
 
 def test_catalog_covers_every_field(cfg: DecisionConfig) -> None:
@@ -60,9 +75,18 @@ def test_catalog_covers_every_field(cfg: DecisionConfig) -> None:
         assert f"segments[{seg.name}].materiality_min_amount_eur" in paths
     for s in cat["sections"]:
         for e in s["settings"]:
-            assert e["title"]["ru"] and e["title"]["en"] and e["description"]["ru"] and e["description"]["en"]
+            assert isinstance(e["title"], str) and isinstance(e["description"], str)
+            assert e["title"] and e["description"]
             assert e["type"] and "default" in e and "current" in e and "applies" in e
             assert (e["change"] is not None) == e["editable"]
+
+
+def test_catalog_and_help_english_only(cfg: DecisionConfig) -> None:
+    for name, obj in (("catalog", settings.catalog(cfg, _defaults(), service_mode="LIVE")),
+                      ("catalog/no-retrain", settings.catalog(None, _defaults())),
+                      ("help", settings.help_text())):
+        found = CYRILLIC.findall(json.dumps(_texts_only(obj), ensure_ascii=False, default=str))
+        assert not found, f"{name}: {''.join(found)[:80]}"
 
 
 def test_catalog_values_ranges_and_model_dependency(cfg: DecisionConfig) -> None:

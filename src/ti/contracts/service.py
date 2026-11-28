@@ -124,6 +124,11 @@ class TrainingRun(_M):
     progress: TrainingProgress = Field(default_factory=TrainingProgress)
     failed_step: TrainingStep | None = None
     """FAILED: шаг, на котором запуск упал; краткая причина — в ``error`` (без персональных данных)."""
+    owner: str | None = None
+    """Процесс, который выполняет запуск (host:pid:instance) — чтобы после падения процесса запуск не висел
+    в QUEUED/RUNNING. None — запись до 1.3 (владелец неизвестен)."""
+    heartbeat_at: AwareDatetime | None = None
+    """Последняя запись процесса-владельца (пульс не реже раза в 10 с, пока идёт обучение)."""
 
 
 # ---------------------------------------------------------------------------

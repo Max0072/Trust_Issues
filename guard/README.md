@@ -24,7 +24,7 @@ Docker (контекст — корень репозитория): `docker build
 | `GUARD_DATA_DIR` | `./guard-data` | файлы хранилища (платежи, кейсы, журнал оператора) |
 | `GUARD_CORE_URL` | `http://localhost:8000` | адрес ядра |
 | `GUARD_CORE_KEY` | — | ключ данных ядра (`TI_DATA_KEY`) |
-| `GUARD_CORE_TIMEOUT_S` | `2` | таймаут одного вызова ядра (секунды): дольше банк не ждёт решения — нет ответа, значит ядро недоступно |
+| `GUARD_CORE_TIMEOUT_S` | `5` | таймаут одного вызова ядра (секунды): дольше банк не ждёт решения — нет ответа, значит ядро недоступно. Меньше таймаута банка на вызов guard (demo-bank — 10 с) |
 | `GUARD_FAIL_MODE` | `open` | что делать с новым платежом, если решения ядра нет: `open` — пропустить без проверки (`PASSED_UNSCREENED`), `closed` — ответить 503 `core_unavailable` (платёж не проходит) |
 | `GUARD_BANK_KEY` | — | `X-API-Key` маршрутов банка |
 | `GUARD_OPERATOR_KEY` | — | `X-API-Key` маршрутов оператора (+ заголовок `X-Operator`); должен отличаться от ключа банка, иначе guard не стартует |
@@ -63,8 +63,11 @@ Docker (контекст — корень репозитория): `docker build
 
 `GET /healthz` — без ключа: `{"status", "core_mode", "core_mode_at", "fail_mode", "core_link",
 "unscreened_since_start"}`. `core_mode` — режим (`SHADOW`/`LIVE`) последнего решения ядра, которое видел
-guard (до первого решения — `null`); `core_link` — `{"state", "at", "since"}` по последнему вызову ядра:
-`unknown` (вызовов ещё не было), `ok`, `core_unavailable`, `core_not_ready`, `core_timeout`;
+guard (до первого решения — `null`); `core_link` — `{"state", "at", "since"}` по последнему вызову ядра и
+по короткой пробе `GET /readyz` ядра, которую делает сам `/healthz` (таймаут 0,5 с, не чаще раза в 3 с,
+хранилище и платежи не блокирует): `unknown` (ни вызовов, ни пробы ещё не было), `ok`, `core_unavailable`,
+`core_not_ready`, `core_timeout`. Поэтому баннер оператора появляется и снимается в пределах нескольких
+секунд после падения, подъёма или выпуска моделей ядра, даже без платежей;
 `unscreened_since_start` — сколько платежей пропущено без проверки с момента старта. Всё — в памяти процесса.
 
 ## Ядро недоступно (fail-open)
@@ -86,10 +89,15 @@ guard (до первого решения — `null`); `core_link` — `{"state"
 Пропущенный платёж сохраняется (`unscreened/<payment_id>.json`: клиент, счёт, сумма, имя получателя, время,
 причина — без открытого IBAN), пишется в журнал (`unscreened`), кейса не создаёт. Повтор с тем же
 `payment_id` отдаёт то же (ядро не спрашивается снова); `GET /v1/payments/{id}` — тот же вид;
-`confirm`/`cancel`/`answers`/`review-request` — 409. Исход `EXECUTED` guard сообщает ядру как обычно: сразу
-(кроме таймаута — банк уже ждал), а если ядро всё ещё недоступно — отметка `undelivered:
-[{"what": "outcome"}]` и повтор при обращении к платежу или `POST /v1/payments/expire-due`; 4xx на исход —
-`outcome_error` и `core_rejected` в журнале, без повтора.
+`confirm`/`cancel`/`answers`/`review-request` — 409. Исход `EXECUTED`:
+
+- `core_unavailable`, `core_not_ready` — ядро этого платежа не видело, исход ему не шлётся вовсе:
+  `outcome_not_sent: "not sent: core never saw this payment"` (не ошибка, не `undelivered`);
+- `core_timeout` — ядро могло успеть решить, исход шлётся позже (не в том же запросе — банк уже ждал):
+  пока ядро недоступно — `undelivered: [{"what": "outcome"}]` и повтор при обращении к платежу или
+  `POST /v1/payments/expire-due`; 404 — у ядра решения нет: `outcome_not_sent: "not sent: core has no
+  decision for this payment"`, без повтора и без `core_rejected`; другой 4xx — `outcome_error` и
+  `core_rejected` в журнале, без повтора. `expire-due` перечисляет такие платежи в `not_sent`.
 
 Уже остановленные платежи отказ ядра не ослабляет: WARN, CHALLENGE, COOLING_OFF и HOLD остаются в своём
 состоянии со своими сроками; `answers` при недоступном ядре — 503 (состояние не меняется), подтвердить

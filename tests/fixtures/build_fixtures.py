@@ -31,6 +31,7 @@ from catboost import CatBoostClassifier
 
 from ti.contracts import (
     ACCOUNT_LABEL_COLUMNS,
+    ACCOUNT_SIGNAL_COLUMNS,
     CAT_MISSING,
     DEMO_PERSONAS,
     FEATURE_SET_VERSION,
@@ -600,6 +601,10 @@ def payment_table(ent: dict[str, pd.DataFrame]) -> pd.DataFrame:
     return out
 
 
+_SIGNAL_SPEC = F.FeatureSpec(name="reported_fraud_count", kind=FeatureKind.NUMBER, group="signal", reason_code=None,
+                             description="служебная колонка таблицы счетов")
+
+
 def account_table(ent: dict[str, pd.DataFrame]) -> pd.DataFrame:
     acc = ent["accounts"]
     labels = ent["labels"]
@@ -615,6 +620,10 @@ def account_table(ent: dict[str, pd.DataFrame]) -> pd.DataFrame:
             row = dict(account_id=a.account_id, customer_id=a.customer_id, as_of=day)
             for spec in F.ACCOUNT_FEATURES:
                 row[spec.name] = _fake_value(spec, risky)
+                if spec.name == "dormant_then_active":
+                    # служебная колонка (не признак с fs-1.2); значение тянется на прежнем месте,
+                    # чтобы последовательность rng и остальные образцы не менялись
+                    row["reported_fraud_count"] = float(round(_fake_value(_SIGNAL_SPEC, risky)))
             c = cust.loc[a.customer_id]
             row["age"] = float(c.age)
             row["customer_type"] = c.customer_type
@@ -920,7 +929,7 @@ def main() -> None:
     pay = payment_table(ent)
     t_pay = write_table("ft_0001", SubjectType.PAYMENT, pay)
     acct = account_table(ent)
-    t_acc = write_table("ft_0002", SubjectType.ACCOUNT, acct)
+    t_acc = write_table("ft_0002", SubjectType.ACCOUNT, acct, extra=list(ACCOUNT_SIGNAL_COLUMNS))
 
     mule_target = acct["label"].map({"MULE": 1, "NOT_MULE": 0})
     mask = mule_target.notna()
@@ -929,7 +938,8 @@ def main() -> None:
     # scored accounts (как сделал бы training.mule_oof_scores / mule.score_accounts)
     scored = acct.copy()
     scored["mule_score"] = np.where(scored["label"] == "MULE", 0.95, rng.uniform(0, 0.3, len(scored))).round(4)
-    t_sc = write_table("ft_0003", SubjectType.ACCOUNT, scored, extra=["mule_score"], derived_from="ft_0002",
+    t_sc = write_table("ft_0003", SubjectType.ACCOUNT, scored, extra=[*ACCOUNT_SIGNAL_COLUMNS, "mule_score"],
+                       derived_from="ft_0002",
                        mule_from=VERSIONS.mule)
     latest = scored.sort_values("as_of").groupby("account_id")["mule_score"].last()
     pay_m = pay.copy()

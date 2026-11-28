@@ -665,4 +665,4 @@ def test_ui_shows_unscreened_as_success_and_warns_operator(fake):
     assert '"PASSED_UNSCREENED"' in js[:js.index("const app =")]  # final: no polling of the guard state
     # operator: banner from /healthz core_link and the unscreened list; demo controls show the result
     assert "unscreenedBanner" in js and "/v1/payments/unscreened" in js and "UNSCREENED.result" in js
-    assert '["CORE_DOWN", "Core down"]' in js
+    assert '["CORE_DOWN", "Core down"]' in i18n and "DEMO.fakeOptions" in js

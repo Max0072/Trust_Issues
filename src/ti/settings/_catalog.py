@@ -15,22 +15,17 @@ from ti.contracts import DecisionConfig, ModelVersions, SegmentPolicy, Threshold
 from ti.settings import _meta as M
 from ti.settings._paths import MISSING, get_path, parse_path, segment_pattern
 
-EN_SEP = "\n[en] "
 TITLE_SEP = " — "
 LEAF_MODELS: tuple[type[BaseModel], ...] = (ModelVersions, ThresholdFitReport)
 """Вложенные модели, которые каталог показывает целиком (только чтение), не по полям."""
 
 
-def split_description(desc: str | None) -> tuple[dict[str, str], dict[str, str]] | None:
-    """``"<рус. название> — <объяснение>\\n[en] <title> — <text>"`` → (title{ru,en}, description{ru,en})."""
-    if not desc or EN_SEP not in desc:
+def split_description(desc: str | None) -> tuple[str, str] | None:
+    """``"<Title> — <text>"`` → (title, description)."""
+    if not desc or TITLE_SEP not in desc:
         return None
-    ru, en = desc.split(EN_SEP, 1)
-    if TITLE_SEP not in ru or TITLE_SEP not in en:
-        return None
-    rt, rd = ru.split(TITLE_SEP, 1)
-    et, ed = en.split(TITLE_SEP, 1)
-    return {"ru": rt.strip(), "en": et.strip()}, {"ru": rd.strip(), "en": ed.strip()}
+    title, text = desc.split(TITLE_SEP, 1)
+    return title.strip(), text.strip()
 
 
 def _unwrap_optional(ann: Any) -> tuple[Any, bool]:
@@ -174,10 +169,10 @@ def walk(segment_names: list[str]) -> list[Leaf]:
     return out
 
 
-def _texts(fi: FieldInfo, key: str) -> tuple[dict[str, str], dict[str, str]]:
+def _texts(fi: FieldInfo, key: str) -> tuple[str, str]:
     parsed = split_description(fi.description)
     if parsed is None:
-        return M.bi(key, key), M.bi(fi.description or "", fi.description or "")
+        return key, fi.description or ""
     return parsed
 
 

@@ -193,6 +193,27 @@ def test_hold_floor_separates_hold_from_cooling_off(config: DecisionConfig) -> N
     _assert_strict_ladder(cfg)
 
 
+def test_hold_raised_above_cooling_off_instead_of_dropped(config: DecisionConfig) -> None:
+    """Связка честных 0.7 поднимает паузу выше min_hold_score (0.700001), а ёмкость HOLD допускает порог
+    0.5: было — HOLD not_separable и снят, платёж 0.99 получал COOLING_OFF. Теперь HOLD строго выше паузы."""
+    n = 5000
+    s = np.full(n, 1e-5)
+    s[:60] = 0.7  # 1.2% честных на одной оценке — выше бюджета пауз 1%
+    fraud = set(range(n - 30, n))
+    s[n - 30:] = 0.99
+    cfg = F.fit_history(_history(_rows("p", s, fraud)), config, models=MODELS, version="dc-0002")
+    _assert_strict_ladder(cfg)
+    fit = _fit(cfg, "retail_payment")
+    by = {lv.action: lv for lv in fit.levels}
+    assert by[PA.COOLING_OFF].min == pytest.approx(0.700001)
+    assert by[PA.HOLD].basis == "above_cooling_off" and by[PA.HOLD].min == pytest.approx(0.700002)
+    assert by[PA.HOLD].budget_min is None or by[PA.HOLD].budget_min <= by[PA.COOLING_OFF].min
+    assert any("порог HOLD поднят до порога паузы" in w for w in cfg.fit_report.warnings)
+    seg = next(x for x in cfg.segments if x.name == "retail_payment")
+    top = next(t for t in seg.thresholds if 0.99 >= t.min)
+    assert top.action == PA.HOLD
+
+
 def test_policy_floors_configurable_and_validated(config: DecisionConfig) -> None:
     rng = np.random.default_rng(1)
     s, fraud = _near_zero_tail(rng)

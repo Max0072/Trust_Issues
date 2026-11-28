@@ -261,6 +261,35 @@ def test_training_runs(st: Storage) -> None:
         runs.get("tr_0404")
 
 
+def test_interrupted_training_runs_swept(st: Storage) -> None:
+    """Оборванные запуски (владельца нет) → FAILED на обоих хранилищах; живой и завершённый не трогаются."""
+    from ti.api import progress
+
+    now = datetime.now(timezone.utc)
+    runs = st.training_runs
+    stale = now - timedelta(seconds=progress.STALE_AFTER_S + 5)
+    rows = {
+        "tr_0001": (TrainingRunStatus.RUNNING, "other-host:1:x", stale),  # другая реплика, пульса нет
+        "tr_0002": (TrainingRunStatus.RUNNING, None, None),  # запись до 1.3
+        "tr_0003": (TrainingRunStatus.QUEUED, "other-host:1:x", now),  # другая реплика, жива
+        "tr_0004": (TrainingRunStatus.RUNNING, progress.owner(), now),  # этот процесс
+        "tr_0005": (TrainingRunStatus.SUCCEEDED, None, None),
+    }
+    for rid, (status, who, at) in rows.items():
+        r = TrainingRun(run_id=rid, status=status, dataset_id="ds_0001", created_at=T0, owner=who, heartbeat_at=at)
+        r.progress.step = TrainingStep.FRAUD
+        runs.save(r)
+    assert progress.sweep_interrupted_runs(runs) == ["tr_0001", "tr_0002"]
+    for rid in ("tr_0001", "tr_0002"):
+        r = runs.get(rid)
+        assert r.status == TrainingRunStatus.FAILED and r.failed_step == TrainingStep.FRAUD
+        assert r.error == progress.TRAINING_INTERRUPTED and r.finished_at and r.finished_at >= now
+        assert r.progress.step is None
+    assert [runs.get(r).status for r in ("tr_0003", "tr_0004", "tr_0005")] == [
+        TrainingRunStatus.QUEUED, TrainingRunStatus.RUNNING, TrainingRunStatus.SUCCEEDED]
+    assert progress.sweep_interrupted_runs(runs) == []
+
+
 def test_training_runs_page_newest_first(st: Storage) -> None:
     runs = st.training_runs
     for i in (1, 2, 3, 10, 11):

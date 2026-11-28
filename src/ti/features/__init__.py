@@ -51,7 +51,8 @@ def build_feature_table(
     сборки передаёт ``mule_grid_moment(t)``: оценки онлайн и офлайн — по одной сетке).
     point_in_time_violations — число строк выборки моментов, признаки которых меняются при
     пересчёте только по строкам с known_at <= as_of (offline.count_pit_violations). Колонки: ACCOUNT_KEY_COLUMNS,
-    feature_names(ACCOUNT), ACCOUNT_LABEL_COLUMNS (если with_labels).
+    feature_names(ACCOUNT), ACCOUNT_LABEL_COLUMNS (если with_labels), ACCOUNT_SIGNAL_COLUMNS
+    (extra_columns: счётчик жалоб reported_fraud_count — не признак модели, только для mule.build_alerts).
 
     Метки: действующая на labels_cutoff (= period.to датасета) строка по субъекту
     (ti.contracts.effective_labels). Для счёта выведенная метка MULE (label_derived=True) —

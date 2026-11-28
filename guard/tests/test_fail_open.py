@@ -14,15 +14,17 @@ import pytest
 from fastapi.testclient import TestClient
 
 from guard.api import GuardSettings, Runtime, create_app
+from guard.api.app import NOT_SENT_NEVER_SAW, NOT_SENT_NO_DECISION, PROBE_TTL_S
 from guard.contracts import CoreRejected, CoreUnavailable, FailMode, PaymentAction as PA, PaymentRequest
 from guard.core_client import HttpCoreClient
 from guard.storage import FileStore
-from helpers import BANK, BANK_KEY, IBAN, OP, OP_KEY, FakeClock, FakeCore, request_body
+from helpers import BANK, BANK_KEY, IBAN, OP, OP_KEY, FakeClock, FakeCore, make_decision, request_body
 
 
-def _app(store: FileStore, core: FakeCore, clock: FakeClock, mode: FailMode) -> TestClient:
+def _app(store: FileStore, core: FakeCore, clock: FakeClock, mode: FailMode, probe: bool = False) -> TestClient:
     settings = GuardSettings(data_dir=store.root, bank_key=BANK_KEY, operator_key=OP_KEY, fail_mode=mode)
-    return TestClient(create_app(Runtime(settings=settings, store=store, core=core, clock=clock)))
+    return TestClient(create_app(Runtime(settings=settings, store=store, core=core, clock=clock,
+                                         probe=core.probe_ready if probe else None)))
 
 
 @pytest.fixture
@@ -101,7 +103,8 @@ def test_fail_mode_and_timeout_from_env(monkeypatch: pytest.MonkeyPatch) -> None
     monkeypatch.delenv("GUARD_FAIL_MODE", raising=False)
     monkeypatch.delenv("GUARD_CORE_TIMEOUT_S", raising=False)
     s = GuardSettings.from_env()
-    assert s.fail_mode == FailMode.OPEN and 0 < s.core_timeout_s <= 3
+    # по умолчанию 5 с: ядру хватает на решение, а demo-bank ждёт guard 10 с (DEMO_GUARD_TIMEOUT_S)
+    assert s.fail_mode == FailMode.OPEN and s.core_timeout_s == 5.0 and s.core_timeout_s < 10
     monkeypatch.setenv("GUARD_FAIL_MODE", "Closed")
     assert GuardSettings.from_env().fail_mode == FailMode.CLOSED
     monkeypatch.setenv("GUARD_FAIL_MODE", "maybe")
@@ -178,41 +181,85 @@ def test_stopped_payment_stays_stopped_when_core_down(client: TestClient, core: 
 # --- 4. исход пропущенного платежа ---------------------------------------------------------------
 
 
-def test_outcome_undelivered_then_delivered(client: TestClient, core: FakeCore) -> None:
-    core.available = False
+@pytest.mark.parametrize("reason", ["core_unavailable", "core_not_ready"])
+def test_outcome_not_sent_when_core_never_saw_payment(client: TestClient, core: FakeCore, reason: str) -> None:
+    """Ядро платежа не видело: исход не шлётся ни сразу, ни потом; не ошибка и не «недоставлено»."""
+    core.available, core.down_reason = False, reason
     v = client.post("/v1/payments", json=request_body(), headers=BANK).json()
-    assert v["outcome_reported"] is False and v["undelivered"][0]["what"] == "outcome"
-    item = client.get("/v1/payments/unscreened", headers=OP).json()["items"][0]
-    assert item["undelivered"] is True
+    assert v["outcome_not_sent"] == NOT_SENT_NEVER_SAW and v["undelivered"] == [] and v["outcome_error"] is None
     core.available = True
     v = client.get("/v1/payments/pay_1", headers=BANK).json()
-    assert v["outcome_reported"] is True and v["undelivered"] == []
+    assert v["outcome_reported"] is False and v["outcome_not_sent"] == NOT_SENT_NEVER_SAW and v["undelivered"] == []
+    out = client.post("/v1/payments/expire-due", headers=OP).json()
+    assert out["pending"] == [] and out["rejected"] == []
+    assert not any(c[0] == "outcome" for c in core.calls)
+    page = client.get("/v1/payments/unscreened", headers=OP).json()
+    assert page["undelivered"] == 0 and page["items"][0]["outcome_not_sent"] == NOT_SENT_NEVER_SAW
+    log = client.get("/v1/operator-log", headers=OP).json()["items"]
+    assert [e["action"] for e in log if e["action"] != "expire_due"] == ["unscreened"]
+
+
+def test_legacy_record_never_saw_is_not_sent(client: TestClient, core: FakeCore, store: FileStore) -> None:
+    """Запись core_unavailable до правки (исход ждал досылки) — помечается «не шлётся» без вызова ядра."""
+    from guard.contracts import UnscreenedPayment
+    from helpers import T0
+
+    store.put_unscreened(UnscreenedPayment(payment_id="pay_1", customer_id="c", debtor_account_id="a", amount=1.0,
+                                           currency="EUR", requested_at=T0, passed_at=T0,
+                                           unscreened_reason="core_unavailable"))
+    assert client.post("/v1/payments/expire-due", headers=OP).json()["not_sent"] == ["pay_1"]
+    assert store.get_unscreened("pay_1").outcome_not_sent == NOT_SENT_NEVER_SAW
+    assert not any(c[0] == "outcome" for c in core.calls)
+
+
+def test_outcome_after_timeout_delivered_when_core_decided(client: TestClient, core: FakeCore) -> None:
+    """Таймаут: ядро могло успеть решить — исход шлётся позже и доходит."""
+    core.available, core.down_reason = False, "core_timeout"
+    v = client.post("/v1/payments", json=request_body(), headers=BANK).json()
+    assert not any(c[0] == "outcome" for c in core.calls)  # банк уже ждал: не в том же запросе
+    assert v["outcome_reported"] is False and v["undelivered"][0]["what"] == "outcome"
+    assert client.get("/v1/payments/unscreened", headers=OP).json()["items"][0]["undelivered"] is True
+    core.available = True
+    core.decided["pay_1"] = make_decision("pay_1", PA.ALLOW)  # ядро решило, но guard ответа не дождался
+    v = client.get("/v1/payments/pay_1", headers=BANK).json()
+    assert v["outcome_reported"] is True and v["undelivered"] == [] and v["outcome_not_sent"] is None
     assert [(p, o) for p, o, _ in core.outcomes] == [("pay_1", "EXECUTED")]
     client.get("/v1/payments/pay_1", headers=BANK)
     assert len(core.outcomes) == 1
 
 
+def test_outcome_after_timeout_404_is_no_decision(client: TestClient, core: FakeCore) -> None:
+    """Таймаут, а у ядра решения нет (404): исход не шлётся, это не отказ ядра — без core_rejected и повтора."""
+    core.available, core.down_reason = False, "core_timeout"
+    client.post("/v1/payments", json=request_body(), headers=BANK)
+    core.available = True
+    v = client.get("/v1/payments/pay_1", headers=BANK).json()
+    assert v["outcome_reported"] is False and v["outcome_error"] is None and v["undelivered"] == []
+    assert v["outcome_not_sent"] == NOT_SENT_NO_DECISION
+    log = client.get("/v1/operator-log", headers=OP).json()["items"]
+    assert [e["action"] for e in log] == ["unscreened"]
+    assert client.post("/v1/payments/expire-due", headers=OP).json()["pending"] == []
+    client.get("/v1/payments/pay_1", headers=BANK)
+    assert sum(1 for c in core.calls if c[0] == "outcome") == 1
+
+
 def test_outcome_retried_by_expire_due(client: TestClient, core: FakeCore) -> None:
-    core.available = False
+    core.available, core.down_reason = False, "core_timeout"
     client.post("/v1/payments", json=request_body(), headers=BANK)
     assert client.post("/v1/payments/expire-due", headers=OP).json()["pending"] == ["pay_1"]
     core.available = True
+    core.decided["pay_1"] = make_decision("pay_1", PA.ALLOW)
     out = client.post("/v1/payments/expire-due", headers=OP).json()
     assert out["reported"] == ["pay_1"] and core.outcomes[0][:2] == ("pay_1", "EXECUTED")
     assert client.post("/v1/payments/expire-due", headers=OP).json()["reported"] == []
 
 
-def test_outcome_not_tried_right_after_timeout(client: TestClient, core: FakeCore) -> None:
-    """После таймаута банк уже ждал: исход не шлётся в том же запросе, отметка undelivered."""
+def test_outcome_rejected_by_core(client: TestClient, core: FakeCore) -> None:
+    """Другой 4xx (не 404) после таймаута — отказ ядра: outcome_rejected и core_rejected, без повтора."""
     core.available, core.down_reason = False, "core_timeout"
     client.post("/v1/payments", json=request_body(), headers=BANK)
-    assert not any(c[0] == "outcome" for c in core.calls)
-
-
-def test_outcome_rejected_by_core(client: TestClient, core: FakeCore) -> None:
-    core.available = False
-    client.post("/v1/payments", json=request_body(), headers=BANK)
     core.available, core.outcome_rejects = True, True
+    core.decided["pay_1"] = make_decision("pay_1", PA.ALLOW)
     v = client.get("/v1/payments/pay_1", headers=BANK).json()
     assert v["outcome_reported"] is False and v["outcome_error"] and v["undelivered"] == []
     log = client.get("/v1/operator-log", headers=OP).json()["items"]
@@ -239,7 +286,7 @@ def test_operator_list_counter_and_healthz(client: TestClient, core: FakeCore, c
 
     assert client.get("/v1/payments/unscreened", headers=BANK).status_code == 401
     page = client.get("/v1/payments/unscreened?limit=2", headers=OP).json()
-    assert (page["total"], page["since_start"], page["undelivered"]) == (3, 3, 3)
+    assert (page["total"], page["since_start"], page["undelivered"]) == (3, 3, 0)  # ядро их не видело
     assert [i["payment_id"] for i in page["items"]] == ["pay_2", "pay_1"]  # новые первыми
     item = page["items"][0]
     assert item["unscreened_reason"] == "core_unavailable" and item["creditor_name"] == "Student Mule"
@@ -278,3 +325,74 @@ def test_storage_unscreened(tmp_path: Path) -> None:
     assert s.get_unscreened("p1") == u and s.undelivered_unscreened() == [u]
     s.put_unscreened(u.model_copy(update={"outcome_reported": True}))
     assert s.undelivered_unscreened() == [] and s.list_unscreened(0, 10).total == 1
+
+
+# --- 6. проба ядра из /healthz: баннер оператора без платежей ------------------------------------
+
+
+def test_healthz_probe_follows_core_without_payments(store: FileStore, core: FakeCore, clock: FakeClock) -> None:
+    """Ядро упало / не готово / поднялось — /healthz guard видит это сам, в пределах PROBE_TTL_S."""
+    probes = lambda: sum(1 for c in core.calls if c[0] == "probe")  # noqa: E731
+    with _app(store, core, clock, FailMode.OPEN, probe=True) as c:
+        assert c.get("/healthz").json()["core_link"]["state"] == "ok"
+        core.available = False
+        assert c.get("/healthz").json()["core_link"]["state"] == "ok"  # кэш: ядро не дёргается чаще
+        assert probes() == 1
+        clock.advance(seconds=PROBE_TTL_S)
+        link = c.get("/healthz").json()["core_link"]
+        assert link["state"] == "core_unavailable" and link["since"] is not None and probes() == 2
+        core.down_reason = "core_not_ready"  # ядро поднялось без моделей
+        clock.advance(seconds=PROBE_TTL_S)
+        assert c.get("/healthz").json()["core_link"]["state"] == "core_not_ready"
+        core.available = True  # модели выпущены: /readyz 200 снимает core_not_ready
+        clock.advance(seconds=PROBE_TTL_S)
+        assert c.get("/healthz").json()["core_link"]["state"] == "ok"
+        assert c.get("/v1/payments/unscreened", headers=OP).json()["total"] == 0
+
+
+def test_healthz_probe_does_not_wait_for_running_probe(store: FileStore, core: FakeCore, clock: FakeClock) -> None:
+    with _app(store, core, clock, FailMode.OPEN, probe=True) as c:
+        svc = c.app.state.service
+        with svc._probe_lock:  # проба уже идёт в другом потоке
+            assert c.get("/healthz").json()["core_link"]["state"] == "unknown"
+        assert not any(x[0] == "probe" for x in core.calls)
+
+
+def test_healthz_probe_error_is_core_unavailable(store: FileStore, core: FakeCore, clock: FakeClock,
+                                                monkeypatch: pytest.MonkeyPatch) -> None:
+    def boom() -> tuple[str, str]:
+        raise RuntimeError("x")
+    monkeypatch.setattr(core, "probe_ready", boom)
+    with _app(store, core, clock, FailMode.OPEN, probe=True) as c:
+        r = c.get("/healthz")
+        assert r.status_code == 200 and r.json()["core_link"]["state"] == "core_unavailable"
+
+
+def test_http_probe_ready() -> None:
+    def client(handler) -> HttpCoreClient:
+        return HttpCoreClient("http://core", "k", client=httpx.Client(base_url="http://core",
+                                                                     transport=httpx.MockTransport(handler)))
+
+    def timeout(r: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("slow", request=r)
+
+    def refused(r: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("refused", request=r)
+
+    seen: list[tuple[str, object]] = []
+
+    def ready(r: httpx.Request) -> httpx.Response:
+        seen.append((r.url.path, r.extensions.get("timeout")))
+        return httpx.Response(200, json={"ready": True})
+
+    def old_core(r: httpx.Request) -> httpx.Response:
+        return httpx.Response(404) if r.url.path == "/readyz" else httpx.Response(200, json={"status": "ok"})
+
+    cases = [
+        (ready, "ok"), (old_core, "ok"), (timeout, "core_timeout"), (refused, "core_unavailable"),
+        (lambda r: httpx.Response(503, json={"ready": False, "error": "not_ready"}), "core_not_ready"),
+        (lambda r: httpx.Response(500), "core_unavailable"),
+    ]
+    for handler, state in cases:
+        assert client(handler).probe_ready(0.5)[0] == state
+    assert seen[0][0] == "/readyz" and seen[0][1]["read"] == 0.5

@@ -3,7 +3,7 @@
   "name": "scam_type",
   "version": "scam_type-0001",
   "task": "MULTICLASS",
-  "feature_set_version": "fs-1.1",
+  "feature_set_version": "fs-1.2",
   "features": [
     "amount_eur_log",
     "amount_x_p95",

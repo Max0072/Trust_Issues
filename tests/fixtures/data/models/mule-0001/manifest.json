@@ -3,7 +3,7 @@
   "name": "mule",
   "version": "mule-0001",
   "task": "BINARY",
-  "feature_set_version": "fs-1.1",
+  "feature_set_version": "fs-1.2",
   "features": [
     "new_senders_48h",
     "passthrough_ratio_24h",
@@ -17,7 +17,6 @@
     "inflow_remittance_keywords",
     "account_age_days",
     "dormant_then_active",
-    "reported_fraud_count",
     "turnover_30d_vs_income",
     "shared_device_clients",
     "hops_to_known_mule",
@@ -36,8 +35,8 @@
     "1"
   ],
   "metrics": {
-    "log_loss": 0.019054697302397172,
-    "brier": 0.0003654117051488954,
+    "log_loss": 0.021597424469470623,
+    "brier": 0.0005051786989599029,
     "pr_auc": 1.0
   },
   "dataset_id": "ds_0001",

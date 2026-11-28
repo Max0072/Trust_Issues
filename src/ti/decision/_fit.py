@@ -10,7 +10,8 @@
 границе, так что доля не превышает бюджет). Порог = max(он, нижняя граница уровня из
 ``threshold_fit``) и строго выше порога более мягкого назначенного действия; иначе бюджет не
 отделяет действие от соседа и оно в сегменте не назначается (его платежи остаются у соседа —
-доли от этого только меньше). Малый сегмент подбирается на платежах сегментов того же типа
+доли от этого только меньше). HOLD так не снимается: его порог ставится строго выше предыдущего
+(бюджет HOLD это допускает, задержаний только меньше). Малый сегмент подбирается на платежах сегментов того же типа
 клиента (затем всех), со своими бюджетами и правилами. Всё это — в ThresholdFitSegment.levels.
 
 База бюджетов CHALLENGE+/COOLING_OFF+ — платежи без жалобы (метка HONEST): это честные платежи и
@@ -224,7 +225,8 @@ def _fit_levels(
 ) -> list[LevelFit]:
     """Пороги CHALLENGE → COOLING_OFF → HOLD: max(порог из бюджета, нижняя граница), и каждый строго
     выше порога более мягкого назначенного действия. Не выше — бюджет не отделяет действие от соседа:
-    действие не назначается (его платежи остаются у соседа, бюджет при этом выполняется).
+    действие не назначается (его платежи остаются у соседа, бюджет при этом выполняется). Исключение —
+    HOLD: его порог ставится строго выше предыдущего (basis=above_cooling_off), бюджет HOLD это допускает.
     Бюджеты CHALLENGE+/COOLING_OFF+ — по платежам без жалобы, эффективные (с поправкой на незаявленное
     мошенничество)."""
     no_complaint = [r for r in rows if r.label == PaymentLabel.HONEST]
@@ -245,6 +247,14 @@ def _fit_levels(
             continue
         cand = max(bmin or 0.0, fl[level])
         basis = "budget" if bmin is not None and bmin >= fl[level] else "floor"
+        if cand <= prev and level == PA.HOLD:
+            # HOLD не снимается: бюджет HOLD допускает порог ≤ паузы, значит и любой выше паузы (меньше
+            # задержаний) — ставим ближайший строго выше, если он ≤ 1.0
+            raised = _strictly_above(prev)
+            if raised <= 1.0:
+                out.append(LevelFit(level, raised, bmin, fl[level], "above_cooling_off"))
+                prev = raised
+                continue
         if cand <= prev:
             out.append(LevelFit(level, None, bmin, fl[level], "not_separable"))
             continue
@@ -294,6 +304,12 @@ def _level_warnings(name: str, levels: list[LevelFit]) -> list[str]:
                 f"порог {_fmt(lv.budget_min)}, нижняя граница {lv.floor:.6g} — не выше порога "
                 f"{prev.action.value} {prev.min:.6g}; бюджет не отделяет {lv.action.value} от {prev.action.value}, "
                 f"такие платежи остаются {prev.action.value}"
+            )
+        elif lv.basis == "above_cooling_off" and prev is not None:
+            out.append(
+                f"сегмент {name}: порог HOLD поднят до порога паузы: по бюджету {_BUDGET_OF[lv.action]} "
+                f"порог {_fmt(lv.budget_min)}, нижняя граница {lv.floor:.6g} — не выше порога "
+                f"{prev.action.value} {prev.min:.6g}; HOLD назначен с {lv.min:.6g}, строго выше {prev.action.value}"
             )
         elif lv.basis == "budget_unreachable":
             out.append(

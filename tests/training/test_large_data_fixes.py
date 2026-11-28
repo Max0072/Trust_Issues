@@ -66,6 +66,8 @@ def _accounts_table(
         if spec.name in df.columns:
             continue
         df[spec.name] = None if spec.kind == FeatureKind.CATEGORY else np.nan
+    for c in manifest.extra_columns:  # служебные колонки таблицы счетов (reported_fraud_count)
+        df[c] = 0.0
     for c in ("as_of", "label_event_time", "label_known_at"):
         df[c] = pd.to_datetime(df[c], utc=True).astype("datetime64[us, UTC]")
     df["label_derived"] = False

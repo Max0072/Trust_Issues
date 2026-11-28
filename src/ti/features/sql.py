@@ -819,40 +819,72 @@ JOIN accounts a ON a.event_time <= m.t
 """
 
 
+def _tq_days(name: str, days: int) -> str:
+    """CTE ``name(t, d)``: момент из ``tq`` × дни (DATE), в которые может попасть событие окна длиной
+    ``days`` суток до t. Дней берётся на один больше: сутки в поясе с переходом на летнее время
+    короче 24 ч (сессия в UTC, запас — на всякий случай). Это только отбор кандидатов: точные
+    условия окна проверяет запрос."""
+    return (f"{name} AS (SELECT tq.t, CAST(tq.t AS DATE) - CAST(k AS INTEGER) AS d "
+            f"FROM tq, range(0, {days + 2}) r(k))")
+
+
 def account_features_sql(*, has_tx_remittance: bool) -> str:
     """Признаки счёта (feature_names(ACCOUNT)) для каждой строки qa(account_id, customer_id, t)."""
-    kw = remittance_group_sql("c.remittance_info")
-    round_cond = "CAST(round(c.amount_eur * 100) AS BIGINT) % 10000 = 0"
+    kw = remittance_group_sql("x.remittance_info")
+    round_cond = "CAST(round(x.amount_eur * 100) AS BIGINT) % 10000 = 0"
     kw_share = div("ca.n_kw_7d", "ca.n_in_7d") if has_tx_remittance else NAN
     crypto = sql_in(CRYPTO_INSTITUTIONS)
     return f"""
 WITH
+-- Окна снимка (t − N, t] не соединяют qa с событиями счёта по account_id: на сетке обучения
+-- (сотни полуночей) это события счёта × все его снимки, отсюда минуты и переполнение temp.
+-- Событие соединяется с моментами по дню (равенство): момент t даёт дни своего окна
+-- (``tq_days``), точные условия окна проверяются после. Итог по (account_id, t) берётся
+-- в выборку по qa соединением по ключу; qa — без повторов (снимки и запросы — DISTINCT).
+-- Признаки проводки, не зависящие от момента (круглая сумма, ключевые слова), считаются
+-- один раз на проводку, а не на каждый снимок, в который она попала.
+tq AS (SELECT DISTINCT t FROM qa),
+{_tq_days("tq30", RECENT_DAYS)},
+{_tq_days("tq2", -(-NEW_SENDERS_HOURS // 24))},
+-- Целые ключи счёта и отправителя: группировки по (счёт, t) и (счёт, t, отправитель) идут по
+-- десяткам миллионов строк окна 30 дн., строковые ключи там — основная память и сброс на диск.
+acc_ix AS (SELECT account_id, CAST(row_number() OVER () AS INTEGER) AS aix FROM (SELECT DISTINCT account_id FROM accounts)),
+snd_ix AS (
+    SELECT sender, CAST(row_number() OVER () AS INTEGER) AS six
+    FROM (SELECT DISTINCT counterparty_iban_hash AS sender FROM transactions
+          WHERE direction = 'CREDIT' AND counterparty_iban_hash IS NOT NULL)
+),
 cred AS (
-    SELECT x.account_id, x.event_time, x.known_at, x.amount_eur, x.counterparty_iban_hash AS sender, x.remittance_info
+    SELECT ai.aix, x.event_time, x.known_at, x.amount_eur, si.six,
+           CAST(x.event_time AS DATE) AS d,
+           ({round_cond}) AS is_round,
+           ({kw} <> '{REMITTANCE_NONE}') AS has_kw
     FROM transactions x JOIN accounts a ON a.account_id = x.account_id
+    JOIN acc_ix ai ON ai.account_id = x.account_id
+    LEFT JOIN snd_ix si ON si.sender = x.counterparty_iban_hash
     WHERE x.direction = 'CREDIT' AND coalesce(x.category, '') <> 'OWN_TRANSFER'
+      AND CAST(x.event_time AS DATE) IN (SELECT d FROM tq30)
       AND NOT EXISTS (SELECT 1 FROM accounts o WHERE o.customer_id = a.customer_id AND o.iban_hash = x.counterparty_iban_hash)
 ),
-C30 AS (
-    SELECT qa.account_id, qa.t, c.event_time, c.amount_eur, c.sender, c.remittance_info
-    FROM qa JOIN cred c ON c.account_id = qa.account_id
-     AND c.event_time <= qa.t AND c.event_time > qa.t - INTERVAL {RECENT_DAYS} DAY AND c.known_at <= qa.t
+C30 AS NOT MATERIALIZED (
+    SELECT c.aix, b.t, c.event_time, c.amount_eur, c.six, c.is_round, c.has_kw
+    FROM cred c JOIN tq30 b ON b.d = c.d
+    WHERE c.event_time <= b.t AND c.event_time > b.t - INTERVAL {RECENT_DAYS} DAY AND c.known_at <= b.t
 ),
 cagg AS (
-    SELECT c.account_id, c.t,
+    SELECT c.aix, c.t,
         sum(c.amount_eur) FILTER (WHERE c.event_time > c.t - INTERVAL {SPLIT_HOURS} HOUR) AS inflow_24h,
         sum(c.amount_eur) AS inflow_30d,
         count(*) FILTER (WHERE c.event_time > c.t - INTERVAL {SENDERS_SHORT_DAYS} DAY) AS n_in_7d,
-        count(*) FILTER (WHERE c.event_time > c.t - INTERVAL {SENDERS_SHORT_DAYS} DAY AND {round_cond}) AS n_round_7d,
-        count(*) FILTER (WHERE c.event_time > c.t - INTERVAL {SENDERS_SHORT_DAYS} DAY
-                         AND {kw} <> '{REMITTANCE_NONE}') AS n_kw_7d
+        count(*) FILTER (WHERE c.event_time > c.t - INTERVAL {SENDERS_SHORT_DAYS} DAY AND c.is_round) AS n_round_7d,
+        count(*) FILTER (WHERE c.event_time > c.t - INTERVAL {SENDERS_SHORT_DAYS} DAY AND c.has_kw) AS n_kw_7d
     FROM C30 c GROUP BY ALL
 ),
 sfirst AS (
-    SELECT account_id, t, sender, min(event_time) AS first_et FROM C30 WHERE sender IS NOT NULL GROUP BY ALL
+    SELECT aix, t, six, min(event_time) AS first_et FROM C30 WHERE six IS NOT NULL GROUP BY ALL
 ),
 snew AS (
-    SELECT account_id, t, count(*) FILTER (WHERE first_et > t - INTERVAL {NEW_SENDERS_HOURS} HOUR) AS new_senders
+    SELECT aix, t, count(*) FILTER (WHERE first_et > t - INTERVAL {NEW_SENDERS_HOURS} HOUR) AS new_senders
     FROM sfirst GROUP BY ALL
 ),
 {own_pairs_cte()},
@@ -867,10 +899,10 @@ inst_d AS (
     FROM payees WHERE iban_hash IS NOT NULL GROUP BY ALL
 ),
 O24r AS (
-    SELECT qa.account_id, qa.t, o.ref_id, o.customer_id, o.event_time, o.amount_eur, o.iban, o.category
-    FROM qa JOIN aout o ON o.account_id = qa.account_id
-     AND o.event_time <= qa.t AND o.event_time > qa.t - INTERVAL {SPLIT_HOURS} HOUR AND o.known_at <= qa.t
-     AND {_not_own("o", "qa.t")}
+    SELECT o.account_id, b.t, o.ref_id, o.customer_id, o.event_time, o.amount_eur, o.iban, o.category
+    FROM aout o JOIN tq2 b ON b.d = CAST(o.event_time AS DATE)
+    WHERE o.event_time <= b.t AND o.event_time > b.t - INTERVAL {SPLIT_HOURS} HOUR AND o.known_at <= b.t
+      AND {_not_own("o", "b.t")}
 ),
 -- тип учреждения получателя — последняя строка payees с known_at <= момента снимка
 O24 AS (
@@ -899,9 +931,9 @@ oagg AS (
     GROUP BY ALL
 ),
 T48 AS (
-    SELECT qa.account_id, qa.t, x.event_time, x.transaction_id, x.direction, x.amount_eur, x.balance_after
-    FROM qa JOIN transactions x ON x.account_id = qa.account_id
-     AND x.event_time <= qa.t AND x.event_time > qa.t - INTERVAL {NEW_SENDERS_HOURS} HOUR AND x.known_at <= qa.t
+    SELECT x.account_id, b.t, x.event_time, x.transaction_id, x.direction, x.amount_eur, x.balance_after
+    FROM transactions x JOIN tq2 b ON b.d = CAST(x.event_time AS DATE)
+    WHERE x.event_time <= b.t AND x.event_time > b.t - INTERVAL {NEW_SENDERS_HOURS} HOUR AND x.known_at <= b.t
 ),
 bal0 AS (
     SELECT account_id, t,
@@ -910,7 +942,8 @@ bal0 AS (
     FROM T48 WHERE event_time > t - INTERVAL {SPLIT_HOURS} HOUR GROUP BY ALL
 ),
 flows AS (
-    SELECT account_id, t, event_time, 0 AS kind FROM C30 WHERE event_time > t - INTERVAL {SPLIT_HOURS} HOUR
+    SELECT ai.account_id, c.t, c.event_time, 0 AS kind FROM C30 c JOIN acc_ix ai ON ai.aix = c.aix
+    WHERE c.event_time > c.t - INTERVAL {SPLIT_HOURS} HOUR
     UNION ALL
     SELECT account_id, t, event_time, 1 AS kind FROM O24
 ),
@@ -928,17 +961,45 @@ dwell AS (
 first48 AS (
     SELECT account_id, t, min(struct_pack(e := event_time, i := transaction_id)) AS f FROM T48 GROUP BY ALL
 ),
-dorm AS (
-    SELECT f.account_id, f.t, f.f.e AS e, max(x.event_time) AS p
-    FROM first48 f LEFT JOIN transactions x ON x.account_id = f.account_id AND x.known_at <= f.t
-     AND (x.event_time < f.f.e OR (x.event_time = f.f.e AND x.transaction_id < f.f.i))
+-- Предыдущая проводка = max(event_time) проводок счёта с known_at <= t, раньше первой проводки окна
+-- по (event_time, transaction_id). Видимая проводка с event_time в (t − 48 ч, t] сама входит в T48
+-- и не может быть раньше первой, поэтому условие равносильно event_time <= t − 48 ч и known_at <= t.
+-- Проводка, известная не позже event_time + 48 ч, при event_time <= t − 48 ч видна (known_at <= t):
+-- её даёт ASOF по event_time; остальные («поздние», обычно их нет) — прямым соединением.
+tx_on_time AS (
+    SELECT account_id, event_time FROM transactions
+    WHERE event_time IS NOT NULL AND known_at <= event_time + INTERVAL {NEW_SENDERS_HOURS} HOUR
+),
+tx_late AS (
+    SELECT account_id, event_time, known_at FROM transactions
+    WHERE event_time IS NOT NULL AND known_at > event_time + INTERVAL {NEW_SENDERS_HOURS} HOUR
+),
+dorm_on_time AS (
+    SELECT f.account_id, f.t, x.event_time AS p
+    FROM first48 f ASOF LEFT JOIN tx_on_time x
+      ON x.account_id = f.account_id AND x.event_time <= f.t - INTERVAL {NEW_SENDERS_HOURS} HOUR
+),
+dorm_late AS (
+    SELECT f.account_id, f.t, max(x.event_time) AS p
+    FROM first48 f JOIN tx_late x ON x.account_id = f.account_id AND x.known_at <= f.t
+     AND x.event_time <= f.t - INTERVAL {NEW_SENDERS_HOURS} HOUR
     GROUP BY ALL
+),
+dorm AS (
+    SELECT f.account_id, f.t, f.f.e AS e,
+           CASE WHEN dn.p IS NULL THEN dl.p WHEN dl.p IS NULL THEN dn.p ELSE greatest(dn.p, dl.p) END AS p
+    FROM first48 f
+    LEFT JOIN dorm_on_time dn ON dn.account_id = f.account_id AND dn.t = f.t
+    LEFT JOIN dorm_late dl ON dl.account_id = f.account_id AND dl.t = f.t
 ),
 plab AS (
     SELECT l.subject_id AS payment_id, l.label, l.known_at, coalesce(l.case_id, l.subject_id) AS case_key,
            p.creditor_iban_hash AS iban
     FROM labels l JOIN payments p ON p.payment_id = l.subject_id
     WHERE l.subject_type = 'PAYMENT'
+      -- в счётчик попадает только платёж, чья действующая метка FRAUD: платёж без единой метки
+      -- FRAUD ничего не добавит, а все метки (сотни тысяч LEGIT) × снимки счёта — квадратично
+      AND l.subject_id IN (SELECT subject_id FROM labels WHERE subject_type = 'PAYMENT' AND label = 'FRAUD')
 ),
 rf AS (
     SELECT qa.account_id, qa.t, pl.payment_id,
@@ -992,9 +1053,10 @@ SELECT
     c.customer_type::VARCHAR AS customer_type
 FROM qa
 JOIN accounts a ON a.account_id = qa.account_id
+JOIN acc_ix ai ON ai.account_id = qa.account_id
 LEFT JOIN customers c ON c.customer_id = qa.customer_id AND c.known_at <= qa.t
-LEFT JOIN cagg ca ON ca.account_id = qa.account_id AND ca.t = qa.t
-LEFT JOIN snew ON snew.account_id = qa.account_id AND snew.t = qa.t
+LEFT JOIN cagg ca ON ca.aix = ai.aix AND ca.t = qa.t
+LEFT JOIN snew ON snew.aix = ai.aix AND snew.t = qa.t
 LEFT JOIN oagg ON oagg.account_id = qa.account_id AND oagg.t = qa.t
 LEFT JOIN bal0 ON bal0.account_id = qa.account_id AND bal0.t = qa.t
 LEFT JOIN dwell ON dwell.account_id = qa.account_id AND dwell.t = qa.t

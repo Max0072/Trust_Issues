@@ -13,6 +13,7 @@ import pyarrow as pa
 
 from ti.contracts import (
     ACCOUNT_KEY_COLUMNS,
+    ACCOUNT_SIGNAL_COLUMNS,
     PAYMENT_KEY_COLUMNS,
     FeatureKind,
     FeatureVector,
@@ -90,6 +91,8 @@ def compute_account_frame(con: duckdb.DuckDBPyConnection, qa: pa.Table | str, fl
     else:
         con.register("qa", qa)
     df = con.execute(S.account_features_sql(has_tx_remittance=flags.has_tx_remittance)).df()
+    for c in ACCOUNT_SIGNAL_COLUMNS:  # служебные числовые колонки (не признаки модели)
+        df[c] = pd.to_numeric(df[c], errors="coerce").astype("float64")
     return normalize_feature_columns(df, SubjectType.ACCOUNT)
 
 
@@ -142,7 +145,7 @@ def payment_columns() -> list[str]:
 
 
 def account_columns() -> list[str]:
-    return [*ACCOUNT_KEY_COLUMNS, *feature_names(SubjectType.ACCOUNT)]
+    return [*ACCOUNT_KEY_COLUMNS, *feature_names(SubjectType.ACCOUNT), *ACCOUNT_SIGNAL_COLUMNS]
 
 
 # ---------------------------------------------------------------------------

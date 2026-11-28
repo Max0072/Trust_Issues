@@ -361,7 +361,9 @@ def new_training_run(dataset_id: str, s: Settings, *, trigger: str | None = None
     with _ID_LOCK:
         for _ in range(20):
             run_id = runs.next_id()
-            run = TrainingRun(run_id=run_id, status=TrainingRunStatus.QUEUED, dataset_id=dataset_id, created_at=_now())
+            t = _now()
+            run = TrainingRun(run_id=run_id, status=TrainingRunStatus.QUEUED, dataset_id=dataset_id, created_at=t,
+                              owner=progress_pkg.owner(), heartbeat_at=t)
             try:
                 runs.get(run_id)
             except FileNotFoundError:
@@ -378,12 +380,31 @@ def new_training_run(dataset_id: str, s: Settings, *, trigger: str | None = None
 
 
 def read_training_run(run_id: str, s: Settings) -> TrainingRun:
-    return storage(s).training_runs.get(run_id)  # нет → NotFound (FileNotFoundError)
+    """Запуск (нет → NotFound); QUEUED/RUNNING без живого владельца переписывается FAILED (ti.api.progress)."""
+    store = storage(s).training_runs
+    return progress_pkg.resolve_run(store, store.get(run_id))
 
 
 def list_training_runs(s: Settings, *, cursor: str | None = None, limit: int = 100):  # type: ignore[no-untyped-def]
-    """Страница запусков обучения, новые сверху (GET /v1/training-runs)."""
-    return storage(s).training_runs.page(descending=True, cursor=cursor, limit=limit)
+    """Страница запусков обучения, новые сверху (GET /v1/training-runs); оборванные — FAILED, как в
+    :func:`read_training_run`."""
+    store = storage(s).training_runs
+    page = store.page(descending=True, cursor=cursor, limit=limit)
+    page.items = [progress_pkg.resolve_run(store, r) for r in page.items]
+    return page
+
+
+def sweep_training_runs(s: Settings) -> list[str]:
+    """При старте сервиса: оборванные запуски обучения (процесс остановился в QUEUED/RUNNING, записи без
+    владельца) → FAILED. Сбой не мешает старту."""
+    try:
+        fixed = progress_pkg.sweep_interrupted_runs(storage(s).training_runs)
+    except Exception:  # noqa: BLE001
+        log.exception("запуски обучения не проверены на оборванные")
+        return []
+    if fixed:
+        log.warning("оборванные запуски обучения отмечены FAILED: %s", ", ".join(fixed))
+    return fixed
 
 
 def _report_warnings(version: str, s: Settings) -> list[str]:
@@ -419,6 +440,7 @@ def run_training(
     prog = progress_pkg.RunProgress(run, storage(s).training_runs.save)
     save_run, step, fit_cb = prog.save, prog.step, prog.fit
     save_run()
+    prog.start_heartbeat()
     try:
         ds_dir = paths.dataset_dir(dataset_id, root)
         ds_report = read_dataset_manifest(ds_dir).report

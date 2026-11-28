@@ -105,7 +105,7 @@ DEMO_URL="http://127.0.0.1:$DEMO_PORT"
 # Не тянуть чужое окружение: файловые хранилища, без песочницы BoC, без fake-guard.
 unset TI_DATABASE_URL TI_ALLOW_NO_AUTH TI_ALLOW_EMPTY_IBAN_KEY GUARD_ALLOW_NO_AUTH DEMO_FAKE DEMO_FAKE_MODE \
   BOC_CLIENT_ID BOC_CLIENT_SECRET BOC_SUBSCRIPTION_ID BOC_DEBTOR_ACCOUNT_ID BOC_REDIRECT_URI \
-  BOC_BASE_URL BOC_TIMEOUT_S BOC_CREDITOR_BANK_ID PORT
+  BOC_BASE_URL BOC_TIMEOUT_S BOC_CREDITOR_BANK_ID PORT GUARD_CORE_TIMEOUT_S DEMO_GUARD_TIMEOUT_S
 
 export TI_DATA_DIR="$TMP/core-data"
 export TI_IBAN_HASH_KEY="ti-fixture-iban-key"   # ключ, которым захешированы данные образца
@@ -161,9 +161,11 @@ else
 fi
 
 # --- 2. guard ------------------------------------------------------------------
+# Таймауты по умолчанию (не переопределяются): guard ждёт ядро GUARD_CORE_TIMEOUT_S = 5 с,
+# demo-bank ждёт guard DEMO_GUARD_TIMEOUT_S = 10 с — так их проверяет и e2e.
 
 (cd "$ROOT/guard" && GUARD_DATA_DIR="$TMP/guard-data" GUARD_CORE_URL="$CORE_URL" GUARD_CORE_KEY="$DATA_KEY" \
-  GUARD_CORE_TIMEOUT_S=30 GUARD_FAIL_MODE=open GUARD_BANK_KEY="$BANK_KEY" GUARD_OPERATOR_KEY="$OPERATOR_KEY" \
+  GUARD_FAIL_MODE=open GUARD_BANK_KEY="$BANK_KEY" GUARD_OPERATOR_KEY="$OPERATOR_KEY" \
   exec uv run guard serve --host 127.0.0.1 --port "$GUARD_PORT") </dev/null >"$LOGS/guard.log" 2>&1 &
 GUARD_PGID=$!; PGIDS="$PGIDS $GUARD_PGID"
 if res=$(wait_http "$GUARD_URL/healthz" "$GUARD_PGID"); then
@@ -175,7 +177,7 @@ fi
 # --- 3. demo-bank --------------------------------------------------------------
 
 (cd "$ROOT/apps/demo-bank" && DEMO_GUARD_URL="$GUARD_URL" DEMO_GUARD_BANK_KEY="$BANK_KEY" \
-  DEMO_GUARD_OPERATOR_KEY="$OPERATOR_KEY" DEMO_GUARD_TIMEOUT_S=60 DEMO_OPERATOR_NAME="e2e.operator" \
+  DEMO_GUARD_OPERATOR_KEY="$OPERATOR_KEY" DEMO_OPERATOR_NAME="e2e.operator" \
   PORT="$DEMO_PORT" exec uv run demo-bank) </dev/null >"$LOGS/demo-bank.log" 2>&1 &
 DEMO_PGID=$!; PGIDS="$PGIDS $DEMO_PGID"
 if res=$(wait_http "$DEMO_URL/api/healthz" "$DEMO_PGID"); then

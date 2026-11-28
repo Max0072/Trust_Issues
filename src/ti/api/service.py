@@ -294,6 +294,7 @@ class Service:
                  "по ключам" if self.auth.enabled else "ОТКЛЮЧЕНА (TI_ALLOW_NO_AUTH=1)")
         from ti.api import commits  # прерванные commit датасетов (процесс упал в COMMITTING) → FAILED
         commits.sweep(self.settings)
+        pipeline.sweep_training_runs(self.settings)  # оборванные запуски обучения (QUEUED/RUNNING) → FAILED
         self.reload("startup")
         log.info("режим сервиса: %s; решения %s", self.mode.mode.value,
                  "принимаются" if self._engine is not None else f"не принимаются ({self._not_ready})")

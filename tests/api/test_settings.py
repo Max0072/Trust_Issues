@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import re
 import shutil
 from pathlib import Path
 from typing import Iterator
@@ -66,6 +68,26 @@ def test_catalog_read_key_and_sections(client: TestClient) -> None:
     h = client.get("/v1/settings/help", headers=READ).json()
     assert h["scenarios"] and h["order"]
     assert client.get("/v1/settings").status_code == 401
+
+
+CYRILLIC = re.compile("[а-яА-ЯёЁ]")
+
+
+def _texts_only(o):
+    """Ответ каталога без значений настроек: тексты вопросов клиенту (default/current) — данные, не подписи."""
+    if isinstance(o, dict):
+        return {k: _texts_only(v) for k, v in o.items() if k not in ("default", "current")}
+    if isinstance(o, list):
+        return [_texts_only(v) for v in o]
+    return o
+
+
+def test_catalog_and_help_english_only(client: TestClient) -> None:
+    for route in ("/v1/settings", "/v1/settings/help"):
+        r = client.get(route, headers=READ)
+        assert r.status_code == 200
+        found = CYRILLIC.findall(json.dumps(_texts_only(r.json()), ensure_ascii=False))
+        assert not found, f"{route}: кириллица в ответе: {''.join(found)[:80]}"
 
 
 def test_catalog_without_release(tmp_path: Path) -> None:

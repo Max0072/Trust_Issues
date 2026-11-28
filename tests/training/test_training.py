@@ -140,7 +140,7 @@ def test_mule_oof_on_fixture(tmp_path: Path) -> None:
     out_root = tmp_path / "features"
     m = training.mule_oof_scores(FT_ACCOUNTS, out_root, params=FAST)
     assert m.feature_table_id == "ft_0001"
-    assert m.derived_from == "ft_0002" and m.extra_columns == ["mule_score"] and m.rows == 52
+    assert m.derived_from == "ft_0002" and m.extra_columns == ["reported_fraud_count", "mule_score"] and m.rows == 52
     _, df = read_feature_table(out_root / m.feature_table_id, FEATURE_SET_VERSION)
     first = df["as_of"] == df["as_of"].min()
     assert df.loc[first, "mule_score"].isna().all()  # первый период — NaN

@@ -142,7 +142,7 @@ run_monitor: read_decision_log + read_labels → monitoring.summarize(records, l
 
 ### features — признаки на момент события и онлайн-снимки
 
-- **Отвечает за:** расчёт всех признаков реестра (`PAYMENT_FEATURES`, `ACCOUNT_FEATURES`) и фактов `PaymentFacts` строго по `known_at <= as_of` (DuckDB по Parquet); присоединение меток; подстановку `mule_score`; `OnlineStore` в памяти с тем же расчётом.
+- **Отвечает за:** расчёт всех признаков реестра (`PAYMENT_FEATURES`, `ACCOUNT_FEATURES`) и фактов `PaymentFacts` строго по `known_at <= as_of` (DuckDB по Parquet); служебных колонок таблицы счетов `ACCOUNT_SIGNAL_COLUMNS` (`reported_fraud_count` в `extra_columns`: не признак модели, с fs-1.2); присоединение меток; подстановку `mule_score`; `OnlineStore` в памяти с тем же расчётом.
 - **Функции:**
   - `build_feature_table(dataset_dir: Path, subject: SubjectType, out_root: Path, *, as_of: datetime | None = None, with_labels: bool = True) -> FeatureTableManifest`
   - `attach_mule_scores(payment_table_dir: Path, scored_account_table_dir: Path, out_root: Path) -> FeatureTableManifest`
@@ -229,7 +229,7 @@ run_monitor: read_decision_log + read_labels → monitoring.summarize(records, l
 
 ### mule — оценка счетов и алерты
 
-- **Отвечает за:** `mule_score` по таблице счетов, лестницу `AccountAction`, алерты для аналитика с подавлением повторов.
+- **Отвечает за:** `mule_score` по таблице счетов, лестницу `AccountAction`, алерты для аналитика с подавлением повторов (подавление после отказа снимает рост `reported_fraud_count` — служебной колонки, не признака — или `shared_device_clients`).
 - **Функции:**
   - `score_accounts(account_table_dir: Path, model: ModelRunner, out_root: Path) -> FeatureTableManifest`
   - `latest_scores(scored_table_dir: Path) -> dict[str, float]`
@@ -268,7 +268,7 @@ run_monitor: read_decision_log + read_labels → monitoring.summarize(records, l
 - `src/ti/api/service.py` — `AuthConfig` (X-API-Key, `hmac.compare_digest`), `Service` (текущий движок или `NotReady`, перезагрузка, сверка выпуска с реестром и режим сервиса с TTL 15 с, фоновое обучение — одно за раз, удаление субъекта с короткой блокировкой только на подмену движка).
 - `src/ti/api/app.py` — `create_app(settings=None, auth=None)` (с шага 0 второй волны маршруты — в `src/ti/api/routes/`, см. «Шаг 0»): маршруты BUILD.md + `GET /v1/datasets`, `POST /v1/decisions/{decision_id}/answers`, `POST /v1/payments/{payment_id}/outcome`; `ti.api.app` = `create_app()` (окружение читается при старте). `GET /healthz` всегда 200: без ключа — `status`, `ready`, `reason`; подробности (`reason_detail`, версии, датасет, `mule_scores_as_of`) — с любым ключом; `GET /readyz` — 200/503; `/docs` и `/openapi.json` при включённых ключах отключены.
 - `src/ti/api/entrypoint.py` — запуск в контейнере: проверка записи в `TI_DATA_DIR` (нет — код 78), при запуске от root — `chown` и понижение прав до `TI_RUN_AS`.
-- Переменные окружения: `TI_READ_KEY`, `TI_DATABASE_URL` (шаг 0 второй волны), `TI_DATA_DIR` (корень данных), `TI_IBAN_HASH_KEY` (ключ HMAC для IBAN; пустой — сервис не стартует), `TI_ALLOW_EMPTY_IBAN_KEY` (`1` — разрешить пустой ключ, только для разработки), `TI_DATA_KEY`, `TI_ADMIN_KEY`, `TI_ALLOW_NO_AUTH`, `TI_MAX_UPLOAD_MB` (предел файла загрузки, по умолчанию 200; больше → 413), `TI_RUN_AS` (пользователь entrypoint, по умолчанию `ti`), `PORT`.
+- Переменные окружения: `TI_READ_KEY`, `TI_DATABASE_URL` (шаг 0 второй волны), `TI_DATA_DIR` (корень данных), `TI_IBAN_HASH_KEY` (ключ HMAC для IBAN; пустой — сервис не стартует), `TI_ALLOW_EMPTY_IBAN_KEY` (`1` — разрешить пустой ключ, только для разработки), `TI_DATA_KEY`, `TI_ADMIN_KEY`, `TI_ALLOW_NO_AUTH`, `TI_MAX_UPLOAD_MB` (предел файла загрузки, по умолчанию 200; больше → 413), `TI_RUN_AS` (пользователь entrypoint, по умолчанию `ti`), `TI_SINGLE_INSTANCE` (`1` — один процесс сервиса: sweep при старте сразу помечает FAILED активные запуски обучения и commit чужого владельца; по умолчанию выключено), `PORT`.
 
 ## Образцы (`tests/fixtures/`)
 
@@ -439,5 +439,4 @@ run_monitor: read_decision_log + read_labels → monitoring.summarize(records, l
 - **Исходы поручений во время удаления** — пишутся в `data/events` без ожидания удаления; на другой реплике исход клиента, удаляемого в этот момент, может попасть в события после прохода владельца `datasets` (повтор удаления дочищает).
 - **Сверка выпуска** — другой экземпляр видит promote/rollback не позже чем через 15 с (`Service.RELEASE_TTL_S`), режим сервиса — через 15 с (`MODE_TTL_S`), watchlist — через 15 с (TTL кэша).
 - **Commit датасета** — исключительность (409) проверяется в процессе по состоянию фиксации; одновременный commit одной загрузки на двух репликах в одну и ту же долю секунды не исключён. Чужой COMMITTING считается прерванным после 120 с без пульса (на том же хосте — сразу, по pid).
-- **Запуск обучения в RUNNING** после падения процесса остаётся RUNNING (как и раньше); `GET /v1/status` показывает его в `running.training`.
 - **`ti storage migrate`** переносит аудит только в пустой журнал Postgres: запускать до первого старта сервиса на Postgres.

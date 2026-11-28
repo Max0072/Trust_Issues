@@ -36,6 +36,7 @@ from ti.api.service import Service, TrainingBusy
 from ti.contracts import (
     DecisionLogQuery,
     LabelRow,
+    NotFound,
     TrainingRunStatus,
     paths,
     read_feature_table,
@@ -157,10 +158,16 @@ def _quality_allowed(svc: Service, last_trigger: dict[str, Any] | None, champion
     if not last_trigger or last_trigger.get("champion") != champion:
         return True
     run_id = last_trigger.get("run_id")
-    try:
-        failed = svc.storage.training_runs.get(run_id).status == TrainingRunStatus.FAILED
-    except Exception:  # noqa: BLE001 - запуска нет в хранилище → считаем, что не состоялся
+    if not run_id:
         return True
+    try:
+        failed = pipeline.read_training_run(run_id, svc.settings).status == TrainingRunStatus.FAILED
+    except NotFound:  # запуска нет в хранилище → не состоялся
+        return True
+    except Exception as exc:  # noqa: BLE001 - не прочитали: что с запуском, не известно — не запускаем
+        log.warning("запуск %s последнего автозапуска не прочитан (%s): дрейф качества не запускает обучение",
+                    run_id, type(exc).__name__)
+        return False
     if not failed:
         return False
     at = _parse_dt(last_trigger.get("at"))

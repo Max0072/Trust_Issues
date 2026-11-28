@@ -32,7 +32,7 @@ LABELS_SCHEMA_VERSION = "1.0"
 # 1.1: ControlCase.request — LoggedPaymentRequest (хеш IBAN); 1.2: реквизиты поставщика в запросе
 CONTROL_CASES_SCHEMA_VERSION = "1.2"
 REGISTRY_SCHEMA_VERSION = "1.1"  # 1.1: ModelEntry.forced_approval
-TRAINING_RUN_SCHEMA_VERSION = "1.2"  # 1.1: TrainingRun.warnings, timings_s; 1.2: progress, failed_step
+TRAINING_RUN_SCHEMA_VERSION = "1.3"  # 1.1: TrainingRun.warnings, timings_s; 1.2: progress, failed_step; 1.3: owner, heartbeat_at
 DATASET_COMMIT_SCHEMA_VERSION = "1.0"  # состояние фиксации загрузки (DatasetCommitState)
 
 ARTIFACT_SCHEMA_VERSIONS: dict[str, str] = {

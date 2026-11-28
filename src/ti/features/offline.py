@@ -26,7 +26,7 @@ from ti.contracts import (
     read_feature_table,
     write_feature_table,
 )
-from ti.contracts import ACCOUNT_KEY_COLUMNS, PAYMENT_KEY_COLUMNS
+from ti.contracts import ACCOUNT_KEY_COLUMNS, ACCOUNT_SIGNAL_COLUMNS, PAYMENT_KEY_COLUMNS
 from ti.features import sql as S
 from ti.features.engine import (
     Flags,
@@ -190,7 +190,8 @@ def count_pit_violations(
     """
     key = "payment_id" if subject == SubjectType.PAYMENT else "account_id"
     cols = (
-        [*fact_columns(), *feature_names(subject)] if subject == SubjectType.PAYMENT else feature_names(subject)
+        [*fact_columns(), *feature_names(subject)] if subject == SubjectType.PAYMENT
+        else [*feature_names(subject), *ACCOUNT_SIGNAL_COLUMNS]
     )
     violations = 0
     for m in _pit_moments(df["as_of"]):
@@ -219,14 +220,37 @@ def count_pit_violations(
         finally:
             c2.close()
         again = again.drop_duplicates(key).set_index(key)
-        for _, row in rows.iterrows():
-            if row[key] not in again.index:
-                violations += 1
-                continue
-            other = again.loc[row[key]]
-            if any(not _same(row[c], other[c]) for c in cols):
-                violations += 1
+        violations += int(_differs(rows, again, key, cols).sum())
     return violations
+
+
+def _same_float(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    """:func:`_same` для двух колонок float64: оба NaN — равны; один NaN — нет; иначе ``math.isclose``
+    с rel_tol = abs_tol = 1e-9 (равные — да, бесконечность с не равным ей — нет)."""
+    na_a, na_b = np.isnan(a), np.isnan(b)
+    with np.errstate(invalid="ignore", over="ignore"):
+        close = np.abs(a - b) <= np.maximum(1e-9 * np.maximum(np.abs(a), np.abs(b)), 1e-9)
+        eq = a == b
+    finite = np.isfinite(a) & np.isfinite(b)
+    return (na_a & na_b) | (~na_a & ~na_b & (eq | (finite & close)))
+
+
+def _differs(rows: pd.DataFrame, again: pd.DataFrame, key: str, cols: list[str]) -> np.ndarray:
+    """Строки ``rows``, для которых нет строки ``again`` с тем же ключом или хотя бы одна колонка
+    ``cols`` не совпадает по :func:`_same`. Колонки float64 сравниваются векторно, прочие — тем же
+    ``_same`` по значениям (без построчного обхода pandas: он занимал почти всё время проверки)."""
+    keys = rows[key].to_numpy()
+    missing = ~pd.Index(keys).isin(again.index)
+    other = again.reindex(keys)
+    bad = missing.copy()
+    for c in cols:
+        a, b = rows[c], other[c]
+        if a.dtype == np.float64 and b.dtype == np.float64:
+            same = _same_float(a.to_numpy(), b.to_numpy())
+        else:
+            same = np.fromiter((_same(x, y) for x, y in zip(a.tolist(), b.tolist())), dtype=bool, count=len(a))
+        bad |= ~same
+    return bad
 
 
 def build_feature_table(
@@ -256,6 +280,7 @@ def build_feature_table(
         feature_columns=feature_names(subject),
         categorical_features=categorical_feature_names(subject),
         label_columns=label_cols,
+        extra_columns=[] if is_payment else list(ACCOUNT_SIGNAL_COLUMNS),
         rows=len(df),
         as_of_from=df["as_of"].min().to_pydatetime() if len(df) else None,
         as_of_to=df["as_of"].max().to_pydatetime() if len(df) else None,

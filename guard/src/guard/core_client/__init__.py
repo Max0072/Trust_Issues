@@ -115,7 +115,7 @@ def parse_decision(data: dict[str, Any]) -> CoreDecision:
 class HttpCoreClient:
     """Клиент ядра поверх httpx.Client. ``client`` можно передать готовым (тест, ASGI в процессе)."""
 
-    def __init__(self, base_url: str, api_key: str | None, timeout_s: float = 2.0,
+    def __init__(self, base_url: str, api_key: str | None, timeout_s: float = 5.0,
                  client: httpx.Client | None = None) -> None:
         headers = {"X-API-Key": api_key} if api_key else {}
         if client is None:
@@ -165,6 +165,23 @@ class HttpCoreClient:
         if isinstance(data, dict):
             return str(data.get("message") or data.get("detail") or data.get("error") or f"HTTP {r.status_code}")
         return f"HTTP {r.status_code}"
+
+    def probe_ready(self, timeout_s: float = 0.5) -> tuple[str, str]:
+        """Короткая проба GET /readyz ядра (без ключа): ``("ok", "")``, ``("core_not_ready", …)`` при 503,
+        ``("core_timeout", …)`` или ``("core_unavailable", …)``. Нет /readyz (404) — GET /healthz: 200 — ok."""
+        try:
+            r = self._http.get("/readyz", timeout=timeout_s)
+            if r.status_code == 404:
+                r = self._http.get("/healthz", timeout=timeout_s)
+        except httpx.TimeoutException:
+            return "core_timeout", f"ядро не ответило на пробу за {timeout_s:g} с"
+        except httpx.HTTPError as e:
+            return "core_unavailable", f"ядро недоступно (проба): {e.__class__.__name__}"
+        if r.status_code == 200:
+            return "ok", ""
+        if r.status_code == 503:
+            return "core_not_ready", f"ядро не готово принимать решения: {self._message(r)}"
+        return "core_unavailable", f"проба ядра: HTTP {r.status_code}"
 
     # --- маршруты ядра ---------------------------------------------------------
     def decide(self, request: PaymentRequest) -> CoreDecision:

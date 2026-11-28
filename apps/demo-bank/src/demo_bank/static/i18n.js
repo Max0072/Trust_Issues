@@ -137,6 +137,11 @@ const UNSCREENED = {
   result: "passed without screening",
   outcomePending: "outcome not yet sent to the core",
   outcomeSent: "outcome sent to the core",
+  // guard's outcome_not_sent values (NOT_SENT_* in guard/api/app.py); anything else is shown as is
+  notSent: {
+    "not sent: core never saw this payment": "not sent — core never saw this payment",
+    "not sent: core has no decision for this payment": "not sent — core has no decision for this payment",
+  },
   reasons: {
     core_unavailable: "core not answering",
     core_not_ready: "core has no models",
@@ -146,7 +151,43 @@ const UNSCREENED = {
   clientTitle: "Transfer approved",
   clientText: "Your transfer is on its way.",
 };
-const CORE_DOWN_STATES = new Set(["core_unavailable", "core_not_ready", "core_timeout"]);
+// Demo controls (presenter only, outside the phone).
+const DEMO = {
+  title: "Demo controls",
+  sub: "Presenter only",
+  scenarios: "Scenarios",
+  // what a scenario makes suspicious, from the signals it sets
+  flags: {
+    payee_added_in_session: "New payee",
+    on_active_call: "on a phone call",
+    remote_access_active: "screen shared",
+    iban_pasted: "IBAN pasted",
+  },
+  clean: "Known payee",
+  idle: "Pick a scenario, then Continue on the phone",
+  pausedFor: (d) => `Paused for ${d}`,
+  core: (code) => `core: ${code}`,
+  details: { decision: "Core decision", screening: "Screening", bank: "Bank" },
+  shadowNote: " (shadow: logged only)",
+  advanced: "Advanced",
+  advancedHint: "customer, signals, name check",
+  customer: "Customer",
+  signals: "Device signals",
+  signalNames: {
+    payee_added_in_session: "Payee added just now",
+    on_active_call: "On a phone call",
+    remote_access_active: "Remote access / screen sharing",
+    iban_pasted: "IBAN pasted",
+  },
+  vop: "Name check (VoP)",
+  vopHint: "Verification of Payee: does the payee name match the IBAN owner?",
+  vopOptions: [["MATCH", "Match"], ["CLOSE_MATCH", "Close"], ["NO_MATCH", "No match"], ["NOT_AVAILABLE", "N/A"]],
+  fake: "Force the decision (fake guard)",
+  fakeOptions: [["", "Auto"], ["ALLOW", "Allow"], ["WARN", "Warn"], ["CHALLENGE", "Ask"], ["COOLING_OFF", "Pause"], ["HOLD", "Hold"],
+    ["CORE_DOWN", "Core down"]],
+  clear: "Clear the form",
+};
+const CORE_DOWN_STATES =new Set(["core_unavailable", "core_not_ready", "core_timeout"]);
 const ERRORS = {
   core_unavailable: "Payment checks are unavailable right now. Please try again.",
   guard_unavailable: "The bank service isn't answering. Please try again.",

@@ -387,7 +387,9 @@ def s_core_down() -> str:
     expect(CORE_PGID > 0, "E2E_CORE_PGID не задан: нечем остановить ядро")
     notes: list[str] = []
 
-    # Остановленный платёж — пока ядро живо
+    # Остановленный платёж — пока ядро живо (предыдущий сценарий оставил SHADOW)
+    ok(core("PUT", "/v1/settings/mode", ADMIN_KEY, {"mode": "LIVE", "reason": "e2e: обратно в LIVE"}),
+       "PUT /v1/settings/mode LIVE")
     stopped_req = request(maria_template(), pid("core_down_stopped"))
     sv = view_of(ok(pay(stopped_req), "POST payments (до остановки ядра)"))
     expect(sv.get("applied_action") in STOPPING and sv.get("passes") is False,
@@ -435,10 +437,11 @@ def s_core_down() -> str:
     listed = ok(demo("GET", "/api/operator/v1/payments/unscreened?limit=200"), "GET unscreened")
     item = next((i for i in listed.get("items") or [] if i.get("payment_id") == req["payment_id"]), None)
     expect(item is not None, "пропущенного платежа нет в списке оператора")
-    expect(item.get("undelivered") is True, f"исход при остановленном ядре не помечен undelivered: {item!r}"[:300])
+    expect(item.get("outcome_not_sent") and item.get("undelivered") is not True,
+           f"исход ядру не должен отправляться (ядро платёж не видело): {item!r}"[:300])
     expect(not cases_for(req["payment_id"]), "пропущенный без проверки платёж создал кейс")
     notes.append(f"healthz: unscreened {n0}→{hz.get('unscreened_since_start')}, core_link={hz['core_link']['state']}; "
-                 f"в списке оператора, undelivered, кейса нет")
+                 f"в списке оператора, исход ядру не отправляется, кейса нет")
 
     # Ранее остановленный платёж: не проходит
     if sv.get("can_answer"):

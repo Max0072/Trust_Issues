@@ -288,8 +288,9 @@ def _save_runs(s: Settings) -> None:
     store = pipeline.storage(s).training_runs
     for i, status in ((1, TrainingRunStatus.FAILED), (2, TrainingRunStatus.SUCCEEDED), (3, TrainingRunStatus.RUNNING)):
         r = TrainingRun(run_id=f"tr_{i:04d}", status=status, dataset_id="ds_0001", created_at=T0 + timedelta(hours=i))
-        if status == TrainingRunStatus.RUNNING:
+        if status == TrainingRunStatus.RUNNING:  # ведёт этот процесс — не оборван
             r.progress.step, r.progress.step_number, r.progress.eta_seconds = TrainingStep.FRAUD, 5, 42.0
+            r.owner, r.heartbeat_at = progress.owner(), datetime.now(timezone.utc)
         else:
             r.finished_at = T0 + timedelta(hours=i, minutes=5)
         store.save(r)
@@ -327,6 +328,93 @@ def test_status_summary(committed: Settings) -> None:
         assert b["last_dataset"]["dataset_id"] == "ds_0001" and b["last_dataset"]["rows"]["payments"] > 0
         assert c.get("/v1/status", headers=DATA).status_code == 200
         assert c.get("/v1/status").status_code == 401
+
+
+def _stuck(s: Settings, run_id: str, status: TrainingRunStatus, owner: str | None,
+           at: datetime | None) -> None:
+    r = TrainingRun(run_id=run_id, status=status, dataset_id="ds_0001", created_at=T0, started_at=T0,
+                    owner=owner, heartbeat_at=at)
+    r.progress.step, r.progress.step_number = TrainingStep.MULE, 3
+    pipeline.storage(s).training_runs.save(r)
+
+
+@pytest.mark.parametrize("owner", ["dead_pid", "same_pid_new_process", "other_host_stale", "no_owner"])
+def test_training_interrupted_by_restart_is_failed(committed: Settings, owner: str) -> None:
+    now = datetime.now(timezone.utc)
+    who, at = {
+        "dead_pid": (f"{progress.HOST}:{_dead_pid()}:abc", now),
+        "same_pid_new_process": (f"{progress.HOST}:{os.getpid()}:previous", now),
+        "other_host_stale": ("other-host:1:x", now - timedelta(seconds=progress.STALE_AFTER_S + 5)),
+        "no_owner": (None, None),  # запись до 1.3 (как tr_0002 на стенде)
+    }[owner]
+    _stuck(committed, "tr_0001", TrainingRunStatus.RUNNING, who, at)
+    with _app(committed) as c:  # новый старт сервиса
+        raw = pipeline.storage(committed).training_runs.get("tr_0001")  # переписано при старте
+        assert raw.status == TrainingRunStatus.FAILED and raw.failed_step == TrainingStep.MULE
+        assert raw.error == progress.TRAINING_INTERRUPTED and raw.finished_at and raw.finished_at >= now
+        b = c.get("/v1/status", headers=READ).json()
+        assert b["running"]["training"] == []
+        last = b["last_training_run"]
+        assert last["run_id"] == "tr_0001" and last["status"] == "FAILED" and last["failed_step"] == "MULE"
+        assert "перезапущен" in last["error"]
+
+
+def test_live_training_of_other_host_is_not_failed(committed: Settings) -> None:
+    _stuck(committed, "tr_0001", TrainingRunStatus.RUNNING, "other-host:1:x", datetime.now(timezone.utc))
+    _stuck(committed, "tr_0002", TrainingRunStatus.QUEUED, "other-host:1:x", datetime.now(timezone.utc))
+    with _app(committed) as c:
+        b = c.get("/v1/status", headers=READ).json()
+        assert [r["run_id"] for r in b["running"]["training"]] == ["tr_0002", "tr_0001"]
+        assert c.get("/v1/training-runs/tr_0001", headers=READ).json()["status"] == "RUNNING"
+        assert pipeline.storage(committed).training_runs.get("tr_0002").status == TrainingRunStatus.QUEUED
+
+
+def test_training_of_other_replica_failed_lazily_on_read(committed: Settings) -> None:
+    """Реплика остановилась после нашего старта: запуск переводится в FAILED при чтении, без перезапуска."""
+    stale = datetime.now(timezone.utc) - timedelta(seconds=progress.STALE_AFTER_S + 5)
+    with _app(committed) as c:
+        for rid in ("tr_0001", "tr_0002", "tr_0003"):
+            _stuck(committed, rid, TrainingRunStatus.RUNNING, "other-host:1:x", stale)
+        assert c.get("/v1/training-runs/tr_0001", headers=READ).json()["status"] == "FAILED"
+        items = c.get("/v1/training-runs", headers=READ).json()["items"]
+        assert {x["run_id"]: x["status"] for x in items} == {"tr_0001": "FAILED", "tr_0002": "FAILED",
+                                                              "tr_0003": "FAILED"}
+        b = c.get("/v1/status", headers=READ).json()
+        assert b["running"]["training"] == [] and b["last_training_run"]["run_id"] == "tr_0003"
+        assert all(r.status == TrainingRunStatus.FAILED for r in pipeline.storage(committed).training_runs.list())
+        # запись без владельца при чтении не трогается (только при старте)
+        _stuck(committed, "tr_0004", TrainingRunStatus.RUNNING, None, None)
+        assert c.get("/v1/training-runs/tr_0004", headers=READ).json()["status"] == "RUNNING"
+
+
+def test_new_training_not_blocked_by_interrupted_run(committed: Settings, monkeypatch: pytest.MonkeyPatch) -> None:
+    _stuck(committed, "tr_0001", TrainingRunStatus.RUNNING, None, None)
+    started: list[str] = []
+    monkeypatch.setattr(pipeline, "run_training", lambda ds, s, **kw: started.append(kw["run_id"]))
+    with _app(committed) as c:
+        r = c.post("/v1/training-runs", json={}, headers=ADMIN)
+        assert r.status_code == 202 and r.json()["run_id"] == "tr_0002"
+        run = pipeline.storage(committed).training_runs.get("tr_0002")
+        assert run.owner == progress.owner() and run.heartbeat_at is not None
+        c.app.state.service.wait_training(5)
+    assert started == ["tr_0002"]
+
+
+def test_run_progress_heartbeat_while_step_is_silent() -> None:
+    saved: list[TrainingRun] = []
+    rp = progress.RunProgress(_run(), lambda r: saved.append(r.model_copy(deep=True)))
+    assert rp.run.owner == progress.owner()
+    rp.save()
+    rp.start_heartbeat(interval=0.05)
+    with rp.step(TrainingStep.ACCOUNT_FEATURES):
+        n = len(saved)
+        time.sleep(0.4)  # шаг без итераций — пульс всё равно пишет
+        assert len(saved) - n >= 3
+        assert saved[-1].heartbeat_at and saved[-1].heartbeat_at > saved[n - 1].heartbeat_at
+    rp.finish()
+    n = len(saved)
+    time.sleep(0.15)
+    assert len(saved) == n  # после конца пульса нет
 
 
 def test_status_with_release(ready_client: TestClient) -> None:

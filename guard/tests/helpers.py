@@ -120,9 +120,18 @@ class FakeCore:
     def report_outcome(self, payment_id: str, outcome: OutcomeKind, occurred_at: datetime) -> None:
         self._up("outcome")
         self.calls.append(("outcome", payment_id))
+        if payment_id not in self.decided:  # как настоящее ядро: исход без решения — 404
+            raise CoreRejected(f"ядро отклонило POST /v1/payments/{payment_id}/outcome: решения по платежу нет", 404)
         if self.outcome_rejects:
             raise CoreRejected("ядро отклонило POST /v1/payments/x/outcome: уже записан другой исход", 409)
         self.outcomes.append((payment_id, outcome, occurred_at))
+
+    def probe_ready(self) -> tuple[str, str]:
+        """Проба /readyz: как HttpCoreClient.probe_ready."""
+        self.calls.append(("probe", None))
+        if not self.available:
+            return self.down_reason, f"ядро недоступно (проба, {self.down_reason})"
+        return "ok", ""
 
     def send_label(self, label: LabelRow) -> None:
         self._up("label")

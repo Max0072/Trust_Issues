@@ -45,6 +45,8 @@ def _no_signal_table(
         if spec.name == "age":
             continue
         df[spec.name] = None if spec.kind == FeatureKind.CATEGORY else np.nan
+    for c in manifest.extra_columns:  # служебные колонки таблицы счетов (reported_fraud_count)
+        df[c] = 0.0
     df["as_of"] = df["as_of"].astype("datetime64[us, UTC]")
     known = (START + pd.Timedelta(days=label_day, hours=1))
     df["label_derived"] = False
@@ -92,6 +94,8 @@ def test_oof_uses_labels_known_before_part(tmp_path: Path) -> None:
     df = pd.DataFrame({"account_id": [f"acc_{i:05d}" for i in range(n)], "customer_id": "c", "as_of": t})
     for spec in FEATURES_BY_SUBJECT[SubjectType.ACCOUNT]:
         df[spec.name] = None if spec.kind == FeatureKind.CATEGORY else np.nan
+    for c in manifest.extra_columns:
+        df[c] = 0.0
     df["passthrough_ratio_24h"] = np.where(y, 0.9, 0.1) + rng.normal(0, 0.15, n)
     df["as_of"] = df["as_of"].astype("datetime64[us, UTC]")
     df["label"] = np.where(y, "MULE", "NOT_MULE").astype(object)

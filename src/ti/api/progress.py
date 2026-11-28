@@ -27,6 +27,8 @@ from ti.contracts import (
     ModelFitProgress,
     ServiceStateStore,
     TrainingRun,
+    TrainingRunStatus,
+    TrainingRunStore,
     TrainingStep,
     TrainingStepTiming,
     ValidationReport,
@@ -93,12 +95,26 @@ class RunProgress:
         self._fit_key: tuple[str, int] | None = None
         self._fit_t0 = 0.0
         self._fit_i0 = 0
+        self._beat: Heartbeat | None = None
+        run.owner = owner()
 
     def save(self) -> None:
         with self._lock:
-            self.run.progress.updated_at = self._now()
+            t = self._now()
+            self.run.progress.updated_at = self.run.heartbeat_at = t
             self._save(self.run)
             self._last_save = self._clock()
+
+    def start_heartbeat(self, interval: float | None = None) -> None:
+        """Пульс владельца: запись запуска не реже раза в ``interval``, пока он не закончился (:meth:`finish`) —
+        иначе долгий шаг без итераций (признаки, пороги) выглядел бы как остановившийся процесс."""
+        interval = HEARTBEAT_S if interval is None else interval
+
+        def beat() -> None:
+            if self._clock() - self._last_save >= interval * 0.9:
+                self.save()
+
+        self._beat = Heartbeat(beat, f"train-beat-{self.run.run_id}", interval).start()
 
     @contextmanager
     def step(self, step: TrainingStep) -> Iterator[None]:
@@ -122,7 +138,10 @@ class RunProgress:
             p.fit, p.eta_seconds = None, None
 
     def finish(self) -> None:
-        """Запуск закончился (успех или сбой): текущего шага больше нет."""
+        """Запуск закончился (успех или сбой): текущего шага больше нет, пульс остановлен."""
+        if self._beat is not None:
+            self._beat.stop()
+            self._beat = None
         p = self.run.progress
         p.step, p.step_number, p.step_started_at, p.fit, p.eta_seconds = None, None, None, None, None
 
@@ -163,6 +182,16 @@ INTERRUPTED = ("commit прерван: процесс сервиса остан�
                "загрузка не изменена — повторите POST /v1/datasets/{upload_id}/commit")
 
 
+SINGLE_INSTANCE_ENV = "TI_SINGLE_INSTANCE"
+"""``1`` — сервис всегда один процесс на TI_DATA_DIR / TI_DATABASE_URL (один контейнер, один воркер): sweep при
+старте сразу помечает FAILED всё активное чужого владельца, не дожидаясь STALE_AFTER_S (после пересоздания
+контейнера hostname новый, и правило «pid не жив» не применимо). С несколькими процессами не включать."""
+
+
+def single_instance() -> bool:
+    return os.environ.get(SINGLE_INSTANCE_ENV, "").strip().lower() in ("1", "true", "yes", "on")
+
+
 def owner() -> str:
     return f"{HOST}:{os.getpid()}:{INSTANCE}"
 
@@ -190,14 +219,22 @@ def owner_gone(st: DatasetCommitState, now: datetime | None = None) -> bool:
     pid); иначе — нет пульса дольше STALE_AFTER_S."""
     if st.status != DatasetCommitStatus.COMMITTING:
         return False
-    host, _, rest = st.owner.partition(":")
+    return process_gone(st.owner, st.updated_at, now)
+
+
+def process_gone(owner_id: str, updated_at: datetime | None, now: datetime | None = None) -> bool:
+    """Процесса ``owner_id`` (host:pid:instance) нет: на этом хосте — pid не жив (или это новый процесс с тем же
+    pid); иначе — последней записи ``updated_at`` больше STALE_AFTER_S."""
+    host, _, rest = owner_id.partition(":")
     pid_s, _, inst = rest.partition(":")
     if host == HOST and pid_s.isdigit():
         if inst == INSTANCE:
             return False
         if int(pid_s) == os.getpid() or not _pid_alive(int(pid_s)):
             return True
-    return ((now or _now()) - st.updated_at).total_seconds() > STALE_AFTER_S
+    if updated_at is None:
+        return True
+    return ((now or _now()) - updated_at).total_seconds() > STALE_AFTER_S
 
 
 def _interrupted(st: DatasetCommitState) -> DatasetCommitState:
@@ -224,17 +261,105 @@ def list_commit_states(store: ServiceStateStore) -> list[DatasetCommitState]:
     return sorted(out, key=lambda s: s.upload_id)
 
 
-def sweep_interrupted_commits(store: ServiceStateStore) -> list[str]:
-    """При старте: COMMITTING остановившихся процессов → FAILED с понятной причиной."""
+def sweep_interrupted_commits(store: ServiceStateStore, *, single: bool | None = None) -> list[str]:
+    """При старте: COMMITTING остановившихся процессов → FAILED с понятной причиной. При ``single``
+    (по умолчанию — :func:`single_instance`) — всякий COMMITTING не этого процесса."""
+    single = single_instance() if single is None else single
+    me = owner()
     fixed = []
     for key, raw in store.items().items():
         if not key.startswith(COMMIT_KEY_PREFIX):
             continue
         st = DatasetCommitState.model_validate(raw)
-        if owner_gone(st):
+        stale = st.status == DatasetCommitStatus.COMMITTING and st.owner != me if single else owner_gone(st)
+        if stale:
             store.set(key, _interrupted(st).model_dump(mode="json"))
             fixed.append(st.upload_id)
     return fixed
+
+
+# ---------------------------------------------------------------------------
+# Запуск обучения: владелец и пульс, оборванные запуски
+# ---------------------------------------------------------------------------
+
+TRAINING_INTERRUPTED = "сервис перезапущен во время обучения: процесс, который вёл запуск, остановился"
+"""error оборванного запуска; шаг, на котором оборвалось, — в failed_step."""
+
+
+def _run_active(run: TrainingRun) -> bool:
+    return run.status in (TrainingRunStatus.QUEUED, TrainingRunStatus.RUNNING)
+
+
+def run_owner_gone(run: TrainingRun, now: datetime | None = None, *, ownerless: bool = False) -> bool:
+    """QUEUED/RUNNING, но процесса-владельца нет (правило :func:`process_gone`). Запись без владельца (до 1.3)
+    считается оборванной только при ``ownerless`` (sweep при старте): при чтении её не трогаем."""
+    if not _run_active(run):
+        return False
+    if run.owner is None:
+        return ownerless
+    return process_gone(run.owner, run.heartbeat_at or run.progress.updated_at, now)
+
+
+def interrupted_run(run: TrainingRun) -> TrainingRun:
+    """Копия оборванного запуска в FAILED: причина, шаг (``failed_step``), ``finished_at`` — время обнаружения."""
+    p = run.progress
+    step = run.failed_step or p.step
+    progress = p.model_copy(update={"step": None, "step_number": None, "step_started_at": None, "fit": None,
+                                    "eta_seconds": None})
+    return run.model_copy(update={"status": TrainingRunStatus.FAILED, "finished_at": _now(), "failed_step": step,
+                                  "error": TRAINING_INTERRUPTED, "progress": progress})
+
+
+def resolve_run(store: TrainingRunStore, run: TrainingRun) -> TrainingRun:
+    """Ленивое правило при чтении: запуск без живого владельца переписывается FAILED (сбой записи — всё равно
+    показывается FAILED; запишет следующий читатель или sweep при старте)."""
+    if not run_owner_gone(run):
+        return run
+    failed = interrupted_run(run)
+    try:
+        store.save(failed)
+    except Exception:  # noqa: BLE001 - чтение не должно падать из-за записи
+        pass
+    return failed
+
+
+def sweep_interrupted_runs(store: TrainingRunStore, *, single: bool | None = None) -> list[str]:
+    """При старте: QUEUED/RUNNING без живого владельца и записи без владельца → FAILED. При ``single``
+    (по умолчанию — :func:`single_instance`) — всякий QUEUED/RUNNING не этого процесса."""
+    single = single_instance() if single is None else single
+    me = owner()
+    fixed = []
+    for run in store.list():
+        stale = _run_active(run) and run.owner != me if single else run_owner_gone(run, ownerless=True)
+        if stale:
+            store.save(interrupted_run(run))
+            fixed.append(run.run_id)
+    return fixed
+
+
+class Heartbeat:
+    """Фоновый пульс: ``beat()`` раз в HEARTBEAT_S, пока не остановлен."""
+
+    def __init__(self, beat: Callable[[], None], name: str, interval: float = HEARTBEAT_S) -> None:
+        self._beat, self._interval = beat, interval
+        self._stop = threading.Event()
+        self._th = threading.Thread(target=self._loop, name=name, daemon=True)
+
+    def _loop(self) -> None:
+        while not self._stop.wait(self._interval):
+            try:
+                self._beat()
+            except Exception:  # noqa: BLE001 - пульс повторится
+                pass
+
+    def start(self) -> Heartbeat:
+        self._th.start()
+        return self
+
+    def stop(self) -> None:
+        self._stop.set()
+        if self._th.is_alive() and self._th is not threading.current_thread():
+            self._th.join(1.0)
 
 
 _COMMIT_LOCK = threading.Lock()

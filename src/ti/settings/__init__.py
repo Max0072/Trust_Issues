@@ -1,7 +1,7 @@
 """Настройки сервиса: каталог (что есть, что делает, как менять) и безопасная правка конфигурации решений.
 
 Тексты настроек конфигурации решений — ``description`` полей контрактов (ti.contracts.artifacts),
-формат ``"<название> — <объяснение>\\n[en] <title> — <text>"``. Модуль ничего не хранит и не читает:
+формат ``"<Title> — <text>"``, только английский. Модуль ничего не хранит и не читает:
 конфигурации, режим и политику переобучения передаёт слой сборки.
 
 - :func:`catalog` / :func:`section` — каталог для ``GET /v1/settings``;
@@ -58,14 +58,14 @@ def _retrain_entries(model: type[BaseModel], current: BaseModel | None) -> list[
         texts = M.RETRAIN_TEXTS.get(name)
         parsed = split_description(fi.description)
         title, desc = ((texts["title"], texts["description"]) if texts else parsed if parsed
-                       else (M.bi(name, name), M.bi(fi.description or "", fi.description or "")))
+                       else (name, fi.description or ""))
         default = None if fi.is_required() else fi.get_default(call_default_factory=True)
         out.append({
             "path": f"retrain.{name}", "pattern": f"retrain.{name}", "field": key,
             "title": title, "description": desc, "type": kind, "unit": M.RETRAIN_UNITS.get(name),
             "allowed": allowed, "nullable": nullable, "default": default, "current": cur.get(name),
             "depends_on_models": False, "model": None, "editable": True,
-            "change": {**M.RETRAIN_ROUTE, "body": {name: "<значение>"}},
+            "change": {**M.RETRAIN_ROUTE, "body": {name: "<value>"}},
             "applies": {"immediately": False, "note": M.RETRAIN_APPLIES},
         })
     return out

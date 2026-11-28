@@ -229,7 +229,7 @@ def test_predict_mule_reasons_are_account_codes() -> None:
     r = models.load_model(PKG / "mule-0001")
     _, df = read_feature_table(FT_ACCOUNTS)
     account_codes = {ReasonCode(c) for c in ("MANY_NEW_SENDERS_48H", "PASSTHROUGH_FLOW", "VICTIM_INFLOWS",
-                                             "NEW_ACCOUNT", "REPORTED_FRAUD", "TURNOVER_KYC_MISMATCH",
+                                             "NEW_ACCOUNT", "TURNOVER_KYC_MISMATCH",
                                              "SHARED_DEVICE", "MULE_NETWORK", "ACCOUNT_TAKEOVER")}
     for i in range(0, len(df), 7):
         pred = r.predict(_vector(df.iloc[i], r.features))

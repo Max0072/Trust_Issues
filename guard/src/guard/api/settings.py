@@ -22,7 +22,7 @@ class GuardSettings:
     data_dir: Path = Path("./guard-data")
     core_url: str = "http://localhost:8000"
     core_key: str | None = field(default=None, repr=False)
-    core_timeout_s: float = 2.0
+    core_timeout_s: float = 5.0
     """Таймаут одного вызова ядра: банк не ждёт дольше; нет ответа — как ядро недоступно."""
     fail_mode: FailMode = FailMode.OPEN
     """Решения ядра нет: open — платёж пропускается без проверки (PASSED_UNSCREENED), closed — 503."""
@@ -34,7 +34,7 @@ class GuardSettings:
     @classmethod
     def from_env(cls) -> "GuardSettings":
         try:
-            timeout = float(os.environ.get("GUARD_CORE_TIMEOUT_S", "") or 2.0)
+            timeout = float(os.environ.get("GUARD_CORE_TIMEOUT_S", "") or 5.0)
         except ValueError:
             raise RuntimeError("GUARD_CORE_TIMEOUT_S: ожидалось число секунд") from None
         raw_mode = (os.environ.get("GUARD_FAIL_MODE", "") or "open").strip().lower()

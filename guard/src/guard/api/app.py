@@ -16,6 +16,7 @@ import hmac
 import json
 import logging
 import re
+import threading
 import uuid
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -80,6 +81,12 @@ RESERVED_PAYMENT_IDS = frozenset({"expire-due", "unscreened"})
 """Заняты маршрутами оператора под /v1/payments/: такой payment_id был бы недоступен."""
 
 Clock = Callable[[], datetime]
+Probe = Callable[[], tuple[str, str]]
+"""Короткая проба готовности ядра: (состояние CoreLink, ошибка). См. HttpCoreClient.probe_ready."""
+
+PROBE_TIMEOUT_S = 0.5
+PROBE_TTL_S = 3.0
+"""/healthz guard пробует ядро не чаще раза в PROBE_TTL_S; сама проба — не дольше PROBE_TIMEOUT_S."""
 
 
 def utc_now() -> datetime:
@@ -92,12 +99,15 @@ class Runtime:
     store: GuardStore
     core: CoreClient
     clock: Clock = field(default=utc_now)
+    probe: Probe | None = None
+    """Проба ядра для /healthz; None — состояние связи только по вызовам ядра."""
 
     @classmethod
     def from_settings(cls, settings: GuardSettings) -> "Runtime":
         settings.validate()
-        return cls(settings=settings, store=FileStore(settings.data_dir),
-                   core=HttpCoreClient(settings.core_url, settings.core_key, settings.core_timeout_s))
+        core = HttpCoreClient(settings.core_url, settings.core_key, settings.core_timeout_s)
+        return cls(settings=settings, store=FileStore(settings.data_dir), core=core,
+                   probe=lambda: core.probe_ready(PROBE_TIMEOUT_S))
 
 
 # ---------------------------------------------------------------------------
@@ -179,6 +189,8 @@ class PaymentView(BaseModel):
     """Ядро отклонило исход (4xx): исход не доставлен и не повторяется."""
     undelivered: list[dict[str, str]] = Field(default_factory=list)
     """Что ещё не дошло до ядра и будет повторено: ``[{"what": "outcome", "message"}]``."""
+    outcome_not_sent: str | None = None
+    """Только PASSED_UNSCREENED: исход в ядро не шлётся — ядро платежа не видело или решения по нему нет."""
 
 
 class UnscreenedItem(BaseModel):
@@ -198,7 +210,14 @@ class UnscreenedItem(BaseModel):
     outcome_error: str | None = None
     undelivered: bool
     """Исход EXECUTED ещё не доставлен в ядро (повтор при обращении или POST /v1/payments/expire-due)."""
+    outcome_not_sent: str | None = None
+    """Исход в ядро не шлётся: ядро платежа не видело или решения по нему нет (не ошибка, без повтора)."""
 
+
+NOT_SENT_NEVER_SAW = "not sent: core never saw this payment"
+NOT_SENT_NO_DECISION = "not sent: core has no decision for this payment"
+_NEVER_SAW = frozenset({"core_unavailable", "core_not_ready"})
+"""Причины, при которых запрос решения до ядра не дошёл или ядро его не приняло: исход слать некуда."""
 
 _OUTCOME_PENDING = "исход EXECUTED не доставлен в ядро: повтор при обращении к платежу или POST /v1/payments/expire-due"
 
@@ -210,6 +229,7 @@ def _unscreened_view(u: UnscreenedPayment) -> PaymentView:
         show=ClientDisplay(warning=False), final_at=u.passed_at, outcome_reported=u.outcome_reported,
         outcome_error=u.outcome_rejected.message if u.outcome_rejected is not None else None,
         undelivered=[{"what": "outcome", "message": _OUTCOME_PENDING}] if u.outcome_pending else [],
+        outcome_not_sent=u.outcome_not_sent,
     )
 
 
@@ -219,7 +239,7 @@ def _unscreened_item(u: UnscreenedPayment) -> UnscreenedItem:
         currency=u.currency, creditor_name=u.creditor_name, requested_at=u.requested_at, passed_at=u.passed_at,
         unscreened_reason=u.unscreened_reason, core_error=u.core_error, outcome_reported=u.outcome_reported,
         outcome_error=u.outcome_rejected.message if u.outcome_rejected is not None else None,
-        undelivered=u.outcome_pending,
+        undelivered=u.outcome_pending, outcome_not_sent=u.outcome_not_sent,
     )
 
 
@@ -303,7 +323,8 @@ def _view(p: StoppedPayment, now: datetime) -> PaymentView:
 
 @dataclass
 class CoreLink:
-    """Состояние связи с ядром по последнему вызову (в памяти процесса): для /healthz."""
+    """Состояние связи с ядром (в памяти процесса) для /healthz: по последнему вызову ядра и по пробе
+    GET /readyz из /healthz (не чаще раза в PROBE_TTL_S)."""
 
     state: Literal["unknown", "ok", "core_unavailable", "core_not_ready", "core_timeout"] = "unknown"
     at: datetime | None = None
@@ -318,7 +339,7 @@ class _TrackedCore:
     def __init__(self, core: CoreClient, link: CoreLink, clock: Clock) -> None:
         self._core, self._link, self._clock = core, link, clock
 
-    def _mark(self, state: str, error: str = "", decides: bool = True) -> None:
+    def mark(self, state: str, error: str = "", decides: bool = True) -> None:
         if state == "ok" and not decides and self._link.state == "core_not_ready":
             return  # ядро отвечает, но решений по-прежнему не принимает: это знает только решение
         now = self._clock()
@@ -330,12 +351,12 @@ class _TrackedCore:
         try:
             out = fn(*args)
         except CoreUnavailable as e:
-            self._mark(e.reason, str(e))
+            self.mark(e.reason, str(e))
             raise
         except CoreRejected:
-            self._mark("ok", decides=decides)
+            self.mark("ok", decides=decides)
             raise
-        self._mark("ok", decides=decides)
+        self.mark("ok", decides=decides)
         return out
 
     def decide(self, request: PaymentRequest) -> Any:
@@ -367,7 +388,10 @@ class GuardService:
         self.rt = rt
         self.store = rt.store
         self.core_link = CoreLink()
-        self.core: CoreClient = _TrackedCore(rt.core, self.core_link, rt.clock)  # type: ignore[assignment]
+        self._tracked = _TrackedCore(rt.core, self.core_link, rt.clock)
+        self.core: CoreClient = self._tracked  # type: ignore[assignment]
+        self._probe_lock = threading.Lock()
+        self._probed_at: datetime | None = None
         self.policy = rt.settings.policy
         self.unscreened_since_start = 0
         """Сколько платежей пропущено без проверки с момента старта процесса."""
@@ -377,6 +401,27 @@ class GuardService:
 
     def now(self) -> datetime:
         return self.rt.clock()
+
+    def probe_core(self) -> None:
+        """Проба ядра для /healthz: не чаще раза в PROBE_TTL_S, без блокировки хранилища. Пока идёт
+        чужая проба, отдаётся последнее известное состояние (запрос не ждёт)."""
+        probe = self.rt.probe
+        if probe is None:
+            return
+        now = self.now()
+        if self._probed_at is not None and (now - self._probed_at).total_seconds() < PROBE_TTL_S:
+            return
+        if not self._probe_lock.acquire(blocking=False):
+            return
+        try:
+            self._probed_at = now
+            try:
+                state, error = probe()
+            except Exception as e:  # проба не должна ронять /healthz
+                state, error = "core_unavailable", f"проба ядра: {e.__class__.__name__}"
+            self._tracked.mark(state, error)  # readyz 200 — ядро решения принимает: снимает core_not_ready
+        finally:
+            self._probe_lock.release()
 
     def _saw_mode(self, mode: str) -> None:
         self.last_mode, self.last_mode_at = mode, self.now()
@@ -435,10 +480,16 @@ class GuardService:
         return p
 
     def _report_unscreened(self, u: UnscreenedPayment) -> UnscreenedPayment:
-        """Исход EXECUTED пропущенного без проверки платежа — в ядро. Ядро всё ещё недоступно —
-        отметка остаётся (``undelivered``), повтор при следующем обращении или expire-due; 4xx — как у
-        остановленных: ``outcome_rejected`` и запись core_rejected в журнале, без повтора."""
+        """Исход EXECUTED пропущенного без проверки платежа — в ядро, только после таймаута (ядро могло
+        принять решение): при core_unavailable / core_not_ready ядро платежа не видело и исход не шлётся
+        (``outcome_not_sent``). Ядро всё ещё недоступно — отметка остаётся (``undelivered``), повтор при
+        следующем обращении или expire-due; 404 — у ядра решения нет, исход не шлётся, это не ошибка;
+        прочие 4xx — как у остановленных: ``outcome_rejected`` и запись core_rejected в журнале, без повтора."""
         if not u.outcome_pending:
+            return u
+        if u.unscreened_reason in _NEVER_SAW:  # записи до этой правки: исход тогда ещё пытались слать
+            u = u.model_copy(update={"outcome_not_sent": NOT_SENT_NEVER_SAW})
+            self.store.put_unscreened(u)
             return u
         now = self.now()
         try:
@@ -447,6 +498,11 @@ class GuardService:
             log.warning("платёж %s (без проверки): исход не доставлен в ядро, повтор позже", u.payment_id)
             u = u.model_copy(update={"outcome_attempt_at": now})
         except CoreRejected as e:
+            if e.core_status == 404:
+                log.info("платёж %s (без проверки): у ядра нет решения по нему, исход не шлётся", u.payment_id)
+                u = u.model_copy(update={"outcome_attempt_at": now, "outcome_not_sent": NOT_SENT_NO_DECISION})
+                self.store.put_unscreened(u)
+                return u
             log.warning("платёж %s (без проверки): ядро не приняло исход (%s)", u.payment_id, e.core_status)
             u = u.model_copy(update={"outcome_attempt_at": now, "outcome_rejected": OutcomeRejection(
                 core_status=e.core_status, message=str(e)[:500], at=now)})
@@ -460,13 +516,14 @@ class GuardService:
 
     def _pass_unscreened(self, req: PaymentRequest, fp: str, e: CoreUnavailable) -> PaymentView:
         """Fail-open: ядро не дало решения — платёж проходит без проверки. Запись, журнал, счётчик;
-        кейса нет. Исход пробуем сообщить сразу, кроме таймаута (банк уже ждал GUARD_CORE_TIMEOUT_S)."""
+        кейса нет. Ядро платежа не видело (core_unavailable, core_not_ready) — исход не шлётся вовсе;
+        после таймаута — позже (банк уже ждал GUARD_CORE_TIMEOUT_S): ядро могло успеть решить."""
         now = self.now()
         u = UnscreenedPayment(
             payment_id=req.payment_id, customer_id=req.customer_id, debtor_account_id=req.debtor_account_id,
             amount=req.amount, currency=req.currency, requested_at=req.requested_at, passed_at=now,
             creditor_name=req.creditor_name or None, unscreened_reason=e.reason, core_error=str(e)[:300],
-            request_fingerprint=fp,
+            request_fingerprint=fp, outcome_not_sent=NOT_SENT_NEVER_SAW if e.reason in _NEVER_SAW else None,
         )
         self.store.put_unscreened(u)
         self.unscreened_since_start += 1
@@ -474,8 +531,6 @@ class GuardService:
                   comment=f"платёж пропущен без проверки ({e.reason}): {u.amount:.2f} {u.currency}, "
                           f"клиент {u.customer_id}; {str(e)[:200]}")
         log.warning("платёж %s пропущен без проверки: %s", u.payment_id, e.reason)
-        if e.reason != "core_timeout":
-            u = self._report_unscreened(u)
         return _unscreened_view(u)
 
     def list_unscreened(self, offset: int, limit: int) -> dict[str, Any]:
@@ -684,7 +739,7 @@ class GuardService:
         создать недостающие кейсы HOLD и дослать недоставленные исходы. Фоновых потоков нет."""
         with self.store.transaction():
             out: dict[str, list[str]] = {"expired": [], "reported": [], "rejected": [], "pending": [],
-                                         "cases_opened": []}
+                                         "not_sent": [], "cases_opened": []}
             for before in self.store.unsettled_payments():
                 missing = [c for c in before.case_ids
                            if c != before.review_case_id and self.store.get_case(c) is None]
@@ -706,6 +761,8 @@ class GuardService:
                     out["reported"].append(after_u.payment_id)
                 elif after_u.outcome_rejected is not None:
                     out["rejected"].append(after_u.payment_id)
+                elif after_u.outcome_not_sent is not None:
+                    out["not_sent"].append(after_u.payment_id)
                 else:
                     out["pending"].append(after_u.payment_id)
             self._log(operator, None, "expire_due",
@@ -915,6 +972,8 @@ def create_app(runtime: Runtime | None = None) -> FastAPI:
     @app.get("/healthz")
     def healthz(request: Request) -> dict[str, Any]:
         svc = getattr(request.app.state, "service", None)
+        if svc is not None:
+            svc.probe_core()
         link = svc.core_link if svc is not None else None
         iso = lambda t: t.isoformat() if t is not None else None  # noqa: E731
         return {"status": "ok" if svc is not None and svc.store.ping() else "starting",

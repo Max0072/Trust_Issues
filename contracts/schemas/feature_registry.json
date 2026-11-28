@@ -1,5 +1,5 @@
 {
-  "feature_set_version": "fs-1.1",
+  "feature_set_version": "fs-1.2",
   "payment": [
     {
       "name": "amount_eur_log",
@@ -721,14 +721,6 @@
       "group": "profile",
       "reason_code": "NEW_ACCOUNT",
       "description": "Дней без операций перед текущей активностью",
-      "categorical": false
-    },
-    {
-      "name": "reported_fraud_count",
-      "kind": "number",
-      "group": "links",
-      "reason_code": "REPORTED_FRAUD",
-      "description": "Подтверждённых кейсов жертв на счёт, известных на момент оценки",
       "categorical": false
     },
     {

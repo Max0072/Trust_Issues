@@ -583,16 +583,30 @@ function formatAmount(v) {
 // device signals a real banking app would detect. They change only what goes into the request.
 // ---------------------------------------------------------------------------
 
-const SIGNALS = [
-  ["payee_added_in_session", "Payee added just now"],
-  ["on_active_call", "On a phone call"],
-  ["remote_access_active", "Remote access / screen sharing"],
-  ["iban_pasted", "IBAN pasted"],
-];
-const VOP = [["MATCH", "Match"], ["CLOSE_MATCH", "Close"], ["NO_MATCH", "No match"], ["NOT_AVAILABLE", "N/A"]];
+const SIGNAL_KEYS = ["payee_added_in_session", "on_active_call", "remote_access_active", "iban_pasted"];
+const RESULT_TONE = { ALLOWED: "green", CONFIRMED: "green", PASSED_UNSCREENED: "amber", WARNED: "amber", AWAITING_ANSWERS: "amber",
+  COOLING_OFF: "blue", READY_TO_CONFIRM: "blue", HOLD: "red", REJECTED: "red", CANCELLED: "grey", EXPIRED: "grey" };
+const store = {
+  get(k) { try { return localStorage.getItem(k); } catch { return null; } },
+  set(k, v) { try { localStorage.setItem(k, v); } catch { /* private mode: not remembered */ } },
+};
 
+// What a scenario makes suspicious, in one line: "New payee · on a phone call · IBAN pasted" or "Known payee".
+function presetFlags(pr) {
+  const on = SIGNAL_KEYS.filter((k) => pr.signals[k]).map((k) => DEMO.flags[k]);
+  return on.length ? on.join(" · ") : DEMO.clean;
+}
+// "4h", "25 min": how long a pause lasts from now
+function span(iso) {
+  const min = Math.max(1, Math.ceil((new Date(iso).getTime() - Date.now()) / 60000));
+  return min >= 60 ? `${Math.round(min / 60)}h` : `${min} min`;
+}
+
+// By default: the scenarios and one line about the last transfer. Manual controls sit folded under "Advanced".
 const demo = {
   open: false,
+  advanced: store.get("demo.advanced") === "1",
+  details: false,
 
   compact() { return $("#client-pane").classList.contains("demo-compact"); },
 
@@ -602,68 +616,89 @@ const demo = {
     const body = root.querySelector(".demo-body");
     const top = body ? body.scrollTop : 0;
     const compact = this.compact(), open = !compact || this.open;
-    const f = client.form, p = client.persona();
+    const p = client.persona();
     root.classList.toggle("open", open);
     const head = h(compact ? "button" : "div", compact
       ? { type: "button", class: "demo-head", "aria-expanded": open ? "true" : "false",
           onclick: () => { this.open = !this.open; this.render(); fitPhone(); } }
       : { class: "demo-head" },
       h("span", { class: "demo-dot", "aria-hidden": "true" }),
-      h("span", { class: "demo-title" }, "Demo controls"),
+      h("span", { class: "demo-title" }, DEMO.title),
       compact ? h("span", { class: "demo-now" }, [p ? p.name : null, client.preset].filter(Boolean).join(" · ")) : null,
-      compact ? h("span", { class: "demo-chev", "aria-hidden": "true" }) : h("span", { class: "demo-sub" }, "Presenter only"));
+      compact ? h("span", { class: "demo-chev", "aria-hidden": "true" }) : h("span", { class: "demo-sub" }, DEMO.sub));
     if (!open) { root.replaceChildren(head); return; }
 
-    const section = (title, ...kids) => h("section", { class: "demo-sec" }, h("h3", {}, title), ...kids);
-    const people = h("div", { class: "demo-people", role: "radiogroup", "aria-label": "Customer" }, app.personas.map((q) =>
-      h("button", { type: "button", role: "radio", class: "demo-person", "aria-checked": q.key === client.personaKey ? "true" : "false",
-        onclick: () => client.setPersona(q.key) },
-        h("span", { class: "demo-ava", "aria-hidden": "true" }, q.name.slice(0, 1)),
-        h("strong", {}, q.name), h("small", {}, q.note))));
-    const scenarios = h("div", { class: "demo-list" }, PRESETS.map((pr) => {
-      const who = app.personas.find((q) => q.key === pr.persona);
-      return h("button", { type: "button", class: "demo-scn" + (client.preset === pr.label ? " active" : ""),
-        onclick: () => client.applyPreset(pr) },
-        h("span", {}, pr.label), h("small", {}, (who ? who.name + " · " : "") + money(pr.amount, "EUR").replace(/\.00$/, "")));
-    }));
-    const toggles = SIGNALS.map(([k, label]) => h("label", { class: "demo-toggle" },
-      h("span", {}, label),
-      h("input", { type: "checkbox", role: "switch", checked: f.signals[k],
-        onchange: (e) => { f.signals[k] = e.target.checked; } })));
-    const seg = (items, cur, onpick, label) => h("div", { class: "demo-seg", role: "radiogroup", "aria-label": label },
-      items.map(([v, l]) => h("button", { type: "button", role: "radio", "aria-checked": cur === v ? "true" : "false",
-        onclick: () => { onpick(v); this.render(); } }, l)));
+    const scenarios = h("section", { class: "demo-sec" }, h("h3", {}, DEMO.scenarios),
+      h("div", { class: "demo-list" }, PRESETS.map((pr) => {
+        const who = app.personas.find((q) => q.key === pr.persona);
+        const risky = SIGNAL_KEYS.some((k) => pr.signals[k]);
+        return h("button", { type: "button", class: "demo-scn" + (client.preset === pr.label ? " active" : ""),
+          "aria-pressed": client.preset === pr.label ? "true" : "false", onclick: () => client.applyPreset(pr) },
+          h("span", { class: "demo-scn-top" },
+            h("strong", {}, pr.label),
+            h("small", {}, (who ? who.name + " · " : "") + money(pr.amount, "EUR").replace(/\.00$/, ""))),
+          h("span", { class: "demo-scn-flags" + (risky ? " risky" : "") }, presetFlags(pr)));
+      })));
 
-    const kids = [
-      this.resultView(),
-      section("Customer", people),
-      section("Scenarios", scenarios),
-      section("Device signals", toggles,
-        h("div", { class: "demo-field" }, h("span", {}, "Name check (VoP)"), seg(VOP, f.vop, (v) => { f.vop = v; }, "Name check"))),
-      app.fake ? section("Fake guard decision",
-        seg([["", "Auto"], ["ALLOW", "Allow"], ["WARN", "Warn"], ["CHALLENGE", "Ask"], ["COOLING_OFF", "Pause"], ["HOLD", "Hold"],
-          ["CORE_DOWN", "Core down"]],
-          f.scenario, (v) => { f.scenario = v; }, "Fake guard decision")) : null,
-      h("div", { class: "demo-foot" }, h("button", { type: "button", class: "demo-link", onclick: () => client.clearForm() }, "Clear the form")),
-    ];
-    const newBody = h("div", { class: "demo-body" }, kids);
+    const newBody = h("div", { class: "demo-body" }, scenarios, this.resultView(), this.advancedView());
     root.replaceChildren(head, newBody);
     newBody.scrollTop = top;
   },
 
-  // What happened to the last transfer, in the terms the presenter needs (the phone shows plain words only).
+  // What happened to the last transfer, in one line; core decision, screening and the bank on unfolding.
   resultView() {
     const p = client.payment;
-    if (!p) return null;
-    const lines = [
-      ["Status", t(STATUS, p.status)],
-      p.decision ? ["Core decision", t(ACTIONS, p.decision) + (p.mode === "SHADOW" ? " (shadow: logged only)" : "")] : null,
+    if (!p) return h("div", { class: "demo-result idle" }, h("span", { class: "demo-result-line" }, DEMO.idle));
+    const s = p.show || {};
+    const status = p.status === "COOLING_OFF" && s.confirm_from ? DEMO.pausedFor(span(s.confirm_from)) : t(STATUS, p.status);
+    const line = h("span", { class: "demo-result-line" },
+      h("i", { class: "demo-tone", "aria-hidden": "true" }),
+      h("span", { class: "demo-result-text" }, h("strong", {}, status),
+        p.decision ? h("span", { class: "demo-result-core" }, " · " + DEMO.core(p.decision)) : null));
+    const more = [
+      p.decision ? [DEMO.details.decision, t(ACTIONS, p.decision) + (p.mode === "SHADOW" ? DEMO.shadowNote : "")] : null,
       p.status === "PASSED_UNSCREENED"
-        ? ["Screening", UNSCREENED.result + " (" + t(UNSCREENED.reasons, p.unscreened_reason) + ")"] : null,
-      p.execution && p.execution.text ? ["Bank", p.execution.text] : null,
+        ? [DEMO.details.screening, UNSCREENED.result + " (" + t(UNSCREENED.reasons, p.unscreened_reason) + ")"] : null,
+      p.execution && p.execution.text ? [DEMO.details.bank, p.execution.text] : null,
     ].filter(Boolean);
-    return h("section", { class: "demo-sec" }, h("h3", {}, "Last transfer"),
-      h("dl", { class: "demo-kv" }, lines.map(([k, v]) => [h("dt", {}, k), h("dd", {}, v)])));
+    const cls = "demo-result tone-" + (RESULT_TONE[p.status] || "grey");
+    if (!more.length) return h("div", { class: cls }, line);
+    const d = h("details", { class: cls }, h("summary", {}, line),
+      h("dl", { class: "demo-kv" }, more.map(([k, v]) => [h("dt", {}, k), h("dd", {}, v)])));
+    d.open = this.details;
+    d.addEventListener("toggle", () => { this.details = d.open; });
+    return d;
+  },
+
+  // Manual controls: who pays, the device signals, the name check, the fake guard's decision. Folded by default.
+  advancedView() {
+    const f = client.form;
+    const section = (title, ...kids) => h("div", { class: "demo-sub-sec" }, h("h4", {}, title), ...kids);
+    const seg = (items, cur, onpick, label, cls) => h("div", { class: "demo-seg " + (cls || ""), role: "radiogroup", "aria-label": label },
+      items.map(([v, l]) => h("button", { type: "button", role: "radio", "aria-checked": cur === v ? "true" : "false",
+        onclick: () => { onpick(v); this.render(); } }, l)));
+    const people = h("div", { class: "demo-people", role: "radiogroup", "aria-label": DEMO.customer }, app.personas.map((q) =>
+      h("button", { type: "button", role: "radio", class: "demo-person", title: q.note,
+        "aria-checked": q.key === client.personaKey ? "true" : "false", onclick: () => client.setPersona(q.key) },
+        h("strong", {}, q.name), h("small", {}, q.note))));
+    const toggles = SIGNAL_KEYS.map((k) => h("label", { class: "demo-toggle" },
+      h("span", {}, DEMO.signalNames[k]),
+      h("input", { type: "checkbox", role: "switch", checked: f.signals[k], onchange: (e) => { f.signals[k] = e.target.checked; } })));
+    const d = h("details", { class: "demo-adv" },
+      h("summary", {}, h("span", { class: "demo-adv-title" }, DEMO.advanced), h("span", { class: "demo-adv-hint" }, DEMO.advancedHint)),
+      section(DEMO.customer, people),
+      section(DEMO.signals, toggles),
+      section(DEMO.vop, h("p", { class: "demo-hint" }, DEMO.vopHint), seg(DEMO.vopOptions, f.vop, (v) => { f.vop = v; }, DEMO.vop)),
+      app.fake ? section(DEMO.fake, seg(DEMO.fakeOptions, f.scenario, (v) => { f.scenario = v; }, DEMO.fake, "demo-seg-wrap")) : null,
+      h("div", { class: "demo-foot" }, h("button", { type: "button", class: "demo-link", onclick: () => client.clearForm() }, DEMO.clear)));
+    d.open = this.advanced;
+    d.addEventListener("toggle", () => {
+      if (this.advanced === d.open) return;
+      this.advanced = d.open;
+      store.set("demo.advanced", d.open ? "1" : "0");
+      if (d.open) d.scrollIntoView({ block: "nearest" });
+    });
+    return d;
   },
 };
 
@@ -910,7 +945,8 @@ const operator = {
         h("span", { class: "when" }, fmtTime(x.passed_at)),
         h("span", {}, h("strong", {}, money(x.amount, x.currency)), " → ", x.creditor_name || "—", " · ",
           h("span", { class: "mono" }, x.customer_id), " · ", t(UNSCREENED.reasons, x.unscreened_reason)),
-        h("span", { class: "small muted" }, x.undelivered ? UNSCREENED.outcomePending : x.outcome_reported ? UNSCREENED.outcomeSent : (x.outcome_error || "")))))
+        h("span", { class: "small muted" }, x.undelivered ? UNSCREENED.outcomePending : x.outcome_reported ? UNSCREENED.outcomeSent
+          : x.outcome_not_sent ? (UNSCREENED.notSent[x.outcome_not_sent] || x.outcome_not_sent) : (x.outcome_error || "")))))
         : h("p", { class: "muted small" }, UNSCREENED.empty));
     if (this.unscreenedOpen) list.open = true;
     list.addEventListener("toggle", () => { this.unscreenedOpen = list.open; });
@@ -973,7 +1009,7 @@ function statusBadge(s) {
 // Screenshots only, and only with the fake guard (DEMO_FAKE=1): ?demo_state=warn|challenge|cooling_off|hold|allow|
 // unscreened|confirmed|cancelled|rejected|ready|form|signals|error opens the client in that state through the normal
 // requests ("unscreened": the core is down, guard lets the payment pass without screening).
-// "form" fills the form with a scenario; "signals" also unfolds the demo controls where they are folded.
+// "form" fills the form with a scenario; "signals" also unfolds the demo controls and their "Advanced" block.
 async function demoState(name) {
   if (!app.fake || !name) return;
   const SC = { allow: "ALLOW", unscreened: "CORE_DOWN", warn: "WARN", challenge: "CHALLENGE", cooling_off: "COOLING_OFF", hold: "HOLD",
@@ -982,7 +1018,7 @@ async function demoState(name) {
   if (!sc) return;
   client.applyPreset(PRESETS[Math.max(0, ["ALLOW", "WARN", "CHALLENGE", "COOLING_OFF", "HOLD"].indexOf(sc))]);
   if (name === "form") return;
-  if (name === "signals") { demo.open = true; demo.render(); fitPhone(); return; }
+  if (name === "signals") { demo.open = true; demo.advanced = true; demo.render(); fitPhone(); return; }
   if (name === "error") { client.error = ERRORS.guard_unavailable; client.render(); return; }
   client.form.scenario = sc;
   await client.send();

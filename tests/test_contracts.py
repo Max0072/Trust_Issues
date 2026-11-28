@@ -147,7 +147,7 @@ def test_feature_table_write_checks(tmp_path: Path) -> None:
 
 def test_mule_scores_present_in_scored_tables() -> None:
     m, df = c.read_feature_table(DATA / "features" / INFO["feature_tables"]["accounts_scored"])
-    assert m.extra_columns == [c.MULE_SCORE_COLUMN] and df[c.MULE_SCORE_COLUMN].between(0, 1).all()
+    assert m.extra_columns == [*c.ACCOUNT_SIGNAL_COLUMNS, c.MULE_SCORE_COLUMN] and df[c.MULE_SCORE_COLUMN].between(0, 1).all()
     m, df = c.read_feature_table(DATA / "features" / INFO["feature_tables"]["payments_with_mule"])
     assert m.mule_scores_from and df["sender_mule_score"].notna().any()
 

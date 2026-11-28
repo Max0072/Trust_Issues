@@ -129,6 +129,34 @@ def memory_limit() -> str | None:
     return f"{max(64, int(total * share) // 2**20)}MiB"
 
 
+def cpu_limit() -> int | None:
+    """Число CPU контейнера по квоте cgroup (``cpu.max``), если она меньше числа ядер машины.
+
+    DuckDB берёт число потоков по ядрам хоста: в контейнере с квотой 8 vCPU на хосте с десятками
+    ядер это десятки потоков на 8 vCPU — у каждого свои буферы хеш-таблиц, их делит один
+    ``memory_limit``, и запрос уходит в сброс на диск. None — квоты нет, умолчание DuckDB.
+    """
+    cores = os.cpu_count()
+    quota: int | None = None
+    try:
+        raw = Path("/sys/fs/cgroup/cpu.max").read_text().split()
+        if len(raw) == 2 and raw[0] != "max":
+            quota = max(1, int(int(raw[0]) / int(raw[1]) + 0.999))
+    except (OSError, ValueError, ZeroDivisionError):
+        pass
+    if quota is None:
+        try:
+            q = int(Path("/sys/fs/cgroup/cpu/cpu.cfs_quota_us").read_text())
+            p = int(Path("/sys/fs/cgroup/cpu/cpu.cfs_period_us").read_text())
+            if q > 0 and p > 0:
+                quota = max(1, int(q / p + 0.999))
+        except (OSError, ValueError):
+            pass
+    if quota is None or (cores is not None and quota >= cores):
+        return None
+    return quota
+
+
 def temp_directory() -> Path:
     raw = os.environ.get(TEMP_DIR_ENV, "").strip()
     return Path(raw) if raw else paths.data_dir() / "tmp" / "duckdb"
@@ -160,6 +188,8 @@ def connect(*, threads: int | None = None) -> duckdb.DuckDBPyConnection:
     spill = base / f"duckdb-{os.getpid()}-{uuid.uuid4().hex[:12]}"
     con.execute(f"SET temp_directory = {_quote(str(spill))}")
     con.execute("SET preserve_insertion_order = false")
+    if threads is None:
+        threads = cpu_limit()
     if threads is not None:
         con.execute(f"SET threads = {int(threads)}")
     return con

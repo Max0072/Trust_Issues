@@ -94,7 +94,7 @@ def test_score_accounts(tmp_path: Path) -> None:
     runner = runner_for(src, {"acc_r01": 0.66})
     m = M.score_accounts(src, runner, tmp_path)
     assert m.feature_table_id == "ft_0001"  # первый id в пустом out_root
-    assert m.extra_columns == ["mule_score"] and m.derived_from == "ft_0002" and m.mule_scores_from == "mule-0001"
+    assert m.extra_columns == ["reported_fraud_count", "mule_score"] and m.derived_from == "ft_0002" and m.mule_scores_from == "mule-0001"
     ref = read_feature_table_manifest(FIX / "features" / "ft_0003")
     assert m.columns == ref.columns  # та же форма, что у эталона оценённой таблицы
     m2, df = read_feature_table(tmp_path / m.feature_table_id, expected_feature_set_version=FEATURE_SET_VERSION)
@@ -110,7 +110,7 @@ def test_score_accounts(tmp_path: Path) -> None:
 def test_score_already_scored_table(tmp_path: Path) -> None:
     src = FIX / "features" / "ft_0003"
     m = M.score_accounts(src, runner_for(src), tmp_path)
-    assert m.extra_columns == ["mule_score"] and m.derived_from == "ft_0003"
+    assert m.extra_columns == ["reported_fraud_count", "mule_score"] and m.derived_from == "ft_0003"
     assert M.score_accounts(src, runner_for(src), tmp_path).feature_table_id == "ft_0002"
 
 

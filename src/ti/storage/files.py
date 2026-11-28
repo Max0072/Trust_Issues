@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 import threading
 from contextlib import contextmanager
@@ -40,11 +41,12 @@ from ti.contracts import (
     read_decision_config,
     read_json,
     write_decision_config,
-    write_json,
 )
 from ti.storage._common import atomic_write_text, check_limit, file_lock, parse_decision_line, record_matches
 
 STATE_SCHEMA_VERSION = "1.0"
+
+log = logging.getLogger(__name__)
 
 
 def _offset(cursor: str | None) -> int:
@@ -317,22 +319,31 @@ class FileDecisionLog:
 
 
 class FileTrainingRuns:
+    """``training_runs/<tr_NNNN>.json``. Запись атомарная (ход пишется каждые 2–10 с, читатель не должен видеть
+    полузаписанный файл). Битый или пустой файл (сбой старой неатомарной записи, ручная правка) в
+    :meth:`list` / :meth:`page` пропускается с предупреждением; :meth:`get` по такому id — ошибка чтения."""
+
     def __init__(self, root: Path) -> None:
         self.root = paths.data_dir(root)
         self.dir = self.root / "training_runs"
+        self._warned: set[str] = set()
 
     def next_id(self) -> str:
         return paths.next_id(self.dir, "tr_", ".json")
 
+    @staticmethod
+    def _write(path: Path, run: TrainingRun) -> None:
+        atomic_write_text(path, run.model_dump_json(indent=2, by_alias=True) + "\n")
+
     def save(self, run: TrainingRun) -> None:
-        write_json(paths.training_run_path(run.run_id, self.root), run)
+        self._write(paths.training_run_path(run.run_id, self.root), run)
 
     def create(self, run: TrainingRun) -> None:
         target = paths.training_run_path(run.run_id, self.root)
         with file_lock(self.dir / ".lock"):
             if target.exists():
                 raise StorageConflict(f"запуск обучения {run.run_id} уже есть")
-            write_json(target, run)
+            self._write(target, run)
 
     def get(self, run_id: str) -> TrainingRun:
         p = paths.training_run_path(run_id, self.root)
@@ -340,8 +351,20 @@ class FileTrainingRuns:
             raise NotFound(f"запуска обучения {run_id} нет")
         return read_json(p, TrainingRun, TRAINING_RUN_SCHEMA_VERSION, "training_run")
 
+    def _load(self, p: Path) -> TrainingRun | None:
+        """Запуск из файла; битый/пустой/исчезнувший — None (предупреждение один раз на файл)."""
+        try:
+            return self.get(p.stem)
+        except NotFound:
+            return None
+        except Exception as exc:  # noqa: BLE001 - один битый файл не должен ронять список и статус
+            if p.name not in self._warned:
+                self._warned.add(p.name)
+                log.warning("запуск обучения %s не читается и пропущен: %s: %s", p.stem, type(exc).__name__, exc)
+            return None
+
     def list(self) -> list[TrainingRun]:
-        return [self.get(p.stem) for p in self._files()]
+        return [r for p in self._files() if (r := self._load(p)) is not None]
 
     def _files(self) -> list[Path]:
         if not self.dir.is_dir():
@@ -351,6 +374,7 @@ class FileTrainingRuns:
     def page(
         self, *, descending: bool = True, cursor: str | None = None, limit: int = DEFAULT_PAGE_LIMIT
     ) -> Page[TrainingRun]:
+        """Курсор — число просмотренных файлов; битые файлы занимают место в странице, но не выдаются."""
         limit = check_limit(limit)
         files = self._files()
         if descending:
@@ -358,7 +382,7 @@ class FileTrainingRuns:
         start = _offset(cursor)
         chunk = files[start:start + limit]
         nxt = str(start + limit) if start + limit < len(files) else None
-        return Page[TrainingRun](items=[self.get(p.stem) for p in chunk], next_cursor=nxt)
+        return Page[TrainingRun](items=[r for p in chunk if (r := self._load(p)) is not None], next_cursor=nxt)
 
 
 # ---------------------------------------------------------------------------

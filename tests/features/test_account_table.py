@@ -12,6 +12,7 @@ import pytest
 
 from ti.contracts import (
     ACCOUNT_LABEL_COLUMNS,
+    ACCOUNT_SIGNAL_COLUMNS,
     FEATURE_SET_VERSION,
     SubjectType,
     feature_names,
@@ -104,7 +105,8 @@ def test_no_feature_from_own_account_labels(at_as_of: pd.DataFrame) -> None:
 def test_derived_mule_label_and_reported_fraud(
     tmp_path: Path, dataset_copy: Callable[..., Path]
 ) -> None:
-    """FRAUD на платёж, пришедший на счёт BoC → выведенная метка MULE и reported_fraud_count."""
+    """FRAUD на платёж, пришедший на счёт BoC → выведенная метка MULE и служебная колонка
+    reported_fraud_count (с fs-1.2 не признак модели: та же жалоба даёт метку — утечка)."""
     accounts = pd.read_parquet(DATASET / "accounts.parquet").set_index("account_id")
     student_hash = accounts.loc["acc_student_mule", "iban_hash"]
 
@@ -129,6 +131,9 @@ def test_derived_mule_label_and_reported_fraud(
     ds = dataset_copy({"payments": payments, "labels": labels})
     m = build_feature_table(ds, SubjectType.ACCOUNT, tmp_path / "ft", as_of=AS_OF)
     _, df = read_feature_table(tmp_path / "ft" / m.feature_table_id)
+    assert "reported_fraud_count" not in feature_names(SubjectType.ACCOUNT)
+    assert "reported_fraud_count" not in m.feature_columns
+    assert m.extra_columns == list(ACCOUNT_SIGNAL_COLUMNS)
     s = df.set_index("account_id").loc["acc_student_mule"]
     assert s["label"] == "MULE" and s["label_derived"]
     assert s["label_known_at"] == pd.Timestamp("2026-11-24 12:00", tz="UTC")

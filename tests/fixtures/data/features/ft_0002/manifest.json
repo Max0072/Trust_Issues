@@ -2,7 +2,7 @@
   "schema_version": "1.0",
   "feature_table_id": "ft_0002",
   "subject": "ACCOUNT",
-  "feature_set_version": "fs-1.1",
+  "feature_set_version": "fs-1.2",
   "dataset_id": "ds_0001",
   "created_at": "2026-11-27T06:00:00Z",
   "key_columns": [
@@ -24,7 +24,6 @@
     "inflow_remittance_keywords",
     "account_age_days",
     "dormant_then_active",
-    "reported_fraud_count",
     "turnover_30d_vs_income",
     "shared_device_clients",
     "hops_to_known_mule",
@@ -44,7 +43,9 @@
     "label_event_time",
     "label_known_at"
   ],
-  "extra_columns": [],
+  "extra_columns": [
+    "reported_fraud_count"
+  ],
   "rows": 52,
   "as_of_from": "2026-11-20T00:00:00Z",
   "as_of_to": "2026-11-26T00:00:00Z",
