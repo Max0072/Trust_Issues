@@ -88,7 +88,7 @@ def decide(
     """Решение по платежу и запись для журнала.
 
     ``fraud`` может быть None только при snapshot.facts.is_own_account (иначе ValueError): решений
-    без модели 1 («только жёсткие правила») нет. ``DecisionRecord.degraded`` = непустой ``snapshot.missing``.
+    без модели 1 («только правила на фактах») нет. ``DecisionRecord.degraded`` = непустой ``snapshot.missing``.
     Версии ``fraud.model_version``/``scam_type.model_version`` должны совпасть с config.models
     (иначе ContractMismatch). risk_score = fraud.probability (0.0 без модели).
     reasons = fraud.reasons; при watchlist первой идёт Reason(PAYEE_ON_WATCHLIST, 1.0).
@@ -126,15 +126,25 @@ def fit_thresholds(
 
     ``payment_table_dir`` — таблица признаков платежей (колонки fact_*, label, as_of);
     ``fraud_scores`` — models.score_feature_table: payment_id + probability.
-    Используются платежи с label=HONEST (бюджеты) и FRAUD (спасённые EUR в отчёте) из
+    Используются платежи без жалобы — label=HONEST (база бюджетов) и FRAUD (спасённые EUR в отчёте) из
     последней трети периода по as_of. Доли считаются по итоговым решениям — после правил
-    (свой счёт, существенность, watchlist). CHALLENGE+ ≤ challenge_or_above,
-    COOLING_OFF+ ≤ cooling_off_or_above, HOLD в день ≤ hold_cases_per_day;
-    WARN-порог = половина CHALLENGE-порога. Результат: base_config с новыми thresholds,
-    models, version, based_on=base_config.version, fit_report.
+    (свой счёт, существенность, watchlist). Доля CHALLENGE+ у платежей без жалобы ≤ challenge_or_above +
+    expected_unreported_fraud_share, COOLING_OFF+ ≤ cooling_off_or_above + expected_unreported_fraud_share
+    (не больше 1), HOLD в день ≤ hold_cases_per_day (без поправки);
+    WARN-порог = половина самого мягкого останавливающего порога (обычно CHALLENGE). Результат:
+    base_config с новыми thresholds, models, version, based_on=base_config.version, fit_report.
+
+    Порог уровня = max(наименьший порог в бюджете — строго выше связки оценок на границе,
+    нижняя граница config.threshold_fit.min_<уровень>_score) и строго выше порога более мягкого
+    назначенного действия; иначе действие в сегменте не назначается (basis=not_separable) с
+    предупреждением. Сегмент меньше threshold_fit.min_segment_payments платежей или
+    min_segment_fraud FRAUD подбирается на платежах сегментов того же типа клиента, затем всех
+    сегментов (со своими бюджетами и правилами), с предупреждением; нет честных платежей и там —
+    пороги base_config. Откуда каждый порог — fit_report.segments[].threshold_source,
+    fitted_on, levels.
     Если бюджет на истории недостижим ни при каком пороге (например, у честных платежей оценка
-    ровно 1.0 или жёсткие правила сами превышают бюджет), это пишется в
-    fit_report.segments[].unreachable_budgets и fit_report.warnings.
+    ровно 1.0 или правила на фактах сами превышают бюджет), действие не назначается, а бюджет
+    пишется в fit_report.segments[].unreachable_budgets и fit_report.warnings.
     """
     return _fit.fit_thresholds(payment_table_dir, fraud_scores, base_config, models=models, version=version, now=now)
 
@@ -142,7 +152,9 @@ def fit_thresholds(
 def simulate(payment_table_dir: Path, fraud_scores: pd.DataFrame, config: DecisionConfig) -> ThresholdFitReport:
     """POST /v1/settings/decision-config/simulate: прогнать конфигурацию на истории без подбора —
     доли вмешательств по сегментам, HOLD в день, спасённые EUR; превышенные бюджеты —
-    в unreachable_budgets и warnings."""
+    в unreachable_budgets и warnings. Откуда пороги — из config.fit_report, если пороги сегмента
+    с подбора не меняли, иначе threshold_source=config; в warnings — совпадающие пороги, пороги
+    ниже нижних границ threshold_fit и сегменты, которые подбор взял бы из общего подбора."""
     return _fit.simulate(payment_table_dir, fraud_scores, config)
 
 

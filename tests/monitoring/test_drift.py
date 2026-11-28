@@ -126,7 +126,7 @@ def test_report_drift_triggers_policy(base, reference) -> None:
     assert MON.retrain_reasons(rep, MON.RetrainPolicy(), quality=False) == []
 
 
-def test_score_drift_and_calibration(base, reference) -> None:
+def test_score_drift_and_new_labels(base, reference) -> None:
     m, df = reference
     prev = _records(base, df, 60, start=NOW - timedelta(days=10), p=0.05)
     recent = _records(base, df, 60, start=NOW - timedelta(days=1), p=0.85)
@@ -137,14 +137,14 @@ def test_score_drift_and_calibration(base, reference) -> None:
                            feature_set_version=m.feature_set_version, labels=labels, now=NOW,
                            new_labels_since=NOW - timedelta(days=2))
     assert rep.scores.psi > 1.0 and rep.scores.recent_count == 60 and rep.scores.reference_count == 60
-    assert rep.calibration.labeled == 60 and rep.calibration.ece == pytest.approx(0.85)
+    assert "calibration" not in rep.model_dump()
     assert rep.label_delay_days["p50"] == pytest.approx(2 / 24)
     assert rep.new_labels == 60
     reasons = MON.retrain_reasons(rep, MON.RetrainPolicy(min_new_labels=60))
     assert any("меток 60" in x for x in reasons)
-    assert any("оценок" in x for x in reasons) and any("ECE" in x for x in reasons)
+    assert len(reasons) == 2 and any("оценок" in x for x in reasons)
     # допуски шире — не срабатывает
-    loose = MON.RetrainPolicy(max_score_psi=50, max_calibration_error=0.9, max_feature_psi=50)
+    loose = MON.RetrainPolicy(max_score_psi=50, max_feature_psi=50)
     assert MON.retrain_reasons(rep, loose) == []
 
 
@@ -180,3 +180,14 @@ def test_policy_bounds() -> None:
         MON.RetrainPolicy(min_new_labels=0)
     with pytest.raises(ValueError):
         MON.RetrainPolicy.model_validate({"unknown": 1})
+
+
+def test_old_policy_with_calibration_fields_reads() -> None:
+    """Сохранённая политика с удалёнными полями проверки на свежих метках читается, поля отброшены."""
+    old = {"min_new_labels": 120, "max_calibration_error": 0.05, "min_calibration_labels": 30,
+           "calibration_window_days": 14, "window_days": 5}
+    p = MON.RetrainPolicy.model_validate(old)
+    assert p.min_new_labels == 120 and p.window_days == 5
+    dumped = p.model_dump()
+    assert not {"max_calibration_error", "min_calibration_labels", "calibration_window_days"} & dumped.keys()
+    assert p.lookback() == timedelta(days=10)

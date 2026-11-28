@@ -143,8 +143,6 @@ def summarize(
     eff = effective_labels(labels, cutoff=now)
     # Эффективность и трение — только LIVE: в SHADOW платёж проходит при любом решении.
     eff_counts = {m: {"labeled": 0, "fraud": 0, "protected": 0, "intervened": 0} for m in DecisionMode}
-    cal_pred: list[list[float]] = [[] for _ in range(N_BINS)]
-    cal_pos: list[list[float]] = [[] for _ in range(N_BINS)]
     for r in final:
         lab = eff.get((SubjectType.PAYMENT, r.payment_id))
         if lab is None:
@@ -156,21 +154,6 @@ def summarize(
             cnt["protected"] += r.decision.decision.at_least(PA.COOLING_OFF)
         elif lab.label == PaymentLabel.HONEST:
             cnt["intervened"] += r.decision.decision.at_least(PA.CHALLENGE)
-        if r.fraud is not None and lab.label in (PaymentLabel.FRAUD, PaymentLabel.HONEST):
-            i = _bin(r.fraud.probability)
-            cal_pred[i].append(r.fraud.probability)
-            cal_pos[i].append(1.0 if lab.label == PaymentLabel.FRAUD else 0.0)
-    calibration = [
-        {
-            "bin_lo": i / N_BINS,
-            "bin_hi": (i + 1) / N_BINS,
-            "mean_predicted": float(np.mean(cal_pred[i])),
-            "fraction_positive": float(np.mean(cal_pos[i])),
-            "count": float(len(cal_pred[i])),
-        }
-        for i in range(N_BINS)
-        if cal_pred[i]
-    ]
 
     times = [r.created_at for r in records]
     return MonitoringSummary(
@@ -195,6 +178,5 @@ def summarize(
         shadow_fraud_labeled=eff_counts[DecisionMode.SHADOW]["fraud"],
         shadow_fraud_protected=eff_counts[DecisionMode.SHADOW]["protected"],
         shadow_honest_intervened=eff_counts[DecisionMode.SHADOW]["intervened"],
-        calibration=calibration,
         model_versions=sorted({r.decision.model_version for r in final}),
     )

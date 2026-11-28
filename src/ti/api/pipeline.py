@@ -56,6 +56,7 @@ from ti.contracts import (
     TrainingParams,
     TrainingRun,
     TrainingRunStatus,
+    TrainingStep,
     ValidationReport,
     StorageConflict,
     arrow_schema,
@@ -79,6 +80,7 @@ from ti.contracts import (
     write_training_report,
 )
 from ti.contracts.versions import ContractMismatch
+from ti.api import progress as progress_pkg
 from ti.storage import Storage
 
 log = logging.getLogger("ti")
@@ -291,7 +293,9 @@ def upload_put(
     return datasets.put_entity_file(d, entity, data, fmt=fmt)
 
 
-def upload_commit(upload_id: str, s: Settings, *, source: str | None = None) -> ValidationReport:
+def upload_commit(upload_id: str, s: Settings, *, source: str | None = None,
+                  progress: Callable[[Any], None] | None = None) -> ValidationReport:
+    """Commit загрузки; ``progress`` — ход проверки (ti.contracts.CommitProgressCallback)."""
     d = _existing_upload(upload_id, s)
     return _audited_commit(s, upload_id, lambda: datasets.commit_upload(
         d,
@@ -299,6 +303,7 @@ def upload_commit(upload_id: str, s: Settings, *, source: str | None = None) -> 
         iban_hash_key=s.iban_hash_key,
         labels_store_dir=paths.labels_dir(s.data_root),
         source=source,
+        progress=progress,
     ))
 
 
@@ -376,6 +381,11 @@ def read_training_run(run_id: str, s: Settings) -> TrainingRun:
     return storage(s).training_runs.get(run_id)  # нет → NotFound (FileNotFoundError)
 
 
+def list_training_runs(s: Settings, *, cursor: str | None = None, limit: int = 100):  # type: ignore[no-untyped-def]
+    """Страница запусков обучения, новые сверху (GET /v1/training-runs)."""
+    return storage(s).training_runs.page(descending=True, cursor=cursor, limit=limit)
+
+
 def _report_warnings(version: str, s: Settings) -> list[str]:
     rep = read_training_report(paths.model_package_dir(version, s.data_root))
     out = [f"{version}: {n}" for n in rep.notes]
@@ -393,10 +403,11 @@ def run_training(
     params: TrainingParams | None = None,
     run_id: str | None = None,
 ) -> TrainingRun:
-    """Полный запуск обучения. Пишет TrainingRun в data/training_runs/<run_id>.json по ходу.
+    """Полный запуск обучения. Пишет TrainingRun в data/training_runs/<run_id>.json по ходу:
+    текущий шаг (TrainingStep), пройденные шаги, итерации CatBoost и ETA (``progress``, ti.api.progress).
 
-    При ошибке запуск получает status=FAILED и понятный ``error`` (например, в данных один
-    класс), исключение пробрасывается дальше (CLI печатает его без трассировки).
+    При ошибке запуск получает status=FAILED, ``failed_step`` и краткий ``error`` (без IBAN и
+    секретов), исключение пробрасывается дальше (CLI печатает его без трассировки).
     """
     params = params or TrainingParams()
     root = s.data_root
@@ -405,9 +416,9 @@ def run_training(
     else:
         run = read_training_run(run_id, s)
     run.status, run.started_at = TrainingRunStatus.RUNNING, _now()
-    save_run = storage(s).training_runs.save
-    save_run(run)
-    t = run.timings_s
+    prog = progress_pkg.RunProgress(run, storage(s).training_runs.save)
+    save_run, step, fit_cb = prog.save, prog.step, prog.fit
+    save_run()
     try:
         ds_dir = paths.dataset_dir(dataset_id, root)
         ds_report = read_dataset_manifest(ds_dir).report
@@ -416,15 +427,17 @@ def run_training(
             run.warnings.append(f"{dataset_id}: {n_ds_warn} предупреждений проверки данных (см. manifest.json)")
         ft_root = paths.feature_tables_root(root)
 
-        with _timed(t, "features"):
+        with step(TrainingStep.ACCOUNT_FEATURES):
             acct = features.build_feature_table(ds_dir, SubjectType.ACCOUNT, ft_root)
+        run.feature_tables.update(accounts=acct.feature_table_id)
+        with step(TrainingStep.PAYMENT_FEATURES):
             pay = features.build_feature_table(ds_dir, SubjectType.PAYMENT, ft_root)
-        run.feature_tables.update(accounts=acct.feature_table_id, payments=pay.feature_table_id)
-        save_run(run)
+        run.feature_tables.update(payments=pay.feature_table_id)
+        save_run()
 
         # Модель 3
         mule_v = registry.next_model_version(_reg(s), paths.models_root(root), ModelName.MULE)
-        with _timed(t, "mule"):
+        with step(TrainingStep.MULE):
             training.train_mule(
                 paths.feature_table_dir(acct.feature_table_id, root),
                 paths.model_package_dir(mule_v, root),
@@ -432,14 +445,16 @@ def run_training(
                 training_run_id=run.run_id,
                 params=params,
                 champion_package_dir=_champion_dir(s, ModelName.MULE),
+                progress=fit_cb,
             )
         registry.register(_reg(s), paths.model_package_dir(mule_v, root), data_root=root)
         run.models[ModelName.MULE] = mule_v
-        save_run(run)
+        save_run()
 
         # mule_score без утечки → таблица платежей
-        with _timed(t, "mule_oof"):
-            oof = training.mule_oof_scores(paths.feature_table_dir(acct.feature_table_id, root), ft_root, params=params)
+        with step(TrainingStep.MULE_SCORES):
+            oof = training.mule_oof_scores(paths.feature_table_dir(acct.feature_table_id, root), ft_root,
+                                           params=params, progress=fit_cb)
             pay_mule = features.attach_mule_scores(
                 paths.feature_table_dir(pay.feature_table_id, root),
                 paths.feature_table_dir(oof.feature_table_id, root),
@@ -449,9 +464,10 @@ def run_training(
         pay_dir = paths.feature_table_dir(pay_mule.feature_table_id, root)
 
         # Модель 1, затем 2
-        for name, fn in ((ModelName.FRAUD, training.train_fraud), (ModelName.SCAM_TYPE, training.train_scam_type)):
+        for name, fn, st in ((ModelName.FRAUD, training.train_fraud, TrainingStep.FRAUD),
+                             (ModelName.SCAM_TYPE, training.train_scam_type, TrainingStep.SCAM_TYPE)):
             v = registry.next_model_version(_reg(s), paths.models_root(root), name)
-            with _timed(t, name.value):
+            with step(st):
                 fn(
                     pay_dir,
                     paths.model_package_dir(v, root),
@@ -459,27 +475,29 @@ def run_training(
                     training_run_id=run.run_id,
                     params=params,
                     champion_package_dir=_champion_dir(s, name),
+                    progress=fit_cb,
                 )
             registry.register(_reg(s), paths.model_package_dir(v, root), data_root=root)
             run.models[name] = v
-            save_run(run)
+            save_run()
 
         mv = ModelVersions(fraud=run.models[ModelName.FRAUD], scam_type=run.models[ModelName.SCAM_TYPE], mule=mule_v)
-        with _timed(t, "thresholds"):
+        with step(TrainingStep.THRESHOLDS):
             cfg = run_fit_thresholds(mv.fraud, s, models=mv)
         run.decision_config_version = cfg.version
         if cfg.fit_report is not None:
             run.warnings += [f"черновик порогов {cfg.version}: {w}" for w in cfg.fit_report.warnings]
 
-        with _timed(t, "control_cases"):
+        with step(TrainingStep.CONTROL_CASES):
             results = run_control_cases(dataset_id, mv, cfg, s)
-        for v in mv.as_dict().values():
-            pkg = paths.model_package_dir(v, root)
-            rep = read_training_report(pkg)
-            rep.control_cases = results
-            rep.decision_config_version = cfg.version
-            write_training_report(pkg, rep)
-            run.warnings += _report_warnings(v, s)
+        with step(TrainingStep.REPORT):
+            for v in mv.as_dict().values():
+                pkg = paths.model_package_dir(v, root)
+                rep = read_training_report(pkg)
+                rep.control_cases = results
+                rep.decision_config_version = cfg.version
+                write_training_report(pkg, rep)
+                run.warnings += _report_warnings(v, s)
         if not results:
             run.warnings.append(f"{dataset_id}: нет control_cases.json — контрольные случаи не проверялись")
         for r in results:
@@ -489,13 +507,14 @@ def run_training(
         run.status = TrainingRunStatus.SUCCEEDED
     except Exception as exc:  # noqa: BLE001 - запуск фиксирует любую ошибку в статусе
         run.status = TrainingRunStatus.FAILED
-        run.error = f"{type(exc).__name__}: {exc}"
+        run.error = progress_pkg.short_error(exc)
         if isinstance(exc, training.TrainingDataError):
             run.warnings.append("недостаточно размеченных данных для обучения: " + str(exc))
         raise
     finally:
         run.finished_at = _now()
-        save_run(run)
+        prog.finish()
+        save_run()
     return run
 
 

@@ -530,27 +530,56 @@ def read_training_report(package_dir: Path) -> TrainingReport:
 
 class Budgets(_Artifact):
     challenge_or_above: Annotated[float, Field(ge=0, le=1, description=(
-        "Бюджет вопросов — Какую долю честных платежей сегмента можно остановить вопросами (CHALLENGE) "
-        "или строже. Больше — модель вмешивается чаще и ловит больше мошенничества, но больше честных "
-        "клиентов видят вопросы; меньше — меньше трения, но больше пропусков. Пороги пересчитываются из бюджета."
-        "\n[en] Challenge budget — Share of honest payments in the segment that may get CHALLENGE or stricter. "
-        "Higher catches more fraud but bothers more honest customers; lower means less friction and more misses. "
-        "Thresholds are refitted from the budget."))]
-    """Доля честных платежей сегмента с CHALLENGE и выше."""
+        "Бюджет вопросов — Какую долю платежей сегмента без жалобы (метка HONEST) можно остановить вопросами "
+        "(CHALLENGE) или строже — допустимое трение для честных клиентов. Больше — модель вмешивается чаще и "
+        "ловит больше мошенничества, но больше честных клиентов видят вопросы; меньше — меньше трения, но больше "
+        "пропусков. Пороги пересчитываются из бюджета (с поправкой на незаявленное мошенничество)."
+        "\n[en] Challenge budget — Share of no-complaint payments (label HONEST) in the segment that may get "
+        "CHALLENGE or stricter: the friction allowed for honest customers. Higher catches more fraud but bothers "
+        "more honest customers; lower means less friction and more misses. Thresholds are refitted from the "
+        "budget (plus the unreported fraud adjustment)."))]
+    """Доля платежей сегмента без жалобы с CHALLENGE и выше (без поправки на незаявленное мошенничество)."""
     cooling_off_or_above: Annotated[float, Field(ge=0, le=1, description=(
-        "Бюджет пауз — Какую долю честных платежей сегмента можно поставить на паузу (COOLING_OFF) или "
-        "задержать. Не больше бюджета вопросов. Больше — больше пауз у честных клиентов; меньше — паузы только "
-        "в самых рискованных случаях, остальное уходит в вопросы."
-        "\n[en] Pause budget — Share of honest payments in the segment that may get COOLING_OFF or HOLD. "
-        "Not above the challenge budget. Higher means more pauses for honest customers; lower keeps pauses "
-        "for the riskiest payments only."))]
-    """Доля честных платежей сегмента с COOLING_OFF и выше."""
+        "Бюджет пауз — Какую долю платежей сегмента без жалобы (метка HONEST) можно поставить на паузу "
+        "(COOLING_OFF) или задержать — допустимое трение для честных клиентов. Не больше бюджета вопросов. "
+        "Больше — больше пауз у честных клиентов; меньше — паузы только в самых рискованных случаях, остальное "
+        "уходит в вопросы."
+        "\n[en] Pause budget — Share of no-complaint payments (label HONEST) in the segment that may get "
+        "COOLING_OFF or HOLD: the friction allowed for honest customers. Not above the challenge budget. Higher "
+        "means more pauses for honest customers; lower keeps pauses for the riskiest payments only."))]
+    """Доля платежей сегмента без жалобы с COOLING_OFF и выше (без поправки на незаявленное мошенничество)."""
     hold_cases_per_day: Annotated[float, Field(ge=0, description=(
         "Кейсов HOLD в день — Сколько задержанных платежей в день аналитики успевают разобрать. Больше — "
         "больше платежей задерживается до решения аналитика; меньше — HOLD только при очень высоком риске."
         "\n[en] HOLD cases per day — How many held payments per day analysts can review. Higher holds more "
         "payments for an analyst; lower keeps HOLD for very high risk only."))]
     """Ёмкость аналитиков: HOLD в день."""
+    expected_unreported_fraud_share: Annotated[float, Field(ge=0, le=1, description=(
+        "Незаявленное мошенничество — Какая доля платежей сегмента без жалобы на самом деле мошенничество, о "
+        "котором не заявили. Банк знает не что платёж честный, а что жалобы не было; пауза на таком платеже — "
+        "цель, а не трение. При подборе порогов прибавляется к бюджетам вопросов и пауз (не больше 1); ёмкость "
+        "HOLD не меняет. 0 — без поправки. Больше — пороги вопросов и пауз ниже."
+        "\n[en] Unreported fraud — Expected share of no-complaint payments in the segment that are actually "
+        "fraud nobody reported. The bank does not know a payment is honest, only that no complaint came; a pause "
+        "on such a payment is the goal, not friction. Added to the challenge and pause budgets when fitting "
+        "thresholds (capped at 1); HOLD capacity is unchanged. 0 means no adjustment. Higher lowers the "
+        "challenge and pause thresholds."))] = 0.0
+    """С 1.2; в старых файлах нет — 0 (поведение как раньше)."""
+    expected_unreported_fraud_source: str | None = Field(None, max_length=2000, description=(
+        "Откуда доля незаявленного мошенничества — Пометка, откуда взято значение (исследование, оценка по "
+        "holdout, экспертная оценка). На подбор не влияет."
+        "\n[en] Unreported fraud source — Note on where the value comes from (study, holdout estimate, expert "
+        "judgement). Does not affect the fit."))
+
+    @property
+    def effective_challenge_or_above(self) -> float:
+        """Бюджет CHALLENGE+ для подбора: допустимое трение + незаявленное мошенничество, не больше 1."""
+        return min(1.0, self.challenge_or_above + self.expected_unreported_fraud_share)
+
+    @property
+    def effective_cooling_off_or_above(self) -> float:
+        """Бюджет COOLING_OFF+ для подбора: допустимое трение + незаявленное мошенничество, не больше 1."""
+        return min(1.0, self.cooling_off_or_above + self.expected_unreported_fraud_share)
 
 
 class Threshold(_Artifact):
@@ -584,9 +613,10 @@ class SegmentPolicy(_Artifact):
         "\n[en] Segment match — Customer type and protection mode that put a payment into the segment. "
         "The first matching segment wins."))
     budgets: Budgets = Field(description=(
-        "Бюджеты трения — Сколько честных платежей сегмента можно беспокоить; из них подбираются пороги."
-        "\n[en] Friction budgets — How many honest payments of the segment may be interrupted; thresholds are "
-        "fitted from them."))
+        "Бюджеты трения — Сколько платежей сегмента без жалобы можно беспокоить (допустимое трение для честных "
+        "плюс ожидаемая доля незаявленного мошенничества); из них подбираются пороги."
+        "\n[en] Friction budgets — How many no-complaint payments of the segment may be interrupted (friction "
+        "allowed for honest customers plus the expected unreported fraud share); thresholds are fitted from them."))
     thresholds: list[Threshold] = Field(description=(
         "Пороги — Лестница «оценка риска → действие» по убыванию границы; последняя ступень — граница 0. "
         "Решение = первая ступень, чья граница не выше оценки. Выше границы — реже вмешательство; ниже — чаще. "
@@ -740,17 +770,116 @@ class AccountPolicy(_Artifact):
         "most at MONITOR (unless a new complaint or shared device). Longer means fewer repeats."))
 
 
+class ThresholdFitPolicy(_Artifact):
+    """Как подбор порогов обращается с хвостом почти нулевых оценок и малыми сегментами (1.2)."""
+
+    min_challenge_score: Annotated[float, Field(gt=0, le=1, description=(
+        "Нижняя граница вопросов — Ниже этой оценки риска подбор не ставит порог вопросов (CHALLENGE), даже "
+        "если бюджет позволяет: иначе на почти нулевых оценках вопросы получают случайные платежи. Больше — "
+        "вопросы только при заметном риске; меньше — бюджет расходуется полнее."
+        "\n[en] Challenge floor — The fit never puts the CHALLENGE threshold below this score, even if the budget "
+        "allows it; otherwise near-zero scores would pick random payments. Higher keeps questions for visible "
+        "risk; lower uses the budget more fully."))] = 0.02
+    min_cooling_off_score: Annotated[float, Field(gt=0, le=1, description=(
+        "Нижняя граница паузы — Ниже этой оценки подбор не ставит порог паузы (COOLING_OFF). Выше границы "
+        "вопросов. Больше — пауз меньше; меньше — бюджет пауз расходуется полнее."
+        "\n[en] Pause floor — The fit never puts the COOLING_OFF threshold below this score. Above the challenge "
+        "floor. Higher means fewer pauses; lower uses the pause budget more fully."))] = 0.05
+    min_hold_score: Annotated[float, Field(gt=0, le=1, description=(
+        "Нижняя граница задержки — Ниже этой оценки подбор не ставит порог задержки до аналитика (HOLD), "
+        "даже если ёмкость аналитиков позволяет. Выше границы паузы. Больше — HOLD только при высоком риске; "
+        "меньше — больше задержек."
+        "\n[en] Hold floor — The fit never puts the HOLD threshold below this score, even if analyst capacity "
+        "allows it. Above the pause floor. Higher keeps HOLD for high risk; lower holds more."))] = 0.5
+    min_segment_payments: Annotated[int, Field(ge=0, description=(
+        "Минимум платежей сегмента — Сколько платежей сегмента в окне истории нужно, чтобы подбирать его "
+        "пороги отдельно; меньше — сегмент берёт пороги общего подбора по сегментам того же типа клиента. "
+        "Больше — пороги устойчивее, но реже свои."
+        "\n[en] Minimum segment payments — Payments of the segment in the history window needed to fit its own "
+        "thresholds; below that the segment takes the thresholds fitted on all segments of the same customer "
+        "type. Higher is more stable but less specific."))] = 500
+    min_segment_fraud: Annotated[int, Field(ge=0, description=(
+        "Минимум мошенничества в сегменте — Сколько платежей с меткой FRAUD нужно в окне истории, чтобы "
+        "подбирать пороги сегмента отдельно; меньше — общий подбор по сегментам того же типа клиента."
+        "\n[en] Minimum segment fraud — FRAUD-labelled payments in the history window needed to fit the "
+        "segment's own thresholds; below that the thresholds come from segments of the same customer type."))] = 5
+
+    @model_validator(mode="after")
+    def _floors_ordered(self) -> "ThresholdFitPolicy":
+        if not self.min_challenge_score < self.min_cooling_off_score < self.min_hold_score:
+            raise ValueError("threshold_fit: нужно min_challenge_score < min_cooling_off_score < min_hold_score")
+        return self
+
+
+class ThresholdFitLevel(_Artifact):
+    """Откуда взят порог одного действия при подборе (1.2)."""
+
+    action: PaymentAction
+    min: float | None = None
+    """Назначенный порог; None — действие порогами в сегменте не назначается."""
+    budget_min: float | None = None
+    """Наименьший порог, при котором выполняется бюджет на истории; None — бюджет не ограничивает
+    (или подбора не было)."""
+    floor: float | None = None
+    """Нижняя граница порога (ThresholdFitPolicy)."""
+    basis: str
+    """budget — порог из бюджета; floor — бюджет позволял ниже, взята нижняя граница;
+    not_separable — бюджет не отделяет действие от более мягкого соседа, действие не назначено;
+    budget_unreachable — бюджет не выполняется ни при каком пороге, действие не назначено;
+    base — порог базовой конфигурации (данных для подбора нет); config — порог как в конфигурации (simulate)."""
+
+
+class ThresholdFitBudget(_Artifact):
+    """Бюджеты сегмента, с которыми сравниваются доли: исходные, поправка, эффективные (1.2)."""
+
+    challenge_or_above: float
+    """Исходный бюджет CHALLENGE+ (допустимое трение для честных)."""
+    cooling_off_or_above: float
+    hold_cases_per_day: float
+    expected_unreported_fraud_share: float = 0.0
+    """Поправка: ожидаемая доля незаявленного мошенничества среди платежей без жалобы."""
+    expected_unreported_fraud_source: str | None = None
+    effective_challenge_or_above: float
+    """Бюджет + поправка (не больше 1): с ним сравнивается challenge_or_above_share."""
+    effective_cooling_off_or_above: float
+
+
+def fit_budget(b: Budgets) -> ThresholdFitBudget:
+    return ThresholdFitBudget(
+        challenge_or_above=b.challenge_or_above, cooling_off_or_above=b.cooling_off_or_above,
+        hold_cases_per_day=b.hold_cases_per_day, expected_unreported_fraud_share=b.expected_unreported_fraud_share,
+        expected_unreported_fraud_source=b.expected_unreported_fraud_source,
+        effective_challenge_or_above=b.effective_challenge_or_above,
+        effective_cooling_off_or_above=b.effective_cooling_off_or_above,
+    )
+
+
 class ThresholdFitSegment(_Artifact):
     segment: str
     honest_payments: int
+    """Платежей без жалобы (метка HONEST) в окне истории: база бюджетов."""
     challenge_or_above_share: float
+    """Доля платежей без жалобы с итогом CHALLENGE и выше."""
     cooling_off_or_above_share: float
+    """Доля платежей без жалобы с итогом COOLING_OFF и выше."""
     hold_per_day: float
     saved_eur: float | None = None
     fraud_payments: int | None = None
     unreachable_budgets: list[str] = Field(default_factory=list)
     """Бюджеты сегмента (имена полей Budgets), которые на истории не выполняются ни при
     каком пороге: доля/число по итоговым решениям выше бюджета (1.1)."""
+    payments: int | None = None
+    """Платежей сегмента в окне истории (все метки) (1.2)."""
+    threshold_source: str | None = None
+    """Откуда пороги (1.2): segment — свой подбор; customer_type — общий подбор по сегментам того же типа
+    клиента (сегмент мал); all — по всем сегментам; base — базовая конфигурация (данных мало везде);
+    config — пороги заданы в конфигурации (simulate без отчёта подбора)."""
+    fitted_on: list[str] = Field(default_factory=list)
+    """Сегменты, чьи платежи использованы для подбора порогов этого сегмента (1.2)."""
+    levels: list[ThresholdFitLevel] = Field(default_factory=list)
+    """CHALLENGE, COOLING_OFF, HOLD: порог и почему он такой (1.2)."""
+    budget: ThresholdFitBudget | None = None
+    """Бюджеты сегмента: исходные, поправка на незаявленное мошенничество, эффективные (1.2)."""
 
 
 class ThresholdFitReport(_Artifact):
@@ -788,10 +917,10 @@ class DecisionConfig(_Artifact):
         "\n[en] Model versions — Models the thresholds were fitted for; changed only by a model release."))
     """Пороги действуют только с этими версиями моделей."""
     holdout_share: Annotated[float, Field(ge=0, le=1, description=(
-        "Контрольная доля — Доля платежей, где действуют только жёсткие правила (свой счёт, watchlist), а "
+        "Контрольная доля — Доля платежей, где действуют только правила на фактах (свой счёт, watchlist), а "
         "решение модели только пишется в журнал. Даёт честные метки для обучения и оценки. Больше — точнее "
         "оценка, но больше платежей без защиты модели; меньше — наоборот."
-        "\n[en] Holdout share — Share of payments where only hard rules (own account, watchlist) apply and the "
+        "\n[en] Holdout share — Share of payments where only fact-based rules (own account, watchlist) apply and the "
         "model decision is only logged. Gives unbiased labels. Higher means better evaluation but more payments "
         "without model protection."))] = 0.01
     segments: list[SegmentPolicy] = Field(description=(
@@ -815,6 +944,12 @@ class DecisionConfig(_Artifact):
     account_policy: AccountPolicy = Field(description=(
         "Счета-дропы — Пороги и ёмкость алертов модели 3."
         "\n[en] Mule accounts — Model 3 thresholds and alert capacity."))
+    threshold_fit: ThresholdFitPolicy = Field(default_factory=ThresholdFitPolicy, description=(
+        "Подбор порогов — Нижние границы порогов останавливающих действий и минимальный размер сегмента для "
+        "собственного подбора. Действуют при следующем подборе порогов."
+        "\n[en] Threshold fit — Score floors for stopping actions and the minimum segment size for its own fit. "
+        "Apply at the next threshold fit."))
+    """С 1.2; в старых файлах нет — значения по умолчанию."""
     based_on: str | None = Field(None, description=(
         "Основана на — Из какой версии получена эта."
         "\n[en] Based on — Which version this one was derived from."))
@@ -874,7 +1009,7 @@ class DecisionRecord(_Artifact):
     """Решение по порогам до правил."""
     applied_rules: list[OverrideCode] = Field(default_factory=list)
     holdout: bool = False
-    """Платёж в holdout: исполняются только жёсткие правила, оценка модели только пишется."""
+    """Платёж в holdout: исполняются только правила на фактах, оценка модели только пишется."""
     model_action: PaymentAction | None = None
     """Что решила бы модель с правилами (для holdout отличается от decision.decision)."""
     decision: Decision

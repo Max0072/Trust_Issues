@@ -1,4 +1,5 @@
-"""Интерфейсы, через которые слой сборки связывает модули на пути решения.
+"""Интерфейсы, через которые слой сборки связывает модули: путь решения и обратные вызовы хода
+долгих операций (обучение, commit датасета).
 
 Реализации живут в модулях (models.CatBoostModelRunner, features.InMemoryOnlineStore),
 а decision, mule, cli и api знают только эти протоколы.
@@ -14,6 +15,7 @@ import pandas as pd
 from ti.contracts.artifacts import LabelRow
 from ti.contracts.decision_api import Decision, FeatureVector, OnlineSnapshot, PaymentRequest, Prediction
 from ti.contracts.enums import ModelName, ModelTask
+from ti.contracts.service import CommitProgress
 
 
 @runtime_checkable
@@ -74,3 +76,26 @@ class OnlineStore(Protocol):
     def add_labels(self, labels: Sequence[LabelRow]) -> None:
         """Новые метки: watchlist (MULE), reported_fraud и т.п. Только с known_at <= текущего момента запроса."""
         ...
+
+
+# ---------------------------------------------------------------------------
+# Ход долгих операций: модуль сообщает, слой сборки пишет в хранилище
+# ---------------------------------------------------------------------------
+
+
+@runtime_checkable
+class FitProgressCallback(Protocol):
+    """Итерации CatBoost (ti.training). Вызывается из потока обучения после каждой итерации, поэтому
+    должен быть дешёвым (запись в хранилище — с ограничением частоты на стороне слоя сборки).
+    Исключение внутри вызова обучение не прерывает."""
+
+    def __call__(self, phase: str, iteration: int, iterations: int) -> None:
+        """``phase``: fit | oof k/n | without:<признак>; ``iteration`` — с 1, ``iterations`` — верхняя граница."""
+        ...
+
+
+@runtime_checkable
+class CommitProgressCallback(Protocol):
+    """Ход проверки загрузки (ti.datasets). Исключение внутри вызова commit не прерывает."""
+
+    def __call__(self, progress: CommitProgress) -> None: ...

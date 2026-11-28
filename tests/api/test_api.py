@@ -164,7 +164,7 @@ def test_upload_rejected_report(client: TestClient) -> None:
     csv = b"customer_id,customer_type\ncust_x,ALIEN\n"
     r = client.put(f"/v1/datasets/{up}/files/customers", content=csv, headers={**DATA, "Content-Type": "text/csv"})
     assert r.status_code == 200
-    r = client.post(f"/v1/datasets/{up}/commit", headers=DATA)
+    r = client.post(f"/v1/datasets/{up}/commit?wait=true", headers=DATA)
     assert r.status_code == 422 and r.json()["error"] == "dataset_rejected"
     assert r.json()["report"]["status"] == "REJECTED"
     r = client.put(f"/v1/datasets/{up}/files/customers", content=b"???", headers=DATA)

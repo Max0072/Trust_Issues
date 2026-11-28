@@ -341,9 +341,24 @@ class FileTrainingRuns:
         return read_json(p, TrainingRun, TRAINING_RUN_SCHEMA_VERSION, "training_run")
 
     def list(self) -> list[TrainingRun]:
+        return [self.get(p.stem) for p in self._files()]
+
+    def _files(self) -> list[Path]:
         if not self.dir.is_dir():
             return []
-        return [self.get(p.stem) for p in paths.sort_numbered(self.dir.glob("tr_*.json"))]
+        return list(paths.sort_numbered(self.dir.glob("tr_*.json")))
+
+    def page(
+        self, *, descending: bool = True, cursor: str | None = None, limit: int = DEFAULT_PAGE_LIMIT
+    ) -> Page[TrainingRun]:
+        limit = check_limit(limit)
+        files = self._files()
+        if descending:
+            files.reverse()
+        start = _offset(cursor)
+        chunk = files[start:start + limit]
+        nxt = str(start + limit) if start + limit < len(files) else None
+        return Page[TrainingRun](items=[self.get(p.stem) for p in chunk], next_cursor=nxt)
 
 
 # ---------------------------------------------------------------------------

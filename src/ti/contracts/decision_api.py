@@ -128,7 +128,7 @@ class Reason(_Strict):
 class Prediction(_Strict):
     """Выход ModelRunner.predict.
 
-    Бинарная модель: ``probability`` = калиброванная P(класс 1), ``class_probabilities`` = None.
+    Бинарная модель: ``probability`` = сырая вероятность модели P(класс 1), ``class_probabilities`` = None.
     Многоклассовая: ``class_probabilities`` по всем классам (сумма 1),
     ``probability`` = вероятность самого вероятного класса ``top_class``.
     """
@@ -163,7 +163,7 @@ def format_model_version(models: ModelVersions, decision_config_version: str) ->
 
 
 class PaymentFacts(_Strict):
-    """Факты, по которым работают жёсткие правила слоя решений. В модель не идут.
+    """Факты, по которым работают правила на фактах слоя решений. В модель не идут.
 
     Считает features (онлайн — OnlineStore.snapshot, офлайн — колонки ``fact_*`` таблицы признаков).
     """

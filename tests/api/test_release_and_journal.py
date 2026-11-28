@@ -224,7 +224,7 @@ def test_no_open_iban_left_in_uploads_or_logs(tmp_path: Path, caplog: pytest.Log
             assert r.status_code == 200, r.text
         c.put(f"/v1/datasets/{up}/files/control_cases", content=(UPLOAD / "control_cases.json").read_bytes(),
               headers=DATA)
-        assert c.post(f"/v1/datasets/{up}/commit", headers=DATA).status_code == 200
+        assert c.post(f"/v1/datasets/{up}/commit?wait=true", headers=DATA).status_code == 200
         c.post("/v1/decisions", json=control_requests()["maria_safe_account"], headers=DATA)
     for f in s.data_root.rglob("*"):
         if not f.is_file():

@@ -219,6 +219,12 @@ class TrainingRunStore(Protocol):
         """Все запуски по возрастанию номера."""
         ...
 
+    def page(
+        self, *, descending: bool = True, cursor: str | None = None, limit: int = DEFAULT_PAGE_LIMIT
+    ) -> Page[TrainingRun]:
+        """Страница запусков по номеру: ``descending`` — новые сначала. limit ≤ MAX_PAGE_LIMIT."""
+        ...
+
 
 # ---------------------------------------------------------------------------
 # Watchlist

@@ -15,7 +15,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Literal, Sequence
 
-from ti.contracts import DatasetManifest, LabelRow, ValidationReport
+from ti.contracts import CommitProgressCallback, DatasetManifest, LabelRow, UploadedFile, ValidationReport
 from ti.datasets import _store
 from ti.datasets._store import DatasetRejected, append_events, current_dataset
 
@@ -68,8 +68,12 @@ def commit_upload(
     source: str | None = None,
     maturation_days: int = 30,
     now: datetime | None = None,
+    progress: CommitProgressCallback | None = None,
 ) -> ValidationReport:
     """Проверить загрузку и зафиксировать неизменяемую версию датасета.
+
+    ``progress`` (ti.contracts.CommitProgressCallback) получает ход проверки: сущность, которая
+    проверяется, сколько сущностей и строк пройдено, затем ссылки, метки и запись версии.
 
     При error ничего не пишет и бросает :class:`DatasetRejected`.
     При успехе пишет ``<datasets_root>/<ds_NNNN>/``:
@@ -94,6 +98,7 @@ def commit_upload(
         source=source,
         maturation_days=maturation_days,
         now=now,
+        progress=progress,
     )
 
 
@@ -116,6 +121,22 @@ def commit_directory(
         labels_store_dir=labels_store_dir,
         source=source,
     )
+
+
+def upload_files(upload_dir: Path) -> dict[str, UploadedFile]:
+    """Файлы сущностей загрузки (+ control_cases.json): размер и число строк по метаданным Parquet.
+    После успешного commit файлов в загрузке нет — см. :func:`dataset_files`."""
+    return _store.upload_files(upload_dir)
+
+
+def dataset_files(dataset_dir: Path) -> dict[str, UploadedFile]:
+    """Файлы версии датасета: размер и число строк (из manifest.json)."""
+    return _store.dataset_files(dataset_dir)
+
+
+def read_upload_report(upload_dir: Path) -> ValidationReport | None:
+    """Отчёт последнего завершённого commit загрузки (COMMITTED или REJECTED); не было — None."""
+    return _store.read_upload_report(upload_dir)
 
 
 def append_labels(labels_store_dir: Path, rows: Sequence[LabelRow]) -> Path:
@@ -145,9 +166,12 @@ __all__ = [
     "commit_upload",
     "create_upload",
     "current_dataset",
+    "dataset_files",
     "latest_dataset",
     "list_datasets",
     "put_control_cases",
     "put_entity_file",
+    "read_upload_report",
+    "upload_files",
     "validate_upload",
 ]

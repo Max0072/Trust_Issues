@@ -545,7 +545,7 @@
       "type": "object"
     },
     "OverrideCode": {
-      "description": "Какое жёсткое правило слоя решений изменило решение по порогам (поле Decision.override).",
+      "description": "Какое правило на фактах слоя решений изменило решение по порогам (поле Decision.override).",
       "enum": [
         "OWN_ACCOUNT",
         "MATERIALITY_CAP",
@@ -571,7 +571,7 @@
     },
     "PaymentFacts": {
       "additionalProperties": false,
-      "description": "Факты, по которым работают жёсткие правила слоя решений. В модель не идут.\n\nСчитает features (онлайн — OnlineStore.snapshot, офлайн — колонки ``fact_*`` таблицы признаков).",
+      "description": "Факты, по которым работают правила на фактах слоя решений. В модель не идут.\n\nСчитает features (онлайн — OnlineStore.snapshot, офлайн — колонки ``fact_*`` таблицы признаков).",
       "properties": {
         "amount_eur": {
           "title": "Amount Eur",
@@ -670,7 +670,7 @@
     },
     "Prediction": {
       "additionalProperties": false,
-      "description": "Выход ModelRunner.predict.\n\nБинарная модель: ``probability`` = калиброванная P(класс 1), ``class_probabilities`` = None.\nМногоклассовая: ``class_probabilities`` по всем классам (сумма 1),\n``probability`` = вероятность самого вероятного класса ``top_class``.",
+      "description": "Выход ModelRunner.predict.\n\nБинарная модель: ``probability`` = сырая вероятность модели P(класс 1), ``class_probabilities`` = None.\nМногоклассовая: ``class_probabilities`` по всем классам (сумма 1),\n``probability`` = вероятность самого вероятного класса ``top_class``.",
       "properties": {
         "model_name": {
           "$ref": "#/$defs/ModelName"

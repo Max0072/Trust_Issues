@@ -21,7 +21,9 @@ FEATURE_TABLE_SCHEMA_VERSION = "1.0"
 # 1.1: ControlCaseResult.threshold; 2.0: оценка — сырая вероятность CatBoost (в пакете нет отдельного
 #      файла пост-обработки и поля её метода в manifest), report.reliability_curve/reliability_error
 MODEL_PACKAGE_SCHEMA_VERSION = "2.0"
-DECISION_CONFIG_SCHEMA_VERSION = "1.1"  # 1.1: ThresholdFitReport.warnings, ThresholdFitSegment.unreachable_budgets
+DECISION_CONFIG_SCHEMA_VERSION = "1.2"  # 1.1: ThresholdFitReport.warnings, ThresholdFitSegment.unreachable_budgets
+# 1.2: DecisionConfig.threshold_fit (ThresholdFitPolicy), ThresholdFitSegment.payments/threshold_source/fitted_on/levels/budget,
+#      Budgets.expected_unreported_fraud_share/_source
 # 1.1: Decision.degraded; 1.2: request без открытого IBAN (LoggedPaymentRequest); 1.3: Decision.applied_action;
 # 1.5: Decision.degraded удалён; 1.4: request.supplier_tin/vat/reg_no (в журнале — None) и supplier_id_hash/supplier_name_hash
 DECISION_LOG_SCHEMA_VERSION = "1.5"
@@ -30,7 +32,8 @@ LABELS_SCHEMA_VERSION = "1.0"
 # 1.1: ControlCase.request — LoggedPaymentRequest (хеш IBAN); 1.2: реквизиты поставщика в запросе
 CONTROL_CASES_SCHEMA_VERSION = "1.2"
 REGISTRY_SCHEMA_VERSION = "1.1"  # 1.1: ModelEntry.forced_approval
-TRAINING_RUN_SCHEMA_VERSION = "1.1"  # 1.1: TrainingRun.warnings, timings_s
+TRAINING_RUN_SCHEMA_VERSION = "1.2"  # 1.1: TrainingRun.warnings, timings_s; 1.2: progress, failed_step
+DATASET_COMMIT_SCHEMA_VERSION = "1.0"  # состояние фиксации загрузки (DatasetCommitState)
 
 ARTIFACT_SCHEMA_VERSIONS: dict[str, str] = {
     "dataset": DATASET_SCHEMA_VERSION,

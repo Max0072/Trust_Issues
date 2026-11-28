@@ -98,7 +98,7 @@ def test_every_event_lands_in_audit(c: TestClient, fx: Settings, monkeypatch: py
     decision_id = d.json()["decision_id"]
     # загрузка, commit, метки
     up = upload_fixture(c)
-    r = c.post(f"/v1/datasets/{up}/commit", headers=DATA)
+    r = c.post(f"/v1/datasets/{up}/commit?wait=true", headers=DATA)
     assert r.status_code == 200, r.text
     dataset_id = r.json()["dataset_id"]
     row = {"subject_type": "ACCOUNT", "subject_id": "acc_student_mule", "label": "MULE", "source": "ANALYST",

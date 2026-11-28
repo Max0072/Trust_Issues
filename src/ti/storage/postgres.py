@@ -399,6 +399,20 @@ class PgTrainingRuns:
         with self.db.tx() as c:
             return [self._parse(r[0]) for r in c.execute("SELECT doc FROM ti_training_runs ORDER BY num").fetchall()]
 
+    def page(
+        self, *, descending: bool = True, cursor: str | None = None, limit: int = DEFAULT_PAGE_LIMIT
+    ) -> Page[TrainingRun]:
+        limit = check_limit(limit)
+        after = _seq_cursor(cursor) if cursor is not None else None
+        if descending:
+            sql = "SELECT doc, num FROM ti_training_runs WHERE (%s::int IS NULL OR num < %s) ORDER BY num DESC LIMIT %s"
+        else:
+            sql = "SELECT doc, num FROM ti_training_runs WHERE (%s::int IS NULL OR num > %s) ORDER BY num LIMIT %s"
+        with self.db.tx() as c:
+            rows = c.execute(sql, (after, after, limit + 1)).fetchall()
+        items = [self._parse(r[0]) for r in rows[:limit]]
+        return Page[TrainingRun](items=items, next_cursor=str(rows[limit - 1][1]) if len(rows) > limit else None)
+
 
 class PgWatchlist:
     def __init__(self, db: PostgresDatabase) -> None:

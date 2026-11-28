@@ -4,10 +4,19 @@
 по итоговым решениям после всех правил (свой счёт, существенность, watchlist, holdout),
 теми же функциями, что и онлайн-решение (``_rules``).
 
-Почему пороги подбираются по уровням независимо: при t_HOLD ≥ t_COOLING_OFF ≥ t_CHALLENGE
+Почему пороги подбираются по уровням независимо: при t_HOLD > t_COOLING_OFF > t_CHALLENGE
 итог «не ниже L» у платежа зависит только от t_L (правила монотонны по решению порогов).
-Поэтому для каждого уровня берётся наименьший порог, укладывающийся в бюджет, а затем
-пороги выравниваются вверх до монотонности — это только уменьшает доли.
+Для каждого уровня бюджет даёт наименьший допустимый порог (строго выше связки оценок на
+границе, так что доля не превышает бюджет). Порог = max(он, нижняя граница уровня из
+``threshold_fit``) и строго выше порога более мягкого назначенного действия; иначе бюджет не
+отделяет действие от соседа и оно в сегменте не назначается (его платежи остаются у соседа —
+доли от этого только меньше). Малый сегмент подбирается на платежах сегментов того же типа
+клиента (затем всех), со своими бюджетами и правилами. Всё это — в ThresholdFitSegment.levels.
+
+База бюджетов CHALLENGE+/COOLING_OFF+ — платежи без жалобы (метка HONEST): это честные платежи и
+незаявленное мошенничество. Эффективный бюджет = допустимое трение для честных + ожидаемая доля
+незаявленного мошенничества (Budgets.expected_unreported_fraud_share), не больше 1; ёмкость HOLD без
+поправки. Исходный бюджет, поправка и эффективный — в ThresholdFitSegment.budget.
 """
 
 from __future__ import annotations
@@ -31,9 +40,12 @@ from ti.contracts import (
     PaymentLabel,
     SegmentPolicy,
     SubjectType,
+    ThresholdFitBudget,
     Threshold,
+    ThresholdFitLevel,
     ThresholdFitReport,
     ThresholdFitSegment,
+    fit_budget,
     payment_facts_from_row,
     read_feature_table,
 )
@@ -78,6 +90,8 @@ class SegmentSimulation:
     hold_per_day: float = 0.0
     saved_eur: float = 0.0
     fraud_eur: float = 0.0
+    budget: ThresholdFitBudget | None = None
+    """Бюджеты сегмента: исходные, поправка на незаявленное мошенничество, эффективные."""
 
 
 def _label(v: object) -> str | None:
@@ -138,11 +152,51 @@ def _final_with(row: HistoryRow, thr: PaymentAction, segment: SegmentPolicy, con
     return apply_rules(thr, row.facts, segment, config, holdout=row.holdout).final_action
 
 
-def _level_threshold(
-    rows: list[HistoryRow], level: PaymentAction, allowed: float, segment: SegmentPolicy,
-    config: DecisionConfig, fallback: float,
-) -> float:
-    """Наименьший порог уровня ``level``, при котором итог «не ниже level» у ``rows`` ≤ allowed."""
+@dataclass
+class LevelFit:
+    """Порог одного действия и почему он такой (→ ThresholdFitLevel)."""
+
+    action: PaymentAction
+    min: float | None
+    budget_min: float | None
+    floor: float | None
+    basis: str
+
+
+@dataclass
+class SegmentFit:
+    """Итог подбора сегмента: откуда пороги и пороги по уровням (→ поля ThresholdFitSegment)."""
+
+    segment: str
+    source: str
+    fitted_on: list[str]
+    levels: list[LevelFit]
+    thresholds: list[Threshold]
+    warnings: list[str] = field(default_factory=list)
+
+
+def floors(config: DecisionConfig) -> dict[PaymentAction, float]:
+    p = config.threshold_fit
+    return {PA.CHALLENGE: p.min_challenge_score, PA.COOLING_OFF: p.min_cooling_off_score, PA.HOLD: p.min_hold_score}
+
+
+def _strictly_above(s: float) -> float:
+    """Ближайшая точка сетки _STEP строго выше s: связка оценок, равных s, остаётся ниже порога."""
+    t = round(math.floor(s / _STEP) * _STEP + _STEP, 6)
+    while t <= s:
+        t = round(t + _STEP, 6)
+    return t
+
+
+def _budget_min(
+    rows: list[HistoryRow], level: PaymentAction, allowed: float, segment: SegmentPolicy, config: DecisionConfig,
+) -> tuple[float | None, bool]:
+    """Наименьший порог уровня ``level``, при котором итог «не ниже level» у ``rows`` ≤ allowed.
+
+    → (порог, достижим). (None, True) — бюджет не ограничивает ни при каком пороге;
+    (None, False) — бюджет не выполняется ни при каком пороге ≤ 1 (правила на фактах сами
+    превышают бюджет или превышающая бюджет связка оценок стоит на 1.0).
+    """
     below = list(PA)[level.rank - 1]
     forced = 0
     eligible: list[float] = []
@@ -151,48 +205,222 @@ def _level_threshold(
             forced += 1  # watchlist и т.п.: не зависит от порога
         elif _final_with(row, level, segment, config).at_least(level):
             eligible.append(row.score)
+    if math.isinf(allowed):
+        return None, True
     k = math.floor(allowed + 1e-9) - forced
     if k < 0:
-        return 1.0
+        return None, False
     if k >= len(eligible):
-        return fallback  # бюджет не ограничивает: оставляем порог базовой конфигурации
+        return None, True
     eligible.sort(reverse=True)
-    s = eligible[k]  # (k+1)-я по величине оценка должна оказаться ниже порога
-    return min(1.0, math.floor(s / _STEP) * _STEP + _STEP)
+    t = _strictly_above(eligible[k])  # (k+1)-я по величине оценка и все равные ей — ниже порога
+    if t > 1.0:
+        return None, False
+    return t, True
 
 
-def _base_min(segment: SegmentPolicy, level: PaymentAction) -> float:
+def _fit_levels(
+    segment: SegmentPolicy, rows: list[HistoryRow], hold_allowed: float, config: DecisionConfig
+) -> list[LevelFit]:
+    """Пороги CHALLENGE → COOLING_OFF → HOLD: max(порог из бюджета, нижняя граница), и каждый строго
+    выше порога более мягкого назначенного действия. Не выше — бюджет не отделяет действие от соседа:
+    действие не назначается (его платежи остаются у соседа, бюджет при этом выполняется).
+    Бюджеты CHALLENGE+/COOLING_OFF+ — по платежам без жалобы, эффективные (с поправкой на незаявленное
+    мошенничество)."""
+    no_complaint = [r for r in rows if r.label == PaymentLabel.HONEST]
+    b = segment.budgets
+    allowed = {
+        PA.CHALLENGE: (no_complaint, b.effective_challenge_or_above * len(no_complaint)),
+        PA.COOLING_OFF: (no_complaint, b.effective_cooling_off_or_above * len(no_complaint)),
+        PA.HOLD: (rows, hold_allowed),
+    }
+    fl = floors(config)
+    prev = 0.0
+    out: list[LevelFit] = []
+    for level in LEVELS:
+        pool, cap = allowed[level]
+        bmin, reachable = _budget_min(pool, level, cap, segment, config)
+        if not reachable:
+            out.append(LevelFit(level, None, None, fl[level], "budget_unreachable"))
+            continue
+        cand = max(bmin or 0.0, fl[level])
+        basis = "budget" if bmin is not None and bmin >= fl[level] else "floor"
+        if cand <= prev:
+            out.append(LevelFit(level, None, bmin, fl[level], "not_separable"))
+            continue
+        out.append(LevelFit(level, cand, bmin, fl[level], basis))
+        prev = cand
+    return out
+
+
+def _ladder(levels: list[LevelFit], base: SegmentPolicy) -> list[Threshold]:
+    """Назначенные действия по убыванию порога, WARN = половина самого мягкого останавливающего, ALLOW с 0."""
+    assigned = sorted((lv for lv in levels if lv.min is not None), key=lambda lv: lv.min or 0.0, reverse=True)
+    out = [Threshold(min=round(lv.min or 0.0, 6), action=lv.action) for lv in assigned]
+    if assigned:
+        warn = round((assigned[-1].min or 0.0) / 2, 6)
+    else:
+        warn = next((t.min for t in base.thresholds if t.action == PA.WARN), 0.0)
+    if warn > 0:
+        out.append(Threshold(min=warn, action=PA.WARN))
+    out.append(Threshold(min=0.0, action=PA.ALLOW))
+    return out
+
+
+def _base_levels(segment: SegmentPolicy, config: DecisionConfig) -> list[LevelFit]:
+    mins = {t.action: t.min for t in segment.thresholds}
+    fl = floors(config)
+    return [LevelFit(a, mins.get(a), None, fl[a], "base") for a in LEVELS]
+
+
+def _counts(rows: list[HistoryRow]) -> tuple[int, int]:
+    return len(rows), sum(1 for r in rows if r.label == PaymentLabel.FRAUD)
+
+
+def _fmt(x: float | None) -> str:
+    return "не ограничен" if x is None else f"{x:.6g}"
+
+
+_BUDGET_OF = {PA.CHALLENGE: "challenge_or_above", PA.COOLING_OFF: "cooling_off_or_above", PA.HOLD: "hold_cases_per_day"}
+
+
+def _level_warnings(name: str, levels: list[LevelFit]) -> list[str]:
+    out: list[str] = []
+    prev: LevelFit | None = None
+    for lv in levels:
+        if lv.basis == "not_separable" and prev is not None:
+            out.append(
+                f"сегмент {name}: {lv.action.value} не назначается порогом: по бюджету {_BUDGET_OF[lv.action]} "
+                f"порог {_fmt(lv.budget_min)}, нижняя граница {lv.floor:.6g} — не выше порога "
+                f"{prev.action.value} {prev.min:.6g}; бюджет не отделяет {lv.action.value} от {prev.action.value}, "
+                f"такие платежи остаются {prev.action.value}"
+            )
+        elif lv.basis == "budget_unreachable":
+            out.append(
+                f"сегмент {name}: {lv.action.value} не назначается порогом: бюджет {_BUDGET_OF[lv.action]} "
+                "недостижим ни при каком пороге (правила на фактах или оценки 1.0 сами его превышают)"
+            )
+        if lv.min is not None:
+            prev = lv
+    return out
+
+
+def fit_segments(history: History, config: DecisionConfig) -> list[SegmentFit]:
+    """Подбор по сегментам. Малый сегмент (меньше min_segment_payments платежей или min_segment_fraud
+    FRAUD в окне) берёт пороги общего подбора: сначала по сегментам того же типа клиента, затем по всем
+    сегментам — с бюджетами и правилами самого сегмента; если мало везде — пороги базовой конфигурации."""
+    policy = config.threshold_fit
+    groups = _by_segment(config, history.rows)
+
+    def enough(rows: list[HistoryRow]) -> bool:
+        n, f = _counts(rows)
+        return n >= policy.min_segment_payments and f >= policy.min_segment_fraud
+
+    out: list[SegmentFit] = []
+    for seg in config.segments:
+        own = groups[seg.name]
+        types = set(seg.match.customer_types)
+        same = [s.name for s in config.segments if types & set(s.match.customer_types)]
+        every = [s.name for s in config.segments]
+        candidates = [("segment", [seg.name])]
+        if same != [seg.name]:
+            candidates.append(("customer_type", same))
+        if every != same:
+            candidates.append(("all", every))
+        pools = [(source, names, [r for nm in names for r in groups[nm]]) for source, names in candidates]
+        chosen = next((c for c in pools if enough(c[2])), None)
+        n, f = _counts(own)
+        warnings: list[str] = []
+        small = (f"мало данных для своего подбора: {n} платежей (нужно {policy.min_segment_payments}), "
+                 f"{f} FRAUD (нужно {policy.min_segment_fraud})")
+        scarce = chosen is None
+        if scarce:
+            # мало везде: подбор на самом широком наборе (пороги прежней конфигурации могут быть
+            # рассчитаны на другую модель); совсем нет платежей без жалобы — пороги базовой конфигурации
+            chosen = pools[-1]
+            if not any(r.label == PaymentLabel.HONEST for r in chosen[2]):
+                levels = _base_levels(seg, config)
+                warnings.append(f"сегмент {seg.name}: {small}; платежей без жалобы в истории нет и в общем "
+                                f"подборе — оставлены пороги базовой конфигурации {config.version}")
+                out.append(SegmentFit(seg.name, "base", [], levels, _ladder(levels, seg), warnings))
+                continue
+        source, names, rows = chosen
+        if source != "segment" or scarce:
+            pn, pf = _counts(rows)
+            where = "своих платежах" if source == "segment" else f"платежах сегментов {', '.join(names)}"
+            tail = (" — данных мало и там, пороги неустойчивы" if scarce else "")
+            warnings.append(f"сегмент {seg.name}: {small}; пороги подобраны на {where} ({pn} платежей, "
+                            f"{pf} FRAUD) с бюджетами и правилами сегмента{tail}")
+        # ёмкость HOLD — в день на платежи сегмента; на общем подборе — пропорционально числу платежей
+        if source == "segment":
+            hold_allowed = seg.budgets.hold_cases_per_day * history.days
+        elif n:
+            hold_allowed = seg.budgets.hold_cases_per_day * history.days * len(rows) / n
+        else:
+            hold_allowed = math.inf
+        levels = _fit_levels(seg, rows, hold_allowed, config)
+        warnings += _level_warnings(seg.name, levels)
+        out.append(SegmentFit(seg.name, source, names, levels, _ladder(levels, seg), warnings))
+    return out
+
+
+def config_levels(segment: SegmentPolicy, config: DecisionConfig) -> list[LevelFit]:
+    """Пороги CHALLENGE/COOLING_OFF/HOLD как они стоят в конфигурации (для simulate)."""
+    mins = {t.action: t.min for t in segment.thresholds}
+    fl = floors(config)
+    return [LevelFit(a, mins.get(a), None, fl[a], "config") for a in LEVELS]
+
+
+def _config_warnings(segment: SegmentPolicy, config: DecisionConfig, rows: list[HistoryRow]) -> list[str]:
+    """Что в порогах конфигурации вырождено: совпадающие пороги, пороги ниже нижних границ, малый сегмент."""
+    out: list[str] = []
+    name = segment.name
+    by_min: dict[float, list[PaymentAction]] = {}
     for t in segment.thresholds:
-        if t.action == level:
-            return t.min
-    return 1.0
+        by_min.setdefault(t.min, []).append(t.action)
+    for m, acts in by_min.items():
+        if len(acts) > 1:
+            out.append(f"сегмент {name}: пороги {', '.join(a.value for a in acts)} совпадают ({m:.6g}) — "
+                       f"{', '.join(a.value for a in acts[1:])} по порогам не назначается никогда")
+    fl = floors(config)
+    for t in segment.thresholds:
+        if t.action in fl and t.min < fl[t.action]:
+            out.append(f"сегмент {name}: порог {t.action.value} {t.min:.6g} ниже нижней границы "
+                       f"{fl[t.action]:.6g} — действие срабатывает на почти нулевых оценках")
+    p = config.threshold_fit
+    n, f = _counts(rows)
+    if n < p.min_segment_payments or f < p.min_segment_fraud:
+        out.append(f"сегмент {name}: на истории {n} платежей и {f} FRAUD (для своего подбора нужно "
+                   f"{p.min_segment_payments} и {p.min_segment_fraud}) — подбор возьмёт общие пороги")
+    return out
+
+
+def _mins(levels: list[LevelFit]) -> dict[PaymentAction, float | None]:
+    return {lv.action: (None if lv.min is None else round(lv.min, 6)) for lv in levels}
+
+
+def _fits_from_report(config: DecisionConfig) -> dict[str, SegmentFit]:
+    """Сведения подбора из config.fit_report — только для сегментов, чьи пороги с тех пор не меняли."""
+    out: dict[str, SegmentFit] = {}
+    rep = config.fit_report
+    if rep is None:
+        return out
+    for s in rep.segments:
+        seg = next((x for x in config.segments if x.name == s.segment), None)
+        if seg is None or not s.levels or s.threshold_source is None:
+            continue
+        levels = [LevelFit(lv.action, lv.min, lv.budget_min, lv.floor, lv.basis) for lv in s.levels]
+        if _mins(levels) == _mins(config_levels(seg, config)):
+            out[s.segment] = SegmentFit(s.segment, s.threshold_source, list(s.fitted_on), levels, seg.thresholds)
+    return out
 
 
 def fit_segment_thresholds(
     segment: SegmentPolicy, rows: list[HistoryRow], days: float, config: DecisionConfig
 ) -> list[Threshold]:
-    honest = [r for r in rows if r.label == PaymentLabel.HONEST]
-    b = segment.budgets
-    t_ch = _level_threshold(
-        honest, PA.CHALLENGE, b.challenge_or_above * len(honest), segment, config, _base_min(segment, PA.CHALLENGE)
-    )
-    t_co = _level_threshold(
-        honest, PA.COOLING_OFF, b.cooling_off_or_above * len(honest), segment, config,
-        _base_min(segment, PA.COOLING_OFF),
-    )
-    t_ho = _level_threshold(
-        rows, PA.HOLD, b.hold_cases_per_day * days, segment, config, _base_min(segment, PA.HOLD)
-    )
-    t_co = max(t_co, t_ch)
-    t_ho = max(t_ho, t_co)
-    r = lambda x: round(x, 6)  # noqa: E731
-    return [
-        Threshold(min=r(t_ho), action=PA.HOLD),
-        Threshold(min=r(t_co), action=PA.COOLING_OFF),
-        Threshold(min=r(t_ch), action=PA.CHALLENGE),
-        Threshold(min=r(t_ch / 2), action=PA.WARN),
-        Threshold(min=0.0, action=PA.ALLOW),
-    ]
+    """Пороги одного сегмента по его собственным строкам (без перехода к общему подбору)."""
+    levels = _fit_levels(segment, rows, segment.budgets.hold_cases_per_day * days, config)
+    return _ladder(levels, segment)
 
 
 def simulate_history(history: History, config: DecisionConfig) -> list[SegmentSimulation]:
@@ -200,7 +428,8 @@ def simulate_history(history: History, config: DecisionConfig) -> list[SegmentSi
     groups = _by_segment(config, history.rows)
     for seg in config.segments:
         rows = groups[seg.name]
-        sim = SegmentSimulation(segment=seg.name, payments=len(rows), honest_payments=0, fraud_payments=0)
+        sim = SegmentSimulation(segment=seg.name, payments=len(rows), honest_payments=0, fraud_payments=0,
+                                budget=fit_budget(seg.budgets))
         counts = {a: 0 for a in PA}
         honest_counts = {a: 0 for a in PA}
         hold = 0
@@ -233,12 +462,13 @@ _EPS = 1e-9
 
 
 def unreachable_budgets(sim: SegmentSimulation, segment: SegmentPolicy) -> list[str]:
-    """Бюджеты, которые итоговые решения на истории превышают (имена полей Budgets)."""
+    """Бюджеты, которые итоговые решения на истории превышают (имена полей Budgets). Доли платежей без
+    жалобы сравниваются с эффективными бюджетами (бюджет + незаявленное мошенничество)."""
     b = segment.budgets
     out: list[str] = []
-    if sim.challenge_or_above_share > b.challenge_or_above + _EPS:
+    if sim.challenge_or_above_share > b.effective_challenge_or_above + _EPS:
         out.append("challenge_or_above")
-    if sim.cooling_off_or_above_share > b.cooling_off_or_above + _EPS:
+    if sim.cooling_off_or_above_share > b.effective_cooling_off_or_above + _EPS:
         out.append("cooling_off_or_above")
     if sim.hold_per_day > b.hold_cases_per_day + _EPS:
         out.append("hold_cases_per_day")
@@ -247,10 +477,19 @@ def unreachable_budgets(sim: SegmentSimulation, segment: SegmentPolicy) -> list[
 
 def _budget_warning(sim: SegmentSimulation, segment: SegmentPolicy, name: str, fitted: bool) -> str:
     b = segment.budgets
+
+    def budget(base: float, eff: float) -> str:
+        if not b.expected_unreported_fraud_share:
+            return f"бюджета {base:.2%}"
+        return (f"эффективного бюджета {eff:.2%} (бюджет {base:.2%} + незаявленное мошенничество "
+                f"{b.expected_unreported_fraud_share:.2%})")
+
     actual = {
-        "challenge_or_above": f"доля CHALLENGE+ {sim.challenge_or_above_share:.2%} > бюджета {b.challenge_or_above:.2%}",
+        "challenge_or_above": (f"доля CHALLENGE+ среди платежей без жалобы {sim.challenge_or_above_share:.2%} > "
+                               f"{budget(b.challenge_or_above, b.effective_challenge_or_above)}"),
         "cooling_off_or_above": (
-            f"доля COOLING_OFF+ {sim.cooling_off_or_above_share:.2%} > бюджета {b.cooling_off_or_above:.2%}"
+            f"доля COOLING_OFF+ среди платежей без жалобы {sim.cooling_off_or_above_share:.2%} > "
+            f"{budget(b.cooling_off_or_above, b.effective_cooling_off_or_above)}"
         ),
         "hold_cases_per_day": f"HOLD в день {sim.hold_per_day:.2f} > бюджета {b.hold_cases_per_day:.2f}",
     }[name]
@@ -260,17 +499,52 @@ def _budget_warning(sim: SegmentSimulation, segment: SegmentPolicy, name: str, f
     return f"сегмент {sim.segment}: бюджет {name} превышен ({actual})"
 
 
+def _level_models(levels: list[LevelFit]) -> list[ThresholdFitLevel]:
+    return [
+        ThresholdFitLevel(
+            action=lv.action,
+            min=None if lv.min is None else round(lv.min, 6),
+            budget_min=lv.budget_min,
+            floor=lv.floor,
+            basis=lv.basis,
+        )
+        for lv in levels
+    ]
+
+
 def to_report(
     history: History, sims: list[SegmentSimulation], now: datetime | None,
     config: DecisionConfig | None = None, *, fitted: bool = False,
+    fits: dict[str, SegmentFit] | None = None,
 ) -> ThresholdFitReport:
+    """Отчёт подбора/симуляции. ``fits`` — откуда пороги по сегментам; сегменту без записи в ``fits``
+    пороги описываются как заданные конфигурацией (threshold_source=config)."""
     policies = {seg.name: seg for seg in config.segments} if config is not None else {}
+    groups = _by_segment(config, history.rows) if config is not None else {}
+    fits = fits or {}
     segments: list[ThresholdFitSegment] = []
     warnings: list[str] = []
     for s in sims:
         seg = policies.get(s.segment)
+        fit = fits.get(s.segment)
+        if fit is not None:
+            warnings += fit.warnings
+        if seg is not None and config is not None and not fitted:
+            warnings += _config_warnings(seg, config, groups.get(s.segment, []))
         bad = unreachable_budgets(s, seg) if seg is not None else []
-        warnings += [_budget_warning(s, seg, n, fitted) for n in bad]  # type: ignore[arg-type]
+        pooled = fit is not None and fit.source not in ("segment", "base")
+        for n in bad:
+            if pooled:
+                warnings.append(_budget_warning(s, seg, n, False)  # type: ignore[arg-type]
+                                + f": пороги из общего подбора по сегментам {', '.join(fit.fitted_on)}")  # type: ignore[union-attr]
+            else:
+                warnings.append(_budget_warning(s, seg, n, fitted))  # type: ignore[arg-type]
+        if fit is not None:
+            source, fitted_on, levels = fit.source, fit.fitted_on, fit.levels
+        elif seg is not None and config is not None:
+            source, fitted_on, levels = "config", [], config_levels(seg, config)
+        else:
+            source, fitted_on, levels = None, [], []
         segments.append(
             ThresholdFitSegment(
                 segment=s.segment,
@@ -281,6 +555,11 @@ def to_report(
                 saved_eur=s.saved_eur,
                 fraud_payments=s.fraud_payments,
                 unreachable_budgets=bad,
+                payments=s.payments,
+                threshold_source=source,
+                fitted_on=fitted_on,
+                levels=_level_models(levels),
+                budget=s.budget,
             )
         )
     return ThresholdFitReport(
@@ -291,26 +570,20 @@ def to_report(
     )
 
 
-def fit_thresholds(
-    payment_table_dir: Path,
-    fraud_scores: pd.DataFrame,
+def fit_history(
+    history: History,
     base_config: DecisionConfig,
     *,
     models: ModelVersions,
     version: str,
     now: datetime | None = None,
 ) -> DecisionConfig:
+    """fit_thresholds на уже загруженной истории."""
     now = now or datetime.now(timezone.utc)
-    history = load_history(payment_table_dir, fraud_scores, base_config.holdout_share)
-    groups = _by_segment(base_config, history.rows)
+    fits = {f.segment: f for f in fit_segments(history, base_config)}
     segments = [
         SegmentPolicy.model_validate(
-            {
-                **seg.model_dump(),
-                "thresholds": [
-                    t.model_dump() for t in fit_segment_thresholds(seg, groups[seg.name], history.days, base_config)
-                ],
-            }
+            {**seg.model_dump(), "thresholds": [t.model_dump() for t in fits[seg.name].thresholds]}
         )
         for seg in base_config.segments
     ]
@@ -326,18 +599,37 @@ def fit_thresholds(
             "fit_report": None,
         }
     )
-    report = to_report(history, simulate_history(history, draft), now, draft, fitted=True)
+    report = to_report(history, simulate_history(history, draft), now, draft, fitted=True, fits=fits)
     return draft.model_copy(update={"fit_report": report})
+
+
+def fit_thresholds(
+    payment_table_dir: Path,
+    fraud_scores: pd.DataFrame,
+    base_config: DecisionConfig,
+    *,
+    models: ModelVersions,
+    version: str,
+    now: datetime | None = None,
+) -> DecisionConfig:
+    history = load_history(payment_table_dir, fraud_scores, base_config.holdout_share)
+    return fit_history(history, base_config, models=models, version=version, now=now)
+
+
+def simulate_report(history: History, config: DecisionConfig) -> ThresholdFitReport:
+    """simulate на уже загруженной истории. Сведения «откуда пороги» берутся из config.fit_report
+    для сегментов, чьи пороги совпадают с подобранными; иначе — «как в конфигурации»."""
+    return to_report(history, simulate_history(history, config), None, config, fits=_fits_from_report(config))
 
 
 def simulate(payment_table_dir: Path, fraud_scores: pd.DataFrame, config: DecisionConfig) -> ThresholdFitReport:
     history = load_history(payment_table_dir, fraud_scores, config.holdout_share)
-    return to_report(history, simulate_history(history, config), None, config)
+    return simulate_report(history, config)
 
 
 def simulate_detailed(
     payment_table_dir: Path, fraud_scores: pd.DataFrame, config: DecisionConfig
 ) -> list[SegmentSimulation]:
-    """Как simulate, но с числом каждого действия и долями у честных (в ThresholdFitReport их нет)."""
+    """Как simulate, но с числом каждого действия и долями у платежей без жалобы (в ThresholdFitReport их нет)."""
     history = load_history(payment_table_dir, fraud_scores, config.holdout_share)
     return simulate_history(history, config)

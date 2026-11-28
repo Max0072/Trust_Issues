@@ -242,16 +242,6 @@
       "title": "Shadow Honest Intervened",
       "type": "integer"
     },
-    "calibration": {
-      "items": {
-        "additionalProperties": {
-          "type": "number"
-        },
-        "type": "object"
-      },
-      "title": "Calibration",
-      "type": "array"
-    },
     "model_versions": {
       "items": {
         "type": "string"

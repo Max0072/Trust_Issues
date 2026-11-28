@@ -21,6 +21,7 @@ from ti.contracts import (
     FEATURE_SET_VERSION,
     MULE_SCORE_COLUMN,
     FeatureTableManifest,
+    FitProgressCallback,
     ModelName,
     TrainingParams,
     paths,
@@ -42,6 +43,7 @@ from ti.training._fit import fit, raw_proba
 def _fold_score(
     hist_x: pd.DataFrame, hist_y: pd.Series, hist_rows: pd.DataFrame, score_x: pd.DataFrame, categorical: list[str],
     params: TrainingParams,
+    on_iteration=None,  # type: ignore[no-untyped-def]
 ) -> np.ndarray | None:
     """Обучить модель 3 на истории (train/valid по счетам и времени) и оценить часть сырой вероятностью."""
     f_train, f_valid = params.split_fractions[0], params.split_fractions[1]
@@ -53,7 +55,7 @@ def _fold_score(
         if hist_y.nunique() < 2:
             return None
     fitted = fit(hist_x.iloc[tr], hist_y.iloc[tr], hist_x.iloc[va], hist_y.iloc[va], categorical, params,
-                 multiclass=False)
+                 multiclass=False, on_iteration=on_iteration)
     return raw_proba(fitted, score_x, multiclass=False)
 
 
@@ -63,7 +65,10 @@ def time_parts(times: pd.Series, n_parts: int) -> list[np.ndarray]:
     return [split.parts[str(i)] for i in range(n_parts)]
 
 
-def mule_oof(account_table_dir: Path, out_root: Path, params: TrainingParams | None) -> FeatureTableManifest:
+def mule_oof(
+    account_table_dir: Path, out_root: Path, params: TrainingParams | None,
+    progress: FitProgressCallback | None = None,
+) -> FeatureTableManifest:
     params = params or TrainingParams()
     table, df = read_feature_table(Path(account_table_dir), expected_feature_set_version=FEATURE_SET_VERSION)
     check_table(table, ModelName.MULE)
@@ -96,8 +101,10 @@ def mule_oof(account_table_dir: Path, out_root: Path, params: TrainingParams | N
         hist = hist[~np.isin(groups[hist], np.unique(groups[part]))]
         if len(hist) == 0:
             continue
+        phase = f"oof {k}/{len(parts) - 1}"
+        extra = {} if progress is None else {"on_iteration": lambda i, n, _p=phase: progress(_p, i, n)}
         s = _fold_score(x_all.iloc[hist], y_all.iloc[hist].astype(int), ordered.iloc[hist],
-                        x_all.iloc[part], categorical, params)
+                        x_all.iloc[part], categorical, params, **extra)
         if s is not None:
             scores[part] = s
 

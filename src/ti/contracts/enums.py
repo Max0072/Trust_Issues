@@ -50,13 +50,13 @@ class AccountAction(_Ordered):
 
 
 class OverrideCode(StrEnum):
-    """Какое жёсткое правило слоя решений изменило решение по порогам (поле Decision.override)."""
+    """Какое правило на фактах слоя решений изменило решение по порогам (поле Decision.override)."""
 
     OWN_ACCOUNT = "OWN_ACCOUNT"  # перевод на собственный счёт → ALLOW
     MATERIALITY_CAP = "MATERIALITY_CAP"  # сумма ниже порога существенности → не выше WARN
     PAYEE_ON_WATCHLIST = "PAYEE_ON_WATCHLIST"  # получатель в watchlist → HOLD
     WATCHLIST_ESTABLISHED_PAYEE = "WATCHLIST_ESTABLISHED_PAYEE"  # давний получатель в watchlist → COOLING_OFF
-    HOLDOUT = "HOLDOUT"  # платёж в holdout: действуют только жёсткие правила
+    HOLDOUT = "HOLDOUT"  # платёж в holdout: действуют только правила на фактах
     CUSTOMER_ANSWER = "CUSTOMER_ANSWER"  # тревожный ответ клиента повысил решение
 
 
@@ -168,6 +168,49 @@ class TrainingRunStatus(StrEnum):
     RUNNING = "RUNNING"
     SUCCEEDED = "SUCCEEDED"
     FAILED = "FAILED"
+
+
+class TrainingStep(StrEnum):
+    """Шаги запуска обучения в порядке выполнения (слой сборки, ``run_training``)."""
+
+    ACCOUNT_FEATURES = "ACCOUNT_FEATURES"
+    """Таблица признаков счетов."""
+    PAYMENT_FEATURES = "PAYMENT_FEATURES"
+    """Таблица признаков платежей."""
+    MULE = "MULE"
+    """Обучение модели 3 (mule)."""
+    MULE_SCORES = "MULE_SCORES"
+    """Оценка счетов out-of-fold моделями 3 и подстановка mule_score в таблицу платежей."""
+    FRAUD = "FRAUD"
+    """Обучение модели 1 (fraud)."""
+    SCAM_TYPE = "SCAM_TYPE"
+    """Обучение модели 2 (scam_type)."""
+    THRESHOLDS = "THRESHOLDS"
+    """Черновик порогов из бюджетов."""
+    CONTROL_CASES = "CONTROL_CASES"
+    """Контрольные случаи."""
+    REPORT = "REPORT"
+    """Отчёты моделей: контрольные случаи, предупреждения запуска."""
+
+
+TRAINING_STEPS: tuple[TrainingStep, ...] = tuple(TrainingStep)
+"""Все шаги по порядку; номер шага — позиция + 1."""
+MODEL_TRAINING_STEPS: frozenset[TrainingStep] = frozenset(
+    {TrainingStep.MULE, TrainingStep.MULE_SCORES, TrainingStep.FRAUD, TrainingStep.SCAM_TYPE}
+)
+"""Шаги, на которых обучается CatBoost: только у них есть итерации и ``eta_seconds``."""
+
+
+class DatasetCommitStatus(StrEnum):
+    """Состояние загрузки (GET /v1/datasets/{upload_id})."""
+
+    UPLOADING = "UPLOADING"
+    """Загрузка открыта, commit не запускался."""
+    COMMITTING = "COMMITTING"
+    """Идёт проверка и запись версии датасета."""
+    COMMITTED = "COMMITTED"
+    FAILED = "FAILED"
+    """Отклонена проверками или прервана."""
 
 
 class MuleAlertStatus(StrEnum):

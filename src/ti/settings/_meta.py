@@ -24,8 +24,10 @@ SECTIONS: list[dict[str, Any]] = [
      "summary": bi("Тестирование (SHADOW) или бой (LIVE): применяет ли банк решения.",
                    "Testing (SHADOW) or live (LIVE): whether the bank applies decisions.")},
     {"id": "budgets", "title": bi("Бюджеты трения", "Friction budgets"),
-     "summary": bi("Сколько честных клиентов каждого сегмента можно беспокоить; из бюджетов подбираются пороги.",
-                   "How many honest customers per segment may be interrupted; thresholds are fitted from them.")},
+     "summary": bi("Сколько платежей без жалобы каждого сегмента можно беспокоить: допустимое трение для честных "
+                   "плюс ожидаемая доля незаявленного мошенничества; из бюджетов подбираются пороги.",
+                   "How many no-complaint payments per segment may be interrupted: friction allowed for honest "
+                   "customers plus the expected unreported fraud share; thresholds are fitted from them.")},
     {"id": "segments", "title": bi("Сегменты и пороги", "Segments and thresholds"),
      "summary": bi("Группы платежей и лестница «оценка риска → действие» для каждой.",
                    "Payment groups and the 'risk score → action' ladder of each.")},
@@ -60,6 +62,13 @@ FIELD_SECTION: dict[str, str] = {
     "Budgets.challenge_or_above": "budgets",
     "Budgets.cooling_off_or_above": "budgets",
     "Budgets.hold_cases_per_day": "budgets",
+    "Budgets.expected_unreported_fraud_share": "budgets",
+    "Budgets.expected_unreported_fraud_source": "budgets",
+    "ThresholdFitPolicy.min_challenge_score": "budgets",
+    "ThresholdFitPolicy.min_cooling_off_score": "budgets",
+    "ThresholdFitPolicy.min_hold_score": "budgets",
+    "ThresholdFitPolicy.min_segment_payments": "budgets",
+    "ThresholdFitPolicy.min_segment_fraud": "budgets",
     "SegmentPolicy.name": "segments",
     "SegmentMatch.customer_types": "segments",
     "SegmentMatch.protection_modes": "segments",
@@ -96,6 +105,7 @@ GROUP_SECTION: dict[str, str] = {
     "DecisionConfig.segments": "segments",
     "SegmentPolicy.match": "segments",
     "SegmentPolicy.budgets": "budgets",
+    "DecisionConfig.threshold_fit": "budgets",
     "DecisionConfig.materiality_exceptions": "materiality",
     "DecisionConfig.watchlist": "watchlist",
     "DecisionConfig.challenge": "challenge",
@@ -118,6 +128,10 @@ UNITS: dict[str, str] = {
     "Budgets.challenge_or_above": "share",
     "Budgets.cooling_off_or_above": "share",
     "Budgets.hold_cases_per_day": "cases_per_day",
+    "Budgets.expected_unreported_fraud_share": "share",
+    "ThresholdFitPolicy.min_challenge_score": "score",
+    "ThresholdFitPolicy.min_cooling_off_score": "score",
+    "ThresholdFitPolicy.min_hold_score": "score",
     "Threshold.min": "score",
     "AccountThreshold.min": "score",
     "SegmentPolicy.thresholds": "score",
@@ -160,7 +174,11 @@ MODEL_DEPENDENCY: dict[str, str] = {
     "Budgets.challenge_or_above": "fraud",
     "Budgets.cooling_off_or_above": "fraud",
     "Budgets.hold_cases_per_day": "fraud",
+    "Budgets.expected_unreported_fraud_share": "fraud",
     "SegmentPolicy.thresholds": "fraud",
+    "ThresholdFitPolicy.min_challenge_score": "fraud",
+    "ThresholdFitPolicy.min_cooling_off_score": "fraud",
+    "ThresholdFitPolicy.min_hold_score": "fraud",
     "Threshold.min": "fraud",
     "Threshold.action": "fraud",
     "ChallengePolicy.scam_type_flows": "scam_type",
@@ -181,6 +199,8 @@ APPLIES: dict[str, dict[str, str]] = {
                   "fit`), создаётся новая версия.",
                   "Immediately: segment thresholds are refitted from budgets on the fraud model history "
                   "(as `ti thresholds fit`), a new version is created."),
+    "Budgets.expected_unreported_fraud_source": bi("Сразу: новая версия конфигурации; пометка, на пороги не влияет.",
+                                                   "Immediately: a new config version; a note, thresholds unchanged."),
     "SegmentPolicy.thresholds": bi("Сразу; версия помечается как ручная. При выпуске новой модели пороги снова "
                                    "подбираются из бюджетов.",
                                    "Immediately; the version is flagged as manual. A new model release refits "
@@ -189,6 +209,10 @@ APPLIES: dict[str, dict[str, str]] = {
                                           "Immediately for new decisions; existing pauses keep their deadline in guard."),
     "ChallengePolicy.expires_after_minutes": bi("Сразу для новых вопросов; уже заданные — по прежнему сроку.",
                                                 "Immediately for new challenges; open ones keep their deadline."),
+    "ThresholdFitPolicy": bi("При следующем подборе порогов (выпуск модели или правка бюджетов); текущие пороги "
+                             "не меняются.",
+                             "At the next threshold fit (model release or budget change); current thresholds "
+                             "stay as they are."),
     "AccountPolicy": bi("Сразу для следующего пересчёта оценок счетов (при смене суток или перезагрузке).",
                         "Immediately for the next account rescoring (day change or reload)."),
 }
@@ -224,27 +248,17 @@ RETRAIN_TEXTS: dict[str, dict[str, dict[str, str]]] = {
     "max_score_psi": {"title": bi("Допуск дрейфа оценок", "Score drift tolerance"), "description": bi(
         "PSI оценок модели fraud между окнами выше — запуск. Меньше — чувствительнее.",
         "If fraud score PSI between windows exceeds this — trigger. Lower is more sensitive.")},
-    "max_calibration_error": {"title": bi("Допуск калибровки", "Calibration tolerance"), "description": bi(
-        "Ошибка калибровки (ECE) на свежих метках выше — запуск. Меньше — строже к точности вероятностей.",
-        "If calibration error (ECE) on fresh labels exceeds this — trigger. Lower is stricter.")},
     "min_drift_decisions": {"title": bi("Минимум решений для дрейфа", "Min decisions for drift"), "description": bi(
         "Меньше решений в окне — дрейф не оценивается.", "Fewer decisions in the window — drift is not assessed.")},
-    "min_calibration_labels": {"title": bi("Минимум меток для калибровки", "Min labels for calibration"),
-                               "description": bi("Меньше размеченных решений — калибровка не оценивается.",
-                                                 "Fewer labelled decisions — calibration is not assessed.")},
     "check_interval_minutes": {"title": bi("Интервал проверки", "Check interval"), "description": bi(
         "Проверка не чаще раза в этот интервал (при GET /v1/monitoring).",
         "The check runs at most once per interval (on GET /v1/monitoring).")},
     "window_days": {"title": bi("Окно дрейфа", "Drift window"), "description": bi(
         "Сколько последних дней решений сравнивается с обучением.", "How many recent days of decisions are compared.")},
-    "calibration_window_days": {"title": bi("Окно калибровки", "Calibration window"), "description": bi(
-        "Сколько дней решений берётся для калибровки на свежих метках.",
-        "How many days of decisions are used for calibration on fresh labels.")},
 }
 RETRAIN_UNITS = {
-    "min_new_labels": "labels", "max_feature_psi": "psi", "max_score_psi": "psi", "max_calibration_error": "share",
-    "min_drift_decisions": "decisions", "min_calibration_labels": "labels", "check_interval_minutes": "minutes",
-    "window_days": "days", "calibration_window_days": "days",
+    "min_new_labels": "labels", "max_feature_psi": "psi", "max_score_psi": "psi",
+    "min_drift_decisions": "decisions", "check_interval_minutes": "minutes", "window_days": "days",
 }
 RETRAIN_APPLIES = bi("При следующей проверке мониторинга.", "At the next monitoring check.")
 RETRAIN_COMING = bi("Появится вместе с маршрутом политики переобучения (ti.monitoring).",

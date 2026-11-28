@@ -183,3 +183,28 @@ def test_put_still_works_and_is_recorded(client: TestClient) -> None:
     top = client.get("/v1/settings/decision-config/versions", headers=READ).json()["items"][0]
     assert top["source"] == "put" and top["changes"] == [{"path": "holdout_share", "before": 0.01, "after": 0.02}]
     assert client.post("/v1/settings/decision-config/simulate", headers=ADMIN).status_code == 200
+
+
+def test_unreported_fraud_share_in_catalog_and_patch_refits(client: TestClient) -> None:
+    """Поправка на незаявленное мошенничество правится PATCH и, как бюджеты, пересчитывает пороги;
+    пометка об источнике — без пересчёта."""
+    path = "segments[retail_payment].budgets.expected_unreported_fraud_share"
+    src = "segments[retail_payment].budgets.expected_unreported_fraud_source"
+    cat = client.get("/v1/settings", headers=READ).json()
+    flat = {s["path"]: s for sec in cat["sections"] for s in sec["settings"]}
+    assert flat[path]["allowed"] == {"min": 0, "max": 1} and flat[path]["unit"] == "share"
+    assert flat[path]["current"] == 0.0 and src in flat
+    r = _patch(client, [{"path": path, "value": 0.00937}, {"path": src, "value": "оценка по holdout"}], dry=True)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["refit_segments"] == ["retail_payment"]
+    seg = next(s for s in body["config"]["fit_report"]["segments"] if s["segment"] == "retail_payment")
+    assert seg["budget"]["expected_unreported_fraud_share"] == 0.00937
+    assert seg["budget"]["effective_cooling_off_or_above"] == pytest.approx(
+        seg["budget"]["cooling_off_or_above"] + 0.00937)
+    assert body["simulation"]["after"]["segments"]["retail_payment"]["budget"]["expected_unreported_fraud_share"] \
+        == 0.00937
+    r = _patch(client, [{"path": src, "value": "исследование 2026"}], dry=True)
+    assert r.status_code == 200, r.text
+    assert r.json()["refit_segments"] == []
+    assert _patch(client, [{"path": path, "value": 1.5}], dry=True).status_code == 422

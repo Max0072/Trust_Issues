@@ -246,7 +246,7 @@
       "type": "string"
     },
     "OverrideCode": {
-      "description": "Какое жёсткое правило слоя решений изменило решение по порогам (поле Decision.override).",
+      "description": "Какое правило на фактах слоя решений изменило решение по порогам (поле Decision.override).",
       "enum": [
         "OWN_ACCOUNT",
         "MATERIALITY_CAP",

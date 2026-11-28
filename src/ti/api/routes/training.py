@@ -1,16 +1,16 @@
-"""Обучение: запуск в фоне и статус запуска."""
+"""Обучение: запуск в фоне, список запусков и статус запуска с ходом (шаг, итерации CatBoost, ETA)."""
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Annotated, Any
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Query
 from pydantic import BaseModel
 
 from ti.api import pipeline
 from ti.api.deps import DATASET_ID, RUN_ID, AdminSvc, ReadSvc, check_id
 from ti.api.pipeline import dump
-from ti.contracts import TrainingParams
+from ti.contracts import DEFAULT_PAGE_LIMIT, MAX_PAGE_LIMIT, TrainingParams
 
 router = APIRouter(tags=["training"])
 
@@ -27,6 +27,17 @@ def start_training(svc: AdminSvc, body: TrainingRunRequest | None = None) -> dic
     if body.dataset_id is not None:
         check_id(body.dataset_id, DATASET_ID, "dataset_id")
     return dump(svc.start_training(body.dataset_id, body.params))
+
+
+@router.get("/v1/training-runs")
+def list_training_runs(
+    svc: ReadSvc,
+    cursor: Annotated[str | None, Query(pattern=r"^\d{1,9}$")] = None,
+    limit: Annotated[int, Query(ge=1, le=MAX_PAGE_LIMIT)] = DEFAULT_PAGE_LIMIT,
+) -> dict[str, Any]:
+    """Запуски обучения, новые сверху; ``next_cursor`` — следующая страница."""
+    page = pipeline.list_training_runs(svc.settings, cursor=cursor, limit=limit)
+    return {"items": dump(page.items), "next_cursor": page.next_cursor}
 
 
 @router.get("/v1/training-runs/{run_id}")

@@ -73,18 +73,15 @@ def test_histogram_and_latency(records) -> None:
     assert s.by_segment and all(x.budget_challenge_or_above is None for x in s.by_segment)
 
 
-def test_labels_and_calibration(records, labels, config) -> None:
+def test_labels(records, labels, config) -> None:
     s = MON.summarize(records, labels, config, now=NOW)
     # pmt_0022 FRAUD (COOLING_OFF), pmt_0026 FRAUD (HOLD), pmt_0001 — поздняя жалоба FRAUD при ALLOW
     assert s.labeled_decisions == 3 and s.fraud_labeled == 3 and s.fraud_protected == 2
     assert s.honest_intervened == 0
-    bins = {(c["bin_lo"], c["bin_hi"]): c for c in s.calibration}
-    assert sum(c["count"] for c in s.calibration) == 3
-    assert bins[(0.0, 0.1)]["fraction_positive"] == 1.0 and bins[(0.0, 0.1)]["mean_predicted"] == 0.02
     # до поздней жалобы pmt_0001 считался HONEST
     early = MON.summarize(records, labels, config, now=datetime(2026, 11, 20, tzinfo=timezone.utc))
     assert early.fraud_labeled == 2 and early.labeled_decisions == 3
-    assert {(c["bin_lo"], c["fraction_positive"]) for c in early.calibration} >= {(0.0, 0.0)}
+    assert "calibration" not in s.model_dump()
 
 
 def test_honest_intervened(records, labels, config) -> None:

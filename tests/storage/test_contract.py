@@ -30,6 +30,8 @@ from ti.contracts import (
     StorageConflict,
     TrainingRun,
     TrainingRunStatus,
+    TrainingStep,
+    ModelFitProgress,
     WatchlistEntry,
     paths,
     read_decision_config,
@@ -257,6 +259,35 @@ def test_training_runs(st: Storage) -> None:
     assert [r.run_id for r in runs.list()] == ["tr_9999", "tr_10000"] and runs.next_id() == "tr_10001"
     with pytest.raises(NotFound):
         runs.get("tr_0404")
+
+
+def test_training_runs_page_newest_first(st: Storage) -> None:
+    runs = st.training_runs
+    for i in (1, 2, 3, 10, 11):
+        runs.save(TrainingRun(run_id=f"tr_{i:04d}", status=TrainingRunStatus.QUEUED, dataset_id="ds_0001",
+                              created_at=T0))
+    seen, cursor = [], None
+    while True:
+        page = runs.page(cursor=cursor, limit=2)
+        assert len(page.items) <= 2
+        seen += [r.run_id for r in page.items]
+        if page.next_cursor is None:
+            break
+        cursor = page.next_cursor
+    assert seen == ["tr_0011", "tr_0010", "tr_0003", "tr_0002", "tr_0001"]
+    asc = runs.page(descending=False, limit=3)
+    assert [r.run_id for r in asc.items] == ["tr_0001", "tr_0002", "tr_0003"] and asc.next_cursor is not None
+    assert [r.run_id for r in runs.page(descending=False, cursor=asc.next_cursor).items] == ["tr_0010", "tr_0011"]
+    assert runs.page(limit=5).next_cursor is None
+    # прогресс запуска переживает запись и чтение
+    run = runs.get("tr_0011")
+    run.progress.step, run.progress.step_number, run.progress.eta_seconds = TrainingStep.FRAUD, 5, 12.5
+    run.progress.fit = ModelFitProgress(phase="fit", iteration=10, iterations=500, started_at=T0)
+    run.failed_step = TrainingStep.FRAUD
+    runs.save(run)
+    assert runs.get("tr_0011") == run
+    with pytest.raises(ValueError):
+        runs.page(limit=0)
 
 
 # --- watchlist -------------------------------------------------------------------------

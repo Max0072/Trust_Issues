@@ -50,7 +50,7 @@ def test_full_cycle_over_http(client: TestClient, settings: Settings) -> None:
                    headers=DATA)
     assert r.status_code == 200, r.text
 
-    r = client.post(f"/v1/datasets/{upload_id}/commit", headers=DATA)
+    r = client.post(f"/v1/datasets/{upload_id}/commit?wait=true", headers=DATA)
     assert r.status_code == 200, r.text
     dataset_id = r.json()["dataset_id"]
     assert r.json()["status"] == "COMMITTED" and dataset_id == "ds_0001"

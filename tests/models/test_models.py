@@ -169,6 +169,28 @@ def test_predict_matches_predict_frame() -> None:
         assert out["probability"].iloc[i] == pytest.approx(p)
 
 
+@pytest.mark.parametrize("name, ft", [("fraud-0001", FT_PAYMENTS), ("scam_type-0001", FT_PAYMENTS),
+                                      ("mule-0001", FT_ACCOUNTS)])
+def test_predict_row_input_equals_dataframe_input(name: str, ft: Path) -> None:
+    """predict строит вход CatBoost списком, без pandas: вероятности и TreeSHAP — те же, что от
+    прежнего входа (DataFrame из одной строки через _frame), для каждой строки таблицы образца
+    и для векторов с пропусками, bool и None."""
+    r = models.load_model(PKG / name)
+    _, df = read_feature_table(ft)
+    vectors = [_vector(df.iloc[i], r.features) for i in range(len(df))]
+    vectors += [{}, {f: None for f in r.features}, {"payee_is_new": True, "on_active_call": False, "age": 40}]
+    for x in vectors:
+        values = {f: x.get(f) for f in r.features}
+        ref = Pool(r._frame(pd.DataFrame([values], columns=r.features)), cat_features=r._cat_idx)
+        new = r._pool([r._row(values)])
+        np.testing.assert_array_equal(r.model.predict_proba(new), r.model.predict_proba(ref))
+        np.testing.assert_array_equal(r.model.get_feature_importance(new, type="ShapValues"),
+                                      r.model.get_feature_importance(ref, type="ShapValues"))
+        pred = r.predict(x)
+        proba = r._proba(ref)
+        assert pred.probability == (float(proba[0]) if r.task == ModelTask.BINARY else float(proba[0].max()))
+
+
 def test_predict_missing_features() -> None:
     r = models.load_model(PKG / "fraud-0001")
     pred = r.predict({})

@@ -21,6 +21,7 @@ from ti.contracts import (
     CheckResult,
     ContractMismatch,
     FeatureImportance,
+    FitProgressCallback,
     FeatureTableManifest,
     Metrics,
     ModelName,
@@ -143,6 +144,7 @@ def train_package(
     training_run_id: str | None,
     params: TrainingParams | None,
     champion_package_dir: Path | None,
+    progress: FitProgressCallback | None = None,
 ) -> ModelPackageManifest:
     params = params or TrainingParams()
     package_dir = Path(package_dir)
@@ -199,7 +201,7 @@ def train_package(
 
     fitted = fit(
         part_x["train"], part_y["train"], part_x["valid"], part_y["valid"], categorical, params,
-        multiclass=multiclass, classes=classes,
+        multiclass=multiclass, classes=classes, on_iteration=_phase(progress, "fit"),
     )
     proba = {s: raw_proba(fitted, part_x[s], multiclass=multiclass) for s in SPLITS}
 
@@ -260,7 +262,7 @@ def train_package(
             checks += _comparison_checks(test, champ, multiclass)
 
     if name == ModelName.FRAUD:
-        checks += _leakage_checks(fitted, part_x, part_y, categorical, params, importance)
+        checks += _leakage_checks(fitted, part_x, part_y, categorical, params, importance, progress)
 
     params_out = dict(fitted.params)
     params_out.update(
@@ -310,6 +312,13 @@ def train_package(
     write_training_report(package_dir, report)
     write_model_manifest(package_dir, manifest)  # последним: пакет без manifest считается недописанным
     return manifest
+
+
+def _phase(progress: FitProgressCallback | None, phase: str):  # type: ignore[no-untyped-def]
+    """Callback итераций CatBoost для фазы ``phase`` (None — ход не нужен)."""
+    if progress is None:
+        return None
+    return lambda i, n: progress(phase, i, n)
 
 
 def _ensure_two_train_classes(split: TimeSplit, target: pd.Series, fractions: list[float], notes: list[str]) -> TimeSplit:
@@ -370,6 +379,7 @@ def _leakage_checks(
     categorical: list[str],
     params: TrainingParams,
     importance: list[FeatureImportance],
+    progress: FitProgressCallback | None = None,
 ) -> list[CheckResult]:
     """Повтор без подозрительного признака (models-and-features.md). Сравнение по сырому выходу на test."""
     out: list[CheckResult] = []
@@ -396,7 +406,8 @@ def _leakage_checks(
             continue
         cols = [c for c in fitted.features if c != f]
         refit = fit(part_x["train"][cols], part_y["train"], None, None, categorical, params,
-                    multiclass=False, iterations=fitted.best_iteration + 1)
+                    multiclass=False, iterations=fitted.best_iteration + 1,
+                    on_iteration=_phase(progress, f"without:{f}"))
         m = binary_metrics(y_test, raw_proba(refit, x_test[cols], multiclass=False))
         if base.pr_auc is not None and m.pr_auc is not None:
             delta, what = base.pr_auc - m.pr_auc, f"PR-AUC {base.pr_auc:.4f} → {m.pr_auc:.4f}"

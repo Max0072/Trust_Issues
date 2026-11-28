@@ -139,6 +139,7 @@ def _sim_view(sims: list[Any]) -> dict[str, Any]:
             "challenge_or_above_share": s.challenge_or_above_share,
             "cooling_off_or_above_share": s.cooling_off_or_above_share,
             "hold_per_day": s.hold_per_day, "saved_eur": s.saved_eur,
+            "budget": s.budget.model_dump(mode="json") if s.budget is not None else None,
         }
     return {"segments": out, "total": total}
 

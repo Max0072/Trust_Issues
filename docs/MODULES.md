@@ -128,7 +128,8 @@ run_monitor: read_decision_log + read_labels → monitoring.summarize(records, l
   - `put_entity_file(upload_dir: Path, entity: str, source: Path | bytes, *, fmt: Literal["parquet", "csv"] | None = None) -> Path`
   - `put_control_cases(upload_dir: Path, source: Path | bytes) -> Path`
   - `validate_upload(upload_dir: Path, *, iban_hash_key: bytes) -> ValidationReport`
-  - `commit_upload(upload_dir: Path, datasets_root: Path, *, iban_hash_key: bytes, labels_store_dir: Path | None = None, source: str | None = None, maturation_days: int = 30, now: datetime | None = None) -> ValidationReport` — при error бросает `DatasetRejected(report)`
+  - `commit_upload(upload_dir: Path, datasets_root: Path, *, iban_hash_key: bytes, labels_store_dir: Path | None = None, source: str | None = None, maturation_days: int = 30, now: datetime | None = None, progress: CommitProgressCallback | None = None) -> ValidationReport` — при error бросает `DatasetRejected(report)`; `progress` получает `CommitProgress` (фаза, сущность, пройдено сущностей и строк)
+  - `upload_files(upload_dir)`, `dataset_files(dataset_dir) -> dict[str, UploadedFile]` (размер, строки), `read_upload_report(upload_dir) -> ValidationReport | None`
   - `commit_directory(src_dir: Path, uploads_root: Path, datasets_root: Path, *, iban_hash_key: bytes, labels_store_dir: Path | None = None, source: str | None = None) -> ValidationReport`
   - `append_labels(labels_store_dir: Path, rows: Sequence[LabelRow]) -> Path`
   - `list_datasets(datasets_root: Path) -> list[DatasetManifest]`, `latest_dataset(datasets_root: Path) -> DatasetManifest | None`
@@ -164,6 +165,7 @@ run_monitor: read_decision_log + read_labels → monitoring.summarize(records, l
   - `mule_oof_scores(account_table_dir: Path, out_root: Path, *, params: TrainingParams | None = None) -> FeatureTableManifest`
   - `train_fraud(payment_table_dir: Path, package_dir: Path, *, version: str, training_run_id: str | None = None, params: TrainingParams | None = None, champion_package_dir: Path | None = None) -> ModelPackageManifest`
   - `train_scam_type(...)` — та же сигнатура, что `train_fraud`
+  - у всех четырёх — необязательный `progress: FitProgressCallback` (итерации CatBoost «N из M», фазы `fit`, `oof k/n`, `without:<признак>`); модуль сам ход не пишет
 - **Читает:** таблицы признаков; пакет текущего CHAMPION (`champion_package_dir`) для сравнения.
 - **Пишет:** пакет модели целиком (`write_model_manifest`, `write_training_report`, `model.cbm` по `model_file_path`); оценённую таблицу счетов в `<out_root>/<ft_NNNN>/`.
 - **Цели:** модель 3 — `label` MULE=1 / NOT_MULE=0; модель 1 — FRAUD=1, HONEST=0 (PROBABLE_FRAUD — по `params.include_probable_fraud`); модель 2 — FRAUD со `scam_type`, классы — все `ScamType`.
@@ -186,7 +188,7 @@ run_monitor: read_decision_log + read_labels → monitoring.summarize(records, l
 
 ### decision — слой решений
 
-- **Отвечает за:** правила и пороги (порядок — докстринг пакета), holdout, сценарии вопросов, ответы клиента, подбор порогов из бюджетов, симуляцию, проверку контрольных случаев, стартовую конфигурацию.
+- **Отвечает за:** правила и пороги (порядок — докстринг пакета), holdout, сценарии вопросов, ответы клиента, подбор порогов из бюджетов (база — платежи без жалобы, `HONEST`; эффективный бюджет CHALLENGE+/COOLING_OFF+ = бюджет + `budgets.expected_unreported_fraud_share`, не больше 1, HOLD без поправки; нижние границы `threshold_fit`, малые сегменты — общий подбор; отчёт `ThresholdFitSegment.levels`/`threshold_source`/`budget`), симуляцию, проверку контрольных случаев, стартовую конфигурацию.
 - **Функции:**
   - `default_config(models: ModelVersions, *, version: str, created_at: datetime | None = None) -> DecisionConfig`
   - `select_segment(config: DecisionConfig, facts: PaymentFacts) -> SegmentPolicy`
@@ -248,7 +250,7 @@ run_monitor: read_decision_log + read_labels → monitoring.summarize(records, l
 - **Пишет:** ничего.
 - **Образцы:** `decisions/*.jsonl`, `datasets/ds_0001/labels.parquet`, `labels/`, `dc-0001.json`.
 - **Файлы:** `src/ti/monitoring/**`, `tests/monitoring/**`.
-- **Шаг 1 второй волны (дрейф и автозапуск обучения):** `drift_report(records, reference, *, features, categorical, feature_set_version, labels, config, policy, new_labels_since, now) -> DriftReport` (PSI признаков: таблица обучения fraud-выпуска против `DecisionRecord.features` недавних решений; оценки — окно против предыдущего окна; ECE на свежих метках; задержка меток; доли действий против бюджета; без векторов признаков — поля запроса и `missing_journal_fields`), `retrain_reasons(report, policy, quality=True)`, `due(last_check_at, policy, now)`, `count_new_labels`, `psi_numeric` / `psi_categorical` / `psi_from_counts`, `RetrainPolicy`, `RetrainCheck`. Ключи состояния сервиса `monitoring.retrain_policy`, `monitoring.state`. Маршруты — `src/ti/api/routes/monitoring.py`: `GET /v1/monitoring` (прежняя сводка + `drift`, `retrain`; проверка не чаще `check_interval_minutes`), `POST /v1/monitoring/check` (администратор, принудительно), `GET`/`PUT /v1/settings/retraining-policy` (PUT — администратор, поля тела заменяют текущие). Срабатывание → `Service.start_training(None, None)`; дрейф и калибровка запускают обучение один раз на CHAMPION (пока тот запуск не FAILED), метки считаются от момента обучения выпуска или прошлого автозапуска.
+- **Шаг 1 второй волны (дрейф и автозапуск обучения):** `drift_report(records, reference, *, features, categorical, feature_set_version, labels, config, policy, new_labels_since, now) -> DriftReport` (PSI признаков: таблица обучения fraud-выпуска против `DecisionRecord.features` недавних решений; оценки — окно против предыдущего окна; задержка меток; доли действий против бюджета; без векторов признаков — поля запроса и `missing_journal_fields`), `retrain_reasons(report, policy, quality=True)`, `due(last_check_at, policy, now)`, `count_new_labels`, `psi_numeric` / `psi_categorical` / `psi_from_counts`, `RetrainPolicy`, `RetrainCheck`. Ключи состояния сервиса `monitoring.retrain_policy`, `monitoring.state`. Маршруты — `src/ti/api/routes/monitoring.py`: `GET /v1/monitoring` (прежняя сводка + `drift`, `retrain`; проверка не чаще `check_interval_minutes`), `POST /v1/monitoring/check` (администратор, принудительно), `GET`/`PUT /v1/settings/retraining-policy` (PUT — администратор, поля тела заменяют текущие). Срабатывание → `Service.start_training(None, None)`; дрейф запускает обучение один раз на CHAMPION (пока тот запуск не FAILED), метки считаются от момента обучения выпуска или прошлого автозапуска.
 
 ### audit — аудит и удаление по запросу субъекта
 
@@ -262,6 +264,7 @@ run_monitor: read_decision_log + read_labels → monitoring.summarize(records, l
 
 - `src/ti/cli.py` — все команды BUILD.md, тела вызывают `ti.api.pipeline`. Известные ошибки — одна строка в stderr, код 1; `ti bootstrap`, остановленный на approve, — код 2.
 - `src/ti/api/pipeline.py` — цепочки выше: `Settings`, `run_commit`, `upload_create/put/commit`, `run_append_labels`, `current_dataset_id`, `run_training`, `run_fit_thresholds`, `run_control_cases`, `run_approve(force)`, `run_promote`, `run_rollback`, `run_put_decision_config`, `run_simulate`, `run_monitor`, `run_bootstrap`, `DecisionMemory` (решения по `decision_id`/`payment_id`, одна на процесс, восстанавливается из журнала), `OutcomeLog` (записанные исходы), `NotReady`, `DecisionEngine` (`load`, `from_registry`, `from_release`, `build`, `decide`, `answer`, `record_outcome`, `clock`, `wait_mule_refresh`).
+- `src/ti/api/progress.py` — ход долгих операций: `RunProgress` (шаги `TrainingStep`, итерации и ETA запуска обучения, запись не чаще 2 с), `CommitTracker` и состояние фиксации `DatasetCommitState` в состоянии сервиса (ключ `dataset_commit:<upload_id>`, пульс; COMMITTING остановившегося процесса → FAILED), `short_error` (ошибка без IBAN и секретов). `src/ti/api/commits.py` — commit загрузки в фоне или синхронно (`wait`), `upload_status`, `sweep` при старте.
 - `src/ti/api/service.py` — `AuthConfig` (X-API-Key, `hmac.compare_digest`), `Service` (текущий движок или `NotReady`, перезагрузка, сверка выпуска с реестром и режим сервиса с TTL 15 с, фоновое обучение — одно за раз, удаление субъекта с короткой блокировкой только на подмену движка).
 - `src/ti/api/app.py` — `create_app(settings=None, auth=None)` (с шага 0 второй волны маршруты — в `src/ti/api/routes/`, см. «Шаг 0»): маршруты BUILD.md + `GET /v1/datasets`, `POST /v1/decisions/{decision_id}/answers`, `POST /v1/payments/{payment_id}/outcome`; `ti.api.app` = `create_app()` (окружение читается при старте). `GET /healthz` всегда 200: без ключа — `status`, `ready`, `reason`; подробности (`reason_detail`, версии, датасет, `mule_scores_as_of`) — с любым ключом; `GET /readyz` — 200/503; `/docs` и `/openapi.json` при включённых ключах отключены.
 - `src/ti/api/entrypoint.py` — запуск в контейнере: проверка записи в `TI_DATA_DIR` (нет — код 78), при запуске от root — `chown` и понижение прав до `TI_RUN_AS`.
@@ -328,7 +331,7 @@ run_monitor: read_decision_log + read_labels → monitoring.summarize(records, l
 - Протоколы (без реализации) в `ti.contracts`: `ServiceStateStore` (ключ → JSON), `RegistryStore`
   (`load`, `transaction` — RegistryState целиком, атомарно, вложенный вызов — та же транзакция),
   `DecisionConfigStore` (`next_version`, `add`, `get`, `versions`), `DecisionLogStore` (`append`, `get(decision_id)`,
-  `by_payment(payment_id)`, `query(DecisionLogQuery, cursor, limit) → Page`), `TrainingRunStore`,
+  `by_payment(payment_id)`, `query(DecisionLogQuery, cursor, limit) → Page`), `TrainingRunStore` (+ `page(descending, cursor, limit)`),
   `WatchlistStore` (+ модель `WatchlistEntry`), `AuditStore` (+ `AuditEvent`; только добавление, хранилище
   проверяет `prev_hash` = `hash` последней записи, хеши считает модуль аудита). Ошибки: `NotFound`
   (подкласс FileNotFoundError → HTTP 404), `StorageConflict` (→ 409). Страница — `Page[T]` (`items`, `next_cursor`).
@@ -412,13 +415,19 @@ run_monitor: read_decision_log + read_labels → monitoring.summarize(records, l
   `{path, message, allowed, unit, value}`; согласованность: бюджет пауз ≤ бюджета вопросов, лестница порогов не мягчает
   вверх, сценарии вопросов существуют); `diff(before, after)`; `with_thresholds(config, fitted, segments)`.
 - `PATCH /v1/settings/decision-config` (админ): тело `{comment, changes: [{path, value}], base_version?, actor?}`, `segments[*]`
-  — все сегменты; бюджеты → пороги этих сегментов из `decision.fit_thresholds` (как `ti thresholds fit`), ручные пороги
+  — все сегменты; бюджеты (включая `budgets.expected_unreported_fraud_share`; кроме пометки `expected_unreported_fraud_source`)
+  → пороги этих сегментов из `decision.fit_thresholds` (как `ti thresholds fit`), ручные пороги
   помечаются `manual_thresholds`; `fit_report` новой версии — `decision.simulate`; запись — `pipeline.run_put_decision_config`.
   `dry_run=true` — `changes`, `simulation` (`decision.simulate_detailed` до/после, `delta`), ничего не пишет.
 - Кто/зачем/ручная ли версия — в состоянии сервиса: `decision_config.history` (версия → метаданные),
   `decision_config.activations` (откаты). `GET /v1/settings/decision-config/versions`, `POST …/versions/{v}/activate`
   (`registry.set_active_decision_config`, модели версии должны совпасть с CHAMPION, иначе 409).
 
+
+## Ход работы с данными и моделями
+
+- `TrainingRun.progress` (схема запуска 1.2): `step` (`TrainingStep` по порядку `run_training`: ACCOUNT_FEATURES → PAYMENT_FEATURES → MULE → MULE_SCORES → FRAUD → SCAM_TYPE → THRESHOLDS → CONTROL_CASES → REPORT), `step_number` из `steps_total`, `step_started_at`, `steps_done` (шаг, начало, конец, `duration_s`), `fit` (фаза, `iteration` из `iterations`), `eta_seconds` — только на шагах обучения CatBoost (`MODEL_TRAINING_STEPS`), по скорости итераций текущего обучения, до верхней границы итераций; иначе null. FAILED — `failed_step` и краткий `error`.
+- Маршруты (ключ чтения): `GET /v1/training-runs` (новые сверху, `cursor`/`limit`), `GET /v1/datasets/{upload_id}` (`DatasetUploadStatus`: UPLOADING / COMMITTING / COMMITTED / FAILED, файлы, ход проверки, итог), `GET /v1/status` (что идёт, режим, готовность и CHAMPION, последний запуск и датасет). `POST /v1/datasets/{upload_id}/commit` — 202 и фон; `?wait=true` — прежний синхронный ответ; идёт → 409 `commit_busy`. CLI (`ti datasets commit`, `ti bootstrap`) — синхронно, мимо состояния фиксации (итог виден по `report.json`).
 
 ## Известные ограничения (несколько экземпляров сервиса)
 
@@ -429,4 +438,6 @@ run_monitor: read_decision_log + read_labels → monitoring.summarize(records, l
 - **Удаление субъекта и загрузка данных** — `_ERASE_LOCK` действует в процессе: commit или метки на другой реплике во время удаления не ждут. Удаление возобновляемо (идентификаторы в `audit.erase_pending`), повтор после такого commit дочищает новую версию.
 - **Исходы поручений во время удаления** — пишутся в `data/events` без ожидания удаления; на другой реплике исход клиента, удаляемого в этот момент, может попасть в события после прохода владельца `datasets` (повтор удаления дочищает).
 - **Сверка выпуска** — другой экземпляр видит promote/rollback не позже чем через 15 с (`Service.RELEASE_TTL_S`), режим сервиса — через 15 с (`MODE_TTL_S`), watchlist — через 15 с (TTL кэша).
+- **Commit датасета** — исключительность (409) проверяется в процессе по состоянию фиксации; одновременный commit одной загрузки на двух репликах в одну и ту же долю секунды не исключён. Чужой COMMITTING считается прерванным после 120 с без пульса (на том же хосте — сразу, по pid).
+- **Запуск обучения в RUNNING** после падения процесса остаётся RUNNING (как и раньше); `GET /v1/status` показывает его в `running.training`.
 - **`ti storage migrate`** переносит аудит только в пустой журнал Postgres: запускать до первого старта сервиса на Postgres.

@@ -8,7 +8,8 @@
 - Модель 3 (`mule`) — P(счёт BoC — дроп); её оценка идёт в модель 1.
 - Модель 1 (`fraud`) — P(платёж сделан под влиянием мошенника).
 - Модель 2 (`scam_type`) — тип схемы; выбирает сценарий вопросов клиенту.
-- Слой решений не обучается: свой счёт → ALLOW; пороги из бюджетов трения; потолок
+- Слой решений не обучается: свой счёт → ALLOW; пороги из бюджетов трения по платежам без жалобы
+  (допустимое трение для честных + ожидаемая доля незаявленного мошенничества); потолок
   существенности (RETAIL 1 000 EUR, SME 5 000 EUR); watchlist → HOLD; ответы клиента
   только повышают решение.
 
@@ -66,12 +67,15 @@ done
 curl -s -X PUT $URL/v1/datasets/$UP/files/control_cases -H "X-API-Key: $DK" \
   --data-binary @tests/fixtures/upload/control_cases.json
 # CSV: -H "Content-Type: text/csv" или ?format=csv
-curl -s -X POST $URL/v1/datasets/$UP/commit -H "X-API-Key: $DK"       # → отчёт проверки, dataset_id
+curl -s -X POST $URL/v1/datasets/$UP/commit -H "X-API-Key: $DK"       # 202: проверка в фоне
+curl -s $URL/v1/datasets/$UP -H "X-API-Key: $DK"                       # COMMITTING (сущность, пройдено) → COMMITTED: dataset_id, отчёт
+# синхронно, как раньше: POST …/commit?wait=true → 200 и отчёт проверки (422 при отказе)
 
 # 2. Обучение в фоне (3 → 1 → 2, пороги из бюджетов, контрольные случаи)
 RUN=$(curl -s -X POST $URL/v1/training-runs -H "X-API-Key: $AK" \
   -H "Content-Type: application/json" -d '{"dataset_id":"ds_0001"}' | jq -r .run_id)
-curl -s $URL/v1/training-runs/$RUN -H "X-API-Key: $DK"                # QUEUED → RUNNING → SUCCEEDED|FAILED
+curl -s $URL/v1/training-runs/$RUN -H "X-API-Key: $DK"                # QUEUED → RUNNING → SUCCEEDED|FAILED; progress: шаг, итерации, eta
+curl -s $URL/v1/status -H "X-API-Key: $DK"                             # сводка: что идёт, режим, модели, последние итоги
 
 # 3. Одобрить три модели запуска (force — только осознанно, пишется в реестр) и выпустить
 for v in mule-0001 fraud-0001 scam_type-0001; do
@@ -226,12 +230,15 @@ ti storage migrate                          # схема Postgres + перено
 | `POST /v1/datasets` | данные | создать загрузку → `upload_id` |
 | `GET /v1/datasets` | чтение | версии датасета |
 | `PUT /v1/datasets/{upload_id}/files/{entity}` | данные | файл сущности (Parquet/CSV) или `control_cases` |
-| `POST /v1/datasets/{upload_id}/commit` | данные | проверка → версия датасета (422 с отчётом при отказе) |
+| `POST /v1/datasets/{upload_id}/commit` | данные | 202: проверка → версия датасета в фоне, итог — `GET /v1/datasets/{upload_id}`; `?wait=true` — синхронно: 200 и отчёт (422 с отчётом при отказе); commit этой загрузки уже идёт → 409 `commit_busy` |
+| `GET /v1/datasets/{upload_id}` | чтение | состояние загрузки `UPLOADING` / `COMMITTING` / `COMMITTED` / `FAILED`; `files` по сущностям (`bytes`, `rows`); в COMMITTING — `progress` (`phase`, `entity`, `entities_done` из `entities_total`, `rows_done`); итог — `dataset_id` и `report` или `error`. Процесс упал во время проверки → после старта `FAILED` с причиной |
 | `POST /v1/labels` | данные | метки пакетом (`{"labels": [...]}`) |
 | `POST /v1/decisions` | данные | решение по платежу (`decision` и `applied_action`) |
 | `POST /v1/decisions/{decision_id}/answers` | данные | ответы клиента на вопросы (только повышают решение) |
 | `POST /v1/payments/{payment_id}/outcome` | данные | исход платежа: `EXECUTED` / `CANCELLED` / `REJECTED` и `occurred_at` (идемпотентно) |
-| `GET /v1/training-runs/{run_id}` | чтение | статус обучения |
+| `GET /v1/training-runs` | чтение | запуски обучения, новые сверху; постранично (`cursor`, `limit`, `next_cursor`) |
+| `GET /v1/training-runs/{run_id}` | чтение | статус обучения и `progress`: шаг (`step`, `step_number` из `steps_total`, `step_started_at`), пройденные шаги с длительностью (`steps_done`), итерации CatBoost (`fit`: `iteration` из `iterations`) и `eta_seconds` (только на шагах обучения моделей, иначе null); FAILED — `failed_step` и краткий `error` |
+| `GET /v1/status` | чтение | сводка: что идёт (`running.commits`, `running.training` с шагом и ходом), режим сервиса, готовность моделей (`ready`, `reason`, CHAMPION), последний завершённый запуск обучения, последний датасет; только читает |
 | `GET /v1/models` | чтение | реестр и текущий выпуск |
 | `GET /v1/settings/decision-config` | чтение | активная конфигурация решений |
 | `GET /v1/monitoring` | чтение | сводка по журналу решений, дрейф последней проверки, политика, готовность; только читает |
@@ -244,7 +251,7 @@ ti storage migrate                          # схема Postgres + перено
 | `GET /v1/settings` | чтение | каталог всех настроек по разделам: что делает (рус/англ), тип, единицы, диапазон, умолчание, текущее значение, как менять |
 | `GET /v1/settings/{section}` | чтение | один раздел каталога (`mode`, `budgets`, `segments`, `materiality`, `watchlist`, `challenge`, `pause`, `accounts`, `holdout`, `retrain`, `service`) |
 | `GET /v1/settings/help` | чтение | порядок слоя решений, что работает без моделей, типовые сценарии |
-| `PATCH /v1/settings/decision-config[?dry_run=true]` | админ | правка `{"comment", "changes": [{"path", "value"}]}` по путям каталога → новая версия; бюджеты пересчитывают пороги; `dry_run` — разница и симуляция без записи |
+| `PATCH /v1/settings/decision-config[?dry_run=true]` | админ | правка `{"comment", "changes": [{"path", "value"}]}` по путям каталога → новая версия; бюджеты (и `budgets.expected_unreported_fraud_share`) пересчитывают пороги; `dry_run` — разница и симуляция без записи |
 | `GET /v1/settings/decision-config/versions` | чтение | история версий: кто, когда, комментарий, разница |
 | `POST /v1/settings/decision-config/versions/{version}/activate` | админ | откат на прежнюю версию (`{"comment": "..."}`) |
 | `GET /v1/audit` | админ | журнал аудита: фильтры `event`, `subject`, `actor`, `since`, `until`; постранично (`cursor`, `limit`, `next_cursor`) |

@@ -6,21 +6,29 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
+from ti.contracts.artifacts import ValidationReport
 from ti.contracts.decision_api import ModelVersions, Reason
 from ti.contracts.enums import (
+    TRAINING_STEPS,
     AccountAction,
+    DatasetCommitStatus,
     DecisionMode,
     ModelName,
     ModelStatus,
     MuleAlertStatus,
     PaymentAction,
     TrainingRunStatus,
+    TrainingStep,
 )
-from ti.contracts.versions import REGISTRY_SCHEMA_VERSION, TRAINING_RUN_SCHEMA_VERSION
+from ti.contracts.versions import (
+    DATASET_COMMIT_SCHEMA_VERSION,
+    REGISTRY_SCHEMA_VERSION,
+    TRAINING_RUN_SCHEMA_VERSION,
+)
 
 
 class _M(BaseModel):
@@ -51,6 +59,45 @@ class TrainingParams(_M):
     """Порог проверки «подозрительно сильный признак»: доля важности одного признака."""
 
 
+class TrainingStepTiming(_M):
+    """Пройденный шаг запуска."""
+
+    step: TrainingStep
+    started_at: AwareDatetime
+    finished_at: AwareDatetime
+    duration_s: float
+
+
+class ModelFitProgress(_M):
+    """Итерации CatBoost текущего обучения модели: «iteration из iterations»."""
+
+    phase: str
+    """fit — основное обучение; oof k/n — модель фолда оценки счетов; without:<признак> — повтор без
+    подозрительного признака (проверка утечки)."""
+    iteration: int
+    iterations: int
+    """Верхняя граница итераций; early stopping может закончить раньше."""
+    started_at: AwareDatetime
+
+
+class TrainingProgress(_M):
+    """Ход запуска: текущий шаг, пройденные шаги, итерации CatBoost и оценка оставшегося времени."""
+
+    step: TrainingStep | None = None
+    """Текущий шаг; None — запуск ещё не начался или уже закончился."""
+    step_number: int | None = None
+    """Номер текущего шага, с 1."""
+    steps_total: int = len(TRAINING_STEPS)
+    step_started_at: AwareDatetime | None = None
+    steps_done: list[TrainingStepTiming] = Field(default_factory=list)
+    fit: ModelFitProgress | None = None
+    """Только на шагах обучения моделей (MODEL_TRAINING_STEPS), пока идёт обучение CatBoost."""
+    eta_seconds: float | None = None
+    """Оценка оставшегося времени текущего обучения CatBoost по скорости его итераций (до верхней границы
+    итераций; early stopping может закончить раньше). На остальных шагах и между обучениями — None."""
+    updated_at: AwareDatetime | None = None
+
+
 class TrainingRun(_M):
     """data/training_runs/<run_id>.json — статус и итоги запуска (GET /v1/training-runs/{id})."""
 
@@ -72,7 +119,74 @@ class TrainingRun(_M):
     """Понятные предупреждения запуска: мало данных, провалы проверок и контрольных случаев,
     заметки обучения каждой модели (``<version>: ...``)."""
     timings_s: dict[str, float] = Field(default_factory=dict)
-    """Шаг → длительность в секундах (features, mule, mule_oof, fraud, scam_type, thresholds, control_cases)."""
+    """Шаг → длительность в секундах (features, mule, mule_oof, fraud, scam_type, thresholds, control_cases,
+    report)."""
+    progress: TrainingProgress = Field(default_factory=TrainingProgress)
+    failed_step: TrainingStep | None = None
+    """FAILED: шаг, на котором запуск упал; краткая причина — в ``error`` (без персональных данных)."""
+
+
+# ---------------------------------------------------------------------------
+# Фиксация датасета (POST /v1/datasets/{upload_id}/commit в фоне)
+# ---------------------------------------------------------------------------
+
+
+class UploadedFile(_M):
+    """Файл сущности в загрузке (или в версии датасета после commit)."""
+
+    file: str
+    bytes: int
+    rows: int | None = None
+    """Число строк (по метаданным Parquet); для control_cases.json — число случаев."""
+
+
+class CommitProgress(_M):
+    """Ход проверки загрузки (сообщает модуль datasets)."""
+
+    phase: Literal["entities", "references", "labels", "write"]
+    """entities — проверка сущностей по одной; references — ссылки между сущностями; labels — метки и
+    созревание; write — запись версии датасета."""
+    entity: str | None = None
+    """Сущность, которая проверяется сейчас (phase=entities)."""
+    entities_done: int = 0
+    entities_total: int = 0
+    rows_done: int = 0
+    """Строк в уже проверенных сущностях."""
+
+
+class DatasetCommitState(_M):
+    """Состояние фиксации загрузки в хранилище состояния сервиса (ключ ``dataset_commit:<upload_id>``)."""
+
+    schema_version: str = DATASET_COMMIT_SCHEMA_VERSION
+    upload_id: str
+    status: DatasetCommitStatus
+    started_at: AwareDatetime
+    finished_at: AwareDatetime | None = None
+    updated_at: AwareDatetime
+    """Последняя запись процесса, который выполняет commit (пульс)."""
+    owner: str
+    """Процесс, который выполняет commit (host:pid:instance) — чтобы после падения не висеть в COMMITTING."""
+    progress: CommitProgress | None = None
+    dataset_id: str | None = None
+    report: ValidationReport | None = None
+    error: str | None = None
+    """FAILED без отчёта: краткая причина (прерван, внутренняя ошибка)."""
+
+
+class DatasetUploadStatus(_M):
+    """GET /v1/datasets/{upload_id}."""
+
+    upload_id: str
+    status: DatasetCommitStatus
+    files: dict[str, UploadedFile] = Field(default_factory=dict)
+    """Сущность → файл. До commit — файлы загрузки; после — файлы версии датасета."""
+    started_at: AwareDatetime | None = None
+    finished_at: AwareDatetime | None = None
+    progress: CommitProgress | None = None
+    """Только в COMMITTING."""
+    dataset_id: str | None = None
+    report: ValidationReport | None = None
+    error: str | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -191,7 +305,6 @@ class MonitoringSummary(_M):
     shadow_fraud_labeled: int = 0
     shadow_fraud_protected: int = 0
     shadow_honest_intervened: int = 0
-    calibration: list[dict[str, float]] = Field(default_factory=list)
     model_versions: list[str] = Field(default_factory=list)
 
 

@@ -8,7 +8,9 @@
 
 from __future__ import annotations
 
+import logging
 import math
+import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Iterable, Mapping, Sequence
@@ -36,12 +38,14 @@ from ti.contracts import (
     read_dataset_manifest,
     supplier_hashes,
 )
+from ti.features import point
 from ti.features import sql as S
 from ti.features.definitions import MULE_SCORE_WINDOW_HOURS
 from ti.features.engine import Flags, compute_payment_records, register_all, row_to_facts, row_to_vector
 from ti.features.frames import FEATURE_ENTITIES, complete_entity, connect, empty_entity, filter_known, load_entities, to_utc
 
 _TS = pa.timestamp("us", tz="UTC")
+log = logging.getLogger(__name__)
 
 # Решения, при которых платёж уходит сразу: только он входит в историю клиента и получателя
 # без подтверждения исполнения (офлайн неисполненные исходы тоже исключены — EXCLUDED_OUTCOMES).
@@ -88,12 +92,15 @@ class _IndexedTable:
 
     _COMPACT_AT = 5000
 
+    _COMBINE_AT = 32
+    """Сколько кусков держит хвост дописанных строк до склейки (take по многим кускам медленнее)."""
+
     def __init__(self, table: pa.Table, keys: Sequence[str]) -> None:
         self.schema = table.schema
         self.keys = tuple(keys)
         self._set_base(table)
         self._delta: pa.Table = table.schema.empty_table()
-        self._delta_idx: dict[str, dict[str, np.ndarray]] = {k: {} for k in self.keys}
+        self._delta_idx: dict[str, dict[str, list[int]]] = {k: {} for k in self.keys}
 
     def _set_base(self, table: pa.Table) -> None:
         self._base = table.combine_chunks() if table.num_rows else table
@@ -107,11 +114,20 @@ class _IndexedTable:
         if rows.num_rows == 0:
             return
         rows = rows.select(self.schema.names).cast(self.schema)
-        self._delta = pa.concat_tables([self._delta, rows]).combine_chunks()
+        offset = self._delta.num_rows
+        self._delta = pa.concat_tables([self._delta, rows])
         if self._delta.num_rows >= self._COMPACT_AT:
             self._set_base(pa.concat_tables([self._base, self._delta]))
             self._delta = self.schema.empty_table()
-        self._delta_idx = {k: _index(self._delta, k) for k in self.keys}
+            self._delta_idx = {k: {} for k in self.keys}
+            return
+        if self._delta.column(0).num_chunks > self._COMBINE_AT:
+            self._delta = self._delta.combine_chunks()
+        for k in self.keys:  # индекс хвоста дописывается, а не строится заново
+            idx = self._delta_idx[k]
+            for i, v in enumerate(rows.column(k).to_pylist()):
+                if v is not None:
+                    idx.setdefault(v, []).append(offset + i)
 
     def select(self, **criteria: Iterable[str | None]) -> pa.Table:
         """Строки, у которых значение хотя бы одного ключа входит в переданный набор."""
@@ -122,7 +138,8 @@ class _IndexedTable:
                 index = idx[key]
                 for v in values:
                     if v is not None and v in index:
-                        pos.update(index[v].tolist())
+                        found = index[v]
+                        pos.update(found.tolist() if isinstance(found, np.ndarray) else found)
             if pos:
                 parts.append(table.take(pa.array(sorted(pos), pa.int64())))
         if not parts:
@@ -163,8 +180,17 @@ class InMemoryOnlineStore:
     Входящий creditor_iban хешируется тем же ключом, что и при commit
     (сверка через DatasetManifest.iban_key_fingerprint, иначе ContractMismatch).
     Признаки snapshot() должны совпадать с build_feature_table на том же моменте.
-    Не потокобезопасен сам по себе: слой сборки сериализует вызовы.
+
+    Снимок считается :func:`ti.features.point.payment_record` (тот же расчёт, что SQL, на Python:
+    SQL в DuckDB стоит ~100 мс на запрос); срез, который тот не считает, — SQL
+    (:attr:`sql_fallbacks`). ``snapshot_engine = "sql"`` — всегда SQL.
+
+    Методы сериализуются собственной блокировкой (одно соединение DuckDB на хранилище не
+    используется из двух потоков сразу); слой сборки и так вызывает их под своей.
     """
+
+    snapshot_engine: str = "auto"
+    """``"auto"`` — Python, при ``Unsupported`` — SQL; ``"sql"`` — только SQL; ``"python"`` — только Python."""
 
     feature_set_version: str
 
@@ -183,6 +209,10 @@ class InMemoryOnlineStore:
         self._mule: dict[str, list[tuple[datetime, float]]] = {}
         self._fx: dict[str, float] = {}
         self._clock: datetime | None = None
+        self._lock = threading.RLock()
+        self.sql_fallbacks = 0
+        """Сколько снимков посчитано SQL, потому что point.payment_record их не считает."""
+        self._empty_payments = complete_entity(empty_entity("payments"), "payments")
         # Онлайн-запрос маленький: один поток быстрее (нет ожидания планировщика потоков).
         self._con = connect(threads=1)
 
@@ -216,22 +246,57 @@ class InMemoryOnlineStore:
 
     # ------------------------------------------------------------------ протокол
     def snapshot(self, request: PaymentRequest) -> OnlineSnapshot:
+        with self._lock:
+            return self._snapshot(request)
+
+    def snapshot_record(self, request: PaymentRequest, engine: str | None = None) -> dict:
+        """Строка признаков снимка (как строка SQL) без изменения состояния, кроме часов хранилища.
+
+        ``engine``: ``"python"`` — :mod:`ti.features.point` (``Unsupported``, если срез ему не
+        по силам), ``"sql"`` — :func:`ti.features.sql.payment_features_sql` в DuckDB, ``None`` —
+        :attr:`snapshot_engine`. Для тестов паритета двух расчётов."""
+        with self._lock:
+            return self._record(request, engine or self.snapshot_engine)
+
+    def _record(self, request: PaymentRequest, engine: str) -> dict:
         t = to_utc(request.requested_at)
         self._tick(t)
         iban, country, bank = self._payee(request)
-        amount_eur, fx_missing = self._to_eur(request.amount, request.currency)
-
+        amount_eur, _ = self._to_eur(request.amount, request.currency)
         tables = self._slice(request, iban)
         out_all = self._out_all.select(customer_id=[request.customer_id], iban=[iban])
         if self._withdrawn and out_all.num_rows:
             keep = pc.invert(pc.is_in(out_all.column("ref_id"), value_set=pa.array(sorted(self._withdrawn), pa.string())))
             out_all = out_all.filter(keep)
-        q = self._query_row(request, iban, country, bank, amount_eur, t, self._supplier(request))
+        q = self._query_dict(request, iban, country, bank, amount_eur, t, self._supplier(request))
+        session = self._session_dict(request)
 
+        if engine != "sql":
+            try:
+                rows = {name: table.to_pylist() for name, table in tables.items()}
+                rows["sessions"] = [session]
+                return point.payment_record(
+                    q, rows, out_all.to_pylist(),
+                    has_remittance=self._flags.has_remittance, has_trusted_contact=self._flags.has_trusted_contact,
+                )
+            except point.Unsupported as exc:
+                if engine == "python":
+                    raise
+                self.sql_fallbacks += 1
+                log.debug("снимок %s считается SQL: %s", request.payment_id, exc)
+
+        tables["sessions"] = complete_entity(pa.Table.from_pylist([session], schema=arrow_schema("sessions", stored=True)),
+                                             "sessions")
+        tables["payments"] = self._empty_payments
         con = self._con
         register_all(con, tables)
         con.register("out_all", out_all)
-        row = compute_payment_records(con, q, self._flags)[0]
+        return compute_payment_records(con, pa.Table.from_pylist([q], schema=_Q_SCHEMA), self._flags)[0]
+
+    def _snapshot(self, request: PaymentRequest) -> OnlineSnapshot:
+        t = to_utc(request.requested_at)
+        _, fx_missing = self._to_eur(request.amount, request.currency)
+        row = self._record(request, self.snapshot_engine)
 
         features = row_to_vector(row, SubjectType.PAYMENT)
         payee_account_id = row.get("payee_account_id")
@@ -264,6 +329,10 @@ class InMemoryOnlineStore:
     def record_decision(self, request: PaymentRequest, decision: Decision) -> None:
         """После решения: ALLOW / WARN — поручение сразу входит в историю клиента и получателя
         (known_at = requested_at); CHALLENGE / COOLING_OFF / HOLD — ждёт confirm_execution."""
+        with self._lock:
+            self._record_decision(request, decision)
+
+    def _record_decision(self, request: PaymentRequest, decision: Decision) -> None:
         if request.payment_id in self._recorded:
             return
         if PaymentAction(decision.decision) not in RECORD_IMMEDIATELY:
@@ -286,6 +355,12 @@ class InMemoryOnlineStore:
         на случай, если ожидание не пережило перезагрузку хранилища (из журнала, можно с хешем IBAN).
         False — платёж уже в истории или о нём ничего не известно.
         """
+        with self._lock:
+            return self._confirm_execution(payment_id, executed_at, request)
+
+    def _confirm_execution(
+        self, payment_id: str, executed_at: datetime | None, request: PaymentRequest | None
+    ) -> bool:
         pending = self._pending.pop(payment_id, None)
         request = pending if pending is not None else request
         if request is None or payment_id in self._recorded:
@@ -297,6 +372,10 @@ class InMemoryOnlineStore:
         """Платёж не исполнен (отменён, отклонён): ожидание снимается; если он уже был в истории
         (ALLOW / WARN), он из неё исключается — офлайн такие исходы не входят в историю
         (EXCLUDED_OUTCOMES). False — платёж не ожидал и не был в истории."""
+        with self._lock:
+            return self._cancel_payment(payment_id)
+
+    def _cancel_payment(self, payment_id: str) -> bool:
         was_pending = self._pending.pop(payment_id, None) is not None
         if payment_id in self._recorded and payment_id not in self._withdrawn:
             self._withdrawn.add(payment_id)
@@ -317,14 +396,11 @@ class InMemoryOnlineStore:
         self._tick(known)
         iban, country, bank = self._payee(request)
         amount_eur, _ = self._to_eur(request.amount, request.currency)
-        payment = self._payment_row(request, iban, country, bank, amount_eur, t, known, self._supplier(request))
-        tables = {name: complete_entity(empty_entity(name), name) for name in FEATURE_ENTITIES}
-        tables["payments"] = payment
-        tables["accounts"] = self._tables["accounts"].select(customer_id=[request.customer_id])
-        tables["payees"] = self._tables["payees"].select(customer_id=[request.customer_id])
-        register_all(self._con, tables)
-        rows = self._con.sql(S.out_all_sql()).to_arrow_table()
-        self._out_all.append(rows)
+        payment = self._payment_dict(request, iban, country, bank, amount_eur, t, known, self._supplier(request))
+        # out_all_sql по одному поручению без проводок — одна строка из него самого
+        # (tests/features/test_point.py сверяет с SQL)
+        rows = point.payment_out_row(payment)
+        self._out_all.append(pa.Table.from_pylist(rows, schema=self._out_all.schema))
         self._recorded.add(request.payment_id)
 
     def load_mule_scores(self, scores: Mapping[str, float], as_of: datetime | None = None) -> None:
@@ -333,29 +409,31 @@ class InMemoryOnlineStore:
         Слой сборки передаёт момент сетки снимков (``mule_grid_moment``), на который считалась
         таблица счетов. Оценка видна снимкам платежей с t в [as_of, as_of + 24 ч).
         """
-        if as_of is None:
-            as_of = self._clock if self._clock is not None else datetime.now(timezone.utc)
-        moment = to_utc(as_of)
-        for account_id, score in scores.items():
-            if score is None or (isinstance(score, float) and math.isnan(score)):
-                continue
-            history = self._mule.setdefault(str(account_id), [])
-            history[:] = [(m, v) for m, v in history if m != moment]
-            history.append((moment, float(score)))
-            history.sort(key=lambda mv: mv[0])
+        with self._lock:
+            if as_of is None:
+                as_of = self._clock if self._clock is not None else datetime.now(timezone.utc)
+            moment = to_utc(as_of)
+            for account_id, score in scores.items():
+                if score is None or (isinstance(score, float) and math.isnan(score)):
+                    continue
+                history = self._mule.setdefault(str(account_id), [])
+                history[:] = [(m, v) for m, v in history if m != moment]
+                history.append((moment, float(score)))
+                history.sort(key=lambda mv: mv[0])
 
     def drop_mule_scores_before(self, t: datetime) -> int:
         """Удалить оценки с as_of < t (в снимки после t + 24 ч они уже не попадут). Число удалённых."""
         t = to_utc(t)
         n = 0
-        for account_id in list(self._mule):
-            history = self._mule[account_id]
-            kept = [(m, v) for m, v in history if m >= t]
-            n += len(history) - len(kept)
-            if kept:
-                history[:] = kept
-            else:
-                del self._mule[account_id]
+        with self._lock:
+            for account_id in list(self._mule):
+                history = self._mule[account_id]
+                kept = [(m, v) for m, v in history if m >= t]
+                n += len(history) - len(kept)
+                if kept:
+                    history[:] = kept
+                else:
+                    del self._mule[account_id]
         return n
 
     def mule_scores_as_of(self) -> datetime | None:
@@ -387,8 +465,9 @@ class InMemoryOnlineStore:
             }
             for r in labels
         ]
-        schema = self._tables["labels"].schema
-        self._tables["labels"].append(pa.Table.from_pylist(rows, schema=schema))
+        with self._lock:
+            schema = self._tables["labels"].schema
+            self._tables["labels"].append(pa.Table.from_pylist(rows, schema=schema))
 
     # ------------------------------------------------------------------ внутреннее
     def _tick(self, t: datetime) -> None:
@@ -438,21 +517,19 @@ class InMemoryOnlineStore:
         hashes = accounts.column("iban_hash").to_pylist()
         own_accounts = [a for a, c in zip(ids, cust_ids) if c == request.customer_id]
         payee_accounts = [a for a, h in zip(ids, hashes) if h == iban]
-        return {
+        return {  # sessions (из запроса) и payments (пусто) добавляет расчёт SQL
             "customers": self._tables["customers"].select(customer_id=[request.customer_id]),
             "accounts": accounts,
             "devices": self._tables["devices"].select(device_id=[request.device_id]),
-            "sessions": self._session_row(request),
             "payees": self._tables["payees"].select(customer_id=[request.customer_id], iban_hash=[iban]),
             "transactions": self._tables["transactions"].select(
                 account_id=list({*own_accounts, request.debtor_account_id})
             ),
-            "payments": complete_entity(empty_entity("payments"), "payments"),
             "labels": self._tables["labels"].select(subject_id=payee_accounts),
         }
 
     @staticmethod
-    def _session_row(request: PaymentRequest) -> pa.Table:
+    def _session_dict(request: PaymentRequest) -> dict:
         s = request.session
         t = to_utc(request.requested_at)
         row = {
@@ -474,11 +551,10 @@ class InMemoryOnlineStore:
             "event_time": to_utc(s.login_at),
             "known_at": t,
         }
-        table = pa.Table.from_pylist([row], schema=arrow_schema("sessions", stored=True))
-        return complete_entity(table, "sessions")
+        return row
 
     @staticmethod
-    def _query_row(
+    def _query_dict(
         request: PaymentRequest,
         iban: str,
         country: str | None,
@@ -486,7 +562,7 @@ class InMemoryOnlineStore:
         amount_eur: float,
         t: datetime,
         supplier: tuple[str | None, str | None],
-    ) -> pa.Table:
+    ) -> dict:
         row = {
             "payment_id": request.payment_id,
             "customer_id": request.customer_id,
@@ -510,10 +586,10 @@ class InMemoryOnlineStore:
             "sup_id": supplier[0],
             "sup_name": supplier[1],
         }
-        return pa.Table.from_pylist([row], schema=_Q_SCHEMA)
+        return row
 
     @staticmethod
-    def _payment_row(
+    def _payment_dict(
         request: PaymentRequest,
         iban: str,
         country: str | None,
@@ -522,7 +598,7 @@ class InMemoryOnlineStore:
         t: datetime,
         known_at: datetime,
         supplier: tuple[str | None, str | None],
-    ) -> pa.Table:
+    ) -> dict:
         row = {
             "payment_id": request.payment_id,
             "customer_id": request.customer_id,
@@ -554,8 +630,7 @@ class InMemoryOnlineStore:
             "event_time": t,
             "known_at": known_at,
         }
-        table = pa.Table.from_pylist([row], schema=arrow_schema("payments", stored=True))
-        return complete_entity(table, "payments")
+        return row
 
 
 def _fx_rates(payments: pa.Table, transactions: pa.Table) -> dict[str, float]:

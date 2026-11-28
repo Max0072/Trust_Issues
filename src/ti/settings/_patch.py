@@ -46,6 +46,10 @@ class PatchResult:
         return bool(self.threshold_segments)
 
 
+_NOTE = ".expected_unreported_fraud_source"
+"""Пометка в бюджетах, не влияющая на подбор: её правка пороги не пересчитывает."""
+
+
 def _expand(path: str, config: DecisionConfig) -> list[str]:
     if path.startswith("segments[*]"):
         return [f"segments[{s.name}]{path[len('segments[*]'):]}" for s in config.segments]
@@ -164,7 +168,8 @@ def apply_changes(config: DecisionConfig, changes: list[Change]) -> PatchResult:
         raise SettingsError(errors)
     thr = [s.name for s in new.segments if f"segments[{s.name}].thresholds" in touched]
     bud = [s.name for s in new.segments
-           if s.name not in thr and any(p.startswith(f"segments[{s.name}].budgets.") for p in touched)]
+           if s.name not in thr and any(p.startswith(f"segments[{s.name}].budgets.") and not p.endswith(_NOTE)
+                                        for p in touched)]
     return PatchResult(config=new, paths=touched, budget_segments=bud, threshold_segments=thr)
 
 

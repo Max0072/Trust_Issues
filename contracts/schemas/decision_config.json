@@ -599,7 +599,7 @@
     },
     "holdout_share": {
       "default": 0.01,
-      "description": "Контрольная доля — Доля платежей, где действуют только жёсткие правила (свой счёт, watchlist), а решение модели только пишется в журнал. Даёт честные метки для обучения и оценки. Больше — точнее оценка, но больше платежей без защиты модели; меньше — наоборот.\n[en] Holdout share — Share of payments where only hard rules (own account, watchlist) apply and the model decision is only logged. Gives unbiased labels. Higher means better evaluation but more payments without model protection.",
+      "description": "Контрольная доля — Доля платежей, где действуют только правила на фактах (свой счёт, watchlist), а решение модели только пишется в журнал. Даёт честные метки для обучения и оценки. Больше — точнее оценка, но больше платежей без защиты модели; меньше — наоборот.\n[en] Holdout share — Share of payments where only fact-based rules (own account, watchlist) apply and the model decision is only logged. Gives unbiased labels. Higher means better evaluation but more payments without model protection.",
       "maximum": 1,
       "minimum": 0,
       "title": "Holdout Share",

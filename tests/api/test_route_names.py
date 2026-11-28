@@ -23,7 +23,7 @@ from .conftest import ADMIN_KEY, DATA, DATA_KEY, IBAN_KEY
 
 TOP_LEVEL = {
     "datasets", "labels", "training-runs", "models", "decisions", "payments", "watchlist", "mule-alerts",
-    "accounts", "monitoring", "settings", "audit", "subjects", "sources",
+    "accounts", "monitoring", "settings", "audit", "subjects", "sources", "status",
 }
 SEGMENT = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 PARAM = re.compile(r"^\{[a-z_][a-z0-9_]*(:[a-z]+)?\}$")

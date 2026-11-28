@@ -41,9 +41,13 @@ from ti.contracts.artifacts import (
     SegmentPolicy,
     SplitInfo,
     Threshold,
+    ThresholdFitBudget,
+    ThresholdFitLevel,
+    ThresholdFitPolicy,
     ThresholdFitReport,
     ThresholdFitSegment,
     TrainingReport,
+    fit_budget,
     ValidationReport,
     WatchlistRule,
     append_decision_records,
@@ -161,7 +165,11 @@ from ti.contracts.enums import (
     ScamType,
     ScamTypeGuess,
     SubjectType,
+    MODEL_TRAINING_STEPS,
+    TRAINING_STEPS,
+    DatasetCommitStatus,
     TrainingRunStatus,
+    TrainingStep,
     TransactionCategory,
     VopResult,
 )
@@ -187,7 +195,7 @@ from ti.contracts.features import (
     feature_names,
     feature_spec,
 )
-from ti.contracts.protocols import ModelRunner, OnlineStore
+from ti.contracts.protocols import CommitProgressCallback, FitProgressCallback, ModelRunner, OnlineStore
 from ti.contracts.storage import (
     DEFAULT_PAGE_LIMIT,
     MAX_PAGE_LIMIT,
@@ -220,8 +228,15 @@ from ti.contracts.service import (
     RegistryEvent,
     RegistryState,
     SegmentMonitoring,
+    CommitProgress,
+    DatasetCommitState,
+    DatasetUploadStatus,
+    ModelFitProgress,
     TrainingParams,
+    TrainingProgress,
     TrainingRun,
+    TrainingStepTiming,
+    UploadedFile,
 )
 from ti.contracts.versions import (
     ARTIFACT_SCHEMA_VERSIONS,
@@ -234,6 +249,7 @@ from ti.contracts.versions import (
     MODEL_PACKAGE_SCHEMA_VERSION,
     REGISTRY_SCHEMA_VERSION,
     TRAINING_RUN_SCHEMA_VERSION,
+    DATASET_COMMIT_SCHEMA_VERSION,
     ContractMismatch,
     check_feature_set_version,
     check_schema_version,

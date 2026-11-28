@@ -141,7 +141,16 @@ class CatBoostModelRunner:
                 )
         return pd.DataFrame(cols, index=df.index, columns=self.features)
 
-    def _pool(self, x: pd.DataFrame) -> Pool:
+    def _row(self, values: dict[str, object]) -> list[object]:
+        """Одна строка входа в порядке ``features`` — те же значения, что даёт :meth:`_frame`
+        для таблицы из одной строки (категория → str / cat_missing, число → float / NaN), без pandas."""
+        cats = self._cat_set
+        missing = self.cat_missing
+        return [_to_cat(v, missing) if f in cats else _to_float(f, v) for f, v in values.items()]
+
+    def _pool(self, x: pd.DataFrame | list[list[object]]) -> Pool:
+        if isinstance(x, list):
+            return Pool(x, cat_features=self._cat_idx, feature_names=self.features)
         return Pool(x, cat_features=self._cat_idx)
 
     def _proba(self, pool: Pool) -> np.ndarray:
@@ -154,9 +163,8 @@ class CatBoostModelRunner:
     # ------------------------------------------------------------------ API
     def predict(self, x: FeatureVector) -> Prediction:
         values = {f: x.get(f) for f in self.features}  # отсутствующий признак = пропуск
-        row = pd.DataFrame([values], columns=self.features)
-        frame = self._frame(row)
-        pool = self._pool(frame)
+        # один Pool из списка (не DataFrame) — и для predict_proba, и для TreeSHAP
+        pool = self._pool([self._row(values)])
         proba = self._proba(pool)
         shap = np.asarray(self.model.get_feature_importance(pool, type="ShapValues"), dtype=float)
 

@@ -15,7 +15,7 @@ from ti.api.pipeline import Settings
 from ti.api.routes import monitoring as R
 from ti.api.service import AuthConfig, TrainingBusy
 from ti.contracts import TrainingRun, TrainingRunStatus
-from ti.monitoring import STATE_KEY
+from ti.monitoring import POLICY_KEY, STATE_KEY
 
 from .conftest import ADMIN, ADMIN_KEY, DATA, DATA_KEY, FIX, IBAN_KEY
 
@@ -98,6 +98,19 @@ def test_policy_get_put_and_auth(client: TestClient) -> None:
     assert client.put("/v1/settings/retraining-policy", json={"nope": 1}, headers=ADMIN).status_code == 422
     assert client.get("/v1/settings/retraining-policy", headers=DATA).json()["min_new_labels"] == 5
     assert client.post("/v1/monitoring/check", headers=DATA).status_code == 403
+
+
+def test_stored_old_policy_with_calibration_fields_reads(client: TestClient) -> None:
+    """Политика, сохранённая с удалёнными полями проверки на свежих метках, читается: значения
+    остальных полей сохранены, удалённые поля отброшены."""
+    st = client.app.state.service.storage.state
+    st.set(POLICY_KEY, {"min_new_labels": 7, "max_calibration_error": 0.05, "min_calibration_labels": 30,
+                        "calibration_window_days": 14})
+    p = client.get("/v1/settings/retraining-policy", headers=READ).json()
+    assert p["min_new_labels"] == 7 and "max_calibration_error" not in p and "calibration_window_days" not in p
+    p2 = _set_policy(client, max_feature_psi=0.3)
+    assert p2["min_new_labels"] == 7 and "min_calibration_labels" not in p2
+    assert "max_calibration_error" not in st.get(POLICY_KEY)
 
 
 def test_no_release_keeps_old_fields(client: TestClient) -> None:

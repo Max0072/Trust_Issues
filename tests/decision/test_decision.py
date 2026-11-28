@@ -409,7 +409,7 @@ def test_log_decision(tmp_path: Path, config: DecisionConfig, log: list[Decision
 # ---------------------------------------------------------------------------
 
 
-def _history_table(tmp_path: Path, n: int = 400, seed: int = 7) -> tuple[Path, pd.DataFrame]:
+def _history_table(tmp_path: Path, n: int = 2400, seed: int = 7) -> tuple[Path, pd.DataFrame]:
     """Таблица платежей на основе ft_0004: n строк, честные + фрод, в окне последней трети."""
     manifest, df = read_feature_table(FIX / "features" / "ft_0004")
     rng = np.random.default_rng(seed)
@@ -447,11 +447,17 @@ def test_fit_thresholds_respects_budgets(tmp_path: Path, config: DecisionConfig)
     assert cfg.models == new_models and cfg.created_at == NOW
     assert cfg.fit_report is not None and cfg.fit_report.feature_table_id == "ft_0100"
     by_seg = {s.segment: s for s in cfg.fit_report.segments}
+    # retail_payment подбирается сам; sme_payment мал (≈260 платежей) — пороги общего подбора по всем
+    # сегментам; retail_enhanced пуст — общий подбор по RETAIL
+    assert {s.segment: s.threshold_source for s in cfg.fit_report.segments} == {
+        "retail_payment": "segment", "sme_payment": "all", "retail_enhanced": "customer_type"}
     for seg in cfg.segments:
         mins = {t.action: t.min for t in seg.thresholds}
-        assert mins[PA.HOLD] >= mins[PA.COOLING_OFF] >= mins[PA.CHALLENGE] > 0
+        assert mins[PA.HOLD] > mins[PA.COOLING_OFF] > mins[PA.CHALLENGE] > mins[PA.WARN] > 0
         assert mins[PA.WARN] == pytest.approx(mins[PA.CHALLENGE] / 2, abs=1e-6)
         fit = by_seg[seg.name]
+        if fit.threshold_source != "segment":
+            continue  # бюджет выполняется на общем наборе, не обязательно на малом сегменте
         assert fit.challenge_or_above_share <= seg.budgets.challenge_or_above + 1e-12
         assert fit.cooling_off_or_above_share <= seg.budgets.cooling_off_or_above + 1e-12
         assert fit.hold_per_day <= seg.budgets.hold_cases_per_day + 1e-12
@@ -535,4 +541,9 @@ def test_fit_reports_unreachable_budget_for_scores_at_one(tmp_path: Path, config
     # в обычном случае предупреждений нет
     table2, scores2 = _history_table(tmp_path / "ok")
     ok = D.fit_thresholds(table2, scores2, config, models=MODELS, version="dc-0003", now=NOW)
-    assert ok.fit_report.warnings == [] and all(not s.unreachable_budgets for s in ok.fit_report.segments)
+    own = [s for s in ok.fit_report.segments if s.threshold_source == "segment"]
+    assert own and all(not s.unreachable_budgets for s in own)
+    # предупреждения только о малых сегментах (sme_payment, пустой retail_enhanced): общие пороги и
+    # превышение их бюджетов на общих порогах — не «недостижимо»
+    assert ok.fit_report.warnings and not any("недостижим" in w for w in ok.fit_report.warnings)
+    assert not any(w.startswith("сегмент retail_payment") for w in ok.fit_report.warnings)

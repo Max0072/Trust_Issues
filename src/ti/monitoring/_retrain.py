@@ -8,16 +8,13 @@ from typing import Any, Literal, Sequence
 
 import numpy as np
 import pandas as pd
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from ti.contracts import (
     DecisionConfig,
     DecisionRecord,
     LabelRow,
     PaymentAction,
-    PaymentLabel,
-    SubjectType,
-    effective_labels,
 )
 from ti.monitoring import _drift
 from ti.monitoring._summary import final_records, label_delay_days
@@ -28,6 +25,10 @@ N_BINS = 10
 FALLBACK_NUMERIC = ("amount_eur_log",)
 """Поля запроса для дрейфа, если в журнале нет векторов признаков (числовые)."""
 FALLBACK_CATEGORICAL = ("payment_type", "channel", "vop_result", "currency")
+
+
+REMOVED_POLICY_FIELDS = frozenset({"max_calibration_error", "min_calibration_labels", "calibration_window_days"})
+"""Поля прежней политики, которые при чтении отбрасываются."""
 
 
 class RetrainPolicy(BaseModel):
@@ -43,22 +44,24 @@ class RetrainPolicy(BaseModel):
     """PSI хотя бы одного признака выше → запуск."""
     max_score_psi: float = Field(0.25, gt=0)
     """PSI оценок fraud (недавнее окно против предыдущего такого же) выше → запуск."""
-    max_calibration_error: float = Field(0.10, gt=0, le=1)
-    """ECE на свежих метках выше → запуск."""
     min_drift_decisions: int = Field(50, ge=1)
     """Меньше решений в окне — дрейф не оценивается (мало данных)."""
-    min_calibration_labels: int = Field(50, ge=1)
-    """Меньше размеченных решений — калибровка не оценивается."""
     check_interval_minutes: int = Field(60, ge=1)
     """Проверка не чаще (GET /v1/monitoring); POST /v1/monitoring/check — принудительно."""
     window_days: int = Field(7, ge=1, le=365)
     """Окно недавних решений для дрейфа."""
-    calibration_window_days: int = Field(30, ge=1, le=365)
-    """Окно решений для калибровки на свежих метках."""
+
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_removed(cls, data: Any) -> Any:
+        # поля проверки на свежих метках удалены; сохранённая политика с ними читается, значения отбрасываются
+        if isinstance(data, dict) and REMOVED_POLICY_FIELDS & data.keys():
+            data = {k: v for k, v in data.items() if k not in REMOVED_POLICY_FIELDS}
+        return data
 
     def lookback(self) -> timedelta:
-        """Сколько журнала нужно отчёту: два окна дрейфа (оценки) и окно калибровки."""
-        return timedelta(days=max(2 * self.window_days, self.calibration_window_days))
+        """Сколько журнала нужно отчёту: два окна дрейфа (оценки — недавнее против предыдущего)."""
+        return timedelta(days=2 * self.window_days)
 
 
 class FeatureDrift(BaseModel):
@@ -79,15 +82,6 @@ class ScoreDrift(BaseModel):
     reference_histogram: list[int]
     recent_mean: float | None = None
     psi: float | None = None
-
-
-class CalibrationCheck(BaseModel):
-    labeled: int
-    mean_predicted: float | None = None
-    fraction_positive: float | None = None
-    ece: float | None = None
-    """Expected calibration error: Σ n_i/N · |mean_pred_i − frac_pos_i| по 10 корзинам."""
-    bins: list[dict[str, float]] = Field(default_factory=list)
 
 
 class SegmentShare(BaseModel):
@@ -128,7 +122,6 @@ class DriftReport(BaseModel):
     max_feature_psi: float | None = None
     drifted_features: list[str] = Field(default_factory=list)
     scores: ScoreDrift
-    calibration: CalibrationCheck
     label_delay_days: dict[str, float] = Field(default_factory=dict)
     actions: ActionShares
     new_labels: int = 0
@@ -209,34 +202,6 @@ def _request_drift(reference: Sequence[DecisionRecord], recent: Sequence[Decisio
     return out
 
 
-def _calibration(records: Sequence[DecisionRecord], labels: Sequence[LabelRow], now: datetime) -> CalibrationCheck:
-    eff = effective_labels(labels, cutoff=now)
-    pred: list[float] = []
-    pos: list[float] = []
-    for r in records:
-        lab = eff.get((SubjectType.PAYMENT, r.payment_id))
-        if r.fraud is None or lab is None or lab.label not in (PaymentLabel.FRAUD, PaymentLabel.HONEST):
-            continue
-        pred.append(r.fraud.probability)
-        pos.append(1.0 if lab.label == PaymentLabel.FRAUD else 0.0)
-    if not pred:
-        return CalibrationCheck(labeled=0)
-    p, y = np.asarray(pred), np.asarray(pos)
-    idx = np.minimum((p * N_BINS).astype(int), N_BINS - 1)
-    bins: list[dict[str, float]] = []
-    ece = 0.0
-    for i in range(N_BINS):
-        m = idx == i
-        if not m.any():
-            continue
-        mp, fp, n = float(p[m].mean()), float(y[m].mean()), int(m.sum())
-        ece += n / len(p) * abs(mp - fp)
-        bins.append({"bin_lo": i / N_BINS, "bin_hi": (i + 1) / N_BINS, "mean_predicted": mp,
-                     "fraction_positive": fp, "count": float(n)})
-    return CalibrationCheck(labeled=len(p), mean_predicted=float(p.mean()), fraction_positive=float(y.mean()),
-                            ece=float(ece), bins=bins)
-
-
 def _actions(recent: Sequence[DecisionRecord], config: DecisionConfig | None) -> ActionShares:
     n = len(recent)
     counts = Counter(r.decision.decision for r in recent)
@@ -275,7 +240,7 @@ def drift_report(
     now: datetime,
 ) -> DriftReport:
     """Отчёт: PSI признаков (таблица обучения ``reference`` против векторов недавних решений),
-    оценки, калибровка на свежих метках, задержка меток, доли действий против бюджета.
+    оценки, задержка меток, доли действий против бюджета.
 
     Решения — DECISION-записи (с заменой ответами), без пропусков данных о клиенте (``degraded``: часть
     признаков NaN), с той же ``feature_set_version``.
@@ -287,7 +252,6 @@ def drift_report(
     final = [r for r in final_records(records) if not r.degraded]
     recent = [r for r in final if now - win <= r.created_at <= now]
     previous = [r for r in final if now - 2 * win <= r.created_at < now - win]
-    cal_rows = [r for r in final if r.created_at >= now - timedelta(days=policy.calibration_window_days)]
 
     comparable = [r for r in recent if feature_set_version is None or r.feature_set_version == feature_set_version]
     if len(comparable) < len(recent):
@@ -337,7 +301,6 @@ def drift_report(
         max_feature_psi=max(psis) if psis else None,
         drifted_features=drifted,
         scores=scores,
-        calibration=_calibration(cal_rows, labels, now),
         label_delay_days=label_delay_days(labels),
         actions=_actions(recent, config),
         new_labels=count_new_labels(labels, new_labels_since),
@@ -347,8 +310,8 @@ def drift_report(
 
 
 def retrain_reasons(report: DriftReport, policy: RetrainPolicy, *, quality: bool = True) -> list[str]:
-    """Сработавшие условия политики. ``quality=False`` — дрейф и калибровка не учитываются
-    (по ним уже был автозапуск для этого выпуска), только число новых меток."""
+    """Сработавшие условия политики. ``quality=False`` — дрейф не учитывается
+    (по нему уже был автозапуск для этого выпуска), только число новых меток."""
     reasons: list[str] = []
     if report.new_labels >= policy.min_new_labels:
         reasons.append(f"новых меток {report.new_labels} ≥ {policy.min_new_labels}")
@@ -362,13 +325,10 @@ def retrain_reasons(report: DriftReport, policy: RetrainPolicy, *, quality: bool
     if (s.psi is not None and s.psi > policy.max_score_psi
             and min(s.recent_count, s.reference_count) >= policy.min_drift_decisions):
         reasons.append(f"дрейф оценок: PSI {s.psi:.3f} > {policy.max_score_psi}")
-    c = report.calibration
-    if c.ece is not None and c.labeled >= policy.min_calibration_labels and c.ece > policy.max_calibration_error:
-        reasons.append(f"калибровка: ECE {c.ece:.3f} > {policy.max_calibration_error} на {c.labeled} метках")
     return reasons
 
 
 __all__ = [
-    "ActionShares", "CalibrationCheck", "DriftReport", "FeatureDrift", "RetrainCheck", "RetrainPolicy",
+    "ActionShares", "DriftReport", "FeatureDrift", "RetrainCheck", "RetrainPolicy",
     "ScoreDrift", "SegmentShare", "count_new_labels", "drift_report", "due", "retrain_reasons",
 ]

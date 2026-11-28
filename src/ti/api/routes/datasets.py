@@ -1,4 +1,4 @@
-"""Данные: загрузки, commit, метки."""
+"""Данные: загрузки, commit (в фоне или ``?wait=true``), статус загрузки, метки."""
 
 from __future__ import annotations
 
@@ -9,12 +9,13 @@ from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Query, Request
 from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import JSONResponse
 
 from ti import datasets
-from ti.api import pipeline
+from ti.api import commits, pipeline
 from ti.api.deps import ENTITY, UPLOAD_ID, ApiError, DataSvc, ReadSvc, check_id
 from ti.api.pipeline import dump
-from ti.contracts import LabelBatch, paths
+from ti.contracts import DatasetUploadStatus, LabelBatch, paths
 
 router = APIRouter(tags=["datasets"])
 
@@ -78,10 +79,26 @@ async def put_file(
     return {"upload_id": upload_id, "entity": entity, "file": stored.name, "bytes": size}
 
 
-@router.post("/v1/datasets/{upload_id}/commit")
-def commit(upload_id: str, svc: DataSvc) -> dict[str, Any]:
+@router.post("/v1/datasets/{upload_id}/commit", status_code=202)
+def commit(upload_id: str, svc: DataSvc, wait: bool = False) -> Any:
+    """По умолчанию 202: проверка идёт в фоне, ход и итог — ``GET /v1/datasets/{upload_id}``.
+    ``?wait=true`` — синхронно, как раньше: 200 и отчёт проверки (отказ — 422 с отчётом).
+    Commit этой загрузки уже идёт — 409 ``commit_busy``."""
     check_id(upload_id, UPLOAD_ID, "upload_id")
-    return dump(pipeline.upload_commit(upload_id, svc.settings, source=f"api:{upload_id}"))
+    res = commits.commit(upload_id, svc.settings, source=f"api:{upload_id}", wait=wait)
+    if wait:
+        return JSONResponse(status_code=200, content=dump(res))
+    view = DatasetUploadStatus(upload_id=upload_id, status=res.status, started_at=res.started_at)
+    return {**dump(view), "status_url": f"/v1/datasets/{upload_id}"}
+
+
+@router.get("/v1/datasets/{upload_id}")
+def upload_status(upload_id: str, svc: ReadSvc) -> dict[str, Any]:
+    """Состояние загрузки: UPLOADING / COMMITTING / COMMITTED / FAILED; файлы по сущностям (размер, строки);
+    в COMMITTING — какая сущность проверяется и сколько пройдено; по окончании — dataset_id и отчёт
+    (или ошибки)."""
+    check_id(upload_id, UPLOAD_ID, "upload_id")
+    return dump(commits.upload_status(upload_id, svc.settings))
 
 
 @router.post("/v1/labels", status_code=201)
@@ -89,3 +106,10 @@ def post_labels(batch: LabelBatch, svc: DataSvc) -> dict[str, Any]:
     stored = pipeline.run_append_labels(batch.labels, svc.settings)
     svc.add_labels(batch.labels)  # модели не загружены — метки всё равно в хранилище меток
     return {"file": stored.name, "rows": len(batch.labels)}
+
+
+async def _commit_busy(_: Request, exc: Exception) -> JSONResponse:
+    return JSONResponse(status_code=409, content={"error": "commit_busy", "message": str(exc)})
+
+
+EXCEPTION_HANDLERS = {commits.CommitBusy: _commit_busy}

@@ -49,7 +49,7 @@ router = APIRouter(tags=["monitoring"])
 
 TRIGGER_HISTORY = 20
 FAILED_RETRY = timedelta(hours=24)
-"""Автозапуск по дрейфу или калибровке упал → следующий по тем же причинам не раньше чем через столько."""
+"""Автозапуск по дрейфу упал → следующий по тем же причинам не раньше чем через столько."""
 PROBE_SECONDS = 60.0
 """Решения проверяют «пора ли» (чтение состояния сервиса) не чаще чем раз в столько секунд на процесс."""
 _check_lock = threading.Lock()
@@ -151,8 +151,8 @@ def clear_reference_cache() -> None:
 
 def _quality_allowed(svc: Service, last_trigger: dict[str, Any] | None, champion: str,
                      now: datetime | None = None) -> bool:
-    """Дрейф и калибровка запускают обучение один раз на выпуск: если уже был автозапуск при этом
-    же CHAMPION и он не упал — повторно по ним не запускаем (кандидат ждёт одобрения). Упал —
+    """Дрейф запускает обучение один раз на выпуск: если уже был автозапуск при этом
+    же CHAMPION и он не упал — повторно по нему не запускаем (кандидат ждёт одобрения). Упал —
     повтор не раньше :data:`FAILED_RETRY` после него (иначе запуск падал бы на каждой проверке)."""
     if not last_trigger or last_trigger.get("champion") != champion:
         return True
@@ -209,6 +209,14 @@ def run_check(svc: Service, *, forced: bool, now: datetime | None = None) -> Ret
     state["last_report"] = report.model_dump(mode="json") if report is not None else None
     svc.storage.state.set(STATE_KEY, state)
     return check
+
+
+def _last_report(svc: Service) -> dict[str, Any] | None:
+    report = _state(svc).get("last_report")
+    if isinstance(report, dict) and "calibration" in report:
+        # отчёт, сохранённый до удаления проверки на свежих метках: блок отбрасывается
+        report = {k: v for k, v in report.items() if k != "calibration"}
+    return report
 
 
 def _retrain_block(svc: Service, policy: RetrainPolicy, checked_now: bool) -> dict[str, Any]:
@@ -279,7 +287,7 @@ def get_monitoring(svc: ReadSvc) -> dict[str, Any]:
     """Сводка, отчёт последней проверки, политика и готовность. Только читает (ключ чтения ничего не
     запускает): проверка — ``POST /v1/monitoring/check`` и при решениях."""
     out = dump(pipeline.run_monitor(svc.settings))
-    out["drift"] = _state(svc).get("last_report")
+    out["drift"] = _last_report(svc)
     out["retrain"] = _retrain_block(svc, read_policy(svc), False)
     out["readiness"] = svc.storage.state.get(pipeline.READINESS_KEY)
     return out
@@ -288,7 +296,7 @@ def get_monitoring(svc: ReadSvc) -> dict[str, Any]:
 @router.post("/v1/monitoring/check")
 def post_check(svc: AdminSvc) -> dict[str, Any]:
     _maybe_check(svc, forced=True)
-    return {"drift": _state(svc).get("last_report"), "retrain": _retrain_block(svc, read_policy(svc), True)}
+    return {"drift": _last_report(svc), "retrain": _retrain_block(svc, read_policy(svc), True)}
 
 
 @router.get("/v1/settings/retraining-policy")

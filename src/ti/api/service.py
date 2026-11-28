@@ -292,6 +292,8 @@ class Service:
         self.settings.data_root.mkdir(parents=True, exist_ok=True)
         log.info("данные: %s; хранилище: %s; авторизация: %s", self.settings.data_root, self.storage.kind,
                  "по ключам" if self.auth.enabled else "ОТКЛЮЧЕНА (TI_ALLOW_NO_AUTH=1)")
+        from ti.api import commits  # прерванные commit датасетов (процесс упал в COMMITTING) → FAILED
+        commits.sweep(self.settings)
         self.reload("startup")
         log.info("режим сервиса: %s; решения %s", self.mode.mode.value,
                  "принимаются" if self._engine is not None else f"не принимаются ({self._not_ready})")

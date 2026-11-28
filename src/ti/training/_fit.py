@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Callable
 
 import numpy as np
 import pandas as pd
@@ -42,6 +42,26 @@ def catboost_params(params: TrainingParams, *, multiclass: bool, classes: list[s
     return p
 
 
+IterationCallback = Callable[[int, int], None]
+"""(итерация с 1, верхняя граница итераций)."""
+
+
+class _Iterations:
+    """Callback CatBoost: после каждой итерации — ``on_iteration(i, n)``. Дёшево (одно сравнение и вызов);
+    сбой внутри не прерывает обучение."""
+
+    def __init__(self, on_iteration: IterationCallback, total: int) -> None:
+        self.on_iteration, self.total, self.broken = on_iteration, total, False
+
+    def after_iteration(self, info: Any) -> bool:
+        if not self.broken:
+            try:
+                self.on_iteration(int(info.iteration), self.total)
+            except Exception:  # noqa: BLE001 - ход обучения только для показа
+                self.broken = True
+        return True
+
+
 def pool(x: pd.DataFrame, categorical: list[str], y: pd.Series | np.ndarray | None = None) -> Pool:
     cats = set(categorical)
     idx = [i for i, c in enumerate(x.columns) if c in cats]
@@ -59,8 +79,10 @@ def fit(
     multiclass: bool,
     classes: list[str] | None = None,
     iterations: int | None = None,
+    on_iteration: IterationCallback | None = None,
 ) -> Fitted:
-    """Обучить CatBoost. Есть valid — early stopping по valid и лучшая итерация."""
+    """Обучить CatBoost. Есть valid — early stopping по valid и лучшая итерация.
+    ``on_iteration(i, n)`` — после каждой итерации (ход обучения)."""
     cb = catboost_params(params, multiclass=multiclass, classes=classes)
     if iterations is not None:
         cb["iterations"] = int(max(1, iterations))
@@ -75,6 +97,8 @@ def fit(
             "early_stopping_rounds": EARLY_STOPPING_ROUNDS,
             "use_best_model": True,
         }
+    if on_iteration is not None:
+        fit_kwargs["callbacks"] = [_Iterations(on_iteration, int(cb["iterations"]))]
     model = CatBoostClassifier(**cb)
     model.fit(train_pool, **fit_kwargs)
     best = model.get_best_iteration() if use_eval else None

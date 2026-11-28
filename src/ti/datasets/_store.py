@@ -10,7 +10,7 @@ import tempfile
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Sequence
+from typing import Literal, Sequence
 
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -25,6 +25,8 @@ from ti.contracts import (
     MANIFEST_FILE,
     arrow_schema,
     CheckIssue,
+    CommitProgress,
+    CommitProgressCallback,
     ContractMismatch,
     DatasetManifest,
     DatasetStatus,
@@ -32,6 +34,7 @@ from ti.contracts import (
     EntityReport,
     LabelRow,
     SubjectType,
+    UploadedFile,
     ValidationReport,
     dataset_entity_path,
     hash_iban,
@@ -175,16 +178,21 @@ def _run_checks(
     store_labels: Sequence[LabelRow],
     now: datetime,
     maturation_days: int,
+    progress: CommitProgressCallback | None = None,
 ) -> CheckedUpload:
     upload_dir = Path(upload_dir)
     entities: dict[str, EntityReport] = {}
     missing_entities: list[str] = []
     missing_optional: list[str] = []
     checks: dict[str, C.EntityCheck] = {}
+    present = [e for e in ENTITY_NAMES if (upload_dir / f"{e}.parquet").exists()]
+    tell = _Teller(progress, len(present))
 
     for entity in ENTITY_NAMES:
         path = upload_dir / f"{entity}.parquet"
         spec = ENTITY_SPECS[entity]
+        if path.exists():
+            tell("entities", entity)
         if not path.exists():
             if spec.entity_required:
                 entities[entity] = EntityReport(rows=0, errors=[CheckIssue(check="required", expected="файл сущности")])
@@ -195,15 +203,18 @@ def _run_checks(
             table = pq.read_table(path)
         except (pa.ArrowException, OSError) as exc:
             entities[entity] = EntityReport(rows=0, errors=[CheckIssue(check="schema", expected=f"Parquet: {exc}")])
+            tell.done(0)
             continue
         chk = C.check_entity(entity, table, now=now)
         checks[entity] = chk
         entities[entity] = chk.report
         missing_optional += chk.missing_optional
+        tell.done(table.num_rows)
 
     tables: dict[str, pa.Table | None] = {e: c.table for e, c in checks.items()}
 
     # Ссылки
+    tell("references")
     for entity, chk in checks.items():
         for col, expected, rows in C.reference_violations(entity, chk.table, tables):
             chk.report.errors.append(C.reference_issue(chk.table, col, expected, rows))
@@ -218,6 +229,7 @@ def _run_checks(
     has_errors = any(r.errors for r in entities.values())
     labels: list[LabelRow] = []
     if not has_errors and "labels" in checks:
+        tell("labels")
         lab_chk = checks["labels"]
         upload_labels = C.labels_from_table(lab_chk.table)
         # Метки хранилища (POST /v1/labels): ссылки проверяются здесь; чужие субъекты — не в эту версию.
@@ -254,6 +266,28 @@ def _run_checks(
     )
     return CheckedUpload(report=report, checks=checks, labels=labels,
                          has_control_cases=(upload_dir / CONTROL_CASES_FILE).exists())
+
+
+class _Teller:
+    """Ход проверки → ``progress`` (если задан). Сбой внутри callback проверку не прерывает."""
+
+    def __init__(self, progress: CommitProgressCallback | None, total: int) -> None:
+        self.progress, self.total, self.done_n, self.rows, self.broken = progress, total, 0, 0, False
+        self.entity: str | None = None
+
+    def __call__(self, phase: Literal["entities", "references", "labels", "write"], entity: str | None = None) -> None:
+        self.entity = entity
+        if self.progress is None or self.broken:
+            return
+        try:
+            self.progress(CommitProgress(phase=phase, entity=entity, entities_done=self.done_n,
+                                         entities_total=self.total, rows_done=self.rows))
+        except Exception:  # noqa: BLE001 - ход только для показа
+            self.broken = True
+
+    def done(self, rows: int) -> None:
+        self.done_n += 1
+        self.rows += int(rows)
 
 
 def _store_labels(labels_store_dir: Path | None) -> list[LabelRow]:
@@ -428,6 +462,7 @@ def commit_upload(
     source: str | None = None,
     maturation_days: int = 30,
     now: datetime | None = None,
+    progress: CommitProgressCallback | None = None,
 ) -> ValidationReport:
     upload_dir = Path(upload_dir)
     if not upload_dir.is_dir():
@@ -437,10 +472,17 @@ def commit_upload(
         return done  # повторный commit той же загрузки — та же версия
     now_ = _now(now)
     checked = _run_checks(upload_dir, store_labels=_store_labels(labels_store_dir), now=now_,
-                          maturation_days=maturation_days)
+                          maturation_days=maturation_days, progress=progress)
     if not checked.ok:
         write_json(upload_dir / UPLOAD_REPORT_FILE, checked.report)
         raise DatasetRejected(checked.report)
+    if progress is not None:
+        n = len(checked.checks)
+        rows = sum(c.table.num_rows for c in checked.checks.values() if c.table is not None)
+        try:
+            progress(CommitProgress(phase="write", entities_done=n, entities_total=n, rows_done=rows))
+        except Exception:  # noqa: BLE001
+            pass
     tables = {e: to_stored(chk, iban_hash_key) for e, chk in checked.checks.items() if e != "labels"}
     report = _write_version(
         Path(datasets_root), tables=tables, labels=checked.labels, report=checked.report, created_at=now_,
@@ -451,6 +493,53 @@ def commit_upload(
     write_json(upload_dir / UPLOAD_REPORT_FILE, report)
     _purge_upload_files(upload_dir)
     return report
+
+
+def read_upload_report(upload_dir: Path) -> ValidationReport | None:
+    """report.json загрузки (COMMITTED или REJECTED) или None, если commit не завершался."""
+    path = Path(upload_dir) / UPLOAD_REPORT_FILE
+    if not path.exists():
+        return None
+    return read_json(path, ValidationReport, DATASET_SCHEMA_VERSION, "validation_report")
+
+
+def _parquet_rows(path: Path) -> int | None:
+    try:
+        return int(pq.ParquetFile(path).metadata.num_rows)
+    except (pa.ArrowException, OSError):
+        return None
+
+
+def upload_files(upload_dir: Path) -> dict[str, UploadedFile]:
+    """Файлы сущностей загрузки: размер и число строк (по метаданным Parquet, без чтения данных)."""
+    upload_dir = Path(upload_dir)
+    out: dict[str, UploadedFile] = {}
+    if not upload_dir.is_dir():
+        raise FileNotFoundError(f"нет загрузки {upload_dir.name}")
+    for entity in ENTITY_NAMES:
+        p = upload_dir / f"{entity}.parquet"
+        if p.is_file():
+            out[entity] = UploadedFile(file=p.name, bytes=p.stat().st_size, rows=_parquet_rows(p))
+    cc = upload_dir / CONTROL_CASES_FILE
+    if cc.is_file():
+        try:
+            n: int | None = len(read_control_cases(cc).cases)
+        except (ValueError, ContractMismatch, OSError):
+            n = None
+        out["control_cases"] = UploadedFile(file=cc.name, bytes=cc.stat().st_size, rows=n)
+    return out
+
+
+def dataset_files(dataset_dir: Path) -> dict[str, UploadedFile]:
+    """Файлы версии датасета: размер и число строк из manifest.json."""
+    dataset_dir = Path(dataset_dir)
+    m = read_dataset_manifest(dataset_dir)
+    out = {e: UploadedFile(file=f.file, bytes=(dataset_dir / f.file).stat().st_size if (dataset_dir / f.file).exists()
+                           else 0, rows=f.rows) for e, f in m.entities.items()}
+    if m.control_cases_file and (dataset_dir / m.control_cases_file).exists():
+        out["control_cases"] = UploadedFile(file=m.control_cases_file,
+                                            bytes=(dataset_dir / m.control_cases_file).stat().st_size)
+    return out
 
 
 def _purge_upload_files(upload_dir: Path) -> None:
