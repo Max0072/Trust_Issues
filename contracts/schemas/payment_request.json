@@ -1,0 +1,313 @@
+{
+  "$defs": {
+    "Channel": {
+      "enum": [
+        "BRANCH",
+        "MOBILE",
+        "WEB"
+      ],
+      "title": "Channel",
+      "type": "string"
+    },
+    "DecisionMode": {
+      "enum": [
+        "LIVE",
+        "SHADOW"
+      ],
+      "title": "DecisionMode",
+      "type": "string"
+    },
+    "PaymentType": {
+      "enum": [
+        "SEPA_CT",
+        "SEPA_INSTANT",
+        "INTERNAL",
+        "SWIFT",
+        "CARD"
+      ],
+      "title": "PaymentType",
+      "type": "string"
+    },
+    "SessionInfo": {
+      "description": "PaymentRequest.session (data-spec.md, Session + поля для ML-моделей). null = неизвестно.",
+      "properties": {
+        "session_id": {
+          "title": "Session Id",
+          "type": "string"
+        },
+        "login_at": {
+          "format": "date-time",
+          "title": "Login At",
+          "type": "string"
+        },
+        "payee_added_in_session": {
+          "title": "Payee Added In Session",
+          "type": "boolean"
+        },
+        "iban_pasted": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Iban Pasted"
+        },
+        "limit_changed_in_session": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Limit Changed In Session"
+        },
+        "password_reset_last_7d": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Password Reset Last 7D"
+        },
+        "on_active_call": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "On Active Call"
+        },
+        "remote_access_active": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Remote Access Active"
+        },
+        "screen_sharing_active": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Screen Sharing Active"
+        },
+        "ip_country": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Ip Country"
+        },
+        "vpn_or_proxy": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Vpn Or Proxy"
+        },
+        "session_duration_s": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Session Duration S"
+        },
+        "amount_pasted": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Amount Pasted"
+        }
+      },
+      "required": [
+        "session_id",
+        "login_at",
+        "payee_added_in_session"
+      ],
+      "title": "SessionInfo",
+      "type": "object"
+    },
+    "VopResult": {
+      "enum": [
+        "MATCH",
+        "CLOSE_MATCH",
+        "NO_MATCH",
+        "NOT_AVAILABLE"
+      ],
+      "title": "VopResult",
+      "type": "string"
+    }
+  },
+  "description": "Тело POST /v1/decision. Лишние поля игнорируются (банк может слать больше).",
+  "properties": {
+    "payment_id": {
+      "title": "Payment Id",
+      "type": "string"
+    },
+    "customer_id": {
+      "title": "Customer Id",
+      "type": "string"
+    },
+    "debtor_account_id": {
+      "title": "Debtor Account Id",
+      "type": "string"
+    },
+    "amount": {
+      "exclusiveMinimum": 0,
+      "title": "Amount",
+      "type": "number"
+    },
+    "currency": {
+      "maxLength": 3,
+      "minLength": 3,
+      "title": "Currency",
+      "type": "string"
+    },
+    "creditor_iban": {
+      "title": "Creditor Iban",
+      "type": "string"
+    },
+    "creditor_name": {
+      "title": "Creditor Name",
+      "type": "string"
+    },
+    "creditor_bic": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Creditor Bic"
+    },
+    "remittance_info": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Remittance Info"
+    },
+    "payment_type": {
+      "$ref": "#/$defs/PaymentType"
+    },
+    "vop_result": {
+      "$ref": "#/$defs/VopResult"
+    },
+    "vop_overridden": {
+      "title": "Vop Overridden",
+      "type": "boolean"
+    },
+    "channel": {
+      "$ref": "#/$defs/Channel"
+    },
+    "device_id": {
+      "title": "Device Id",
+      "type": "string"
+    },
+    "session": {
+      "$ref": "#/$defs/SessionInfo"
+    },
+    "requested_at": {
+      "format": "date-time",
+      "title": "Requested At",
+      "type": "string"
+    },
+    "mode": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/DecisionMode"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "bank_fraud_score": {
+      "anyOf": [
+        {
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Bank Fraud Score"
+    }
+  },
+  "required": [
+    "payment_id",
+    "customer_id",
+    "debtor_account_id",
+    "amount",
+    "currency",
+    "creditor_iban",
+    "creditor_name",
+    "payment_type",
+    "vop_result",
+    "vop_overridden",
+    "channel",
+    "device_id",
+    "session",
+    "requested_at"
+  ],
+  "title": "PaymentRequest",
+  "type": "object"
+}

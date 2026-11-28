@@ -1,0 +1,177 @@
+{
+  "$defs": {
+    "CalibrationMethod": {
+      "enum": [
+        "ISOTONIC",
+        "PLATT",
+        "NONE"
+      ],
+      "title": "CalibrationMethod",
+      "type": "string"
+    },
+    "ModelName": {
+      "enum": [
+        "fraud",
+        "scam_type",
+        "mule"
+      ],
+      "title": "ModelName",
+      "type": "string"
+    },
+    "ModelTask": {
+      "enum": [
+        "BINARY",
+        "MULTICLASS"
+      ],
+      "title": "ModelTask",
+      "type": "string"
+    },
+    "Period": {
+      "additionalProperties": false,
+      "properties": {
+        "from": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "From"
+        },
+        "to": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "To"
+        },
+        "gaps": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Gaps",
+          "type": "array"
+        }
+      },
+      "title": "Period",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "manifest.json пакета модели. Пакет неизменяем (кроме report.json, см. TrainingReport).",
+  "properties": {
+    "schema_version": {
+      "default": "1.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "name": {
+      "$ref": "#/$defs/ModelName"
+    },
+    "version": {
+      "title": "Version",
+      "type": "string"
+    },
+    "task": {
+      "$ref": "#/$defs/ModelTask"
+    },
+    "feature_set_version": {
+      "title": "Feature Set Version",
+      "type": "string"
+    },
+    "features": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Features",
+      "type": "array"
+    },
+    "categorical_features": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Categorical Features",
+      "type": "array"
+    },
+    "classes": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Classes",
+      "type": "array"
+    },
+    "calibration": {
+      "$ref": "#/$defs/CalibrationMethod"
+    },
+    "metrics": {
+      "additionalProperties": {
+        "type": "number"
+      },
+      "title": "Metrics",
+      "type": "object"
+    },
+    "dataset_id": {
+      "title": "Dataset Id",
+      "type": "string"
+    },
+    "feature_table_id": {
+      "title": "Feature Table Id",
+      "type": "string"
+    },
+    "training_run_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Training Run Id"
+    },
+    "trained_at": {
+      "format": "date-time",
+      "title": "Trained At",
+      "type": "string"
+    },
+    "train_period": {
+      "$ref": "#/$defs/Period"
+    },
+    "params": {
+      "additionalProperties": true,
+      "title": "Params",
+      "type": "object"
+    },
+    "cat_missing_token": {
+      "title": "Cat Missing Token",
+      "type": "string"
+    }
+  },
+  "required": [
+    "name",
+    "version",
+    "task",
+    "feature_set_version",
+    "features",
+    "categorical_features",
+    "classes",
+    "calibration",
+    "dataset_id",
+    "feature_table_id",
+    "trained_at",
+    "cat_missing_token"
+  ],
+  "title": "ModelPackageManifest",
+  "type": "object"
+}

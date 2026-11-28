@@ -1,0 +1,269 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Архитектура Trust Issues</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE work: technical architecture shown to a jury and bank engineers
+   IDEA a transit-style system map: one bold route (the payment) through stations, zones as colour fields
+   PICTURE large SVG: bank systems -> synchronous green route -> event bus -> five async planes
+   COLOUR white ground, ink #0b0b10, signal green #00a862 for the sync path, mist #eafaf2 zones; night #07130d
+   TYPE Space Grotesk 500/600 + Inter
+   LAYOUT title across the top, diagram full width beneath, latency strip, then component table and abstractions */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#07130d);--ink:light-dark(#0b0b10,#e8f3ec);--mute:light-dark(#55606a,#9db3a6);--green:light-dark(#00a862,#2fd18a);--mist:light-dark(#eafaf2,#0e2a1c);--card:light-dark(#ffffff,#0b1d14);--line:light-dark(#d6e3dc,#1f3d2d);--on:light-dark(#ffffff,#04140b)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+.band{padding:clamp(28px,4vw,56px) max(5vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+h1,h2{font-family:"Space Grotesk",Inter,sans-serif;font-weight:600;letter-spacing:-.02em;line-height:1.05;text-wrap:balance;margin:0}
+h1{font-size:clamp(32px,4.4vw,50px);max-width:22ch}
+h2{font-size:clamp(24px,2.6vw,32px);margin-bottom:16px}
+.lede{font-size:17px;max-width:68ch;color:var(--mute);margin:14px 0 0}
+.top{border-bottom:1px solid var(--line)}
+.scroll{overflow-x:auto}
+figure{margin:24px 0 0}
+.map{display:block;width:100%;min-width:760px;height:auto}
+figcaption{font-size:14px;color:var(--mute);margin-top:10px;max-width:80ch}
+.map text{font-family:Inter,sans-serif;font-size:12px;fill:var(--ink);paint-order:stroke;stroke:var(--bg);stroke-width:4px;stroke-linejoin:round}
+.map .t{font-size:13.5px;font-weight:600;stroke:none}
+.map .s{font-size:11.5px;fill:var(--mute);stroke:none}
+.map .h{font-family:"Space Grotesk",sans-serif;font-size:14px;font-weight:600;stroke:none}
+.map .z{fill:var(--mist)}
+.map .zl{font-weight:600;fill:var(--green);stroke:none}
+.map .b{fill:var(--card);stroke:var(--line);stroke-width:1.2}
+.map .bg{fill:var(--card);stroke:var(--green);stroke-width:2}
+.map .acc{fill:var(--green)}
+.map .acc+text,.map .on{fill:var(--on);stroke:none}
+.map .ext{fill:none;stroke:var(--mute);stroke-width:1.2;stroke-dasharray:5 4}
+.map .col{fill:var(--mist);opacity:.6}
+.map .bus{fill:var(--ink)}
+.map .busl{fill:var(--bg);stroke:none;font-family:"Space Grotesk",sans-serif;font-size:15px;font-weight:600}
+.map .a{stroke:var(--mute);stroke-width:1.4;fill:none}
+.map .ag{stroke:var(--green);stroke-width:2.6;fill:none}
+.map .lab{fill:var(--mute)}
+.map .lg{fill:var(--green);font-weight:600}
+.budget{margin-top:28px;display:grid;grid-template-columns:auto minmax(0,1fr);gap:8px 18px;align-items:center}
+.budget b{font-family:"Space Grotesk",sans-serif;font-size:32px;font-weight:600;white-space:nowrap}
+.bar{display:flex;height:44px;border-radius:6px;overflow:hidden;border:1px solid var(--line)}
+.bar span{display:flex;align-items:center;padding:0 8px;font-size:13px;white-space:nowrap;overflow:hidden;color:var(--on);background:var(--green);border-right:1px solid var(--bg)}
+.bar span.r{background:var(--mist);color:var(--mute);border:0}
+.bar span.l{background:color-mix(in srgb,var(--green) 70%,var(--bg))}
+.note{font-size:14px;color:var(--mute);grid-column:2}
+table{width:100%;border-collapse:collapse;font-size:15px}
+th{font-weight:600;text-align:left;font-size:13px;color:var(--mute);border-bottom:2px solid var(--ink);padding:8px 10px}
+td{border-bottom:1px solid var(--line);padding:9px 10px;vertical-align:top}
+td:nth-child(2){font-weight:600;white-space:nowrap}
+tr.g td:first-child{color:var(--green);font-weight:600}
+.pill{display:inline-block;font-size:12.5px;padding:1px 8px;border-radius:99px;background:var(--mist);white-space:nowrap}
+.pill.s{background:var(--green);color:var(--on)}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:0 40px}
+.abs{display:grid;grid-template-columns:7em minmax(0,1fr);gap:4px 14px;padding:12px 0;border-top:1px solid var(--line)}
+.abs dt{font-family:"Space Grotesk",sans-serif;font-weight:600;font-size:18px;color:var(--green)}
+.abs dd{margin:0}
+.abs small{display:block;color:var(--mute);font-size:13.5px}
+code{font-size:13px;overflow-wrap:anywhere}
+.foot{font-size:13px;color:var(--mute);border-top:1px solid var(--line)}
+@media(max-width:600px){table{font-size:13px}th,td{padding:6px 4px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--line)}.stack td{display:flex;justify-content:space-between;gap:12px;border:0;white-space:normal;text-align:right}.stack td::before{content:attr(data-l);color:var(--mute);font-weight:400;text-align:left}.budget{grid-template-columns:1fr}.note{grid-column:1}.bar span{font-size:11px;padding:0 4px}.abs{grid-template-columns:1fr}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+<header class="band top"><div class="wrap">
+<h1>Платёж ждёт ответа только одного сервиса, всё остальное идёт через шину</h1>
+<p class="lede">Trust Issues решает судьбу перевода за 100 мс по пути Gateway → Decision → Feature Store. Признаки, граф дропов, вмешательство, кейсы и аудит работают асинхронно от одной шины событий, поэтому их сбой не задерживает платёж.</p>
+
+<figure>
+<div class="scroll">
+<svg class="map" viewBox="0 0 1000 720" role="img" aria-label="Схема архитектуры Trust Issues: платёжный хаб вызывает Gateway, тот Decision Service, который читает Feature Store; решения и события уходят в Event Bus, откуда их читают пять асинхронных плоскостей: расследование, вмешательство, управление, граф и дропы, данные.">
+<defs>
+<marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="context-stroke"/></marker>
+</defs>
+<!-- sync zone -->
+<rect class="z" x="280" y="100" width="700" height="140" rx="10"/>
+<text class="zl" x="296" y="124">Синхронный путь, p99 ≤ 100 мс</text>
+<!-- externals top -->
+<rect class="ext" x="40" y="20" width="176" height="52" rx="8"/>
+<text class="t" x="128" y="42" text-anchor="middle">Системы банка</text>
+<text class="s" x="128" y="60" text-anchor="middle">core, KYC, CRM, сессии</text>
+<rect class="ext" x="296" y="20" width="150" height="52" rx="8"/>
+<text class="t" x="371" y="42" text-anchor="middle">Платёжный хаб</text>
+<text class="s" x="371" y="60" text-anchor="middle">SEPA, SEPA Instant</text>
+<!-- row A -->
+<rect class="b" x="40" y="150" width="176" height="60" rx="8"/>
+<text class="t" x="128" y="176" text-anchor="middle">Ingestion</text>
+<text class="s" x="128" y="194" text-anchor="middle">Ingest API, адаптеры</text>
+<rect class="bg" x="296" y="150" width="150" height="60" rx="8"/>
+<text class="t" x="371" y="176" text-anchor="middle">Gateway</text>
+<text class="s" x="371" y="194" text-anchor="middle">auth, идемпотентность</text>
+<rect class="acc" x="500" y="150" width="200" height="60" rx="8"/>
+<text class="t on" x="600" y="176" text-anchor="middle">Decision Service</text>
+<text class="s on" x="600" y="194" text-anchor="middle">модели, слой решений, причины</text>
+<rect class="bg" x="760" y="150" width="200" height="60" rx="8"/>
+<text class="t" x="860" y="176" text-anchor="middle">Feature Store</text>
+<text class="s" x="860" y="194" text-anchor="middle">Redis, профили и счётчики</text>
+<!-- row A arrows -->
+<line class="a" x1="128" y1="72" x2="128" y2="148" marker-end="url(#ar)"/>
+<text class="lab" x="136" y="116">файлы, поток, метки</text>
+<line class="ag" x1="371" y1="74" x2="371" y2="148" marker-start="url(#ar)" marker-end="url(#ar)"/>
+<text class="lg" x="380" y="92">POST /v1/decision</text>
+<line class="ag" x1="446" y1="180" x2="498" y2="180" marker-end="url(#ar)"/>
+<line class="ag" x1="702" y1="180" x2="758" y2="180" marker-start="url(#ar)" marker-end="url(#ar)"/>
+<text class="lg" x="730" y="170" text-anchor="middle">1–2 мс</text>
+<line class="a" x1="128" y1="210" x2="128" y2="278" marker-end="url(#ar)"/>
+<text class="lab" x="136" y="250">events.*</text>
+<line class="a" x1="600" y1="210" x2="600" y2="278" marker-end="url(#ar)"/>
+<text class="lab" x="608" y="262">decision.made</text>
+<!-- bus -->
+<rect class="bus" x="40" y="280" width="940" height="44" rx="8"/>
+<text class="busl" x="58" y="308">Event Bus (Kafka / Redpanda): единый конверт событий, outbox, DLQ</text>
+<!-- writes back to feature store -->
+<line class="a" x1="900" y1="368" x2="900" y2="212" marker-end="url(#ar)"/>
+<text class="lab" x="908" y="262">признаки</text>
+<line class="a" x1="776" y1="368" x2="776" y2="212" marker-end="url(#ar)"/>
+<text class="lab" x="784" y="236">mule score</text>
+<!-- columns -->
+<g id="cols">
+<rect class="col" x="40" y="370" width="176" height="240" rx="10"/>
+<rect class="col" x="231" y="370" width="176" height="240" rx="10"/>
+<rect class="col" x="422" y="370" width="176" height="240" rx="10"/>
+<rect class="col" x="613" y="370" width="176" height="240" rx="10"/>
+<rect class="col" x="804" y="370" width="176" height="240" rx="10"/>
+</g>
+<text class="h" x="54" y="394">Расследование</text>
+<text class="h" x="245" y="394">Вмешательство</text>
+<text class="h" x="436" y="394">Управление</text>
+<text class="h" x="627" y="394">Граф и дропы</text>
+<text class="h" x="818" y="394">Данные</text>
+<!-- bus to columns -->
+<line class="a" x1="80" y1="324" x2="80" y2="368" marker-end="url(#ar)"/><text class="lab" x="88" y="352">cases, mule_alerts</text>
+<line class="a" x1="271" y1="324" x2="271" y2="368" marker-end="url(#ar)"/><text class="lab" x="279" y="352">decisions</text>
+<line class="a" x1="462" y1="324" x2="462" y2="368" marker-end="url(#ar)"/><text class="lab" x="470" y="352">все события</text>
+<line class="a" x1="653" y1="324" x2="653" y2="368" marker-end="url(#ar)"/><text class="lab" x="661" y="352">transactions</text>
+<line class="a" x1="844" y1="324" x2="844" y2="368" marker-end="url(#ar)"/><text class="lab" x="852" y="352">events.*</text>
+<!-- boxes in columns -->
+<g>
+<rect class="b" x="52" y="408" width="152" height="40" rx="6"/><text class="t" x="128" y="433" text-anchor="middle">Case Service</text>
+<rect class="b" x="52" y="456" width="152" height="40" rx="6"/><text class="t" x="128" y="481" text-anchor="middle">Analyst Console</text>
+<rect class="b" x="52" y="504" width="152" height="40" rx="6"/><text class="t" x="128" y="529" text-anchor="middle">Explainer (Claude)</text>
+<rect class="b" x="243" y="408" width="152" height="40" rx="6"/><text class="t" x="319" y="433" text-anchor="middle">Intervention</text>
+<rect class="b" x="243" y="456" width="152" height="40" rx="6"/><text class="t" x="319" y="481" text-anchor="middle">Notification</text>
+<rect class="b" x="243" y="504" width="152" height="40" rx="6"/><text class="t" x="319" y="529" text-anchor="middle">Доверенный контакт</text>
+<rect class="b" x="434" y="408" width="152" height="32" rx="6"/><text class="t" x="510" y="429" text-anchor="middle">Config Service</text>
+<rect class="b" x="434" y="446" width="152" height="32" rx="6"/><text class="t" x="510" y="467" text-anchor="middle">Model Registry</text>
+<rect class="b" x="434" y="484" width="152" height="32" rx="6"/><text class="t" x="510" y="505" text-anchor="middle">Training Service</text>
+<rect class="b" x="434" y="522" width="152" height="32" rx="6"/><text class="t" x="510" y="543" text-anchor="middle">Monitoring</text>
+<rect class="b" x="434" y="560" width="152" height="32" rx="6"/><text class="t" x="510" y="581" text-anchor="middle">Audit Log</text>
+<rect class="b" x="625" y="408" width="152" height="40" rx="6"/><text class="t" x="701" y="433" text-anchor="middle">Graph Service</text>
+<rect class="b" x="625" y="456" width="152" height="40" rx="6"/><text class="t" x="701" y="481" text-anchor="middle">Mule Detector</text>
+<rect class="b" x="625" y="504" width="152" height="40" rx="6"/><text class="t" x="701" y="529" text-anchor="middle">Watchlist</text>
+<rect class="b" x="816" y="408" width="152" height="40" rx="6"/><text class="t" x="892" y="433" text-anchor="middle">Dataset Service</text>
+<rect class="b" x="816" y="456" width="152" height="40" rx="6"/><text class="t" x="892" y="481" text-anchor="middle">Feature Pipeline</text>
+<rect class="b" x="816" y="504" width="152" height="40" rx="6"/><text class="t" x="892" y="529" text-anchor="middle">Raw и Offline Store</text>
+<rect class="b" x="816" y="552" width="152" height="40" rx="6"/><text class="t" x="892" y="577" text-anchor="middle">Генератор данных</text>
+</g>
+<!-- externals bottom -->
+<line class="a" x1="128" y1="612" x2="128" y2="656" marker-start="url(#ar)" marker-end="url(#ar)"/>
+<text class="lab" x="136" y="640">разбор кейсов</text>
+<line class="a" x1="319" y1="612" x2="319" y2="656" marker-end="url(#ar)"/>
+<text class="lab" x="327" y="640">вопросы, cooling-off</text>
+<line class="a" x1="701" y1="612" x2="701" y2="656" marker-end="url(#ar)"/>
+<text class="lab" x="709" y="640">account.action_requested</text>
+<rect class="ext" x="40" y="658" width="176" height="52" rx="8"/>
+<text class="t" x="128" y="680" text-anchor="middle">Фрод-аналитики</text>
+<text class="s" x="128" y="698" text-anchor="middle">сотрудники BoC</text>
+<rect class="ext" x="231" y="658" width="176" height="52" rx="8"/>
+<text class="t" x="319" y="680" text-anchor="middle">Клиент</text>
+<text class="s" x="319" y="698" text-anchor="middle">приложение, SMS, звонок</text>
+<rect class="ext" x="613" y="658" width="176" height="52" rx="8"/>
+<text class="t" x="701" y="680" text-anchor="middle">Core banking</text>
+<text class="s" x="701" y="698" text-anchor="middle">ограничение счёта дропа</text>
+</svg>
+</div>
+<figcaption>Зелёным выделен путь, который платёж ждёт синхронно. Пунктир показывает системы банка и людей за пределами Trust Issues. Тонкие стрелки асинхронные: топики шины и вебхуки. Mule Detector и Feature Pipeline пишут в Feature Store заранее, поэтому Decision только читает. Обучение моделей идёт в фоне и на решения не влияет, пока человек не одобрил новую версию.</figcaption>
+</figure>
+
+<div class="budget">
+<b>100 мс</b>
+<div class="bar" role="img" aria-label="Бюджет задержки: Gateway 5 мс, признаки 5, модели 15, слой решений 2, публикация 1, запас 72">
+<span style="width:5%" title="Gateway 5 мс">5</span><span class="l" style="width:5%" title="Признаки 5 мс">5</span><span style="width:15%">модели 15</span><span class="l" style="width:3%" title="Слой решений 2 мс">2</span><span style="width:2%" title="Публикация 1 мс"></span><span class="r" style="width:70%">запас 72 мс</span>
+</div>
+<p class="note" style="margin:0">Бюджет p99 по шагам: Gateway 5, чтение признаков 5, модели 15, слой решений 2, публикация 1, запас 72. Это цели для прототипа, не замеры. Если ответа нет за тайм-аут, банк сам проводит платёж по своим старым правилам (fail-open) и сверяет получателя с watchlist у себя.</p>
+</div>
+</div></header>
+
+<section class="band"><div class="wrap">
+<h2>Платёж синхронно ждёт только четыре компонента из двадцати трёх</h2>
+<div class="scroll">
+<table class="stack">
+<thead><tr><th>Плоскость</th><th>Компонент</th><th>Отвечает за</th><th>Путь</th><th>Хранилище</th></tr></thead>
+<tbody>
+<tr><td>Вход</td><td>Ingestion</td><td>Адаптеры источников: выгрузка банка, песочница BoC, Jinius, генератор. Все пишут через один Ingest API и приводят данные к единому Event</td><td><span class="pill">асинхр.</span></td><td>нет</td></tr>
+<tr class="g"><td>Синхронный путь</td><td>Gateway</td><td>mTLS, аутентификация систем банка, rate limit, тайм-аут. Fail-open делает сам банк по тайм-ауту. На хакатоне не делаем</td><td><span class="pill s">синхр.</span></td><td>нет</td></tr>
+<tr class="g"><td>Синхронный путь</td><td>Decision Service</td><td>Без состояния: признаки → модели 1 и 2 → слой решений → решение (ALLOW … HOLD) и три причины по TreeSHAP; идемпотентность по payment_id, режим SHADOW/LIVE, при сбое модели работают только жёсткие правила</td><td><span class="pill s">синхр.</span></td><td>Redis (идемпотентность)</td></tr>
+<tr class="g"><td>Синхронный путь</td><td>Feature Store</td><td>Онлайн-признаки клиента, получателя и устройства: p95 сумм, новизна IBAN, mule_score</td><td><span class="pill s">чтение</span></td><td>Redis</td></tr>
+<tr><td>Шина</td><td>Event Bus</td><td>Единый конверт событий, outbox, повторы, DLQ на каждый топик</td><td><span class="pill">асинхр.</span></td><td>Redpanda</td></tr>
+<tr><td>Данные</td><td>Feature Pipeline</td><td>Считает признаки одним кодом для онлайна и обучения; для обучения берёт только строки с known_at не позже момента решения</td><td><span class="pill">асинхр.</span></td><td>Redis, Parquet</td></tr>
+<tr><td>Данные</td><td>Dataset Service</td><td>Принимает файлы, поток событий и метки по контракту, проверяет их и выпускает отчёт; фиксирует неизменяемую версию датасета</td><td><span class="pill">асинхр.</span></td><td>Parquet</td></tr>
+<tr><td>Данные</td><td>Raw и Offline Store</td><td>Сырые данные только на добавление, у каждой строки event_time и known_at; журнал решений для обучения и симуляции</td><td><span class="pill">асинхр.</span></td><td>Parquet</td></tr>
+<tr><td>Данные</td><td>Генератор данных</td><td>Синтетика: около 2000 клиентов, 300 тыс. транзакций, 1% мошенничества, 30 дропов; загружается через тот же Ingest API</td><td><span class="pill">офлайн</span></td><td>Parquet</td></tr>
+<tr><td>Граф и дропы</td><td>Graph Service</td><td>Граф счетов, IBAN, устройств и получателей; запросы по соседям</td><td><span class="pill">асинхр.</span></td><td>NetworkX в памяти → Neo4j</td></tr>
+<tr><td>Граф и дропы</td><td>Mule Detector</td><td>Считает признаки счёта и вызывает модель 3; пороги действий подобраны под мощность аналитиков. После отказа аналитика счёт 30 дней не выше MONITOR. Только счета BoC; внешние IBAN — по watchlist. mule_score идёт в модель 1 признаками payee_mule_score и sender_mule_score</td><td><span class="pill">асинхр.</span></td><td>PostgreSQL</td></tr>
+<tr><td>Граф и дропы</td><td>Watchlist</td><td>Подтверждённые дропы и IBAN; пишет Case Service после решения аналитика, плюс обмен по PSR. Жёсткое правило слоя решений: HOLD, для давнего получателя COOLING_OFF. В модели не идёт; при fail-open банк сверяет хэши у себя. Сборные счета бирж и EMI — только связкой IBAN + reference</td><td><span class="pill s">чтение</span></td><td>Redis</td></tr>
+<tr><td>Вмешательство</td><td>Intervention</td><td>Вопросы, cooling-off, сроки ожидания; каждый платёж закрывается вебхуком payment.release или payment.cancel</td><td><span class="pill">асинхр.</span></td><td>PostgreSQL</td></tr>
+<tr><td>Вмешательство</td><td>Notification</td><td>SMS, push, вебхуки банку: decision.escalated, cooling_off.expired</td><td><span class="pill">асинхр.</span></td><td>нет</td></tr>
+<tr><td>Вмешательство</td><td>Доверенный контакт</td><td>Уведомляет родственника уязвимого клиента и принимает его ответ</td><td><span class="pill">асинхр.</span></td><td>PostgreSQL</td></tr>
+<tr><td>Расследование</td><td>Case Service</td><td>Одна очередь кейсов для платежей и счетов; final_label идёт меткой в обучение</td><td><span class="pill">асинхр.</span></td><td>PostgreSQL</td></tr>
+<tr><td>Расследование</td><td>Analyst Console</td><td>React и Cytoscape: кейс, граф связей, кнопки действий из каталога</td><td><span class="pill">асинхр.</span></td><td>нет</td></tr>
+<tr><td>Расследование</td><td>Explainer</td><td>Claude API пишет понятный текст причин для аналитика; на решение не влияет</td><td><span class="pill">асинхр.</span></td><td>нет</td></tr>
+<tr><td>Управление</td><td>Config Service</td><td>Конфигурация решений с версиями: бюджеты трения, пороги под версию модели, жёсткие правила, holdout. Меняется через /v1/decision-config после симуляции; в репозитории LIVE, в пилоте SHADOW</td><td><span class="pill">асинхр.</span></td><td>PostgreSQL</td></tr>
+<tr><td>Управление</td><td>Training Service</td><td>Обучает модели в порядке 3 → 1 → 2 на версии датасета, калибрует, запускает автопроверки, собирает черновик порогов, проверяет на нём контрольные случаи и готовит отчёт</td><td><span class="pill">офлайн</span></td><td>Parquet</td></tr>
+<tr><td>Управление</td><td>Model Registry</td><td>Версии моделей: CANDIDATE → CHALLENGER → CHAMPION → RETIRED. Выпуск только после одобрения человеком, откат одной командой</td><td><span class="pill">офлайн</span></td><td>папки версий</td></tr>
+<tr><td>Управление</td><td>Monitoring</td><td>Дрейф признаков и оценок, калибровка на свежих метках, доля вмешательств против бюджета; даёт повод переобучить</td><td><span class="pill">асинхр.</span></td><td>Parquet</td></tr>
+<tr><td>Управление</td><td>Audit Log</td><td>Каждое решение с входом, версиями модели и конфигурации и причинами; hash chain, экспорт для регулятора</td><td><span class="pill">асинхр.</span></td><td>PostgreSQL</td></tr>
+</tbody>
+</table>
+</div>
+</div></section>
+
+<section class="band" style="background:var(--mist)"><div class="wrap">
+<h2>Шесть абстракций, общих для платежей и дропов</h2>
+<div class="grid">
+<dl class="abs"><dt>Event</dt><dd>Один конверт для всех источников<small><code>type, subject, time, data, schema_version</code></small></dd></dl>
+<dl class="abs"><dt>Feature</dt><dd>Описан один раз, считается и онлайн, и офлайн<small><code>@feature(key, window, version)</code></small></dd></dl>
+<dl class="abs"><dt>Model</dt><dd>Один протокол для трёх моделей: влияние мошенника, тип схемы, дроп<small><code>predict(features) → Prediction(p, reasons)</code></small></dd></dl>
+<dl class="abs"><dt>Policy</dt><dd>Слой решений: пороги из бюджетов трения под версию модели, жёсткие правила, порог существенности, holdout<small><code>свой счёт → ALLOW; watchlist → HOLD; до €1 000 не выше WARN</code></small></dd></dl>
+<dl class="abs"><dt>Action</dt><dd>Один каталог действий для платежа и для счёта<small><code>ALLOW … HOLD для платежа; MONITOR, HOLD_INBOUND, RESTRICT_OUTBOUND, FREEZE_AND_REPORT для счёта</code></small></dd></dl>
+<dl class="abs"><dt>Case</dt><dd>Одна очередь для аналитика, итог возвращается метками<small><code>final_label → Training</code></small></dd></dl>
+</div>
+</div></section>
+
+<section class="band"><div class="wrap">
+<h2>Каждый модуль меняется отдельно: на границах только артефакты с версией</h2>
+<p class="lede">Модули не читают чужие хранилища и чужой код. Они обмениваются шестью артефактами: версия датасета, таблица признаков, пакет модели, конфигурация решений, журнал решений, метки. Тесты каждого модуля работают на образцах этих артефактов, поэтому правка внутри модуля не трогает соседей.</p>
+<div class="scroll">
+<table class="stack">
+<thead><tr><th>Модуль</th><th>Вход</th><th>Выход</th></tr></thead>
+<tbody>
+<tr><td>Источники</td><td>seed, внешние API</td><td>файлы по контракту загрузки</td></tr>
+<tr><td>Загрузка</td><td>файлы, события, метки</td><td>версия датасета, отчёт проверки</td></tr>
+<tr><td>Признаки</td><td>версия датасета, «субъект + момент»</td><td>таблица признаков с feature_set_version</td></tr>
+<tr><td>Обучение</td><td>таблица признаков, метки</td><td>пакет модели: модель, калибратор, список признаков, отчёт</td></tr>
+<tr><td>Исполнение модели</td><td>пакет модели, вектор признаков</td><td>вероятность и три причины</td></tr>
+<tr><td>Слой решений</td><td>оценки моделей, факты платежа, конфигурация</td><td>решение; пороги из бюджетов</td></tr>
+<tr><td>Реестр</td><td>пакеты моделей, одобрение</td><td>текущая версия каждой модели</td></tr>
+<tr><td>Дропы</td><td>признаки счёта, пакет модели 3</td><td>mule_score, алерты</td></tr>
+<tr><td>После решения</td><td>журнал решений</td><td>метки, watchlist</td></tr>
+<tr><td>Мониторинг</td><td>журнал решений, метки</td><td>дрейф, калибровка</td></tr>
+<tr><td>Интерфейсы</td><td>только HTTP API</td><td>—</td></tr>
+</tbody>
+</table>
+</div>
+</div></section>
+
+<footer class="band foot"><div class="wrap">Стек прототипа: Python 3.12, FastAPI, Pydantic, CatBoost, DuckDB, Redpanda, Redis, PostgreSQL, Parquet, NetworkX, React, Vite, Cytoscape.js. Развёртывание on-prem: docker-compose для демо, Helm для банка. Данные в демо синтетические.</div></footer>
+</body>
+</html>

@@ -1,0 +1,759 @@
+{
+  "feature_set_version": "fs-1.0",
+  "payment": [
+    {
+      "name": "amount_eur_log",
+      "kind": "number",
+      "group": "payment",
+      "reason_code": "AMOUNT_X_P95",
+      "description": "log1p(сумма в EUR)",
+      "categorical": false
+    },
+    {
+      "name": "amount_x_p95",
+      "kind": "number",
+      "group": "payment",
+      "reason_code": "AMOUNT_X_P95",
+      "description": "Сумма / p95 исходящих за 180 дней, без смешивания с сегментом",
+      "categorical": false
+    },
+    {
+      "name": "amount_vs_max",
+      "kind": "number",
+      "group": "payment",
+      "reason_code": "AMOUNT_X_P95",
+      "description": "Сумма / исторический максимум исходящих",
+      "categorical": false
+    },
+    {
+      "name": "amount_share_of_balance",
+      "kind": "number",
+      "group": "payment",
+      "reason_code": "AMOUNT_X_P95",
+      "description": "Сумма / остаток счёта списания на момент платежа",
+      "categorical": false
+    },
+    {
+      "name": "amount_vs_income",
+      "kind": "number",
+      "group": "payment",
+      "reason_code": "AMOUNT_X_P95",
+      "description": "Сумма / верхняя граница месячного дохода (INCOME_BAND_UPPER_EUR)",
+      "categorical": false
+    },
+    {
+      "name": "is_round_amount",
+      "kind": "bool",
+      "group": "payment",
+      "reason_code": null,
+      "description": "Сумма кратна 100 EUR",
+      "categorical": false
+    },
+    {
+      "name": "payment_type",
+      "kind": "category",
+      "group": "payment",
+      "reason_code": "INSTANT_PAYMENT",
+      "description": "SEPA_INSTANT / SEPA_CT / SWIFT / INTERNAL",
+      "categorical": true
+    },
+    {
+      "name": "currency_differs",
+      "kind": "bool",
+      "group": "payment",
+      "reason_code": null,
+      "description": "Валюта платежа не валюта счёта",
+      "categorical": false
+    },
+    {
+      "name": "remittance_keywords",
+      "kind": "category",
+      "group": "payment",
+      "reason_code": "SUSPICIOUS_REFERENCE",
+      "description": "Группа ключевых слов назначения: INVESTMENT / SAFE_ACCOUNT / COLLATERAL / TAX / NONE",
+      "categorical": true
+    },
+    {
+      "name": "remittance_empty",
+      "kind": "bool",
+      "group": "payment",
+      "reason_code": "SUSPICIOUS_REFERENCE",
+      "description": "Назначение пустое",
+      "categorical": false
+    },
+    {
+      "name": "remittance_name_mismatch",
+      "kind": "bool",
+      "group": "payment",
+      "reason_code": "SUSPICIOUS_REFERENCE",
+      "description": "Назначение не сходится с получателем",
+      "categorical": false
+    },
+    {
+      "name": "channel",
+      "kind": "category",
+      "group": "payment",
+      "reason_code": null,
+      "description": "MOBILE / WEB / BRANCH",
+      "categorical": true
+    },
+    {
+      "name": "channel_unusual",
+      "kind": "bool",
+      "group": "payment",
+      "reason_code": "UNUSUAL_BEHAVIOUR",
+      "description": "Канал не совпадает с primary_channel клиента",
+      "categorical": false
+    },
+    {
+      "name": "hour_vs_usual",
+      "kind": "number",
+      "group": "payment",
+      "reason_code": "UNUSUAL_BEHAVIOUR",
+      "description": "Доля исходящих клиента за 180 дней в этот час суток",
+      "categorical": false
+    },
+    {
+      "name": "minutes_since_login",
+      "kind": "number",
+      "group": "payment",
+      "reason_code": "UNUSUAL_BEHAVIOUR",
+      "description": "Минут от входа в сессию до платежа",
+      "categorical": false
+    },
+    {
+      "name": "payee_is_new",
+      "kind": "bool",
+      "group": "payee",
+      "reason_code": "NEW_PAYEE",
+      "description": "Клиент раньше не платил этому IBAN",
+      "categorical": false
+    },
+    {
+      "name": "minutes_since_payee_added",
+      "kind": "number",
+      "group": "payee",
+      "reason_code": "NEW_PAYEE",
+      "description": "Минут с Payee.created_at",
+      "categorical": false
+    },
+    {
+      "name": "payee_prior_payments_60d",
+      "kind": "number",
+      "group": "payee",
+      "reason_code": "REPEAT_GROWING_PAYEE",
+      "description": "Платежей клиента этому IBAN за 60 дней",
+      "categorical": false
+    },
+    {
+      "name": "payee_amount_growth",
+      "kind": "number",
+      "group": "payee",
+      "reason_code": "REPEAT_GROWING_PAYEE",
+      "description": "Сумма / медиана прошлых платежей этому IBAN",
+      "categorical": false
+    },
+    {
+      "name": "payee_institution_type",
+      "kind": "category",
+      "group": "payee",
+      "reason_code": "CRYPTO_OR_EMI_PAYEE",
+      "description": "BANK / NEOBANK / EMI / CRYPTO_VASP / UNKNOWN",
+      "categorical": true
+    },
+    {
+      "name": "payee_bank_code",
+      "kind": "category",
+      "group": "payee",
+      "reason_code": "CRYPTO_OR_EMI_PAYEE",
+      "description": "Код банка из IBAN (iban_bank_code)",
+      "categorical": true
+    },
+    {
+      "name": "payee_country",
+      "kind": "category",
+      "group": "payee",
+      "reason_code": "FIRST_FOREIGN_TRANSFER",
+      "description": "Страна IBAN получателя",
+      "categorical": true
+    },
+    {
+      "name": "payee_country_differs",
+      "kind": "bool",
+      "group": "payee",
+      "reason_code": "FIRST_FOREIGN_TRANSFER",
+      "description": "Страна получателя не страна проживания",
+      "categorical": false
+    },
+    {
+      "name": "first_foreign_180d",
+      "kind": "bool",
+      "group": "payee",
+      "reason_code": "FIRST_FOREIGN_TRANSFER",
+      "description": "Первый зарубежный перевод за 180 дней",
+      "categorical": false
+    },
+    {
+      "name": "vop_result",
+      "kind": "category",
+      "group": "payee",
+      "reason_code": "VOP_MISMATCH_OVERRIDDEN",
+      "description": "MATCH / CLOSE_MATCH / NO_MATCH / NOT_AVAILABLE",
+      "categorical": true
+    },
+    {
+      "name": "vop_overridden",
+      "kind": "bool",
+      "group": "payee",
+      "reason_code": "VOP_MISMATCH_OVERRIDDEN",
+      "description": "Клиент подтвердил перевод несмотря на несовпадение",
+      "categorical": false
+    },
+    {
+      "name": "payee_name_type",
+      "kind": "category",
+      "group": "payee",
+      "reason_code": null,
+      "description": "PERSON / COMPANY / UNKNOWN",
+      "categorical": true
+    },
+    {
+      "name": "payee_boc_senders_7d",
+      "kind": "number",
+      "group": "payee",
+      "reason_code": "PAYEE_MANY_SENDERS",
+      "description": "Разных клиентов BoC платили этому IBAN за 7 дней",
+      "categorical": false
+    },
+    {
+      "name": "payee_boc_senders_30d",
+      "kind": "number",
+      "group": "payee",
+      "reason_code": "PAYEE_MANY_SENDERS",
+      "description": "То же за 30 дней",
+      "categorical": false
+    },
+    {
+      "name": "payee_new_senders_48h",
+      "kind": "number",
+      "group": "payee",
+      "reason_code": "PAYEE_MANY_SENDERS",
+      "description": "Отправителей за 48 ч, впервые заплативших за 30 дней",
+      "categorical": false
+    },
+    {
+      "name": "payee_mule_score",
+      "kind": "number",
+      "group": "payee",
+      "reason_code": "PAYEE_MULE_SCORE",
+      "description": "mule_score счёта получателя (модель 3), максимум за 24 ч",
+      "categorical": false
+    },
+    {
+      "name": "age",
+      "kind": "number",
+      "group": "customer",
+      "reason_code": "VULNERABILITY",
+      "description": "Возраст в годах",
+      "categorical": false
+    },
+    {
+      "name": "protection_mode",
+      "kind": "category",
+      "group": "customer",
+      "reason_code": "VULNERABILITY",
+      "description": "STANDARD / ENHANCED",
+      "categorical": true
+    },
+    {
+      "name": "self_declared_vulnerability",
+      "kind": "bool",
+      "group": "customer",
+      "reason_code": "VULNERABILITY",
+      "description": "Клиент сам попросил доп. защиту",
+      "categorical": false
+    },
+    {
+      "name": "previous_fraud_victim",
+      "kind": "bool",
+      "group": "customer",
+      "reason_code": "VULNERABILITY",
+      "description": "Был жертвой мошенничества",
+      "categorical": false
+    },
+    {
+      "name": "digital_days",
+      "kind": "number",
+      "group": "customer",
+      "reason_code": "VULNERABILITY",
+      "description": "Дней с digital_since; NaN, если не входил",
+      "categorical": false
+    },
+    {
+      "name": "customer_type",
+      "kind": "category",
+      "group": "customer",
+      "reason_code": null,
+      "description": "RETAIL / SME / CORPORATE",
+      "categorical": true
+    },
+    {
+      "name": "employment_status",
+      "kind": "category",
+      "group": "customer",
+      "reason_code": null,
+      "description": "EMPLOYED / SELF_EMPLOYED / RETIRED / STUDENT / UNEMPLOYED",
+      "categorical": true
+    },
+    {
+      "name": "income_band",
+      "kind": "number",
+      "group": "customer",
+      "reason_code": null,
+      "description": "IncomeBand.rank: 0..3",
+      "categorical": false
+    },
+    {
+      "name": "kyc_risk_rating",
+      "kind": "category",
+      "group": "customer",
+      "reason_code": null,
+      "description": "LOW / MEDIUM / HIGH",
+      "categorical": true
+    },
+    {
+      "name": "customer_tenure_days",
+      "kind": "number",
+      "group": "customer",
+      "reason_code": null,
+      "description": "Дней с customer_since",
+      "categorical": false
+    },
+    {
+      "name": "account_age_days",
+      "kind": "number",
+      "group": "customer",
+      "reason_code": null,
+      "description": "Дней с opened_at счёта списания",
+      "categorical": false
+    },
+    {
+      "name": "has_trusted_contact",
+      "kind": "bool",
+      "group": "customer",
+      "reason_code": null,
+      "description": "Назначено доверенное лицо",
+      "categorical": false
+    },
+    {
+      "name": "history_days",
+      "kind": "number",
+      "group": "history",
+      "reason_code": null,
+      "description": "Дней истории клиента",
+      "categorical": false
+    },
+    {
+      "name": "n_payees_180d",
+      "kind": "number",
+      "group": "history",
+      "reason_code": "NEW_PAYEE",
+      "description": "Уникальных получателей за 180 дней",
+      "categorical": false
+    },
+    {
+      "name": "n_payments_180d",
+      "kind": "number",
+      "group": "history",
+      "reason_code": "NEW_PAYEE",
+      "description": "Исходящих переводов за 180 дней",
+      "categorical": false
+    },
+    {
+      "name": "p95_amount",
+      "kind": "number",
+      "group": "history",
+      "reason_code": "AMOUNT_X_P95",
+      "description": "p95 исходящих за 180 дней, EUR",
+      "categorical": false
+    },
+    {
+      "name": "out_count_30d",
+      "kind": "number",
+      "group": "history",
+      "reason_code": "NEW_PAYEE",
+      "description": "Исходящих за 30 дней",
+      "categorical": false
+    },
+    {
+      "name": "new_payees_30d",
+      "kind": "number",
+      "group": "history",
+      "reason_code": "NEW_PAYEE",
+      "description": "Новых получателей за 30 дней",
+      "categorical": false
+    },
+    {
+      "name": "max_balance_share_hist",
+      "kind": "number",
+      "group": "history",
+      "reason_code": "AMOUNT_X_P95",
+      "description": "Максимальная доля баланса в одном платеже за 180 дней",
+      "categorical": false
+    },
+    {
+      "name": "supplier_share",
+      "kind": "number",
+      "group": "history",
+      "reason_code": null,
+      "description": "Доля исходящих категории SUPPLIER",
+      "categorical": false
+    },
+    {
+      "name": "savings_moved_7d",
+      "kind": "number",
+      "group": "money_movement",
+      "reason_code": "SAVINGS_DRAINED",
+      "description": "EUR со SAVINGS/DEPOSIT на текущий счёт за 7 дней",
+      "categorical": false
+    },
+    {
+      "name": "loan_or_overdraft_7d",
+      "kind": "number",
+      "group": "money_movement",
+      "reason_code": "NEW_LOAN",
+      "description": "EUR LOAN_DISBURSEMENT / овердрафта за 7 дней",
+      "categorical": false
+    },
+    {
+      "name": "amount_to_new_payees_24h",
+      "kind": "number",
+      "group": "money_movement",
+      "reason_code": "SPLIT_PAYMENTS",
+      "description": "EUR новым получателям за 24 ч, включая текущий",
+      "categorical": false
+    },
+    {
+      "name": "count_to_new_payees_24h",
+      "kind": "number",
+      "group": "money_movement",
+      "reason_code": "SPLIT_PAYMENTS",
+      "description": "Платежей новым получателям за 24 ч, включая текущий",
+      "categorical": false
+    },
+    {
+      "name": "device_age_hours",
+      "kind": "number",
+      "group": "session",
+      "reason_code": "NEW_DEVICE_24H",
+      "description": "Часов с Device.first_seen_at",
+      "categorical": false
+    },
+    {
+      "name": "device_platform",
+      "kind": "category",
+      "group": "session",
+      "reason_code": "NEW_DEVICE_24H",
+      "description": "IOS / ANDROID / WEB",
+      "categorical": true
+    },
+    {
+      "name": "device_is_trusted",
+      "kind": "bool",
+      "group": "session",
+      "reason_code": "NEW_DEVICE_24H",
+      "description": "Устройство привязано и подтверждено",
+      "categorical": false
+    },
+    {
+      "name": "on_active_call",
+      "kind": "bool",
+      "group": "session",
+      "reason_code": "ON_ACTIVE_CALL",
+      "description": "Активный звонок; NaN = неизвестно",
+      "categorical": false
+    },
+    {
+      "name": "call_detection_available",
+      "kind": "bool",
+      "group": "session",
+      "reason_code": null,
+      "description": "Платформа умеет видеть звонок (ANDROID)",
+      "categorical": false
+    },
+    {
+      "name": "remote_access_active",
+      "kind": "bool",
+      "group": "session",
+      "reason_code": "REMOTE_ACCESS",
+      "description": "Удалённый доступ сейчас; NaN = неизвестно",
+      "categorical": false
+    },
+    {
+      "name": "screen_sharing_active",
+      "kind": "bool",
+      "group": "session",
+      "reason_code": "REMOTE_ACCESS",
+      "description": "Демонстрация экрана; NaN = неизвестно",
+      "categorical": false
+    },
+    {
+      "name": "limit_raised_hours_ago",
+      "kind": "number",
+      "group": "session",
+      "reason_code": "LIMIT_RAISED",
+      "description": "Часов с limit_changed_at; NaN, если не менялся",
+      "categorical": false
+    },
+    {
+      "name": "password_reset_7d",
+      "kind": "bool",
+      "group": "session",
+      "reason_code": "UNUSUAL_BEHAVIOUR",
+      "description": "Сброс пароля за 7 дней",
+      "categorical": false
+    },
+    {
+      "name": "payee_added_in_session",
+      "kind": "bool",
+      "group": "session",
+      "reason_code": "UNUSUAL_BEHAVIOUR",
+      "description": "Получатель добавлен в этой сессии",
+      "categorical": false
+    },
+    {
+      "name": "iban_pasted",
+      "kind": "bool",
+      "group": "session",
+      "reason_code": "UNUSUAL_BEHAVIOUR",
+      "description": "IBAN вставлен, а не набран",
+      "categorical": false
+    },
+    {
+      "name": "ip_country_differs",
+      "kind": "bool",
+      "group": "session",
+      "reason_code": "UNUSUAL_BEHAVIOUR",
+      "description": "Страна IP не страна проживания",
+      "categorical": false
+    },
+    {
+      "name": "vpn_or_proxy",
+      "kind": "bool",
+      "group": "session",
+      "reason_code": "UNUSUAL_BEHAVIOUR",
+      "description": "Сессия через VPN или прокси",
+      "categorical": false
+    },
+    {
+      "name": "session_duration_s",
+      "kind": "number",
+      "group": "session",
+      "reason_code": "UNUSUAL_BEHAVIOUR",
+      "description": "Длительность сессии, с (после MVP: обычно NaN)",
+      "categorical": false
+    },
+    {
+      "name": "amount_pasted",
+      "kind": "bool",
+      "group": "session",
+      "reason_code": "UNUSUAL_BEHAVIOUR",
+      "description": "Сумма вставлена (после MVP: обычно NaN)",
+      "categorical": false
+    },
+    {
+      "name": "bank_fraud_score",
+      "kind": "number",
+      "group": "external",
+      "reason_code": "BANK_FRAUD_SCORE",
+      "description": "Скор фрод-системы банка 0–1",
+      "categorical": false
+    },
+    {
+      "name": "sender_mule_score",
+      "kind": "number",
+      "group": "external",
+      "reason_code": "SENDER_MULE_SCORE",
+      "description": "mule_score счёта отправителя (модель 3)",
+      "categorical": false
+    }
+  ],
+  "account": [
+    {
+      "name": "new_senders_48h",
+      "kind": "number",
+      "group": "flow",
+      "reason_code": "MANY_NEW_SENDERS_48H",
+      "description": "Отправители за 48 ч, впервые заплатившие за 30 дней",
+      "categorical": false
+    },
+    {
+      "name": "passthrough_ratio_24h",
+      "kind": "number",
+      "group": "flow",
+      "reason_code": "PASSTHROUGH_FLOW",
+      "description": "Выведено новым получателям (кроме отменённых клиентом) / получено за 24 ч, ≤ 1; NaN, если получено < max(1000, 50% баланса)",
+      "categorical": false
+    },
+    {
+      "name": "dwell_minutes",
+      "kind": "number",
+      "group": "flow",
+      "reason_code": "PASSTHROUGH_FLOW",
+      "description": "Медиана минут между притоком и выводом за 24 ч",
+      "categorical": false
+    },
+    {
+      "name": "inflow_24h",
+      "kind": "number",
+      "group": "flow",
+      "reason_code": "PASSTHROUGH_FLOW",
+      "description": "Приток за 24 ч, EUR",
+      "categorical": false
+    },
+    {
+      "name": "inflow_vs_balance",
+      "kind": "number",
+      "group": "flow",
+      "reason_code": "PASSTHROUGH_FLOW",
+      "description": "Приток за 24 ч / остаток до притока",
+      "categorical": false
+    },
+    {
+      "name": "outflow_new_payees_count",
+      "kind": "number",
+      "group": "flow",
+      "reason_code": "PASSTHROUGH_FLOW",
+      "description": "Новых получателей вывода за 24 ч",
+      "categorical": false
+    },
+    {
+      "name": "outflow_crypto_share",
+      "kind": "number",
+      "group": "flow",
+      "reason_code": "PASSTHROUGH_FLOW",
+      "description": "Доля вывода за 24 ч на CRYPTO_VASP и EMI",
+      "categorical": false
+    },
+    {
+      "name": "cash_withdrawal_share",
+      "kind": "number",
+      "group": "flow",
+      "reason_code": "PASSTHROUGH_FLOW",
+      "description": "Доля вывода за 24 ч наличными (CASH_WITHDRAWAL)",
+      "categorical": false
+    },
+    {
+      "name": "inflow_round_share",
+      "kind": "number",
+      "group": "flow",
+      "reason_code": "VICTIM_INFLOWS",
+      "description": "Доля круглых сумм среди входящих за 7 дней",
+      "categorical": false
+    },
+    {
+      "name": "inflow_remittance_keywords",
+      "kind": "number",
+      "group": "flow",
+      "reason_code": "VICTIM_INFLOWS",
+      "description": "Доля входящих за 7 дней с ключевыми словами схем в назначении",
+      "categorical": false
+    },
+    {
+      "name": "account_age_days",
+      "kind": "number",
+      "group": "profile",
+      "reason_code": "NEW_ACCOUNT",
+      "description": "Дней с opened_at",
+      "categorical": false
+    },
+    {
+      "name": "dormant_then_active",
+      "kind": "number",
+      "group": "profile",
+      "reason_code": "NEW_ACCOUNT",
+      "description": "Дней без операций перед текущей активностью",
+      "categorical": false
+    },
+    {
+      "name": "reported_fraud_count",
+      "kind": "number",
+      "group": "links",
+      "reason_code": "REPORTED_FRAUD",
+      "description": "Подтверждённых кейсов жертв на счёт, известных на момент оценки",
+      "categorical": false
+    },
+    {
+      "name": "turnover_30d_vs_income",
+      "kind": "number",
+      "group": "profile",
+      "reason_code": "TURNOVER_KYC_MISMATCH",
+      "description": "Приток за 30 дней / верхняя граница дохода",
+      "categorical": false
+    },
+    {
+      "name": "shared_device_clients",
+      "kind": "number",
+      "group": "links",
+      "reason_code": "SHARED_DEVICE",
+      "description": "Других клиентов на тех же устройствах или IP",
+      "categorical": false
+    },
+    {
+      "name": "hops_to_known_mule",
+      "kind": "number",
+      "group": "links",
+      "reason_code": "MULE_NETWORK",
+      "description": "Расстояние до известного дропа; NaN, если не считается",
+      "categorical": false
+    },
+    {
+      "name": "contact_change_days",
+      "kind": "number",
+      "group": "profile",
+      "reason_code": "ACCOUNT_TAKEOVER",
+      "description": "Дней со смены телефона/e-mail/устройства; в v1 NaN (нет AccountEvent)",
+      "categorical": false
+    },
+    {
+      "name": "age",
+      "kind": "number",
+      "group": "context",
+      "reason_code": null,
+      "description": "Возраст владельца",
+      "categorical": false
+    },
+    {
+      "name": "employment_status",
+      "kind": "category",
+      "group": "context",
+      "reason_code": null,
+      "description": "Занятость владельца",
+      "categorical": true
+    },
+    {
+      "name": "income_band",
+      "kind": "number",
+      "group": "context",
+      "reason_code": null,
+      "description": "IncomeBand.rank: 0..3",
+      "categorical": false
+    },
+    {
+      "name": "customer_type",
+      "kind": "category",
+      "group": "context",
+      "reason_code": null,
+      "description": "RETAIL / SME / CORPORATE",
+      "categorical": true
+    },
+    {
+      "name": "analyst_dismissed_days",
+      "kind": "number",
+      "group": "context",
+      "reason_code": null,
+      "description": "Дней с отклонённого алерта (NOT_MULE); NaN, если не было",
+      "categorical": false
+    }
+  ]
+}

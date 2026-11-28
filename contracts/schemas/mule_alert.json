@@ -1,0 +1,153 @@
+{
+  "$defs": {
+    "AccountAction": {
+      "description": "Рекомендация по счёту-дропу. Порядок: MONITOR < HOLD_INBOUND < RESTRICT_OUTBOUND < FREEZE_AND_REPORT.",
+      "enum": [
+        "MONITOR",
+        "HOLD_INBOUND",
+        "RESTRICT_OUTBOUND",
+        "FREEZE_AND_REPORT"
+      ],
+      "title": "AccountAction",
+      "type": "string"
+    },
+    "MuleAlertStatus": {
+      "enum": [
+        "OPEN",
+        "CONFIRMED",
+        "DISMISSED"
+      ],
+      "title": "MuleAlertStatus",
+      "type": "string"
+    },
+    "Reason": {
+      "additionalProperties": false,
+      "description": "Причина решения: код из справочника, вклад TreeSHAP (или 1.0 для правила), текст.",
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/ReasonCode"
+        },
+        "weight": {
+          "title": "Weight",
+          "type": "number"
+        },
+        "text": {
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "weight",
+        "text"
+      ],
+      "title": "Reason",
+      "type": "object"
+    },
+    "ReasonCode": {
+      "enum": [
+        "AMOUNT_X_P95",
+        "INSTANT_PAYMENT",
+        "SUSPICIOUS_REFERENCE",
+        "UNUSUAL_BEHAVIOUR",
+        "NEW_PAYEE",
+        "REPEAT_GROWING_PAYEE",
+        "CRYPTO_OR_EMI_PAYEE",
+        "FIRST_FOREIGN_TRANSFER",
+        "VOP_MISMATCH_OVERRIDDEN",
+        "PAYEE_MANY_SENDERS",
+        "PAYEE_MULE_SCORE",
+        "VULNERABILITY",
+        "SAVINGS_DRAINED",
+        "NEW_LOAN",
+        "SPLIT_PAYMENTS",
+        "NEW_DEVICE_24H",
+        "ON_ACTIVE_CALL",
+        "REMOTE_ACCESS",
+        "LIMIT_RAISED",
+        "BANK_FRAUD_SCORE",
+        "SENDER_MULE_SCORE",
+        "MANY_NEW_SENDERS_48H",
+        "PASSTHROUGH_FLOW",
+        "VICTIM_INFLOWS",
+        "NEW_ACCOUNT",
+        "REPORTED_FRAUD",
+        "TURNOVER_KYC_MISMATCH",
+        "SHARED_DEVICE",
+        "MULE_NETWORK",
+        "ACCOUNT_TAKEOVER",
+        "PAYEE_ON_WATCHLIST",
+        "CUSTOMER_ANSWER"
+      ],
+      "title": "ReasonCode",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Кейс по счёту для аналитика (data-spec.md, MuleAlert). data/mule/alerts.jsonl.",
+  "properties": {
+    "alert_id": {
+      "title": "Alert Id",
+      "type": "string"
+    },
+    "account_id": {
+      "title": "Account Id",
+      "type": "string"
+    },
+    "created_at": {
+      "format": "date-time",
+      "title": "Created At",
+      "type": "string"
+    },
+    "mule_score": {
+      "title": "Mule Score",
+      "type": "number"
+    },
+    "reasons": {
+      "items": {
+        "$ref": "#/$defs/Reason"
+      },
+      "title": "Reasons",
+      "type": "array"
+    },
+    "linked_victims": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Linked Victims",
+      "type": "array"
+    },
+    "recommended_action": {
+      "$ref": "#/$defs/AccountAction"
+    },
+    "status": {
+      "$ref": "#/$defs/MuleAlertStatus",
+      "default": "OPEN"
+    },
+    "analyst_decision": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/AccountAction"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "model_version": {
+      "title": "Model Version",
+      "type": "string"
+    }
+  },
+  "required": [
+    "alert_id",
+    "account_id",
+    "created_at",
+    "mule_score",
+    "recommended_action",
+    "model_version"
+  ],
+  "title": "MuleAlert",
+  "type": "object"
+}

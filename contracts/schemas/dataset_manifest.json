@@ -1,0 +1,354 @@
+{
+  "$defs": {
+    "CheckIssue": {
+      "additionalProperties": false,
+      "description": "Строка отчёта проверки (errors / warnings).",
+      "properties": {
+        "check": {
+          "title": "Check",
+          "type": "string"
+        },
+        "field": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Field"
+        },
+        "label": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Label"
+        },
+        "value": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Value"
+        },
+        "threshold": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Threshold"
+        },
+        "count": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Count"
+        },
+        "expected": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Expected"
+        },
+        "examples": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Examples",
+          "type": "array"
+        }
+      },
+      "required": [
+        "check"
+      ],
+      "title": "CheckIssue",
+      "type": "object"
+    },
+    "DatasetStatus": {
+      "enum": [
+        "COMMITTED",
+        "REJECTED"
+      ],
+      "title": "DatasetStatus",
+      "type": "string"
+    },
+    "EntityFile": {
+      "additionalProperties": false,
+      "properties": {
+        "file": {
+          "title": "File",
+          "type": "string"
+        },
+        "rows": {
+          "title": "Rows",
+          "type": "integer"
+        },
+        "columns": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Columns",
+          "type": "array"
+        }
+      },
+      "required": [
+        "file",
+        "rows",
+        "columns"
+      ],
+      "title": "EntityFile",
+      "type": "object"
+    },
+    "EntityReport": {
+      "additionalProperties": false,
+      "properties": {
+        "rows": {
+          "title": "Rows",
+          "type": "integer"
+        },
+        "errors": {
+          "items": {
+            "$ref": "#/$defs/CheckIssue"
+          },
+          "title": "Errors",
+          "type": "array"
+        },
+        "warnings": {
+          "items": {
+            "$ref": "#/$defs/CheckIssue"
+          },
+          "title": "Warnings",
+          "type": "array"
+        }
+      },
+      "required": [
+        "rows"
+      ],
+      "title": "EntityReport",
+      "type": "object"
+    },
+    "Period": {
+      "additionalProperties": false,
+      "properties": {
+        "from": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "From"
+        },
+        "to": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "To"
+        },
+        "gaps": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Gaps",
+          "type": "array"
+        }
+      },
+      "title": "Period",
+      "type": "object"
+    },
+    "ValidationReport": {
+      "additionalProperties": false,
+      "description": "Отчёт commit (формат из data-spec.md, «Проверки при commit»).",
+      "properties": {
+        "schema_version": {
+          "default": "1.0",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "dataset_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Dataset Id"
+        },
+        "upload_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Upload Id"
+        },
+        "status": {
+          "$ref": "#/$defs/DatasetStatus"
+        },
+        "version": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Version"
+        },
+        "entities": {
+          "additionalProperties": {
+            "$ref": "#/$defs/EntityReport"
+          },
+          "title": "Entities",
+          "type": "object"
+        },
+        "missing_entities": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Missing Entities",
+          "type": "array"
+        },
+        "missing_optional_fields": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Missing Optional Fields",
+          "type": "array"
+        },
+        "period": {
+          "$ref": "#/$defs/Period"
+        }
+      },
+      "required": [
+        "dataset_id",
+        "status"
+      ],
+      "title": "ValidationReport",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "manifest.json версии датасета. Версия неизменяема.",
+  "properties": {
+    "schema_version": {
+      "default": "1.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "dataset_id": {
+      "title": "Dataset Id",
+      "type": "string"
+    },
+    "version": {
+      "title": "Version",
+      "type": "integer"
+    },
+    "created_at": {
+      "format": "date-time",
+      "title": "Created At",
+      "type": "string"
+    },
+    "source": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Source"
+    },
+    "entities": {
+      "additionalProperties": {
+        "$ref": "#/$defs/EntityFile"
+      },
+      "title": "Entities",
+      "type": "object"
+    },
+    "period": {
+      "$ref": "#/$defs/Period"
+    },
+    "report": {
+      "$ref": "#/$defs/ValidationReport"
+    },
+    "iban_key_fingerprint": {
+      "title": "Iban Key Fingerprint",
+      "type": "string"
+    },
+    "control_cases_file": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Control Cases File"
+    }
+  },
+  "required": [
+    "dataset_id",
+    "version",
+    "created_at",
+    "entities",
+    "period",
+    "report",
+    "iban_key_fingerprint"
+  ],
+  "title": "DatasetManifest",
+  "type": "object"
+}

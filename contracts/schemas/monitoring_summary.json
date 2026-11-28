@@ -1,0 +1,234 @@
+{
+  "$defs": {
+    "DecisionMode": {
+      "enum": [
+        "LIVE",
+        "SHADOW"
+      ],
+      "title": "DecisionMode",
+      "type": "string"
+    },
+    "PaymentAction": {
+      "description": "Решение по платежу. Порядок: ALLOW < WARN < CHALLENGE < COOLING_OFF < HOLD.",
+      "enum": [
+        "ALLOW",
+        "WARN",
+        "CHALLENGE",
+        "COOLING_OFF",
+        "HOLD"
+      ],
+      "title": "PaymentAction",
+      "type": "string"
+    },
+    "SegmentMonitoring": {
+      "additionalProperties": false,
+      "properties": {
+        "segment": {
+          "title": "Segment",
+          "type": "string"
+        },
+        "decisions": {
+          "title": "Decisions",
+          "type": "integer"
+        },
+        "challenge_or_above_share": {
+          "title": "Challenge Or Above Share",
+          "type": "number"
+        },
+        "cooling_off_or_above_share": {
+          "title": "Cooling Off Or Above Share",
+          "type": "number"
+        },
+        "budget_challenge_or_above": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Budget Challenge Or Above"
+        },
+        "budget_cooling_off_or_above": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Budget Cooling Off Or Above"
+        }
+      },
+      "required": [
+        "segment",
+        "decisions",
+        "challenge_or_above_share",
+        "cooling_off_or_above_share"
+      ],
+      "title": "SegmentMonitoring",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "GET /v1/monitoring и `ti monitor`: одна сводка по журналу решений и меткам.",
+  "properties": {
+    "generated_at": {
+      "format": "date-time",
+      "title": "Generated At",
+      "type": "string"
+    },
+    "decisions_total": {
+      "title": "Decisions Total",
+      "type": "integer"
+    },
+    "period_from": {
+      "anyOf": [
+        {
+          "format": "date-time",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Period From"
+    },
+    "period_to": {
+      "anyOf": [
+        {
+          "format": "date-time",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Period To"
+    },
+    "by_action": {
+      "additionalProperties": {
+        "type": "integer"
+      },
+      "propertyNames": {
+        "$ref": "#/$defs/PaymentAction"
+      },
+      "title": "By Action",
+      "type": "object"
+    },
+    "by_mode": {
+      "additionalProperties": {
+        "type": "integer"
+      },
+      "propertyNames": {
+        "$ref": "#/$defs/DecisionMode"
+      },
+      "title": "By Mode",
+      "type": "object"
+    },
+    "by_segment": {
+      "items": {
+        "$ref": "#/$defs/SegmentMonitoring"
+      },
+      "title": "By Segment",
+      "type": "array"
+    },
+    "holdout_count": {
+      "default": 0,
+      "title": "Holdout Count",
+      "type": "integer"
+    },
+    "degraded_count": {
+      "default": 0,
+      "title": "Degraded Count",
+      "type": "integer"
+    },
+    "override_counts": {
+      "additionalProperties": {
+        "type": "integer"
+      },
+      "title": "Override Counts",
+      "type": "object"
+    },
+    "risk_score_histogram": {
+      "items": {
+        "type": "integer"
+      },
+      "title": "Risk Score Histogram",
+      "type": "array"
+    },
+    "latency_p50_ms": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Latency P50 Ms"
+    },
+    "latency_p99_ms": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Latency P99 Ms"
+    },
+    "labeled_decisions": {
+      "default": 0,
+      "title": "Labeled Decisions",
+      "type": "integer"
+    },
+    "fraud_labeled": {
+      "default": 0,
+      "title": "Fraud Labeled",
+      "type": "integer"
+    },
+    "fraud_protected": {
+      "default": 0,
+      "title": "Fraud Protected",
+      "type": "integer"
+    },
+    "honest_intervened": {
+      "default": 0,
+      "title": "Honest Intervened",
+      "type": "integer"
+    },
+    "calibration": {
+      "items": {
+        "additionalProperties": {
+          "type": "number"
+        },
+        "type": "object"
+      },
+      "title": "Calibration",
+      "type": "array"
+    },
+    "model_versions": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Model Versions",
+      "type": "array"
+    }
+  },
+  "required": [
+    "generated_at",
+    "decisions_total"
+  ],
+  "title": "MonitoringSummary",
+  "type": "object"
+}

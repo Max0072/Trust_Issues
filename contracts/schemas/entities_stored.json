@@ -1,0 +1,1383 @@
+{
+  "form": "stored",
+  "entities": {
+    "customers": {
+      "name": "customers",
+      "key": [
+        "customer_id"
+      ],
+      "columns": [
+        {
+          "name": "customer_id",
+          "type": "string",
+          "required": true,
+          "nullable": false,
+          "enum": null,
+          "description": ""
+        },
+        {
+          "name": "customer_type",
+          "type": "string",
+          "required": true,
+          "nullable": false,
+          "enum": [
+            "RETAIL",
+            "SME",
+            "CORPORATE"
+          ],
+          "description": ""
+        },
+        {
+          "name": "age",
+          "type": "int",
+          "required": true,
+          "nullable": false,
+          "enum": null,
+          "description": "Полных лет (или середина 5-летней группы)"
+        },
+        {
+          "name": "customer_since",
+          "type": "date",
+          "required": true,
+          "nullable": false,
+          "enum": null,
+          "description": ""
+        },
+        {
+          "name": "residency_country",
+          "type": "string",
+          "required": true,
+          "nullable": false,
+          "enum": null,
+          "description": "ISO 3166 alpha-2"
+        },
+        {
+          "name": "kyc_risk_rating",
+          "type": "string",
+          "required": true,
+          "nullable": false,
+          "enum": [
+            "LOW",
+            "MEDIUM",
+            "HIGH"
+          ],
+          "description": ""
+        },
+        {
+          "name": "employment_status",
+          "type": "string",
+          "required": true,
+          "nullable": false,
+          "enum": [
+            "EMPLOYED",
+            "SELF_EMPLOYED",
+            "RETIRED",
+            "STUDENT",
+            "UNEMPLOYED"
+          ],
+          "description": ""
+        },
+        {
+          "name": "income_band_monthly_eur",
+          "type": "string",
+          "required": true,
+          "nullable": false,
+          "enum": [
+            "<1000",
+            "1000-2500",
+            "2500-5000",
+            "5000+"
+          ],
+          "description": ""
+        },
+        {
+          "name": "primary_channel",
+          "type": "string",
+          "required": true,
+          "nullable": false,
+          "enum": [
+            "BRANCH",
+            "MOBILE",
+            "WEB"
+          ],
+          "description": ""
+        },
+        {
+          "name": "digital_since",
+          "type": "date",
+          "required": false,
+          "nullable": true,
+          "enum": null,
+          "description": ""
+        },
+        {
+          "name": "self_declared_vulnerability",
+          "type": "bool",
+          "required": false,
+          "nullable": true,
+          "enum": null,
+          "description": ""
+        },
+        {
+          "name": "protection_mode",
+          "type": "string",
+          "required": true,
+          "nullable": false,
+          "enum": [
+            "STANDARD",
+            "ENHANCED"
+          ],
+          "description": ""
+        },
+        {
+          "name": "trusted_contact_id",
+          "type": "string",
+          "required": false,
+          "nullable": true,
+          "enum": null,
+          "description": ""
+        },
+        {
+          "name": "previous_fraud_victim",
+          "type": "bool",
+          "required": false,
+          "nullable": true,
+          "enum": null,
+          "description": ""
+        },
+        {
+          "name": "display_name",
+          "type": "string",
+          "required": true,
+          "nullable": false,
+          "enum": null,
+          "description": ""
+        },
+        {
+          "name": "event_time",
+          "type": "datetime",
+          "required": true,
+          "nullable": false,
+          "enum": null,
+          "description": "Когда событие случилось (UTC)"
+        },
+        {
+          "name": "known_at",
+          "type": "datetime",
+          "required": true,
+          "nullable": false,
+          "enum": null,
+          "description": "Когда банк узнал и мог использовать (UTC), >= event_time"
+        }
+      ],
+      "description": "Customer — клиент и KYC. event_time = начало отношений/изменение KYC.",
+      "entity_required": true,
+      "references": {}
+    },
+    "accounts": {
+      "name": "accounts",
+      "key": [
+        "account_id"
+      ],
+      "columns": [
+        {
+          "name": "account_id",
+          "type": "string",
+          "required": true,
+          "nullable": false,
+          "enum": null,
+          "description": ""
+        },
+        {
+          "name": "customer_id",
+          "type": "string",
+          "required": true,
+          "nullable": false,
+          "enum": null,
+          "description": ""
+        },
+        {
+          "name": "iban_hash",
+          "type": "string",
+          "required": true,
+          "nullable": false,
+          "enum": null,
+          "description": "HMAC от iban"
+        },
+        {
+          "name": "account_type",
+          "type": "string",
+          "required": true,
+          "nullable": false,
+          "enum": [
+            "CURRENT",
+            "SAVINGS",
+            "DEPOSIT",
+            "BUSINESS",
+            "LOAN"
+          ],
+          "description": ""
+        },
+        {
+          "name": "currency",
+          "type": "string",
+          "required": true,
+          "nullable": false,
+          "enum": null,
+          "description": "ISO 4217"
+        },
+        {
+          "name": "balance",
+          "type": "float",
+          "required": true,
+          "nullable": false,
+          "enum": null,
+          "description": ""
+        },
+        {
+          "name": "opened_at",
+          "type": "date",
+          "required": true,
+          "nullable": false,
+          "enum": null,
+          "description": ""
+        },
+        {
+          "name": "daily_limit",
+          "type": "float",
+          "required": false,
+          "nullable": true,
+          "enum": null,
+          "description": ""
+        },
+        {
+          "name": "limit_changed_at",
+          "type": "datetime",
+          "required": false,
+          "nullable": true,
+          "enum": null,
+          "description": ""
+        },
+        {
+          "name": "event_time",
+          "type": "datetime",
+          "required": true,
+          "nullable": false,
+          "enum": null,
+          "description": "Когда событие случилось (UTC)"
+        },
+        {
+          "name": "known_at",
+          "type": "datetime",
+          "required": true,
+          "nullable": false,
+          "enum": null,
+          "description": "Когда банк узнал и мог использовать (UTC), >= event_time"
+        }
+      ],
+      "description": "Account — счёт клиента в BoC. balance — остаток на known_at. event_time = opened_at.",
+      "entity_required": true,
+      "references": {
+        "customer_id": [
+          "customers",
+          "customer_id"
+        ]
+      }
+    },
+    "devices": {
+      "name": "devices",
+      "key": [
+        "device_id",
+        "customer_id"
+      ],
+      "columns": [
+        {
+          "name": "device_id",
+          "type": "string",
+          "required": true,
+          "nullable": false,
+          "enum": null,
+          "description": "Хеш fingerprint"
+        },
+        {
+          "name": "customer_id",
+          "type": "string",
+          "required": true,
+          "nullable": false,
+          "enum": null,
+          "description": ""
+        },
+        {
+          "name": "first_seen_at",
+          "type": "datetime",
+          "required": true,
+          "nullable": false,
+          "enum": null,
+          "description": ""
+        },
+        {
+          "name": "platform",
+          "type": "string",
+          "required": true,
+          "nullable": false,
+          "enum": [
+            "IOS",
+            "ANDROID",
+            "WEB"
+          ],
+          "description": ""
+        },
+        {
+          "name": "is_trusted",
+          "type": "bool",
+          "required": true,
+          "nullable": false,
+          "enum": null,
+          "description": ""
+        },
+        {
+          "name": "remote_access_detected",
+          "type": "bool",
+          "required": false,
+          "nullable": true,
+          "enum": null,
+          "description": ""
+        },
+        {
+          "name": "ip_hash",
+          "type": "string",
+          "required": false,
+          "nullable": true,
+          "enum": null,
+          "description": "DeviceLink.ip_hash"
+        },
+        {
+          "name": "event_time",
+          "type": "datetime",
+          "required": true,
+          "nullable": false,
+          "enum": null,
+          "description": "Когда событие случилось (UTC)"
+        },
+        {
+          "name": "known_at",
+          "type": "datetime",
+          "required": true,
+          "nullable": false,
+          "enum": null,
+          "description": "Когда банк узнал и мог использовать (UTC), >= event_time"
+        }
+      ],
+      "description": "Device / DeviceLink. event_time = first_seen_at.",
+      "entity_required": true,
+      "references": {
+        "customer_id": [
+          "customers",
+          "customer_id"
+        ]
+      }
+    },
+    "sessions": {
+      "name": "sessions",
+      "key": [
+        "session_id"
+      ],
+      "columns": [
+        {
+          "name": "session_id",
+          "type": "string",
+          "required": true,
+          "nullable": false,
+          "enum": null,
+          "description": ""
+        },
+        {
+          "name": "customer_id",
+          "type": "string",
+          "required": true,
+          "nullable": false,
+          "enum": null,
+          "description": "Добавлено к Session для связи с клиентом"
+        },
+        {
+          "name": "device_id",
+          "type": "string",
+          "required": false,
+          "nullable": true,
+          "enum": null,
+          "description": ""
+        },
+        {
+          "name": "login_at",
+          "type": "datetime",
+          "required": true,
+          "nullable": false,
+          "enum": null,
+          "description": ""
+        },
+        {
+          "name": "payee_added_in_session",
+          "type": "bool",
+          "required": true,
+          "nullable": false,
+          "enum": null,
+          "description": ""
+        },
+        {
+          "name": "iban_pasted",
+          "type": "bool",
+          "required": false,
+          "nullable": true,
+          "enum": null,
+          "description": ""
+        },
+        {
+          "name": "limit_changed_in_session",
+          "type": "bool",
+          "required": false,
+          "nullable": true,
+          "enum": null,
+          "description": ""
+        },
+        {
+          "name": "password_reset_last_7d",
+          "type": "bool",
+          "required": false,
+          "nullable": true,
+          "enum": null,
+          "description": ""
+        },
+        {
+          "name": "on_active_call",
+          "type": "bool",
+          "required": false,
+          "nullable": true,
+          "enum": null,
+          "description": "null = неизвестно, не false"
+        },
+        {
+          "name": "remote_access_active",
+          "type": "bool",
+          "required": false,
+          "nullable": true,
+          "enum": null,
+          "description": ""
+        },
+        {
+          "name": "screen_sharing_active",
+          "type": "bool",
+          "required": false,
+          "nullable": true,
+          "enum": null,
+          "description": ""
+        },
+        {
+          "name": "ip_country",
+          "type": "string",
+          "required": false,
+          "nullable": true,
+          "enum": null,
+          "description": ""
+        },
+        {
+          "name": "vpn_or_proxy",
+          "type": "bool",
+          "required": false,
+          "nullable": true,
+          "enum": null,
+          "description": ""
+        },
+        {
+          "name": "session_duration_s",
+          "type": "int",
+          "required": false,
+          "nullable": true,
+          "enum": null,
+          "description": ""
+        },
+        {
+          "name": "amount_pasted",
+          "type": "bool",
+          "required": false,
+          "nullable": true,
+          "enum": null,
+          "description": ""
+        },
+        {
+          "name": "event_time",
+          "type": "datetime",
+          "required": true,
+          "nullable": false,
+          "enum": null,
+          "description": "Когда событие случилось (UTC)"
+        },
+        {
+          "name": "known_at",
+          "type": "datetime",
+          "required": true,
+          "nullable": false,
+          "enum": null,
+          "description": "Когда банк узнал и мог использовать (UTC), >= event_time"
+        }
+      ],
+      "description": "Session. В файле добавлены customer_id и device_id для связи. event_time = login_at.",
+      "entity_required": true,
+      "references": {
+        "customer_id": [
+          "customers",
+          "customer_id"
+        ]
+      }
+    },
+    "payees": {
+      "name": "payees",
+      "key": [
+        "payee_id"
+      ],
+      "columns": [
+        {
+          "name": "payee_id",
+          "type": "string",
+          "required": true,
+          "nullable": false,
+          "enum": null,
+          "description": ""
+        },
+        {
+          "name": "customer_id",
+          "type": "string",
+          "required": true,
+          "nullable": false,
+          "enum": null,
+          "description": ""
+        },
+        {
+          "name": "iban_hash",
+          "type": "string",
+          "required": true,
+          "nullable": false,
+          "enum": null,
+          "description": "HMAC от iban"
+        },
+        {
+          "name": "bank_code",
+          "type": "string",
+          "required": true,
+          "nullable": true,
+          "enum": null,
+          "description": "Код банка из iban"
+        },
+        {
+          "name": "name",
+          "type": "string",
+          "required": true,
+          "nullable": false,
+          "enum": null,
+          "description": ""
+        },
+        {
+          "name": "bank_bic",
+          "type": "string",
+          "required": true,
+          "nullable": false,
+          "enum": null,
+          "description": ""
+        },
+        {
+          "name": "bank_country",
+          "type": "string",
+          "required": true,
+          "nullable": false,
+          "enum": null,
+          "description": "ISO 3166, из IBAN"
+        },
+        {
+          "name": "institution_type",
+          "type": "string",
+          "required": true,
+          "nullable": false,
+          "enum": [
+            "BANK",
+            "NEOBANK",
+            "EMI",
+            "CRYPTO_VASP",
+            "UNKNOWN"
+          ],
+          "description": ""
+        },
+        {
+          "name": "first_paid_at",
+          "type": "datetime",
+          "required": true,
+          "nullable": true,
+          "enum": null,
+          "description": "null = новый получатель"
+        },
+        {
+          "name": "payments_count",
+          "type": "int",
+          "required": true,
+          "nullable": false,
+          "enum": null,
+          "description": ""
+        },
+        {
+          "name": "total_paid_eur",
+          "type": "float",
+          "required": true,
+          "nullable": false,
+          "enum": null,
+          "description": ""
+        },
+        {
+          "name": "is_own_account",
+          "type": "bool",
+          "required": true,
+          "nullable": false,
+          "enum": null,
+          "description": ""
+        },
+        {
+          "name": "created_at",
+          "type": "datetime",
+          "required": false,
+          "nullable": true,
+          "enum": null,
+          "description": "Когда получатель добавлен"
+        },
+        {
+          "name": "name_type",
+          "type": "string",
+          "required": false,
+          "nullable": true,
+          "enum": [
+            "PERSON",
+            "COMPANY",
+            "UNKNOWN"
+          ],
+          "description": ""
+        },
+        {
+          "name": "event_time",
+          "type": "datetime",
+          "required": true,
+          "nullable": false,
+          "enum": null,
+          "description": "Когда событие случилось (UTC)"
+        },
+        {
+          "name": "known_at",
+          "type": "datetime",
+          "required": true,
+          "nullable": false,
+          "enum": null,
+          "description": "Когда банк узнал и мог использовать (UTC), >= event_time"
+        }
+      ],
+      "description": "Payee — пара клиент–IBAN. first_paid_at/payments_count/total_paid_eur — снимок на known_at; признаки на момент события считаются из transactions, а не из этих полей. event_time = created_at.",
+      "entity_required": true,
+      "references": {
+        "customer_id": [
+          "customers",
+          "customer_id"
+        ]
+      }
+    },
+    "transactions": {
+      "name": "transactions",
+      "key": [
+        "transaction_id"
+      ],
+      "columns": [
+        {
+          "name": "transaction_id",
+          "type": "string",
+          "required": true,
+          "nullable": false,
+          "enum": null,
+          "description": ""
+        },
+        {
+          "name": "account_id",
+          "type": "string",
+          "required": true,
+          "nullable": false,
+          "enum": null,
+          "description": ""
+        },
+        {
+          "name": "booking_datetime",
+          "type": "datetime",
+          "required": true,
+          "nullable": false,
+          "enum": null,
+          "description": ""
+        },
+        {
+          "name": "direction",
+          "type": "string",
+          "required": true,
+          "nullable": false,
+          "enum": [
+            "DEBIT",
+            "CREDIT"
+          ],
+          "description": ""
+        },
+        {
+          "name": "amount",
+          "type": "float",
+          "required": true,
+          "nullable": false,
+          "enum": null,
+          "description": "В валюте проводки"
+        },
+        {
+          "name": "currency",
+          "type": "string",
+          "required": true,
+          "nullable": false,
+          "enum": null,
+          "description": ""
+        },
+        {
+          "name": "amount_eur",
+          "type": "float",
+          "required": true,
+          "nullable": false,
+          "enum": null,
+          "description": "Сумма в EUR (формат: EUR плюс исходные сумма и валюта)"
+        },
+        {
+          "name": "counterparty_iban_hash",
+          "type": "string",
+          "required": true,
+          "nullable": false,
+          "enum": null,
+          "description": "HMAC от counterparty_iban"
+        },
+        {
+          "name": "counterparty_country",
+          "type": "string",
+          "required": true,
+          "nullable": true,
+          "enum": null,
+          "description": "Страна из counterparty_iban"
+        },
+        {
+          "name": "counterparty_bank_code",
+          "type": "string",
+          "required": true,
+          "nullable": true,
+          "enum": null,
+          "description": "Код банка из counterparty_iban"
+        },
+        {
+          "name": "counterparty_name",
+          "type": "string",
+          "required": true,
+          "nullable": false,
+          "enum": null,
+          "description": ""
+        },
+        {
+          "name": "payment_type",
+          "type": "string",
+          "required": true,
+          "nullable": false,
+          "enum": [
+            "SEPA_CT",
+            "SEPA_INSTANT",
+            "INTERNAL",
+            "SWIFT",
+            "CARD"
+          ],
+          "description": ""
+        },
+        {
+          "name": "category",
+          "type": "string",
+          "required": false,
+          "nullable": true,
+          "enum": [
+            "UTILITIES",
+            "GROCERIES",
+            "SALARY",
+            "PENSION",
+            "RENT",
+            "TRANSFER",
+            "SUPPLIER",
+            "OTHER",
+            "OWN_TRANSFER",
+            "LOAN_DISBURSEMENT",
+            "CASH_WITHDRAWAL"
+          ],
+          "description": ""
+        },
+        {
+          "name": "channel",
+          "type": "string",
+          "required": false,
+          "nullable": true,
+          "enum": [
+            "BRANCH",
+            "MOBILE",
+            "WEB"
+          ],
+          "description": ""
+        },
+        {
+          "name": "remittance_info",
+          "type": "string",
+          "required": false,
+          "nullable": true,
+          "enum": null,
+          "description": ""
+        },
+        {
+          "name": "fraud_label",
+          "type": "string",
+          "required": false,
+          "nullable": true,
+          "enum": [
+            "LEGIT",
+            "FRAUD_SAFE_ACCOUNT",
+            "FRAUD_INVESTMENT",
+            "FRAUD_ROMANCE",
+            "FRAUD_INVOICE",
+            "FRAUD_OTHER"
+          ],
+          "description": "Только синтетика"
+        },
+        {
+          "name": "device_id",
+          "type": "string",
+          "required": false,
+          "nullable": true,
+          "enum": null,
+          "description": ""
+        },
+        {
+          "name": "balance_after",
+          "type": "float",
+          "required": true,
+          "nullable": false,
+          "enum": null,
+          "description": ""
+        },
+        {
+          "name": "event_time",
+          "type": "datetime",
+          "required": true,
+          "nullable": false,
+          "enum": null,
+          "description": "Когда событие случилось (UTC)"
+        },
+        {
+          "name": "known_at",
+          "type": "datetime",
+          "required": true,
+          "nullable": false,
+          "enum": null,
+          "description": "Когда банк узнал и мог использовать (UTC), >= event_time"
+        }
+      ],
+      "description": "Transaction — проводки. event_time = booking_datetime.",
+      "entity_required": true,
+      "references": {
+        "account_id": [
+          "accounts",
+          "account_id"
+        ]
+      }
+    },
+    "payments": {
+      "name": "payments",
+      "key": [
+        "payment_id"
+      ],
+      "columns": [
+        {
+          "name": "payment_id",
+          "type": "string",
+          "required": true,
+          "nullable": false,
+          "enum": null,
+          "description": ""
+        },
+        {
+          "name": "customer_id",
+          "type": "string",
+          "required": true,
+          "nullable": false,
+          "enum": null,
+          "description": ""
+        },
+        {
+          "name": "debtor_account_id",
+          "type": "string",
+          "required": true,
+          "nullable": false,
+          "enum": null,
+          "description": ""
+        },
+        {
+          "name": "amount",
+          "type": "float",
+          "required": true,
+          "nullable": false,
+          "enum": null,
+          "description": ""
+        },
+        {
+          "name": "currency",
+          "type": "string",
+          "required": true,
+          "nullable": false,
+          "enum": null,
+          "description": ""
+        },
+        {
+          "name": "amount_eur",
+          "type": "float",
+          "required": true,
+          "nullable": false,
+          "enum": null,
+          "description": ""
+        },
+        {
+          "name": "creditor_iban_hash",
+          "type": "string",
+          "required": true,
+          "nullable": false,
+          "enum": null,
+          "description": "HMAC от creditor_iban"
+        },
+        {
+          "name": "creditor_country",
+          "type": "string",
+          "required": true,
+          "nullable": true,
+          "enum": null,
+          "description": "Страна из creditor_iban"
+        },
+        {
+          "name": "creditor_bank_code",
+          "type": "string",
+          "required": true,
+          "nullable": true,
+          "enum": null,
+          "description": "Код банка из creditor_iban"
+        },
+        {
+          "name": "creditor_name",
+          "type": "string",
+          "required": true,
+          "nullable": false,
+          "enum": null,
+          "description": ""
+        },
+        {
+          "name": "creditor_bic",
+          "type": "string",
+          "required": false,
+          "nullable": true,
+          "enum": null,
+          "description": ""
+        },
+        {
+          "name": "remittance_info",
+          "type": "string",
+          "required": false,
+          "nullable": true,
+          "enum": null,
+          "description": ""
+        },
+        {
+          "name": "payment_type",
+          "type": "string",
+          "required": true,
+          "nullable": false,
+          "enum": [
+            "SEPA_CT",
+            "SEPA_INSTANT",
+            "INTERNAL",
+            "SWIFT",
+            "CARD"
+          ],
+          "description": ""
+        },
+        {
+          "name": "vop_result",
+          "type": "string",
+          "required": true,
+          "nullable": false,
+          "enum": [
+            "MATCH",
+            "CLOSE_MATCH",
+            "NO_MATCH",
+            "NOT_AVAILABLE"
+          ],
+          "description": ""
+        },
+        {
+          "name": "vop_overridden",
+          "type": "bool",
+          "required": true,
+          "nullable": false,
+          "enum": null,
+          "description": ""
+        },
+        {
+          "name": "channel",
+          "type": "string",
+          "required": true,
+          "nullable": false,
+          "enum": [
+            "BRANCH",
+            "MOBILE",
+            "WEB"
+          ],
+          "description": ""
+        },
+        {
+          "name": "device_id",
+          "type": "string",
+          "required": true,
+          "nullable": false,
+          "enum": null,
+          "description": ""
+        },
+        {
+          "name": "session_id",
+          "type": "string",
+          "required": true,
+          "nullable": false,
+          "enum": null,
+          "description": ""
+        },
+        {
+          "name": "requested_at",
+          "type": "datetime",
+          "required": true,
+          "nullable": false,
+          "enum": null,
+          "description": ""
+        },
+        {
+          "name": "mode",
+          "type": "string",
+          "required": false,
+          "nullable": true,
+          "enum": [
+            "LIVE",
+            "SHADOW"
+          ],
+          "description": ""
+        },
+        {
+          "name": "bank_fraud_score",
+          "type": "float",
+          "required": false,
+          "nullable": true,
+          "enum": null,
+          "description": ""
+        },
+        {
+          "name": "outcome",
+          "type": "string",
+          "required": false,
+          "nullable": true,
+          "enum": [
+            "EXECUTED",
+            "CANCELLED_BY_CUSTOMER",
+            "HELD",
+            "REJECTED"
+          ],
+          "description": ""
+        },
+        {
+          "name": "transaction_id",
+          "type": "string",
+          "required": false,
+          "nullable": true,
+          "enum": null,
+          "description": "Проводка, если платёж исполнен"
+        },
+        {
+          "name": "event_time",
+          "type": "datetime",
+          "required": true,
+          "nullable": false,
+          "enum": null,
+          "description": "Когда событие случилось (UTC)"
+        },
+        {
+          "name": "known_at",
+          "type": "datetime",
+          "required": true,
+          "nullable": false,
+          "enum": null,
+          "description": "Когда банк узнал и мог использовать (UTC), >= event_time"
+        }
+      ],
+      "description": "PaymentRequest, плоско: вместо объекта session — ссылка session_id. Поручения, включая отменённые. event_time = requested_at.",
+      "entity_required": true,
+      "references": {
+        "customer_id": [
+          "customers",
+          "customer_id"
+        ],
+        "debtor_account_id": [
+          "accounts",
+          "account_id"
+        ],
+        "session_id": [
+          "sessions",
+          "session_id"
+        ]
+      }
+    },
+    "decisions": {
+      "name": "decisions",
+      "key": [
+        "decision_id"
+      ],
+      "columns": [
+        {
+          "name": "decision_id",
+          "type": "string",
+          "required": true,
+          "nullable": false,
+          "enum": null,
+          "description": ""
+        },
+        {
+          "name": "payment_id",
+          "type": "string",
+          "required": true,
+          "nullable": false,
+          "enum": null,
+          "description": ""
+        },
+        {
+          "name": "decision",
+          "type": "string",
+          "required": true,
+          "nullable": false,
+          "enum": [
+            "ALLOW",
+            "WARN",
+            "CHALLENGE",
+            "COOLING_OFF",
+            "HOLD"
+          ],
+          "description": ""
+        },
+        {
+          "name": "risk_score",
+          "type": "float",
+          "required": true,
+          "nullable": false,
+          "enum": null,
+          "description": ""
+        },
+        {
+          "name": "scam_type_guess",
+          "type": "string",
+          "required": false,
+          "nullable": true,
+          "enum": [
+            "SAFE_ACCOUNT",
+            "INVESTMENT",
+            "ROMANCE",
+            "INVOICE",
+            "PURCHASE",
+            "OTHER",
+            "UNKNOWN"
+          ],
+          "description": ""
+        },
+        {
+          "name": "action_type",
+          "type": "string",
+          "required": false,
+          "nullable": true,
+          "enum": [
+            "ALLOW",
+            "WARN",
+            "CHALLENGE",
+            "COOLING_OFF",
+            "HOLD"
+          ],
+          "description": ""
+        },
+        {
+          "name": "flow_id",
+          "type": "string",
+          "required": false,
+          "nullable": true,
+          "enum": [
+            "safe_account_scam",
+            "investment_scam",
+            "romance_scam",
+            "invoice_change",
+            "general_scam"
+          ],
+          "description": ""
+        },
+        {
+          "name": "reasons",
+          "type": "json",
+          "required": false,
+          "nullable": true,
+          "enum": null,
+          "description": "JSON [{code, weight, text}]"
+        },
+        {
+          "name": "model_version",
+          "type": "string",
+          "required": true,
+          "nullable": false,
+          "enum": null,
+          "description": ""
+        },
+        {
+          "name": "mode",
+          "type": "string",
+          "required": true,
+          "nullable": false,
+          "enum": [
+            "LIVE",
+            "SHADOW"
+          ],
+          "description": ""
+        },
+        {
+          "name": "latency_ms",
+          "type": "int",
+          "required": false,
+          "nullable": true,
+          "enum": null,
+          "description": ""
+        },
+        {
+          "name": "event_time",
+          "type": "datetime",
+          "required": true,
+          "nullable": false,
+          "enum": null,
+          "description": "Когда событие случилось (UTC)"
+        },
+        {
+          "name": "known_at",
+          "type": "datetime",
+          "required": true,
+          "nullable": false,
+          "enum": null,
+          "description": "Когда банк узнал и мог использовать (UTC), >= event_time"
+        }
+      ],
+      "description": "Прошлые решения (необязательно; в модели не идут). event_time = время решения.",
+      "entity_required": false,
+      "references": {
+        "payment_id": [
+          "payments",
+          "payment_id"
+        ]
+      }
+    },
+    "labels": {
+      "name": "labels",
+      "key": [
+        "subject_type",
+        "subject_id",
+        "known_at"
+      ],
+      "columns": [
+        {
+          "name": "subject_type",
+          "type": "string",
+          "required": true,
+          "nullable": false,
+          "enum": [
+            "PAYMENT",
+            "ACCOUNT"
+          ],
+          "description": ""
+        },
+        {
+          "name": "subject_id",
+          "type": "string",
+          "required": true,
+          "nullable": false,
+          "enum": null,
+          "description": ""
+        },
+        {
+          "name": "label",
+          "type": "string",
+          "required": true,
+          "nullable": false,
+          "enum": null,
+          "description": "PaymentLabel для PAYMENT, AccountLabel для ACCOUNT"
+        },
+        {
+          "name": "scam_type",
+          "type": "string",
+          "required": false,
+          "nullable": true,
+          "enum": [
+            "SAFE_ACCOUNT",
+            "INVESTMENT",
+            "ROMANCE",
+            "INVOICE",
+            "PURCHASE",
+            "OTHER"
+          ],
+          "description": ""
+        },
+        {
+          "name": "case_id",
+          "type": "string",
+          "required": false,
+          "nullable": true,
+          "enum": null,
+          "description": ""
+        },
+        {
+          "name": "source",
+          "type": "string",
+          "required": true,
+          "nullable": false,
+          "enum": [
+            "CUSTOMER_COMPLAINT",
+            "ANALYST",
+            "AML",
+            "MATURATION"
+          ],
+          "description": ""
+        },
+        {
+          "name": "event_time",
+          "type": "datetime",
+          "required": true,
+          "nullable": false,
+          "enum": null,
+          "description": "Когда событие случилось (UTC)"
+        },
+        {
+          "name": "known_at",
+          "type": "datetime",
+          "required": true,
+          "nullable": false,
+          "enum": null,
+          "description": "Когда банк узнал и мог использовать (UTC), >= event_time"
+        }
+      ],
+      "description": "Метки (data-spec.md, «Метки»). Действует строка с самым поздним known_at.",
+      "entity_required": true,
+      "references": {}
+    }
+  }
+}

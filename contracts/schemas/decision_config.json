@@ -1,0 +1,608 @@
+{
+  "$defs": {
+    "AccountAction": {
+      "description": "Рекомендация по счёту-дропу. Порядок: MONITOR < HOLD_INBOUND < RESTRICT_OUTBOUND < FREEZE_AND_REPORT.",
+      "enum": [
+        "MONITOR",
+        "HOLD_INBOUND",
+        "RESTRICT_OUTBOUND",
+        "FREEZE_AND_REPORT"
+      ],
+      "title": "AccountAction",
+      "type": "string"
+    },
+    "AccountPolicy": {
+      "additionalProperties": false,
+      "properties": {
+        "thresholds": {
+          "items": {
+            "$ref": "#/$defs/AccountThreshold"
+          },
+          "title": "Thresholds",
+          "type": "array"
+        },
+        "alerts_per_day": {
+          "default": 20,
+          "title": "Alerts Per Day",
+          "type": "number"
+        },
+        "dismissed_suppress_days": {
+          "default": 30,
+          "title": "Dismissed Suppress Days",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "thresholds"
+      ],
+      "title": "AccountPolicy",
+      "type": "object"
+    },
+    "AccountThreshold": {
+      "additionalProperties": false,
+      "properties": {
+        "min": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Min",
+          "type": "number"
+        },
+        "action": {
+          "$ref": "#/$defs/AccountAction"
+        }
+      },
+      "required": [
+        "min",
+        "action"
+      ],
+      "title": "AccountThreshold",
+      "type": "object"
+    },
+    "AnswerOption": {
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "title": "Code",
+          "type": "string"
+        },
+        "alarming": {
+          "default": false,
+          "title": "Alarming",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "code"
+      ],
+      "title": "AnswerOption",
+      "type": "object"
+    },
+    "Budgets": {
+      "additionalProperties": false,
+      "properties": {
+        "challenge_or_above": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Challenge Or Above",
+          "type": "number"
+        },
+        "cooling_off_or_above": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Cooling Off Or Above",
+          "type": "number"
+        },
+        "hold_cases_per_day": {
+          "minimum": 0,
+          "title": "Hold Cases Per Day",
+          "type": "number"
+        }
+      },
+      "required": [
+        "challenge_or_above",
+        "cooling_off_or_above",
+        "hold_cases_per_day"
+      ],
+      "title": "Budgets",
+      "type": "object"
+    },
+    "ChallengePolicy": {
+      "additionalProperties": false,
+      "properties": {
+        "answers_can_lower": {
+          "const": false,
+          "default": false,
+          "title": "Answers Can Lower",
+          "type": "boolean"
+        },
+        "expires_after_minutes": {
+          "default": 30,
+          "title": "Expires After Minutes",
+          "type": "integer"
+        },
+        "alarming_answer_action": {
+          "$ref": "#/$defs/PaymentAction",
+          "default": "HOLD"
+        },
+        "flows": {
+          "additionalProperties": {
+            "items": {
+              "$ref": "#/$defs/Question"
+            },
+            "type": "array"
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/FlowId"
+          },
+          "title": "Flows",
+          "type": "object"
+        },
+        "scam_type_flows": {
+          "additionalProperties": {
+            "$ref": "#/$defs/FlowId"
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/ScamType"
+          },
+          "title": "Scam Type Flows",
+          "type": "object"
+        },
+        "default_flow": {
+          "$ref": "#/$defs/FlowId",
+          "default": "general_scam"
+        }
+      },
+      "required": [
+        "flows",
+        "scam_type_flows"
+      ],
+      "title": "ChallengePolicy",
+      "type": "object"
+    },
+    "ConfigStatus": {
+      "enum": [
+        "DRAFT",
+        "PUBLISHED"
+      ],
+      "title": "ConfigStatus",
+      "type": "string"
+    },
+    "CustomerType": {
+      "enum": [
+        "RETAIL",
+        "SME",
+        "CORPORATE"
+      ],
+      "title": "CustomerType",
+      "type": "string"
+    },
+    "DecisionMode": {
+      "enum": [
+        "LIVE",
+        "SHADOW"
+      ],
+      "title": "DecisionMode",
+      "type": "string"
+    },
+    "FlowId": {
+      "enum": [
+        "safe_account_scam",
+        "investment_scam",
+        "romance_scam",
+        "invoice_change",
+        "general_scam"
+      ],
+      "title": "FlowId",
+      "type": "string"
+    },
+    "InstitutionType": {
+      "enum": [
+        "BANK",
+        "NEOBANK",
+        "EMI",
+        "CRYPTO_VASP",
+        "UNKNOWN"
+      ],
+      "title": "InstitutionType",
+      "type": "string"
+    },
+    "MaterialityExceptions": {
+      "additionalProperties": false,
+      "description": "Когда потолок существенности не действует (models-and-features.md, слой решений, п. 3).",
+      "properties": {
+        "institution_types": {
+          "items": {
+            "$ref": "#/$defs/InstitutionType"
+          },
+          "title": "Institution Types",
+          "type": "array"
+        },
+        "foreign_payee": {
+          "default": true,
+          "title": "Foreign Payee",
+          "type": "boolean"
+        },
+        "payee_mule_score_min": {
+          "default": 0.5,
+          "title": "Payee Mule Score Min",
+          "type": "number"
+        }
+      },
+      "title": "MaterialityExceptions",
+      "type": "object"
+    },
+    "ModelVersions": {
+      "additionalProperties": false,
+      "description": "Версии трёх моделей, с которыми действует конфигурация решений.",
+      "properties": {
+        "fraud": {
+          "title": "Fraud",
+          "type": "string"
+        },
+        "scam_type": {
+          "title": "Scam Type",
+          "type": "string"
+        },
+        "mule": {
+          "title": "Mule",
+          "type": "string"
+        }
+      },
+      "required": [
+        "fraud",
+        "scam_type",
+        "mule"
+      ],
+      "title": "ModelVersions",
+      "type": "object"
+    },
+    "PaymentAction": {
+      "description": "Решение по платежу. Порядок: ALLOW < WARN < CHALLENGE < COOLING_OFF < HOLD.",
+      "enum": [
+        "ALLOW",
+        "WARN",
+        "CHALLENGE",
+        "COOLING_OFF",
+        "HOLD"
+      ],
+      "title": "PaymentAction",
+      "type": "string"
+    },
+    "ProtectionMode": {
+      "enum": [
+        "STANDARD",
+        "ENHANCED"
+      ],
+      "title": "ProtectionMode",
+      "type": "string"
+    },
+    "Question": {
+      "additionalProperties": false,
+      "properties": {
+        "question_id": {
+          "title": "Question Id",
+          "type": "string"
+        },
+        "text": {
+          "title": "Text",
+          "type": "string"
+        },
+        "answer_type": {
+          "const": "single_choice",
+          "default": "single_choice",
+          "title": "Answer Type",
+          "type": "string"
+        },
+        "answers": {
+          "items": {
+            "$ref": "#/$defs/AnswerOption"
+          },
+          "title": "Answers",
+          "type": "array"
+        }
+      },
+      "required": [
+        "question_id",
+        "text",
+        "answers"
+      ],
+      "title": "Question",
+      "type": "object"
+    },
+    "ScamType": {
+      "description": "Классы модели 2 (scam_type).",
+      "enum": [
+        "SAFE_ACCOUNT",
+        "INVESTMENT",
+        "ROMANCE",
+        "INVOICE",
+        "PURCHASE",
+        "OTHER"
+      ],
+      "title": "ScamType",
+      "type": "string"
+    },
+    "SegmentMatch": {
+      "additionalProperties": false,
+      "properties": {
+        "customer_types": {
+          "items": {
+            "$ref": "#/$defs/CustomerType"
+          },
+          "title": "Customer Types",
+          "type": "array"
+        },
+        "protection_modes": {
+          "items": {
+            "$ref": "#/$defs/ProtectionMode"
+          },
+          "title": "Protection Modes",
+          "type": "array"
+        }
+      },
+      "required": [
+        "customer_types",
+        "protection_modes"
+      ],
+      "title": "SegmentMatch",
+      "type": "object"
+    },
+    "SegmentPolicy": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "match": {
+          "$ref": "#/$defs/SegmentMatch"
+        },
+        "budgets": {
+          "$ref": "#/$defs/Budgets"
+        },
+        "thresholds": {
+          "items": {
+            "$ref": "#/$defs/Threshold"
+          },
+          "title": "Thresholds",
+          "type": "array"
+        },
+        "materiality_min_amount_eur": {
+          "title": "Materiality Min Amount Eur",
+          "type": "number"
+        },
+        "cooling_off_hours": {
+          "title": "Cooling Off Hours",
+          "type": "integer"
+        },
+        "notify_trusted_contact_from": {
+          "$ref": "#/$defs/PaymentAction",
+          "default": "COOLING_OFF"
+        }
+      },
+      "required": [
+        "name",
+        "match",
+        "budgets",
+        "thresholds",
+        "materiality_min_amount_eur",
+        "cooling_off_hours"
+      ],
+      "title": "SegmentPolicy",
+      "type": "object"
+    },
+    "Threshold": {
+      "additionalProperties": false,
+      "properties": {
+        "min": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Min",
+          "type": "number"
+        },
+        "action": {
+          "$ref": "#/$defs/PaymentAction"
+        }
+      },
+      "required": [
+        "min",
+        "action"
+      ],
+      "title": "Threshold",
+      "type": "object"
+    },
+    "ThresholdFitReport": {
+      "additionalProperties": false,
+      "properties": {
+        "fitted_at": {
+          "format": "date-time",
+          "title": "Fitted At",
+          "type": "string"
+        },
+        "feature_table_id": {
+          "title": "Feature Table Id",
+          "type": "string"
+        },
+        "segments": {
+          "items": {
+            "$ref": "#/$defs/ThresholdFitSegment"
+          },
+          "title": "Segments",
+          "type": "array"
+        }
+      },
+      "required": [
+        "fitted_at",
+        "feature_table_id",
+        "segments"
+      ],
+      "title": "ThresholdFitReport",
+      "type": "object"
+    },
+    "ThresholdFitSegment": {
+      "additionalProperties": false,
+      "properties": {
+        "segment": {
+          "title": "Segment",
+          "type": "string"
+        },
+        "honest_payments": {
+          "title": "Honest Payments",
+          "type": "integer"
+        },
+        "challenge_or_above_share": {
+          "title": "Challenge Or Above Share",
+          "type": "number"
+        },
+        "cooling_off_or_above_share": {
+          "title": "Cooling Off Or Above Share",
+          "type": "number"
+        },
+        "hold_per_day": {
+          "title": "Hold Per Day",
+          "type": "number"
+        },
+        "saved_eur": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Saved Eur"
+        },
+        "fraud_payments": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fraud Payments"
+        }
+      },
+      "required": [
+        "segment",
+        "honest_payments",
+        "challenge_or_above_share",
+        "cooling_off_or_above_share",
+        "hold_per_day"
+      ],
+      "title": "ThresholdFitSegment",
+      "type": "object"
+    },
+    "WatchlistRule": {
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/PaymentAction",
+          "default": "HOLD"
+        },
+        "established_payee_action": {
+          "$ref": "#/$defs/PaymentAction",
+          "default": "COOLING_OFF"
+        }
+      },
+      "title": "WatchlistRule",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "config/decision/<version>.json — бюджеты, пороги, правила, holdout, сценарии вопросов.",
+  "properties": {
+    "schema_version": {
+      "default": "1.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "version": {
+      "title": "Version",
+      "type": "string"
+    },
+    "created_at": {
+      "format": "date-time",
+      "title": "Created At",
+      "type": "string"
+    },
+    "status": {
+      "$ref": "#/$defs/ConfigStatus",
+      "default": "DRAFT"
+    },
+    "mode": {
+      "$ref": "#/$defs/DecisionMode",
+      "default": "LIVE"
+    },
+    "models": {
+      "$ref": "#/$defs/ModelVersions"
+    },
+    "holdout_share": {
+      "default": 0.01,
+      "maximum": 1,
+      "minimum": 0,
+      "title": "Holdout Share",
+      "type": "number"
+    },
+    "segments": {
+      "items": {
+        "$ref": "#/$defs/SegmentPolicy"
+      },
+      "title": "Segments",
+      "type": "array"
+    },
+    "own_account_action": {
+      "$ref": "#/$defs/PaymentAction",
+      "default": "ALLOW"
+    },
+    "materiality_exceptions": {
+      "$ref": "#/$defs/MaterialityExceptions"
+    },
+    "watchlist": {
+      "$ref": "#/$defs/WatchlistRule"
+    },
+    "challenge": {
+      "$ref": "#/$defs/ChallengePolicy"
+    },
+    "account_policy": {
+      "$ref": "#/$defs/AccountPolicy"
+    },
+    "based_on": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Based On"
+    },
+    "fit_report": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ThresholdFitReport"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    }
+  },
+  "required": [
+    "version",
+    "created_at",
+    "models",
+    "segments",
+    "challenge",
+    "account_policy"
+  ],
+  "title": "DecisionConfig",
+  "type": "object"
+}

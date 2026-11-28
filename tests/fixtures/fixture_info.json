@@ -1,0 +1,50 @@
+{
+  "iban_hash_key": "ti-fixture-iban-key",
+  "dataset_id": "ds_0001",
+  "feature_tables": {
+    "payments": "ft_0001",
+    "accounts": "ft_0002",
+    "accounts_scored": "ft_0003",
+    "payments_with_mule": "ft_0004"
+  },
+  "models": {
+    "fraud": "fraud-0001",
+    "scam_type": "scam_type-0001",
+    "mule": "mule-0001"
+  },
+  "decision_config": "dc-0001",
+  "training_run": "tr_0001",
+  "control_cases_as_of": "2026-11-27T00:00:00+00:00",
+  "personas": {
+    "maria": {
+      "key": "maria",
+      "customer_id": "cust_maria",
+      "account_id": "acc_maria_cur",
+      "display_name": "Мария, 78"
+    },
+    "andreas": {
+      "key": "andreas",
+      "customer_id": "cust_andreas",
+      "account_id": "acc_andreas_biz",
+      "display_name": "Андреас, 41"
+    },
+    "mule_student": {
+      "key": "mule_student",
+      "customer_id": "cust_student_mule",
+      "account_id": "acc_student_mule",
+      "display_name": "Студент, 20"
+    }
+  },
+  "rows": {
+    "customers": 24,
+    "accounts": 27,
+    "devices": 26,
+    "sessions": 37,
+    "payees": 31,
+    "transactions": 71,
+    "payments": 37,
+    "decisions": 6,
+    "labels": 31
+  },
+  "note": "Данные образца не реалистичны: признаки случайны, модели обучены на десятках строк. Ожидаемые решения контрольных случаев на этих моделях не гарантируются."
+}

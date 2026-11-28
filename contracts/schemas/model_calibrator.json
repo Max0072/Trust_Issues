@@ -1,0 +1,95 @@
+{
+  "$defs": {
+    "CalibrationMethod": {
+      "enum": [
+        "ISOTONIC",
+        "PLATT",
+        "NONE"
+      ],
+      "title": "CalibrationMethod",
+      "type": "string"
+    },
+    "IsotonicCurve": {
+      "additionalProperties": false,
+      "description": "Кусочно-линейная монотонная кривая: калиброванное = interp(raw, x, y).",
+      "properties": {
+        "x": {
+          "items": {
+            "type": "number"
+          },
+          "title": "X",
+          "type": "array"
+        },
+        "y": {
+          "items": {
+            "type": "number"
+          },
+          "title": "Y",
+          "type": "array"
+        }
+      },
+      "required": [
+        "x",
+        "y"
+      ],
+      "title": "IsotonicCurve",
+      "type": "object"
+    },
+    "PlattParams": {
+      "additionalProperties": false,
+      "description": "p = 1 / (1 + exp(a * raw + b)).",
+      "properties": {
+        "a": {
+          "title": "A",
+          "type": "number"
+        },
+        "b": {
+          "title": "B",
+          "type": "number"
+        }
+      },
+      "required": [
+        "a",
+        "b"
+      ],
+      "title": "PlattParams",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "calibrator.json. Для MULTICLASS — кривая на класс (one-vs-rest), затем нормировка на сумму 1.",
+  "properties": {
+    "schema_version": {
+      "default": "1.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "method": {
+      "$ref": "#/$defs/CalibrationMethod"
+    },
+    "isotonic": {
+      "additionalProperties": {
+        "$ref": "#/$defs/IsotonicCurve"
+      },
+      "title": "Isotonic",
+      "type": "object"
+    },
+    "platt": {
+      "additionalProperties": {
+        "$ref": "#/$defs/PlattParams"
+      },
+      "title": "Platt",
+      "type": "object"
+    },
+    "fitted_on": {
+      "default": "valid",
+      "title": "Fitted On",
+      "type": "string"
+    }
+  },
+  "required": [
+    "method"
+  ],
+  "title": "Calibrator",
+  "type": "object"
+}

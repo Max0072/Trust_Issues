@@ -1,0 +1,213 @@
+"""Вход и выход /v1/decision (data-spec.md: PaymentRequest, Session, Decision) и связанные типы.
+
+Здесь же типы, которыми обмениваются модули на пути решения:
+FeatureVector, PaymentFacts, OnlineSnapshot, Reason, Prediction, ModelVersions.
+"""
+
+from __future__ import annotations
+
+from typing import Annotated
+
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
+
+from ti.contracts.enums import (
+    Channel,
+    CustomerType,
+    DecisionMode,
+    FlowId,
+    InstitutionType,
+    ModelName,
+    OverrideCode,
+    PaymentAction,
+    PaymentType,
+    ProtectionMode,
+    ScamTypeGuess,
+    VopResult,
+)
+from ti.contracts.reasons import ReasonCode
+
+FeatureValue = float | str | None
+FeatureVector = dict[str, FeatureValue]
+"""Вектор признаков: имя → значение. number/bool — float (NaN = пропуск), category — str | None."""
+
+Probability = Annotated[float, Field(ge=0.0, le=1.0)]
+
+
+class _Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+# ---------------------------------------------------------------------------
+# PaymentRequest
+# ---------------------------------------------------------------------------
+
+
+class SessionInfo(BaseModel):
+    """PaymentRequest.session (data-spec.md, Session + поля для ML-моделей). null = неизвестно."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    session_id: str
+    login_at: AwareDatetime
+    payee_added_in_session: bool
+    iban_pasted: bool | None = None
+    limit_changed_in_session: bool | None = None
+    password_reset_last_7d: bool | None = None
+    on_active_call: bool | None = None
+    remote_access_active: bool | None = None
+    screen_sharing_active: bool | None = None
+    ip_country: str | None = None
+    vpn_or_proxy: bool | None = None
+    session_duration_s: int | None = None
+    amount_pasted: bool | None = None
+
+
+class PaymentRequest(BaseModel):
+    """Тело POST /v1/decision. Лишние поля игнорируются (банк может слать больше)."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    payment_id: str
+    customer_id: str
+    debtor_account_id: str
+    amount: Annotated[float, Field(gt=0)]
+    currency: Annotated[str, Field(min_length=3, max_length=3)]
+    creditor_iban: str
+    creditor_name: str
+    creditor_bic: str | None = None
+    remittance_info: str | None = None
+    payment_type: PaymentType
+    vop_result: VopResult
+    vop_overridden: bool
+    channel: Channel
+    device_id: str
+    session: SessionInfo
+    requested_at: AwareDatetime
+    mode: DecisionMode | None = None
+    bank_fraud_score: Probability | None = None
+
+
+# ---------------------------------------------------------------------------
+# Причины и оценки моделей
+# ---------------------------------------------------------------------------
+
+
+class Reason(_Strict):
+    """Причина решения: код из справочника, вклад TreeSHAP (или 1.0 для правила), текст."""
+
+    code: ReasonCode
+    weight: float
+    text: str
+
+
+class Prediction(_Strict):
+    """Выход ModelRunner.predict.
+
+    Бинарная модель: ``probability`` = калиброванная P(класс 1), ``class_probabilities`` = None.
+    Многоклассовая: ``class_probabilities`` по всем классам (сумма 1),
+    ``probability`` = вероятность самого вероятного класса ``top_class``.
+    """
+
+    model_name: ModelName
+    model_version: str
+    probability: Probability
+    class_probabilities: dict[str, float] | None = None
+    top_class: str | None = None
+    reasons: list[Reason] = Field(default_factory=list, max_length=3)
+
+
+class ModelVersions(_Strict):
+    """Версии трёх моделей, с которыми действует конфигурация решений."""
+
+    fraud: str
+    scam_type: str
+    mule: str
+
+    def as_dict(self) -> dict[str, str]:
+        return {"fraud": self.fraud, "scam_type": self.scam_type, "mule": self.mule}
+
+
+def format_model_version(models: ModelVersions, decision_config_version: str) -> str:
+    """Строка Decision.model_version: ``fraud-0003+scam_type-0003+mule-0003@dc-0007``."""
+    return f"{models.fraud}+{models.scam_type}+{models.mule}@{decision_config_version}"
+
+
+# ---------------------------------------------------------------------------
+# Факты платежа и снимок признаков
+# ---------------------------------------------------------------------------
+
+
+class PaymentFacts(_Strict):
+    """Факты, по которым работают жёсткие правила слоя решений. В модель не идут.
+
+    Считает features (онлайн — OnlineStore.snapshot, офлайн — колонки ``fact_*`` таблицы признаков).
+    """
+
+    amount_eur: float
+    customer_type: CustomerType
+    protection_mode: ProtectionMode
+    is_own_account: bool
+    payee_is_internal: bool
+    """IBAN получателя — счёт BoC."""
+    payee_account_id: str | None = None
+    payee_on_watchlist: bool
+    payee_established: bool
+    """Давний получатель: клиент платил ему до первого алерта / попадания в watchlist."""
+    payee_institution_type: InstitutionType
+    payee_country_differs: bool | None = None
+    payee_mule_score: float | None = None
+    has_trusted_contact: bool
+
+
+class OnlineSnapshot(_Strict):
+    """Результат OnlineStore.snapshot(request): признаки и факты на момент запроса."""
+
+    payment_id: str
+    feature_set_version: str
+    features: FeatureVector
+    facts: PaymentFacts
+    degraded: bool = False
+    """Часть признаков недоступна (например, нет профиля клиента)."""
+    missing: list[str] = Field(default_factory=list)
+
+
+# ---------------------------------------------------------------------------
+# Decision
+# ---------------------------------------------------------------------------
+
+
+class Action(_Strict):
+    """Decision.action: что показать клиенту."""
+
+    type: PaymentAction
+    flow_id: FlowId | None = None
+    cooling_off_hours: int | None = None
+    notify_trusted_contact: bool | None = None
+
+
+class Decision(_Strict):
+    """Ответ POST /v1/decision (data-spec.md, «Выходные данные»)."""
+
+    decision_id: str
+    payment_id: str
+    decision: PaymentAction
+    risk_score: Probability
+    """Калиброванная вероятность от модели 1; 0.0, если модель не вызывалась (свой счёт)."""
+    reasons: list[Reason] = Field(default_factory=list, max_length=3)
+    scam_type_guess: ScamTypeGuess = ScamTypeGuess.UNKNOWN
+    action: Action
+    override: OverrideCode | None = None
+    """Правило, изменившее решение по порогам; risk_score при этом остаётся вычисленным."""
+    analyst_summary: str | None = None
+    """LLM-текст; в первой версии не генерируется."""
+    model_version: str
+    """format_model_version(...): версии моделей и конфигурации решений."""
+    mode: DecisionMode
+    latency_ms: int = 0
+
+
+class ChallengeAnswer(_Strict):
+    question_id: str
+    value: str
+    """Код ответа из закрытого списка сценария (без префикса «!»)."""
+    answered_at: AwareDatetime

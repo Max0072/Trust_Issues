@@ -1,0 +1,253 @@
+# Модули первой версии: контракты и зоны ответственности
+
+Документ для исполнителей фазы 2. Каждый исполнитель пишет один модуль, в своём пакете, и не может договориться с соседями. Всё общее зафиксировано в `ti.contracts`; здесь — что делает каждый модуль, какие функции он обязан реализовать и какие файлы ему принадлежат.
+
+Задание — `docs/BUILD.md`, спецификации — `docs/spec/`. Если документ и код `ti.contracts` расходятся, прав код контрактов.
+
+## Общие правила
+
+1. **Импорты.** Модуль импортирует только `ti.contracts` и свой пакет (плюс сторонние библиотеки из `pyproject.toml`). Проверяет `tests/test_isolation.py`. Слой сборки (`ti.cli`, `ti.api`, в том числе `ti/api/pipeline.py`) — единственное место, где модули встречаются.
+2. **Контракты не меняются в фазе 2.** Файлы `src/ti/contracts/**`, `contracts/schemas/**`, `tests/fixtures/**`, `tests/test_contracts.py`, `tests/test_isolation.py` принадлежат фазе 1. Если контракта не хватает — не обходите его, а опишите проблему в отчёте. Новые поля внутри своего пакета (свои классы, свои файлы) — можно.
+3. **Публичные функции.** Сигнатуры в `src/ti/<модуль>/__init__.py` — контракт со слоем сборки: имена, параметры, типы и возвращаемые значения не менять. Реализацию можно разнести по файлам пакета; `__init__.py` должен продолжать экспортировать эти имена. Докстринг каждой функции — её спецификация.
+4. **Тесты.** `tests/<модуль>/test_*.py`, только на образцах из `tests/fixtures/` (или на данных, созданных в `tmp_path`). Соседние модули не запускать. `uv run pytest` должен проходить целиком.
+5. **Хранилища.** Модуль пишет только в свои папки (таблица ниже) и только в те пути, которые ему передали аргументом. `TI_DATA_DIR` и другие переменные окружения модули не читают: их читает слой сборки (`ti.api.pipeline.Settings.from_env`).
+6. **Совместимость.** Читать артефакты только функциями `ti.contracts` (`read_*`): они проверяют `schema_version`. Пакет модели и таблица признаков сверяются по `feature_set_version`, конфигурация решений — по версиям моделей (`check_config_models`). При несовпадении — `ContractMismatch`, не тихий расчёт.
+
+### Соглашения, общие для всех
+
+| Тема | Правило | Где в коде |
+| --- | --- | --- |
+| Время | UTC, aware `datetime`; в Parquet `timestamp[us, tz=UTC]` | `ti.contracts.entities` |
+| Пропуск | number/bool — `NaN`, category — `None`; «неизвестно» ≠ «нет» | `ti.contracts.features` |
+| bool-признаки | float64 `0.0 / 1.0 / NaN` | `FeatureKind.BOOL` |
+| Категории для CatBoost | `None` → `CAT_MISSING` (`"__NA__"`), строки | training, models |
+| IBAN | в датасете только `hash_iban(iban, key)` (`ih_` + 32 hex) и производные `*_country`, `*_bank_code` (`iban_bank_code` → `CY:002`). Ключ — аргумент `iban_hash_key: bytes`, отпечаток в `DatasetManifest.iban_key_fingerprint` | `ti.contracts.entities` |
+| Идентификаторы | `ds_NNNN`, `up_NNNN`, `ft_NNNN`, `dc-NNNN`, `tr_NNNN`, модели `<name>-NNNN` (`fraud-0003`); `paths.next_id(parent, prefix, suffix)` | `ti.contracts.paths` |
+| Версия в ответе | `Decision.model_version = format_model_version(models, config_version)` → `fraud-0003+scam_type-0003+mule-0003@dc-0007` | `ti.contracts.decision_api` |
+| Порядок действий | `PaymentAction.rank`, `.at_least()`, `PaymentAction.max(...)`; так же `AccountAction` | `ti.contracts.enums` |
+| Демо-персонажи | `DEMO_PERSONAS` (`cust_maria`, `cust_andreas`, `cust_student_mule` и их счета), `MARIA_SAVINGS_ACCOUNT_ID` | `ti.contracts.service` |
+| Метка на момент | `effective_labels(rows, cutoff)` — строка с самым поздним `known_at` | `ti.contracts.artifacts` |
+| Текст причины | `render_reason_text(code, features)` | `ti.contracts.reasons` |
+
+## Шесть артефактов
+
+| Артефакт | Модель | Файлы | Пишет | Читают |
+| --- | --- | --- | --- | --- |
+| Версия датасета | `DatasetManifest` (+ `ValidationReport`), сущности по `stored_spec(entity)` | `data/datasets/<ds>/{manifest.json, <entity>.parquet, labels.parquet, control_cases.json}` | datasets | features, слой сборки |
+| Таблица признаков | `FeatureTableManifest` | `data/features/<ft>/{manifest.json, data.parquet}` | features, training (`mule_oof_scores`), mule (`score_accounts`) | training, models, decision, mule |
+| Пакет модели | `ModelPackageManifest`, `Calibrator`, `TrainingReport` | `data/models/<name>-NNNN/{model.cbm, calibrator.json, manifest.json, report.json}` | training (слой сборки дописывает в `report.json` только `control_cases` и `decision_config_version`) | models, registry (report), слой сборки |
+| Конфигурация решений | `DecisionConfig` | `data/config/decision/<dc>.json` | слой сборки (результат `decision.fit_thresholds` / `default_config`) | decision, mule (`account_policy`), monitoring |
+| Журнал решений | `DecisionRecord` | `data/decisions/<YYYY-MM-DD>.jsonl` | слой сборки (результат `decision.decide`) | monitoring |
+| Метки | `LabelRow` | сущность `labels` в датасете; хранилище `data/labels/labels_NNNN.parquet` | generator (в загрузке), datasets | features, monitoring, mule |
+
+Сущности загрузки — `ENTITY_SPECS` (upload-форма, IBAN открытым текстом) и `stored_spec(entity)` (форма в датасете). Отличия от таблиц `data-spec.md`, принятые в фазе 1, перечислены в конце документа.
+
+## Цепочка сборки
+
+Код — `src/ti/api/pipeline.py`. Модули видят только свои аргументы.
+
+```
+generate(out_dir)                                     → upload-файлы + control_cases.json
+datasets.commit_directory(out_dir, …)                 → ValidationReport (ds_NNNN)
+features.build_feature_table(ds, ACCOUNT, …)          → ft счетов
+features.build_feature_table(ds, PAYMENT, …)          → ft платежей (payee/sender_mule_score = NaN)
+registry.next_model_version(…, MULE)
+training.train_mule(ft счетов, models/mule-N, …)      → пакет модели 3;  registry.register
+training.mule_oof_scores(ft счетов, …)                → ft счетов + mule_score (out-of-fold по времени)
+features.attach_mule_scores(ft платежей, ft oof, …)   → ft платежей с mule
+training.train_fraud(ft с mule, models/fraud-N, …)    → пакет модели 1;  registry.register
+training.train_scam_type(ft с mule, …)                → пакет модели 2;  registry.register
+models.load_model(fraud) + models.score_feature_table(ft с mule)  → payment_id, probability
+decision.fit_thresholds(ft с mule, scores, base_config, models=…, version=dc-N) → DecisionConfig (DRAFT)
+registry.attach_decision_config(каждая версия, dc-N)
+run_control_cases: DecisionEngine.build(as_of = ControlCaseSet.as_of) → decision.check_control_case
+  → результаты в report.json всех трёх пакетов
+registry.approve(version, report) → registry.promote(version)   # fraud делает dc-N активной
+
+DecisionEngine.build / from_registry:
+  features.build_online_store(ds, iban_hash_key, as_of)
+  features.build_feature_table(ds, ACCOUNT, tmp, as_of=…) → mule.score_accounts(…, mule_runner) → mule.latest_scores
+  store.load_mule_scores(scores)
+DecisionEngine.decide(request):
+  snapshot = store.snapshot(request)
+  fraud, scam = runners[...].predict(snapshot.features)    # не вызываются, если facts.is_own_account
+  record = decision.decide(request, snapshot, fraud, scam, config)
+  record.decision.latency_ms = …; append_decision_records(log_dir, [record]); store.record_decision(…)
+
+run_monitor: read_decision_log + read_labels → monitoring.summarize(records, labels, config)
+```
+
+## Модули
+
+### sources/generator — синтетика
+
+- **Отвечает за:** детерминированный датасет в upload-форме по `data-spec.md` («Синтетический датасет»: персоны, сценарии, ложные срабатывания, инварианты), метки, три контрольных случая.
+- **Функции:**
+  - `generate(out_dir: Path, *, customers: int = 2000, seed: int = 42, history_days: int = 180, eval_days: int = 45, eval_end: datetime = EVAL_END_DEFAULT) -> GenerationSummary`
+- **Пишет:** `out_dir/<entity>.parquet` для customers, accounts, devices, sessions, payees, transactions, payments, labels через `write_entity(..., stored=False)`; `out_dir/control_cases.json` через `write_control_cases`. Метки HONEST не пишет (созревание делает datasets).
+- **Читает:** ничего.
+- **Обязательно для демо:** персонажи с id из `DEMO_PERSONAS`; у студента-дропа счёт открыт за 9 дней до платежа Марии, до него только 2 мелких входящих (≤ €300), нет смены устройства; у Марии ровно 5 получателей за 180 дней (3 коммунальные + 2 аптеки, ≤ €300), сбережения €50–60 тыс. на `MARIA_SAVINGS_ACCOUNT_ID`; Андреас — `customer_type=SME`, постоянные поставщики. Контрольный случай «новый IBAN» — сумма от €5 000 (см. «Решения фазы 1», п. 7). `PaymentRequest` в случаях должен ссылаться на существующие `customer_id`, `debtor_account_id`, `device_id`.
+- **Файлы:** `src/ti/sources/generator/**`, `tests/generator/**`.
+
+### datasets — приём, проверки, версии
+
+- **Отвечает за:** загрузки (`POST /v1/datasets`, `PUT …/files/{entity}`, `POST …/commit`), все проверки из `data-spec.md` («Проверки при commit»), хеширование IBAN, созревание меток, хранилище меток `POST /v1/labels`, неизменяемые версии датасета.
+- **Функции:**
+  - `create_upload(uploads_root: Path) -> str`
+  - `put_entity_file(upload_dir: Path, entity: str, source: Path | bytes, *, fmt: Literal["parquet", "csv"] | None = None) -> Path`
+  - `put_control_cases(upload_dir: Path, source: Path | bytes) -> Path`
+  - `validate_upload(upload_dir: Path, *, iban_hash_key: bytes) -> ValidationReport`
+  - `commit_upload(upload_dir: Path, datasets_root: Path, *, iban_hash_key: bytes, labels_store_dir: Path | None = None, source: str | None = None, maturation_days: int = 30, now: datetime | None = None) -> ValidationReport` — при error бросает `DatasetRejected(report)`
+  - `commit_directory(src_dir: Path, uploads_root: Path, datasets_root: Path, *, iban_hash_key: bytes, labels_store_dir: Path | None = None, source: str | None = None) -> ValidationReport`
+  - `append_labels(labels_store_dir: Path, rows: Sequence[LabelRow]) -> Path`
+  - `list_datasets(datasets_root: Path) -> list[DatasetManifest]`, `latest_dataset(datasets_root: Path) -> DatasetManifest | None`
+  - класс `DatasetRejected(Exception)` с полем `report`
+- **Читает:** файлы загрузки (upload-форма), `data/labels/*.parquet`.
+- **Пишет:** `data/uploads/<up>/`, `data/datasets/<ds>/` (stored-форма, `labels.parquet` через `write_labels`, `control_cases.json`, `manifest.json`), `data/labels/labels_NNNN.parquet`.
+- **Образцы:** `tests/fixtures/upload/` — валидная загрузка; её commit ключом из `fixture_info.json` должен дать данные, эквивалентные `tests/fixtures/data/datasets/ds_0001/` (тот же состав колонок и строк сущностей; метки с созреванием).
+- **Файлы:** `src/ti/datasets/**`, `tests/datasets/**`.
+
+### features — признаки на момент события и онлайн-снимки
+
+- **Отвечает за:** расчёт всех признаков реестра (`PAYMENT_FEATURES`, `ACCOUNT_FEATURES`) и фактов `PaymentFacts` строго по `known_at <= as_of` (DuckDB по Parquet); присоединение меток; подстановку `mule_score`; `OnlineStore` в памяти с тем же расчётом.
+- **Функции:**
+  - `build_feature_table(dataset_dir: Path, subject: SubjectType, out_root: Path, *, as_of: datetime | None = None, with_labels: bool = True) -> FeatureTableManifest`
+  - `attach_mule_scores(payment_table_dir: Path, scored_account_table_dir: Path, out_root: Path) -> FeatureTableManifest`
+  - `build_online_store(dataset_dir: Path, *, iban_hash_key: bytes, as_of: datetime | None = None) -> OnlineStore`
+  - класс `InMemoryOnlineStore` — реализация протокола `ti.contracts.OnlineStore` (`snapshot`, `record_decision`, `load_mule_scores`, `add_labels`, атрибут `feature_set_version`)
+- **Читает:** версию датасета; оценённую таблицу счетов (для `attach_mule_scores`).
+- **Пишет:** `<out_root>/<ft_NNNN>/` через `write_feature_table`.
+- **Колонки таблиц:** PAYMENT — `PAYMENT_KEY_COLUMNS` + `fact_columns()` + `feature_names(PAYMENT)` + `PAYMENT_LABEL_COLUMNS`; ACCOUNT — `ACCOUNT_KEY_COLUMNS` + `feature_names(ACCOUNT)` + `ACCOUNT_LABEL_COLUMNS`. Без меток (`with_labels=False`) `label_columns=[]`. Строки факта — `payment_facts_to_row`.
+- **Факты:** `payee_on_watchlist` — у IBAN получателя (счёт BoC) действующая метка MULE на момент платежа; `payee_established` — клиент платил этому IBAN до первой метки MULE/алерта по нему; `is_own_account` — получатель — счёт того же клиента (или `Payee.is_own_account`).
+- **Признаков нет в данных** (`contact_change_days`, `hops_to_known_mule` при отсутствии запроса графа, SDK-поля) — NaN. Payee-агрегаты из файла (`payments_count` и т. п.) — снимок, для признаков на момент события их не использовать: считать из `transactions`/`payments`.
+- **Образцы:** `ds_0001`, таблицы `ft_0001`…`ft_0004` — эталон формы (значения признаков в образцах случайные, по ним проверять только схему).
+- **Файлы:** `src/ti/features/**`, `tests/features/**`.
+
+### training — обучение 3 → 1 → 2
+
+- **Отвечает за:** разбиение по времени, CatBoost, калибровку, автопроверки, `report.json`; out-of-fold `mule_score` для модели 1.
+- **Функции:**
+  - `train_mule(account_table_dir: Path, package_dir: Path, *, version: str, training_run_id: str | None = None, params: TrainingParams | None = None, champion_package_dir: Path | None = None) -> ModelPackageManifest`
+  - `mule_oof_scores(account_table_dir: Path, out_root: Path, *, params: TrainingParams | None = None) -> FeatureTableManifest`
+  - `train_fraud(payment_table_dir: Path, package_dir: Path, *, version: str, training_run_id: str | None = None, params: TrainingParams | None = None, champion_package_dir: Path | None = None) -> ModelPackageManifest`
+  - `train_scam_type(...)` — та же сигнатура, что `train_fraud`
+- **Читает:** таблицы признаков; пакет текущего CHAMPION (`champion_package_dir`) для сравнения.
+- **Пишет:** пакет модели целиком (`write_model_manifest`, `write_calibrator`, `write_training_report`, `model.cbm` по `model_file_path`); оценённую таблицу счетов в `<out_root>/<ft_NNNN>/`.
+- **Цели:** модель 3 — `label` MULE=1 / NOT_MULE=0; модель 1 — FRAUD=1, HONEST=0 (PROBABLE_FRAUD — по `params.include_probable_fraud`); модель 2 — FRAUD со `scam_type`, классы — все `ScamType`.
+- **Калибратор:** `Calibrator.isotonic["1"]` (бинарная) или по классу (MULTICLASS); применяет его models — формат см. `IsotonicCurve` (`np.interp`) и `PlattParams` (`1/(1+exp(a·raw+b))`).
+- **Образцы:** `ft_0002` (счета), `ft_0004` (платежи с mule); готовые пакеты `models/*-0001` — эталон формы.
+- **Файлы:** `src/ti/training/**`, `tests/training/**`.
+
+### models — исполнение
+
+- **Отвечает за:** загрузку пакета, `predict` (CatBoost → калибровка), TreeSHAP → три причины, пакетную оценку таблицы.
+- **Функции:**
+  - `load_model(package_dir: Path, *, expected_feature_set_version: str = FEATURE_SET_VERSION) -> ModelRunner`
+  - `score_feature_table(model: ModelRunner, table_dir: Path) -> pd.DataFrame` — `key_columns` + `probability` (BINARY) или `proba_<class>` + `top_class` (MULTICLASS)
+  - `contributions_to_reasons(contributions: Mapping[str, float], subject: SubjectType, features: FeatureVector | None = None, *, top_k: int = 3) -> list[Reason]`
+  - класс `CatBoostModelRunner` — реализация протокола `ti.contracts.ModelRunner`
+- **Читает:** пакет модели, таблицу признаков.
+- **Пишет:** ничего.
+- **Образцы:** `models/mule-0001`, `fraud-0001`, `scam_type-0001` (настоящие CatBoost-файлы) и `ft_0002`, `ft_0004`.
+- **Файлы:** `src/ti/models/**`, `tests/models/**`.
+
+### decision — слой решений
+
+- **Отвечает за:** правила и пороги (порядок — докстринг пакета), holdout, сценарии вопросов, ответы клиента, подбор порогов из бюджетов, симуляцию, проверку контрольных случаев, стартовую конфигурацию.
+- **Функции:**
+  - `default_config(models: ModelVersions, *, version: str, created_at: datetime | None = None) -> DecisionConfig`
+  - `select_segment(config: DecisionConfig, facts: PaymentFacts) -> SegmentPolicy`
+  - `threshold_action(segment: SegmentPolicy, risk_score: float) -> PaymentAction`
+  - `is_holdout(payment_id: str, holdout_share: float) -> bool`
+  - `decide(request: PaymentRequest, snapshot: OnlineSnapshot, fraud: Prediction | None, scam_type: Prediction | None, config: DecisionConfig, *, decision_id: str | None = None, now: datetime | None = None) -> DecisionRecord`
+  - `apply_challenge_answers(record: DecisionRecord, answers: Sequence[ChallengeAnswer], config: DecisionConfig, *, now: datetime | None = None) -> DecisionRecord`
+  - `fit_thresholds(payment_table_dir: Path, fraud_scores: pd.DataFrame, base_config: DecisionConfig, *, models: ModelVersions, version: str, now: datetime | None = None) -> DecisionConfig`
+  - `simulate(payment_table_dir: Path, fraud_scores: pd.DataFrame, config: DecisionConfig) -> ThresholdFitReport`
+  - `check_control_case(case: ControlCase, record: DecisionRecord) -> ControlCaseResult`
+- **Читает:** таблицу признаков платежей (колонки `fact_*`, `label`, `as_of`), конфигурацию (объектом).
+- **Пишет:** ничего (возвращает объекты; на диск пишет слой сборки).
+- **Образцы:** `config/decision/dc-0001.json` (эталон конфигурации и сценариев вопросов из системного дизайна), `decisions/*.jsonl` (эталон `DecisionRecord`), `ft_0004`.
+- **Файлы:** `src/ti/decision/**`, `tests/decision/**`.
+
+### registry — реестр моделей
+
+- **Отвечает за:** `data/registry/registry.json`, статусы CANDIDATE → CHALLENGER → CHAMPION → RETIRED, связку «модель + черновик порогов», откат, журнал действий.
+- **Функции:**
+  - `load_state(registry_path: Path) -> RegistryState`
+  - `next_model_version(registry_path: Path, models_root: Path, name: ModelName) -> str`
+  - `register(registry_path: Path, package_dir: Path, *, data_root: Path, actor: str = "system") -> ModelEntry`
+  - `attach_decision_config(registry_path: Path, version: str, decision_config_version: str, *, actor: str = "system") -> ModelEntry`
+  - `list_models(registry_path: Path, name: ModelName | None = None) -> list[ModelEntry]`
+  - `get_entry(registry_path: Path, version: str) -> ModelEntry`
+  - `approve(registry_path: Path, version: str, report: TrainingReport, *, actor: str) -> ModelEntry`
+  - `promote(registry_path: Path, version: str, *, actor: str) -> ModelEntry`
+  - `rollback(registry_path: Path, name: ModelName, *, actor: str) -> ModelEntry`
+  - `active_release(registry_path: Path) -> ActiveRelease`
+  - `release_versions(registry_path: Path, training_run_id: str) -> ModelVersions`
+  - класс `RegistryError(Exception)`
+- **Читает:** `manifest.json` пакета (при register), `TrainingReport` (аргументом).
+- **Пишет:** только `registry.json` (через `write_json`, формат `RegistryState`).
+- **Образцы:** `registry/registry.json` (три CHAMPION, активна `dc-0001`), пакеты `models/*-0001`.
+- **Файлы:** `src/ti/registry/**`, `tests/registry/**`.
+
+### mule — оценка счетов и алерты
+
+- **Отвечает за:** `mule_score` по таблице счетов, лестницу `AccountAction`, алерты для аналитика с подавлением повторов.
+- **Функции:**
+  - `score_accounts(account_table_dir: Path, model: ModelRunner, out_root: Path) -> FeatureTableManifest`
+  - `latest_scores(scored_table_dir: Path) -> dict[str, float]`
+  - `recommend_action(mule_score: float, policy: AccountPolicy) -> AccountAction | None`
+  - `build_alerts(scored_table_dir: Path, policy: AccountPolicy, *, model: ModelRunner, existing: Sequence[MuleAlert] = (), labels: Sequence[LabelRow] = (), now: datetime | None = None) -> list[MuleAlert]`
+  - `read_alerts(path: Path) -> list[MuleAlert]`, `append_alerts(path: Path, alerts: Sequence[MuleAlert]) -> int`
+- **Читает:** таблицу признаков счетов; модель 3 — объектом `ModelRunner` (в тестах — свой простой фейк, реализующий протокол; `ti.models` не импортировать).
+- **Пишет:** оценённую таблицу счетов в `<out_root>/<ft_NNNN>/`; `data/mule/alerts.jsonl` (путь аргументом).
+- **Образцы:** `ft_0002`, `ft_0003` (эталон оценённой таблицы), `account_policy` в `dc-0001.json`.
+- **Файлы:** `src/ti/mule/**`, `tests/mule/**`.
+
+### monitoring — сводка
+
+- **Отвечает за:** одну сводку по журналу решений и меткам.
+- **Функции:**
+  - `summarize(records: Sequence[DecisionRecord], labels: Sequence[LabelRow] = (), config: DecisionConfig | None = None, *, now: datetime | None = None) -> MonitoringSummary`
+- **Читает:** объекты (журнал и метки читает слой сборки функциями контрактов).
+- **Пишет:** ничего.
+- **Образцы:** `decisions/*.jsonl`, `datasets/ds_0001/labels.parquet`, `labels/`, `dc-0001.json`.
+- **Файлы:** `src/ti/monitoring/**`, `tests/monitoring/**`.
+
+### api и cli — слой сборки (фаза 3)
+
+- `src/ti/cli.py` — все команды BUILD.md, тела вызывают `ti.api.pipeline`.
+- `src/ti/api/__init__.py` — `app` (FastAPI), пока только `/healthz`; маршруты, ключи `X-API-Key` (`TI_DATA_KEY`, `TI_ADMIN_KEY`, `TI_ALLOW_NO_AUTH`), фоновое обучение — фаза 3.
+- `src/ti/api/pipeline.py` — цепочки выше (`Settings`, `run_*`, `DecisionEngine`, `demo_bootstrap`).
+- Переменные окружения: `TI_DATA_DIR` (корень данных), `TI_IBAN_HASH_KEY` (ключ HMAC для IBAN; пусто — пустой ключ, только для разработки).
+
+## Образцы (`tests/fixtures/`)
+
+Строятся `uv run python tests/fixtures/build_fixtures.py`, результат закоммичен. `fixture_info.json` — ключ HMAC образцов (`ti-fixture-iban-key`, не секрет), идентификаторы и число строк.
+
+| Путь | Что |
+| --- | --- |
+| `upload/*.parquet`, `upload/control_cases.json` | загрузка в upload-форме, 9 сущностей (24 клиента, 37 платежей, 71 проводка, …), персонажи Мария, Андреас, студент-дроп |
+| `data/datasets/ds_0001/` | версия датасета: stored-форма, `labels.parquet` с созреванием, `control_cases.json`, `manifest.json` |
+| `data/features/ft_0001` / `ft_0002` / `ft_0003` / `ft_0004` | платежи без mule / счета / счета + `mule_score` / платежи с mule |
+| `data/models/{mule,fraud,scam_type}-0001/` | настоящие CatBoost-пакеты (десятки строк, только чтобы загружались) |
+| `data/config/decision/dc-0001.json` | конфигурация решений с тремя сегментами и сценариями вопросов |
+| `data/decisions/2026-11-26.jsonl` | 6 записей журнала (COOLING_OFF, HOLD, существенность, свой счёт, …) |
+| `data/labels/labels_0001.parquet` | хранилище меток (поздняя жалоба FRAUD, MULE на студента) |
+| `data/registry/registry.json`, `data/training_runs/tr_0001.json` | реестр и запуск обучения |
+
+Значения признаков в таблицах образцов случайные; по ним проверяют форму и загрузку, а не качество. Решения контрольных случаев на моделях образцов не гарантированы. `model.cbm` при перестройке меняется побайтно (CatBoost пишет метаданные), остальные файлы детерминированы.
+
+## Решения фазы 1 (отличия от таблиц data-spec.md)
+
+1. **Upload и stored.** Источник присылает открытый IBAN (`accounts.iban`, `payees.iban`, `transactions.counterparty_iban`, `payments.creditor_iban`); при commit он заменяется на `*_hash` и производные `counterparty_country`/`counterparty_bank_code`, `creditor_country`/`creditor_bank_code`, `payees.bank_code`. В data-spec у Payee сразу `iban_hash`, но генератор и банк не знают ключа — поэтому хеширует сервис.
+2. **payments** — плоский PaymentRequest: вместо объекта `session` ссылка `session_id`; добавлены `amount_eur` (обяз.), `outcome`, `transaction_id` (необяз.). **transactions** — добавлен `amount_eur` (обяз.: «суммы в EUR плюс исходные»).
+3. **sessions** — добавлены `customer_id` (обяз.) и `device_id`; поля для ML (`screen_sharing_active`, `ip_country`, `vpn_or_proxy`, `session_duration_s`, `amount_pasted`) необязательны.
+4. **devices** — ключ `device_id + customer_id` (DeviceLink: одно устройство у нескольких клиентов), добавлен `ip_hash`.
+5. **decisions** — `reasons` хранится строкой JSON, `action_type`/`flow_id` вместо объекта `action`.
+6. **AccountEvent** не входит в контракт загрузки (его нет в списке 9 файлов), поэтому `contact_change_days` в v1 всегда NaN.
+7. **Андреас — SME** (BUILD.md прав, в data-spec он RETAIL). Из-за потолка существенности SME €5 000 контрольный случай «новый IBAN от €1 000» генерируется с суммой от €5 000 (в образцах — €18 000), иначе он упирается в WARN.
+8. **Признак `amount_eur` назван `amount_eur_log`** (значение — `log1p`), `remittance_keywords` — категория `INVESTMENT / SAFE_ACCOUNT / COLLATERAL / TAX / NONE`, `inflow_remittance_keywords` (модель 3) — доля входящих с ключевыми словами (число). `income_band` — `IncomeBand.rank` (0–3); верхняя граница для `5000+` условно €10 000.
+9. **Факты платежа** (`PaymentFacts`) отделены от признаков: в модель не идут, лежат в таблице платежей колонками `fact_*` и в `OnlineSnapshot.facts`.
+10. **Метки в таблице признаков** — сырая действующая метка (`label`, `scam_type`), а не цель; цель строит training. Для счёта метка может быть выведенной (`label_derived`).
+11. **Контрольные случаи** — файл `control_cases.json` рядом с сущностями загрузки (его пишет генератор; банк может прислать свой), копируется в версию датасета.

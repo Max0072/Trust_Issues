@@ -1,0 +1,255 @@
+{
+  "$defs": {
+    "Action": {
+      "additionalProperties": false,
+      "description": "Decision.action: что показать клиенту.",
+      "properties": {
+        "type": {
+          "$ref": "#/$defs/PaymentAction"
+        },
+        "flow_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FlowId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "cooling_off_hours": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cooling Off Hours"
+        },
+        "notify_trusted_contact": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Notify Trusted Contact"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "title": "Action",
+      "type": "object"
+    },
+    "DecisionMode": {
+      "enum": [
+        "LIVE",
+        "SHADOW"
+      ],
+      "title": "DecisionMode",
+      "type": "string"
+    },
+    "FlowId": {
+      "enum": [
+        "safe_account_scam",
+        "investment_scam",
+        "romance_scam",
+        "invoice_change",
+        "general_scam"
+      ],
+      "title": "FlowId",
+      "type": "string"
+    },
+    "OverrideCode": {
+      "description": "Какое жёсткое правило слоя решений изменило решение по порогам (поле Decision.override).",
+      "enum": [
+        "OWN_ACCOUNT",
+        "MATERIALITY_CAP",
+        "PAYEE_ON_WATCHLIST",
+        "WATCHLIST_ESTABLISHED_PAYEE",
+        "HOLDOUT",
+        "CUSTOMER_ANSWER"
+      ],
+      "title": "OverrideCode",
+      "type": "string"
+    },
+    "PaymentAction": {
+      "description": "Решение по платежу. Порядок: ALLOW < WARN < CHALLENGE < COOLING_OFF < HOLD.",
+      "enum": [
+        "ALLOW",
+        "WARN",
+        "CHALLENGE",
+        "COOLING_OFF",
+        "HOLD"
+      ],
+      "title": "PaymentAction",
+      "type": "string"
+    },
+    "Reason": {
+      "additionalProperties": false,
+      "description": "Причина решения: код из справочника, вклад TreeSHAP (или 1.0 для правила), текст.",
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/ReasonCode"
+        },
+        "weight": {
+          "title": "Weight",
+          "type": "number"
+        },
+        "text": {
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "weight",
+        "text"
+      ],
+      "title": "Reason",
+      "type": "object"
+    },
+    "ReasonCode": {
+      "enum": [
+        "AMOUNT_X_P95",
+        "INSTANT_PAYMENT",
+        "SUSPICIOUS_REFERENCE",
+        "UNUSUAL_BEHAVIOUR",
+        "NEW_PAYEE",
+        "REPEAT_GROWING_PAYEE",
+        "CRYPTO_OR_EMI_PAYEE",
+        "FIRST_FOREIGN_TRANSFER",
+        "VOP_MISMATCH_OVERRIDDEN",
+        "PAYEE_MANY_SENDERS",
+        "PAYEE_MULE_SCORE",
+        "VULNERABILITY",
+        "SAVINGS_DRAINED",
+        "NEW_LOAN",
+        "SPLIT_PAYMENTS",
+        "NEW_DEVICE_24H",
+        "ON_ACTIVE_CALL",
+        "REMOTE_ACCESS",
+        "LIMIT_RAISED",
+        "BANK_FRAUD_SCORE",
+        "SENDER_MULE_SCORE",
+        "MANY_NEW_SENDERS_48H",
+        "PASSTHROUGH_FLOW",
+        "VICTIM_INFLOWS",
+        "NEW_ACCOUNT",
+        "REPORTED_FRAUD",
+        "TURNOVER_KYC_MISMATCH",
+        "SHARED_DEVICE",
+        "MULE_NETWORK",
+        "ACCOUNT_TAKEOVER",
+        "PAYEE_ON_WATCHLIST",
+        "CUSTOMER_ANSWER"
+      ],
+      "title": "ReasonCode",
+      "type": "string"
+    },
+    "ScamTypeGuess": {
+      "description": "Поле Decision.scam_type_guess: классы модели 2 плюс UNKNOWN (модель 2 не вызывалась).",
+      "enum": [
+        "SAFE_ACCOUNT",
+        "INVESTMENT",
+        "ROMANCE",
+        "INVOICE",
+        "PURCHASE",
+        "OTHER",
+        "UNKNOWN"
+      ],
+      "title": "ScamTypeGuess",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Ответ POST /v1/decision (data-spec.md, «Выходные данные»).",
+  "properties": {
+    "decision_id": {
+      "title": "Decision Id",
+      "type": "string"
+    },
+    "payment_id": {
+      "title": "Payment Id",
+      "type": "string"
+    },
+    "decision": {
+      "$ref": "#/$defs/PaymentAction"
+    },
+    "risk_score": {
+      "maximum": 1.0,
+      "minimum": 0.0,
+      "title": "Risk Score",
+      "type": "number"
+    },
+    "reasons": {
+      "items": {
+        "$ref": "#/$defs/Reason"
+      },
+      "maxItems": 3,
+      "title": "Reasons",
+      "type": "array"
+    },
+    "scam_type_guess": {
+      "$ref": "#/$defs/ScamTypeGuess",
+      "default": "UNKNOWN"
+    },
+    "action": {
+      "$ref": "#/$defs/Action"
+    },
+    "override": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/OverrideCode"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "analyst_summary": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Analyst Summary"
+    },
+    "model_version": {
+      "title": "Model Version",
+      "type": "string"
+    },
+    "mode": {
+      "$ref": "#/$defs/DecisionMode"
+    },
+    "latency_ms": {
+      "default": 0,
+      "title": "Latency Ms",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "decision_id",
+    "payment_id",
+    "decision",
+    "risk_score",
+    "action",
+    "model_version",
+    "mode"
+  ],
+  "title": "Decision",
+  "type": "object"
+}

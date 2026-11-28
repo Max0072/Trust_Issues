@@ -1,0 +1,194 @@
+{
+  "AMOUNT_X_P95": {
+    "code": "AMOUNT_X_P95",
+    "text_ru": "Сумма в {value:.0f} раз больше обычной",
+    "value_feature": "amount_x_p95",
+    "fallback_ru": "Сумма намного больше обычной для клиента"
+  },
+  "INSTANT_PAYMENT": {
+    "code": "INSTANT_PAYMENT",
+    "text_ru": "Мгновенный перевод: деньги уйдут за секунды",
+    "value_feature": null,
+    "fallback_ru": "Мгновенный перевод: деньги уйдут за секунды"
+  },
+  "SUSPICIOUS_REFERENCE": {
+    "code": "SUSPICIOUS_REFERENCE",
+    "text_ru": "Назначение платежа типично для мошеннических схем",
+    "value_feature": null,
+    "fallback_ru": "Назначение платежа типично для мошеннических схем"
+  },
+  "UNUSUAL_BEHAVIOUR": {
+    "code": "UNUSUAL_BEHAVIOUR",
+    "text_ru": "Необычное для клиента поведение при переводе",
+    "value_feature": null,
+    "fallback_ru": "Необычное для клиента поведение при переводе"
+  },
+  "NEW_PAYEE": {
+    "code": "NEW_PAYEE",
+    "text_ru": "Новый получатель",
+    "value_feature": null,
+    "fallback_ru": "Новый получатель"
+  },
+  "REPEAT_GROWING_PAYEE": {
+    "code": "REPEAT_GROWING_PAYEE",
+    "text_ru": "Растущие переводы одному получателю",
+    "value_feature": null,
+    "fallback_ru": "Растущие переводы одному получателю"
+  },
+  "CRYPTO_OR_EMI_PAYEE": {
+    "code": "CRYPTO_OR_EMI_PAYEE",
+    "text_ru": "Получатель — криптобиржа или платёжное учреждение",
+    "value_feature": null,
+    "fallback_ru": "Получатель — криптобиржа или платёжное учреждение"
+  },
+  "FIRST_FOREIGN_TRANSFER": {
+    "code": "FIRST_FOREIGN_TRANSFER",
+    "text_ru": "Первый перевод за рубеж",
+    "value_feature": null,
+    "fallback_ru": "Первый перевод за рубеж"
+  },
+  "VOP_MISMATCH_OVERRIDDEN": {
+    "code": "VOP_MISMATCH_OVERRIDDEN",
+    "text_ru": "Имя получателя не совпало с владельцем счёта",
+    "value_feature": null,
+    "fallback_ru": "Имя получателя не совпало с владельцем счёта"
+  },
+  "PAYEE_MANY_SENDERS": {
+    "code": "PAYEE_MANY_SENDERS",
+    "text_ru": "Этому получателю за 7 дней платили {value:.0f} разных клиентов банка",
+    "value_feature": "payee_boc_senders_7d",
+    "fallback_ru": "Этому получателю недавно платили многие разные клиенты"
+  },
+  "PAYEE_MULE_SCORE": {
+    "code": "PAYEE_MULE_SCORE",
+    "text_ru": "Счёт получателя похож на счёт-дроп",
+    "value_feature": null,
+    "fallback_ru": "Счёт получателя похож на счёт-дроп"
+  },
+  "VULNERABILITY": {
+    "code": "VULNERABILITY",
+    "text_ru": "Клиент в группе повышенного риска мошенничества",
+    "value_feature": null,
+    "fallback_ru": "Клиент в группе повышенного риска мошенничества"
+  },
+  "SAVINGS_DRAINED": {
+    "code": "SAVINGS_DRAINED",
+    "text_ru": "За 7 дней со сбережений переведено {value:,.0f} EUR",
+    "value_feature": "savings_moved_7d",
+    "fallback_ru": "Недавно переведены сбережения"
+  },
+  "NEW_LOAN": {
+    "code": "NEW_LOAN",
+    "text_ru": "Недавно получен кредит или овердрафт",
+    "value_feature": null,
+    "fallback_ru": "Недавно получен кредит или овердрафт"
+  },
+  "SPLIT_PAYMENTS": {
+    "code": "SPLIT_PAYMENTS",
+    "text_ru": "{value:.0f} перевода новым получателям за сутки",
+    "value_feature": "count_to_new_payees_24h",
+    "fallback_ru": "Несколько переводов новым получателям за сутки"
+  },
+  "NEW_DEVICE_24H": {
+    "code": "NEW_DEVICE_24H",
+    "text_ru": "Перевод с нового устройства",
+    "value_feature": null,
+    "fallback_ru": "Перевод с нового устройства"
+  },
+  "ON_ACTIVE_CALL": {
+    "code": "ON_ACTIVE_CALL",
+    "text_ru": "Перевод во время телефонного звонка",
+    "value_feature": null,
+    "fallback_ru": "Перевод во время телефонного звонка"
+  },
+  "REMOTE_ACCESS": {
+    "code": "REMOTE_ACCESS",
+    "text_ru": "Активен удалённый доступ или демонстрация экрана",
+    "value_feature": null,
+    "fallback_ru": "Активен удалённый доступ или демонстрация экрана"
+  },
+  "LIMIT_RAISED": {
+    "code": "LIMIT_RAISED",
+    "text_ru": "Лимит переводов недавно поднят",
+    "value_feature": null,
+    "fallback_ru": "Лимит переводов недавно поднят"
+  },
+  "BANK_FRAUD_SCORE": {
+    "code": "BANK_FRAUD_SCORE",
+    "text_ru": "Высокая оценка фрод-системы банка",
+    "value_feature": null,
+    "fallback_ru": "Высокая оценка фрод-системы банка"
+  },
+  "SENDER_MULE_SCORE": {
+    "code": "SENDER_MULE_SCORE",
+    "text_ru": "Счёт отправителя похож на счёт-дроп",
+    "value_feature": null,
+    "fallback_ru": "Счёт отправителя похож на счёт-дроп"
+  },
+  "MANY_NEW_SENDERS_48H": {
+    "code": "MANY_NEW_SENDERS_48H",
+    "text_ru": "{value:.0f} новых отправителей за 48 часов",
+    "value_feature": "new_senders_48h",
+    "fallback_ru": "Много новых отправителей за 48 часов"
+  },
+  "PASSTHROUGH_FLOW": {
+    "code": "PASSTHROUGH_FLOW",
+    "text_ru": "{value:.0%} входящих ушло дальше за 24 часа",
+    "value_feature": "passthrough_ratio_24h",
+    "fallback_ru": "Деньги быстро уходят со счёта дальше"
+  },
+  "VICTIM_INFLOWS": {
+    "code": "VICTIM_INFLOWS",
+    "text_ru": "Входящие похожи на переводы жертв",
+    "value_feature": null,
+    "fallback_ru": "Входящие похожи на переводы жертв"
+  },
+  "NEW_ACCOUNT": {
+    "code": "NEW_ACCOUNT",
+    "text_ru": "Счёт открыт {value:.0f} дн. назад",
+    "value_feature": "account_age_days",
+    "fallback_ru": "Новый или долго не активный счёт"
+  },
+  "REPORTED_FRAUD": {
+    "code": "REPORTED_FRAUD",
+    "text_ru": "На счёт уже поступали жалобы о мошенничестве",
+    "value_feature": null,
+    "fallback_ru": "На счёт уже поступали жалобы о мошенничестве"
+  },
+  "TURNOVER_KYC_MISMATCH": {
+    "code": "TURNOVER_KYC_MISMATCH",
+    "text_ru": "Оборот не соответствует доходу по KYC",
+    "value_feature": null,
+    "fallback_ru": "Оборот не соответствует доходу по KYC"
+  },
+  "SHARED_DEVICE": {
+    "code": "SHARED_DEVICE",
+    "text_ru": "Устройство используется несколькими клиентами",
+    "value_feature": null,
+    "fallback_ru": "Устройство используется несколькими клиентами"
+  },
+  "MULE_NETWORK": {
+    "code": "MULE_NETWORK",
+    "text_ru": "Счёт связан с известными дропами",
+    "value_feature": null,
+    "fallback_ru": "Счёт связан с известными дропами"
+  },
+  "ACCOUNT_TAKEOVER": {
+    "code": "ACCOUNT_TAKEOVER",
+    "text_ru": "Недавно сменились контакты или устройство",
+    "value_feature": null,
+    "fallback_ru": "Недавно сменились контакты или устройство"
+  },
+  "PAYEE_ON_WATCHLIST": {
+    "code": "PAYEE_ON_WATCHLIST",
+    "text_ru": "Получатель в списке подтверждённых дропов",
+    "value_feature": null,
+    "fallback_ru": "Получатель в списке подтверждённых дропов"
+  },
+  "CUSTOMER_ANSWER": {
+    "code": "CUSTOMER_ANSWER",
+    "text_ru": "Тревожный ответ клиента на вопросы",
+    "value_feature": null,
+    "fallback_ru": "Тревожный ответ клиента на вопросы"
+  }
+}

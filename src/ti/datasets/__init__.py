@@ -1,0 +1,127 @@
+"""Приём файлов и меток, проверки, сырое хранилище, версии датасета.
+
+Владеет: ``data/uploads/``, ``data/datasets/``, ``data/labels/``.
+Вход — файлы сущностей в upload-форме (ti.contracts.ENTITY_SPECS, stored=False).
+Выход — версия датасета (артефакт 1): ``<datasets_root>/<ds_NNNN>/<entity>.parquet``
+в stored-форме (IBAN → HMAC + производные колонки), ``manifest.json`` (DatasetManifest с
+ValidationReport) и копия ``control_cases.json``, если источник её прислал.
+
+Импортирует только ti.contracts.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+from pathlib import Path
+from typing import Literal, Sequence
+
+from ti.contracts import DatasetManifest, LabelRow, ValidationReport
+
+
+class DatasetRejected(Exception):
+    """Загрузка отклонена проверкой уровня error. Отчёт — в ``report``."""
+
+    def __init__(self, report: ValidationReport) -> None:
+        super().__init__(f"загрузка отклонена: {report.upload_id}")
+        self.report = report
+
+
+def create_upload(uploads_root: Path) -> str:
+    """Создать пустую загрузку (POST /v1/datasets). Возвращает upload_id вида ``up_NNNN``."""
+    raise NotImplementedError
+
+
+def put_entity_file(
+    upload_dir: Path,
+    entity: str,
+    source: Path | bytes,
+    *,
+    fmt: Literal["parquet", "csv"] | None = None,
+) -> Path:
+    """Положить файл сущности в загрузку (PUT /v1/datasets/{id}/files/{entity}).
+
+    Принимает Parquet или CSV (UTF-8; формат по расширению или ``fmt``). Хранит как
+    ``<upload_dir>/<entity>.parquet`` в upload-форме. Неизвестная сущность → ValueError.
+    Полная проверка — только при commit.
+    """
+    raise NotImplementedError
+
+
+def put_control_cases(upload_dir: Path, source: Path | bytes) -> Path:
+    """Положить ``control_cases.json`` (ti.contracts.ControlCaseSet) в загрузку."""
+    raise NotImplementedError
+
+
+def validate_upload(upload_dir: Path, *, iban_hash_key: bytes) -> ValidationReport:
+    """Проверить загрузку без записи версии (все проверки из data-spec.md, «Проверки при commit»).
+
+    error: схема и типы, обязательные поля, ссылки (EntitySpec.references; labels.subject_id →
+    payments/accounts по subject_type), дубликаты ключей, known_at < event_time.
+    warning: доля пропусков выше порога (по умолчанию 0.10), значения вне диапазона
+    (сумма ≤ 0, дата в будущем), дни без данных, мало меток (доля по каждой метке).
+    Отсутствующие необязательные сущности → missing_entities; отсутствующие необязательные
+    колонки → missing_optional_fields (``entity.field``).
+    """
+    raise NotImplementedError
+
+
+def commit_upload(
+    upload_dir: Path,
+    datasets_root: Path,
+    *,
+    iban_hash_key: bytes,
+    labels_store_dir: Path | None = None,
+    source: str | None = None,
+    maturation_days: int = 30,
+    now: datetime | None = None,
+) -> ValidationReport:
+    """Проверить загрузку и зафиксировать неизменяемую версию датасета.
+
+    При error ничего не пишет и бросает :class:`DatasetRejected`.
+    При успехе пишет ``<datasets_root>/<ds_NNNN>/``:
+
+    * все сущности в stored-форме (``ti.contracts.write_entity(..., stored=True)``): IBAN-колонки
+      заменены по ``ti.contracts.IBAN_COLUMNS`` (``hash_iban``, ``iban_country``, ``iban_bank_code``);
+    * ``labels.parquet`` = метки загрузки + метки из ``labels_store_dir`` (POST /v1/labels) +
+      созревание: платёж без метки, у которого ``event_time + maturation_days <= period.to``,
+      получает HONEST с source=MATURATION, known_at = event_time + maturation_days;
+      файл пишется через ``ti.contracts.write_labels``;
+    * ``control_cases.json`` (если был в загрузке);
+    * ``manifest.json`` (DatasetManifest: report, period, iban_key_fingerprint).
+
+    Возвращает отчёт со status=COMMITTED и dataset_id.
+    """
+    raise NotImplementedError
+
+
+def commit_directory(
+    src_dir: Path,
+    uploads_root: Path,
+    datasets_root: Path,
+    *,
+    iban_hash_key: bytes,
+    labels_store_dir: Path | None = None,
+    source: str | None = None,
+) -> ValidationReport:
+    """`ti datasets commit <dir>`: create_upload + put_entity_file для каждого
+    ``<entity>.parquet|csv`` в ``src_dir`` (+ control_cases.json) + commit_upload."""
+    raise NotImplementedError
+
+
+def append_labels(labels_store_dir: Path, rows: Sequence[LabelRow]) -> Path:
+    """POST /v1/labels: дописать метки новым файлом ``labels_NNNN.parquet`` (ti.contracts.write_labels).
+
+    Старые строки не меняются: замена метки = новая строка с более поздним known_at.
+    Ссылки на субъекты проверяются при следующем commit, не здесь.
+    """
+    raise NotImplementedError
+
+
+def list_datasets(datasets_root: Path) -> list[DatasetManifest]:
+    """Все версии датасета, по возрастанию version."""
+    raise NotImplementedError
+
+
+def latest_dataset(datasets_root: Path) -> DatasetManifest | None:
+    """Последняя версия датасета или None."""
+    raise NotImplementedError

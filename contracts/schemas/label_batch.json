@@ -1,0 +1,119 @@
+{
+  "$defs": {
+    "LabelRow": {
+      "additionalProperties": false,
+      "description": "Строка метки (data-spec.md, «Метки»; тело POST /v1/labels).",
+      "properties": {
+        "subject_type": {
+          "$ref": "#/$defs/SubjectType"
+        },
+        "subject_id": {
+          "title": "Subject Id",
+          "type": "string"
+        },
+        "label": {
+          "title": "Label",
+          "type": "string"
+        },
+        "scam_type": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ScamType"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "case_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Case Id"
+        },
+        "event_time": {
+          "format": "date-time",
+          "title": "Event Time",
+          "type": "string"
+        },
+        "known_at": {
+          "format": "date-time",
+          "title": "Known At",
+          "type": "string"
+        },
+        "source": {
+          "$ref": "#/$defs/LabelSource"
+        }
+      },
+      "required": [
+        "subject_type",
+        "subject_id",
+        "label",
+        "event_time",
+        "known_at",
+        "source"
+      ],
+      "title": "LabelRow",
+      "type": "object"
+    },
+    "LabelSource": {
+      "enum": [
+        "CUSTOMER_COMPLAINT",
+        "ANALYST",
+        "AML",
+        "MATURATION"
+      ],
+      "title": "LabelSource",
+      "type": "string"
+    },
+    "ScamType": {
+      "description": "Классы модели 2 (scam_type).",
+      "enum": [
+        "SAFE_ACCOUNT",
+        "INVESTMENT",
+        "ROMANCE",
+        "INVOICE",
+        "PURCHASE",
+        "OTHER"
+      ],
+      "title": "ScamType",
+      "type": "string"
+    },
+    "SubjectType": {
+      "enum": [
+        "PAYMENT",
+        "ACCOUNT"
+      ],
+      "title": "SubjectType",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Обёртка для JSON-схемы и для POST /v1/labels пакетом.",
+  "properties": {
+    "schema_version": {
+      "default": "1.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "labels": {
+      "items": {
+        "$ref": "#/$defs/LabelRow"
+      },
+      "title": "Labels",
+      "type": "array"
+    }
+  },
+  "required": [
+    "labels"
+  ],
+  "title": "LabelBatch",
+  "type": "object"
+}

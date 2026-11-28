@@ -1,0 +1,463 @@
+{
+  "$defs": {
+    "CalibrationBin": {
+      "additionalProperties": false,
+      "properties": {
+        "bin_lo": {
+          "title": "Bin Lo",
+          "type": "number"
+        },
+        "bin_hi": {
+          "title": "Bin Hi",
+          "type": "number"
+        },
+        "mean_predicted": {
+          "title": "Mean Predicted",
+          "type": "number"
+        },
+        "fraction_positive": {
+          "title": "Fraction Positive",
+          "type": "number"
+        },
+        "count": {
+          "title": "Count",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "bin_lo",
+        "bin_hi",
+        "mean_predicted",
+        "fraction_positive",
+        "count"
+      ],
+      "title": "CalibrationBin",
+      "type": "object"
+    },
+    "CheckResult": {
+      "additionalProperties": false,
+      "description": "Автопроверка обучения (models-and-features.md, таблица проверок).",
+      "properties": {
+        "check_id": {
+          "title": "Check Id",
+          "type": "string"
+        },
+        "passed": {
+          "title": "Passed",
+          "type": "boolean"
+        },
+        "blocking": {
+          "title": "Blocking",
+          "type": "boolean"
+        },
+        "value": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Value"
+        },
+        "threshold": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Threshold"
+        },
+        "detail": {
+          "default": "",
+          "title": "Detail",
+          "type": "string"
+        }
+      },
+      "required": [
+        "check_id",
+        "passed",
+        "blocking"
+      ],
+      "title": "CheckResult",
+      "type": "object"
+    },
+    "ControlCaseResult": {
+      "additionalProperties": false,
+      "properties": {
+        "case_id": {
+          "title": "Case Id",
+          "type": "string"
+        },
+        "passed": {
+          "title": "Passed",
+          "type": "boolean"
+        },
+        "decision": {
+          "$ref": "#/$defs/PaymentAction"
+        },
+        "expect_at_least": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PaymentAction"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "expect_at_most": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PaymentAction"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "risk_score": {
+          "title": "Risk Score",
+          "type": "number"
+        },
+        "threshold_action": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PaymentAction"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "override": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OverrideCode"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "segment": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Segment"
+        },
+        "detail": {
+          "default": "",
+          "title": "Detail",
+          "type": "string"
+        }
+      },
+      "required": [
+        "case_id",
+        "passed",
+        "decision",
+        "risk_score"
+      ],
+      "title": "ControlCaseResult",
+      "type": "object"
+    },
+    "FeatureImportance": {
+      "additionalProperties": false,
+      "properties": {
+        "feature": {
+          "title": "Feature",
+          "type": "string"
+        },
+        "importance": {
+          "title": "Importance",
+          "type": "number"
+        }
+      },
+      "required": [
+        "feature",
+        "importance"
+      ],
+      "title": "FeatureImportance",
+      "type": "object"
+    },
+    "Metrics": {
+      "additionalProperties": false,
+      "properties": {
+        "log_loss": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Log Loss"
+        },
+        "brier": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Brier"
+        },
+        "pr_auc": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Pr Auc"
+        },
+        "accuracy": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Accuracy"
+        },
+        "extra": {
+          "additionalProperties": {
+            "type": "number"
+          },
+          "title": "Extra",
+          "type": "object"
+        }
+      },
+      "title": "Metrics",
+      "type": "object"
+    },
+    "ModelName": {
+      "enum": [
+        "fraud",
+        "scam_type",
+        "mule"
+      ],
+      "title": "ModelName",
+      "type": "string"
+    },
+    "OverrideCode": {
+      "description": "Какое жёсткое правило слоя решений изменило решение по порогам (поле Decision.override).",
+      "enum": [
+        "OWN_ACCOUNT",
+        "MATERIALITY_CAP",
+        "PAYEE_ON_WATCHLIST",
+        "WATCHLIST_ESTABLISHED_PAYEE",
+        "HOLDOUT",
+        "CUSTOMER_ANSWER"
+      ],
+      "title": "OverrideCode",
+      "type": "string"
+    },
+    "PaymentAction": {
+      "description": "Решение по платежу. Порядок: ALLOW < WARN < CHALLENGE < COOLING_OFF < HOLD.",
+      "enum": [
+        "ALLOW",
+        "WARN",
+        "CHALLENGE",
+        "COOLING_OFF",
+        "HOLD"
+      ],
+      "title": "PaymentAction",
+      "type": "string"
+    },
+    "SplitInfo": {
+      "additionalProperties": false,
+      "properties": {
+        "rows": {
+          "title": "Rows",
+          "type": "integer"
+        },
+        "positives": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Positives"
+        },
+        "class_counts": {
+          "additionalProperties": {
+            "type": "integer"
+          },
+          "title": "Class Counts",
+          "type": "object"
+        },
+        "from": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "From"
+        },
+        "to": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "To"
+        }
+      },
+      "required": [
+        "rows"
+      ],
+      "title": "SplitInfo",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "report.json пакета модели.\n\nПишет training. Поля ``control_cases`` и ``decision_config_version`` дописывает слой\nсборки после подбора порогов и прогона контрольных случаев (единственное\nдопустимое изменение пакета после обучения).",
+  "properties": {
+    "schema_version": {
+      "default": "1.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "model_version": {
+      "title": "Model Version",
+      "type": "string"
+    },
+    "name": {
+      "$ref": "#/$defs/ModelName"
+    },
+    "dataset_id": {
+      "title": "Dataset Id",
+      "type": "string"
+    },
+    "feature_table_id": {
+      "title": "Feature Table Id",
+      "type": "string"
+    },
+    "splits": {
+      "additionalProperties": {
+        "$ref": "#/$defs/SplitInfo"
+      },
+      "title": "Splits",
+      "type": "object"
+    },
+    "metrics": {
+      "additionalProperties": {
+        "$ref": "#/$defs/Metrics"
+      },
+      "title": "Metrics",
+      "type": "object"
+    },
+    "calibration_curve": {
+      "items": {
+        "$ref": "#/$defs/CalibrationBin"
+      },
+      "title": "Calibration Curve",
+      "type": "array"
+    },
+    "feature_importance": {
+      "items": {
+        "$ref": "#/$defs/FeatureImportance"
+      },
+      "title": "Feature Importance",
+      "type": "array"
+    },
+    "comparison": {
+      "anyOf": [
+        {
+          "additionalProperties": {
+            "type": "number"
+          },
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Comparison"
+    },
+    "checks": {
+      "items": {
+        "$ref": "#/$defs/CheckResult"
+      },
+      "title": "Checks",
+      "type": "array"
+    },
+    "control_cases": {
+      "items": {
+        "$ref": "#/$defs/ControlCaseResult"
+      },
+      "title": "Control Cases",
+      "type": "array"
+    },
+    "decision_config_version": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Decision Config Version"
+    },
+    "notes": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Notes",
+      "type": "array"
+    }
+  },
+  "required": [
+    "model_version",
+    "name",
+    "dataset_id",
+    "feature_table_id"
+  ],
+  "title": "TrainingReport",
+  "type": "object"
+}
