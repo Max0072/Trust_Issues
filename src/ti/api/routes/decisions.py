@@ -1,0 +1,44 @@
+"""Решения: POST /v1/decision, ответы клиента, исход платежа."""
+
+from __future__ import annotations
+
+from typing import Any, Literal
+
+from fastapi import APIRouter
+from pydantic import AwareDatetime, BaseModel, Field
+
+from ti.api.deps import DataSvc
+from ti.api.pipeline import dump
+from ti.contracts import ChallengeAnswer, Decision, PaymentRequest
+
+router = APIRouter(tags=["decisions"])
+
+
+class AnswersRequest(BaseModel):
+    answers: list[ChallengeAnswer] = Field(min_length=1)
+
+
+class OutcomeRequest(BaseModel):
+    """Тело POST /v1/payments/{payment_id}/outcome: что стало с поручением и когда."""
+
+    outcome: Literal["EXECUTED", "CANCELLED", "REJECTED"]
+    occurred_at: AwareDatetime
+
+
+@router.post("/v1/decision", response_model=Decision)
+def decide(req: PaymentRequest, svc: DataSvc) -> Decision:
+    """``decision`` — что решил сервис; ``applied_action`` — что применить банку (SHADOW → ALLOW)."""
+    return svc.engine.decide(req)
+
+
+@router.post("/v1/decision/{decision_id}/answers", response_model=Decision)
+def answers(decision_id: str, body: AnswersRequest, svc: DataSvc) -> Decision:
+    return svc.engine.answer(decision_id, body.answers)
+
+
+@router.post("/v1/payments/{payment_id}/outcome")
+def payment_outcome(payment_id: str, body: OutcomeRequest, svc: DataSvc) -> dict[str, Any]:
+    """Исход поручения после решения. EXECUTED для остановленного платежа (CHALLENGE /
+    COOLING_OFF / HOLD) вводит его в историю клиента и получателя; CANCELLED / REJECTED
+    снимают ожидание. Идемпотентно: тот же исход повторно → repeated=true; другой → 409."""
+    return dump(svc.record_outcome(payment_id, body.outcome, body.occurred_at))

@@ -8,7 +8,9 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
+from typing import Any
+
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
 from ti.contracts.enums import (
     Channel,
@@ -221,6 +223,28 @@ class Decision(_Strict):
     degraded: bool = False
     """Режим деградации: модели не вызывались (нет выпущенных моделей) или нет части данных
     о клиенте; решение принято только жёсткими правилами и тем, что известно."""
+    applied_action: PaymentAction
+    """Что банк должен применить: в SHADOW — ALLOW, в LIVE — ``decision`` (журнал 1.3).
+    Если не задано (старые записи журнала, конструктор без поля) — выводится из ``mode``;
+    после смены ``decision``/``mode`` через model_copy пересчитать :func:`applied_action_for`."""
+
+    @model_validator(mode="before")
+    @classmethod
+    def _default_applied_action(cls, data: Any) -> Any:
+        if isinstance(data, dict) and data.get("applied_action") is None and "decision" in data:
+            data = {**data, "applied_action": applied_action_for(data["decision"], data.get("mode"))}
+        return data
+
+
+def applied_action_for(decision: PaymentAction | str, mode: DecisionMode | str | None) -> PaymentAction:
+    """SHADOW → ALLOW (решение только пишется в журнал); LIVE → само решение."""
+    return PaymentAction.ALLOW if mode is not None and DecisionMode(mode) == DecisionMode.SHADOW \
+        else PaymentAction(decision)
+
+
+def with_mode(decision: "Decision", mode: DecisionMode) -> "Decision":
+    """Decision с итоговым режимом и пересчитанным applied_action."""
+    return decision.model_copy(update={"mode": mode, "applied_action": applied_action_for(decision.decision, mode)})
 
 
 class ChallengeAnswer(_Strict):

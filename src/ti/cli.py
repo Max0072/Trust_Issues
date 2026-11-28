@@ -26,7 +26,9 @@ features_app = typer.Typer(help="Таблицы признаков.", no_args_is
 models_app = typer.Typer(help="Реестр моделей.", no_args_is_help=True)
 thresholds_app = typer.Typer(help="Пороги слоя решений.", no_args_is_help=True)
 contracts_app = typer.Typer(help="Контракты и JSON Schema.", no_args_is_help=True)
+storage_app = typer.Typer(help="Хранилища сервиса (файлы или Postgres).", no_args_is_help=True)
 for sub, name in (
+    (storage_app, "storage"),
     (datasets_app, "datasets"),
     (features_app, "features"),
     (models_app, "models"),
@@ -139,9 +141,11 @@ def train(dataset: str = typer.Option(..., "--dataset")) -> None:
     try:
         _print(run_training(dataset, s))
     except Exception as exc:  # noqa: BLE001 - статус запуска уже записан
-        runs = paths.sort_numbered((paths.data_dir(s.data_root) / "training_runs").glob("tr_*.json"))
+        from ti.api.pipeline import storage
+
+        runs = storage(s).training_runs.list()
         if runs:
-            _print(read_training_run(runs[-1].stem, s))
+            _print(read_training_run(runs[-1].run_id, s))
         typer.echo(f"Ошибка: обучение не выполнено: {type(exc).__name__}: {exc}", err=True)
         raise typer.Exit(code=1)
 
@@ -149,8 +153,9 @@ def train(dataset: str = typer.Option(..., "--dataset")) -> None:
 @models_app.command("list")
 def models_list() -> None:
     from ti import registry
+    from ti.api.pipeline import storage
 
-    _print(registry.list_models(_settings().registry))
+    _print(registry.list_models(storage(_settings()).registry))
 
 
 @models_app.command("approve")
@@ -245,6 +250,24 @@ def serve(host: str = typer.Option("127.0.0.1", "--host"), port: int = typer.Opt
     import uvicorn
 
     uvicorn.run("ti.api:app", host=host, port=port)
+
+
+@storage_app.command("migrate")
+@_errors
+def storage_migrate() -> None:
+    """Схема Postgres (миграции) и перенос файловых данных из TI_DATA_DIR в TI_DATABASE_URL.
+    Повторяемо: переносится только то, чего в базе ещё нет."""
+    from ti.storage import copy_storage, open_files, open_postgres
+
+    s = _settings()
+    if not s.database_url:
+        typer.echo("Ошибка: не задан TI_DATABASE_URL — переносить некуда", err=True)
+        raise typer.Exit(code=1)
+    dst = open_postgres(s.database_url)
+    try:
+        _print({"from": str(s.data_root), "to": "postgres", "copied": copy_storage(open_files(s.data_root), dst)})
+    finally:
+        dst.close()
 
 
 @contracts_app.command("export")

@@ -11,9 +11,22 @@ from ti.api import app, create_app
 from ti.cli import app as cli_app
 
 
+def route_paths(app) -> set[str]:  # noqa: ANN001
+    """Пути маршрутов, включая подключённые роутеры (FastAPI ≥ 0.16x оборачивает их в _IncludedRouter)."""
+    out: set[str] = set()
+    stack = list(app.routes)
+    while stack:
+        r = stack.pop()
+        if getattr(r, "path", None):
+            out.add(r.path)
+        inner = getattr(r, "original_router", None)
+        stack += list(getattr(inner, "routes", []) or getattr(r, "routes", []) or [])
+    return out
+
+
 def test_app_importable() -> None:
     assert app.title == "Trust Issues" and callable(create_app)
-    routes = {getattr(r, "path", "") for r in app.routes}
+    routes = route_paths(app)
     for path in ("/healthz", "/v1/datasets", "/v1/datasets/{upload_id}/files/{entity}", "/v1/datasets/{upload_id}/commit",
                  "/v1/labels", "/v1/training-runs", "/v1/training-runs/{run_id}", "/v1/models",
                  "/v1/models/{version}/approve", "/v1/models/{version}/promote", "/v1/models/{version}/rollback",

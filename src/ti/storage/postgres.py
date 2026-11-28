@@ -1,0 +1,488 @@
+"""Хранилища в Postgres (psycopg 3, пул соединений, без ORM). Схема создаётся миграциями
+(:data:`MIGRATIONS`) при открытии; применённые версии — в ``ti_schema_migrations``,
+одновременный старт нескольких процессов разводится advisory-блокировкой.
+
+Документы (RegistryState, DecisionConfig, TrainingRun, WatchlistEntry, AuditEvent) лежат в
+jsonb; запись журнала решений — текстом JSON как в файле (байт в байт), рядом — колонки для
+фильтров и индексы.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import threading
+from contextlib import contextmanager
+from datetime import date, datetime
+from typing import Any, Iterator, Sequence
+
+from psycopg import Connection, sql
+from psycopg.types.json import Jsonb
+from psycopg_pool import ConnectionPool
+
+from ti.contracts import (
+    DECISION_CONFIG_SCHEMA_VERSION,
+    DEFAULT_PAGE_LIMIT,
+    REGISTRY_SCHEMA_VERSION,
+    TRAINING_RUN_SCHEMA_VERSION,
+    AuditEvent,
+    DecisionConfig,
+    DecisionLogQuery,
+    DecisionRecord,
+    NotFound,
+    Page,
+    RegistryState,
+    StorageConflict,
+    TrainingRun,
+    WatchlistEntry,
+    check_schema_version,
+)
+from ti.storage._common import check_limit, parse_decision_line
+
+_MIGRATION_LOCK = 0x7469_0001  # pg_advisory_xact_lock: миграции
+_AUDIT_LOCK = 0x7469_0002  # pg_advisory_xact_lock: добавление в аудит
+_SCHEMA_RE = re.compile(r"^[a-z_][a-z0-9_]{0,62}$")
+
+MIGRATIONS: list[tuple[int, str]] = [
+    (
+        1,
+        """
+        CREATE TABLE ti_service_state (
+            key text PRIMARY KEY,
+            value jsonb NOT NULL,
+            updated_at timestamptz NOT NULL DEFAULT now()
+        );
+        CREATE TABLE ti_registry (
+            id smallint PRIMARY KEY CHECK (id = 1),
+            state jsonb,
+            updated_at timestamptz NOT NULL DEFAULT now()
+        );
+        INSERT INTO ti_registry (id, state) VALUES (1, NULL);
+        CREATE TABLE ti_decision_configs (
+            version text PRIMARY KEY,
+            num integer NOT NULL UNIQUE,
+            doc jsonb NOT NULL,
+            created_at timestamptz NOT NULL
+        );
+        CREATE TABLE ti_decisions (
+            seq bigserial PRIMARY KEY,
+            day date NOT NULL,
+            created_at timestamptz NOT NULL,
+            decision_id text NOT NULL,
+            payment_id text NOT NULL,
+            customer_id text NOT NULL,
+            event_type text NOT NULL,
+            decision text NOT NULL,
+            applied_action text NOT NULL,
+            mode text NOT NULL,
+            segment text,
+            degraded boolean NOT NULL,
+            doc text NOT NULL,
+            doc_hash text NOT NULL UNIQUE
+        );
+        CREATE INDEX ti_decisions_order ON ti_decisions (day, seq);
+        CREATE INDEX ti_decisions_decision_id ON ti_decisions (decision_id, day, seq);
+        CREATE INDEX ti_decisions_payment_id ON ti_decisions (payment_id, day, seq);
+        CREATE INDEX ti_decisions_created_at ON ti_decisions (created_at);
+        CREATE INDEX ti_decisions_customer ON ti_decisions (customer_id, day, seq);
+        CREATE TABLE ti_training_runs (
+            run_id text PRIMARY KEY,
+            num integer NOT NULL UNIQUE,
+            doc jsonb NOT NULL
+        );
+        CREATE TABLE ti_watchlist (
+            seq bigserial PRIMARY KEY,
+            entry_id text NOT NULL UNIQUE,
+            removed boolean NOT NULL DEFAULT false,
+            doc jsonb NOT NULL
+        );
+        CREATE TABLE ti_audit (
+            seq bigserial PRIMARY KEY,
+            event_id text NOT NULL UNIQUE,
+            at timestamptz NOT NULL,
+            hash text NOT NULL,
+            doc jsonb NOT NULL
+        );
+        CREATE INDEX ti_audit_at ON ti_audit (at);
+        """,
+    ),
+]
+"""Миграции схемы: (версия, SQL). Только дописывать в конец; применённые не менять."""
+
+
+def _num(identifier: str, prefix: str) -> int:
+    tail = identifier[len(prefix):]
+    if not identifier.startswith(prefix) or not tail.isdigit():
+        raise ValueError(f"некорректный идентификатор {identifier!r}: ожидался {prefix}NNNN")
+    return int(tail)
+
+
+def _seq_cursor(cursor: str | None) -> int:
+    if cursor is None:
+        return 0
+    if not cursor.isdigit():
+        raise ValueError(f"некорректный курсор {cursor!r}")
+    return int(cursor)
+
+
+def migrate(conn: Connection) -> list[int]:
+    """Применить недостающие миграции (в одной транзакции под advisory-блокировкой)."""
+    applied: list[int] = []
+    with conn.transaction():
+        conn.execute("SELECT pg_advisory_xact_lock(%s)", (_MIGRATION_LOCK,))
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS ti_schema_migrations ("
+            " version integer PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())"
+        )
+        done = {r[0] for r in conn.execute("SELECT version FROM ti_schema_migrations").fetchall()}
+        for version, ddl in MIGRATIONS:
+            if version in done:
+                continue
+            conn.execute(ddl)  # type: ignore[arg-type]
+            conn.execute("INSERT INTO ti_schema_migrations (version) VALUES (%s)", (version,))
+            applied.append(version)
+    return applied
+
+
+class PostgresDatabase:
+    """Пул соединений к одной схеме. ``schema`` — для изоляции тестов (по умолчанию search_path сервера)."""
+
+    def __init__(self, url: str, *, schema: str | None = None, max_size: int = 8) -> None:
+        kwargs: dict[str, Any] = {"autocommit": True}
+        if schema is not None:
+            if not _SCHEMA_RE.match(schema):
+                raise ValueError(f"некорректное имя схемы {schema!r}")
+            with Connection.connect(url, autocommit=True) as c:
+                c.execute(sql.SQL("CREATE SCHEMA IF NOT EXISTS {}").format(sql.Identifier(schema)))
+            kwargs["options"] = f"-c search_path={schema}"
+        self.schema = schema
+        self.pool = ConnectionPool(url, min_size=1, max_size=max_size, kwargs=kwargs, open=True,
+                                   name="ti-storage")
+        self.pool.wait(timeout=15)
+        with self.pool.connection() as conn:
+            self.applied_migrations = migrate(conn)
+
+    @contextmanager
+    def tx(self) -> Iterator[Connection]:
+        with self.pool.connection() as conn, conn.transaction():
+            yield conn
+
+    def close(self) -> None:
+        self.pool.close()
+
+    def __repr__(self) -> str:  # адрес базы с паролем не попадает в журнал
+        return f"PostgresDatabase(schema={self.schema!r})"
+
+
+# ---------------------------------------------------------------------------
+
+
+class PgServiceState:
+    def __init__(self, db: PostgresDatabase) -> None:
+        self.db = db
+
+    def get(self, key: str) -> Any | None:
+        with self.db.tx() as c:
+            row = c.execute("SELECT value FROM ti_service_state WHERE key = %s", (key,)).fetchone()
+        return row[0] if row else None
+
+    def set(self, key: str, value: Any) -> None:
+        json.dumps(value)
+        with self.db.tx() as c:
+            c.execute(
+                "INSERT INTO ti_service_state (key, value) VALUES (%s, %s) "
+                "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()",
+                (key, Jsonb(value)),
+            )
+
+    def delete(self, key: str) -> bool:
+        with self.db.tx() as c:
+            return c.execute("DELETE FROM ti_service_state WHERE key = %s", (key,)).rowcount > 0
+
+    def items(self) -> dict[str, Any]:
+        with self.db.tx() as c:
+            return {k: v for k, v in c.execute("SELECT key, value FROM ti_service_state ORDER BY key").fetchall()}
+
+
+class PgRegistryStore:
+    """Одна строка ``ti_registry`` (id = 1); транзакция — SELECT … FOR UPDATE."""
+
+    def __init__(self, db: PostgresDatabase) -> None:
+        self.db = db
+        self._local = threading.local()
+
+    @staticmethod
+    def _parse(doc: Any) -> RegistryState:
+        if doc is None:
+            return RegistryState()
+        check_schema_version(doc.get("schema_version"), REGISTRY_SCHEMA_VERSION, "registry")
+        return RegistryState.model_validate(doc)
+
+    def load(self) -> RegistryState:
+        with self.db.tx() as c:
+            row = c.execute("SELECT state FROM ti_registry WHERE id = 1").fetchone()
+        return self._parse(row[0] if row else None)
+
+    @contextmanager
+    def transaction(self) -> Iterator[RegistryState]:
+        current = getattr(self._local, "state", None)
+        if current is not None:
+            yield current
+            return
+        with self.db.tx() as c:
+            row = c.execute("SELECT state FROM ti_registry WHERE id = 1 FOR UPDATE").fetchone()
+            state = self._parse(row[0] if row else None)
+            self._local.state = state
+            try:
+                yield state
+            finally:
+                self._local.state = None
+            c.execute(
+                "UPDATE ti_registry SET state = %s, updated_at = now() WHERE id = 1",
+                (Jsonb(state.model_dump(mode="json", by_alias=True)),),
+            )
+
+
+class PgDecisionConfigStore:
+    def __init__(self, db: PostgresDatabase) -> None:
+        self.db = db
+
+    def next_version(self) -> str:
+        with self.db.tx() as c:
+            n = c.execute("SELECT coalesce(max(num), 0) FROM ti_decision_configs").fetchone()[0]  # type: ignore[index]
+        return f"dc-{n + 1:04d}"
+
+    def add(self, config: DecisionConfig) -> None:
+        with self.db.tx() as c:
+            cur = c.execute(
+                "INSERT INTO ti_decision_configs (version, num, doc, created_at) VALUES (%s, %s, %s, %s) "
+                "ON CONFLICT DO NOTHING",
+                (config.version, _num(config.version, "dc-"), Jsonb(config.model_dump(mode="json", by_alias=True)),
+                 config.created_at),
+            )
+            if cur.rowcount == 0:
+                raise StorageConflict(f"конфигурация {config.version} уже есть")
+
+    def get(self, version: str) -> DecisionConfig:
+        with self.db.tx() as c:
+            row = c.execute("SELECT doc FROM ti_decision_configs WHERE version = %s", (version,)).fetchone()
+        if row is None:
+            raise NotFound(f"конфигурации решений {version} нет")
+        check_schema_version(row[0].get("schema_version"), DECISION_CONFIG_SCHEMA_VERSION, "decision_config")
+        return DecisionConfig.model_validate(row[0])
+
+    def versions(self) -> list[str]:
+        with self.db.tx() as c:
+            return [r[0] for r in c.execute("SELECT version FROM ti_decision_configs ORDER BY num").fetchall()]
+
+
+class PgDecisionLog:
+    """``ti_decisions``: порядок — (day, seq), как файлы по дням и строки в них."""
+
+    def __init__(self, db: PostgresDatabase) -> None:
+        self.db = db
+
+    def append(self, records: Sequence[DecisionRecord]) -> int:
+        """Повтор той же записи (байт в байт) не дублируется — так перенос из файлов повторяем."""
+        n = 0
+        with self.db.tx() as c:
+            for r in records:
+                doc = r.model_dump_json(by_alias=True)
+                cur = c.execute(
+                    "INSERT INTO ti_decisions (day, created_at, decision_id, payment_id, customer_id, event_type,"
+                    " decision, applied_action, mode, segment, degraded, doc, doc_hash)"
+                    " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) ON CONFLICT (doc_hash) DO NOTHING",
+                    (r.created_at.date(), r.created_at, r.decision_id, r.payment_id, r.request.customer_id,
+                     str(r.event_type), str(r.decision.decision), str(r.decision.applied_action),
+                     str(r.decision.mode), r.segment, r.decision.degraded, doc,
+                     hashlib.sha256(doc.encode()).hexdigest()),
+                )
+                n += cur.rowcount
+        return n
+
+    def get(self, decision_id: str) -> DecisionRecord | None:
+        with self.db.tx() as c:
+            row = c.execute(
+                "SELECT doc, day FROM ti_decisions WHERE decision_id = %s ORDER BY day DESC, seq DESC LIMIT 1",
+                (decision_id,),
+            ).fetchone()
+        return parse_decision_line(row[0], f"{row[1]}") if row else None
+
+    def by_payment(self, payment_id: str) -> DecisionRecord | None:
+        with self.db.tx() as c:
+            row = c.execute(
+                "SELECT decision_id FROM ti_decisions WHERE payment_id = %s ORDER BY day, seq LIMIT 1", (payment_id,)
+            ).fetchone()
+        return self.get(row[0]) if row else None
+
+    def query(
+        self, query: DecisionLogQuery | None = None, *, cursor: str | None = None, limit: int = DEFAULT_PAGE_LIMIT
+    ) -> Page[DecisionRecord]:
+        """Курсор — ``<YYYY-MM-DD>:<seq>`` последней выданной записи."""
+        q = query or DecisionLogQuery()
+        limit = check_limit(limit)
+        where: list[sql.Composable] = []
+        args: list[Any] = []
+        cols = {
+            "event_type": q.event_type, "decision": q.decision, "applied_action": q.applied_action, "mode": q.mode,
+            "customer_id": q.customer_id, "payment_id": q.payment_id, "segment": q.segment, "degraded": q.degraded,
+        }
+        for col, val in cols.items():
+            if val is not None:
+                where.append(sql.SQL("{} = %s").format(sql.Identifier(col)))
+                args.append(val.value if hasattr(val, "value") else val)
+        if q.since is not None:
+            where.append(sql.SQL("created_at >= %s"))
+            args.append(q.since)
+        if q.until is not None:
+            where.append(sql.SQL("created_at < %s"))
+            args.append(q.until)
+        if cursor is not None:
+            day_s, _, seq_s = cursor.partition(":")
+            try:
+                day, seq = date.fromisoformat(day_s), int(seq_s)
+            except ValueError:
+                raise ValueError(f"некорректный курсор {cursor!r}") from None
+            where.append(sql.SQL("(day, seq) < (%s, %s)" if q.descending else "(day, seq) > (%s, %s)"))
+            args += [day, seq]
+        order = sql.SQL("ORDER BY day DESC, seq DESC" if q.descending else "ORDER BY day, seq")
+        stmt = sql.SQL("SELECT doc, day, seq FROM ti_decisions {} {} LIMIT %s").format(
+            sql.SQL("WHERE ") + sql.SQL(" AND ").join(where) if where else sql.SQL(""), order
+        )
+        with self.db.tx() as c:
+            rows = c.execute(stmt, [*args, limit + 1]).fetchall()
+        items = [parse_decision_line(doc, f"{day}#{seq}") for doc, day, seq in rows[:limit]]
+        nxt = f"{rows[limit - 1][1].isoformat()}:{rows[limit - 1][2]}" if len(rows) > limit else None
+        return Page[DecisionRecord](items=items, next_cursor=nxt)
+
+
+class PgTrainingRuns:
+    def __init__(self, db: PostgresDatabase) -> None:
+        self.db = db
+
+    def next_id(self) -> str:
+        with self.db.tx() as c:
+            n = c.execute("SELECT coalesce(max(num), 0) FROM ti_training_runs").fetchone()[0]  # type: ignore[index]
+        return f"tr_{n + 1:04d}"
+
+    def save(self, run: TrainingRun) -> None:
+        with self.db.tx() as c:
+            c.execute(
+                "INSERT INTO ti_training_runs (run_id, num, doc) VALUES (%s, %s, %s) "
+                "ON CONFLICT (run_id) DO UPDATE SET doc = EXCLUDED.doc",
+                (run.run_id, _num(run.run_id, "tr_"), Jsonb(run.model_dump(mode="json", by_alias=True))),
+            )
+
+    @staticmethod
+    def _parse(doc: Any) -> TrainingRun:
+        check_schema_version(doc.get("schema_version"), TRAINING_RUN_SCHEMA_VERSION, "training_run")
+        return TrainingRun.model_validate(doc)
+
+    def get(self, run_id: str) -> TrainingRun:
+        with self.db.tx() as c:
+            row = c.execute("SELECT doc FROM ti_training_runs WHERE run_id = %s", (run_id,)).fetchone()
+        if row is None:
+            raise NotFound(f"запуска обучения {run_id} нет")
+        return self._parse(row[0])
+
+    def list(self) -> list[TrainingRun]:
+        with self.db.tx() as c:
+            return [self._parse(r[0]) for r in c.execute("SELECT doc FROM ti_training_runs ORDER BY num").fetchall()]
+
+
+class PgWatchlist:
+    def __init__(self, db: PostgresDatabase) -> None:
+        self.db = db
+
+    def add(self, entry: WatchlistEntry) -> None:
+        with self.db.tx() as c:
+            cur = c.execute(
+                "INSERT INTO ti_watchlist (entry_id, removed, doc) VALUES (%s, %s, %s) ON CONFLICT DO NOTHING",
+                (entry.entry_id, entry.removed_at is not None, Jsonb(entry.model_dump(mode="json"))),
+            )
+            if cur.rowcount == 0:
+                raise StorageConflict(f"запись watchlist {entry.entry_id} уже есть")
+
+    def get(self, entry_id: str) -> WatchlistEntry:
+        with self.db.tx() as c:
+            row = c.execute("SELECT doc FROM ti_watchlist WHERE entry_id = %s", (entry_id,)).fetchone()
+        if row is None:
+            raise NotFound(f"записи watchlist {entry_id} нет")
+        return WatchlistEntry.model_validate(row[0])
+
+    def remove(self, entry_id: str, *, at: datetime, by: str) -> WatchlistEntry:
+        with self.db.tx() as c:
+            row = c.execute("SELECT doc FROM ti_watchlist WHERE entry_id = %s FOR UPDATE", (entry_id,)).fetchone()
+            if row is None:
+                raise NotFound(f"записи watchlist {entry_id} нет")
+            entry = WatchlistEntry.model_validate(row[0])
+            if entry.removed_at is not None:
+                return entry
+            entry = entry.model_copy(update={"removed_at": at, "removed_by": by})
+            c.execute("UPDATE ti_watchlist SET removed = true, doc = %s WHERE entry_id = %s",
+                      (Jsonb(entry.model_dump(mode="json")), entry_id))
+            return entry
+
+    def list(
+        self, *, include_removed: bool = False, cursor: str | None = None, limit: int = DEFAULT_PAGE_LIMIT
+    ) -> Page[WatchlistEntry]:
+        """Курсор — seq последней выданной записи."""
+        limit = check_limit(limit)
+        cond = "" if include_removed else " AND NOT removed"
+        with self.db.tx() as c:
+            rows = c.execute(
+                f"SELECT doc, seq FROM ti_watchlist WHERE seq > %s{cond} ORDER BY seq LIMIT %s",  # noqa: S608
+                (_seq_cursor(cursor), limit + 1),
+            ).fetchall()
+        items = [WatchlistEntry.model_validate(d) for d, _ in rows[:limit]]
+        return Page[WatchlistEntry](items=items, next_cursor=str(rows[limit - 1][1]) if len(rows) > limit else None)
+
+
+class PgAudit:
+    def __init__(self, db: PostgresDatabase) -> None:
+        self.db = db
+
+    def last(self) -> AuditEvent | None:
+        with self.db.tx() as c:
+            row = c.execute("SELECT doc FROM ti_audit ORDER BY seq DESC LIMIT 1").fetchone()
+        return AuditEvent.model_validate(row[0]) if row else None
+
+    def append(self, event: AuditEvent) -> None:
+        with self.db.tx() as c:
+            c.execute("SELECT pg_advisory_xact_lock(%s)", (_AUDIT_LOCK,))
+            row = c.execute("SELECT hash FROM ti_audit ORDER BY seq DESC LIMIT 1").fetchone()
+            expected = row[0] if row else None
+            if event.prev_hash != expected:
+                raise StorageConflict(f"prev_hash {event.prev_hash!r} ≠ hash последней записи {expected!r}")
+            cur = c.execute(
+                "INSERT INTO ti_audit (event_id, at, hash, doc) VALUES (%s, %s, %s, %s) ON CONFLICT DO NOTHING",
+                (event.event_id, event.at, event.hash, Jsonb(event.model_dump(mode="json"))),
+            )
+            if cur.rowcount == 0:
+                raise StorageConflict(f"событие аудита {event.event_id} уже есть")
+
+    def list(
+        self,
+        *,
+        since: datetime | None = None,
+        until: datetime | None = None,
+        cursor: str | None = None,
+        limit: int = DEFAULT_PAGE_LIMIT,
+    ) -> Page[AuditEvent]:
+        """Курсор — seq последней выданной записи."""
+        limit = check_limit(limit)
+        cond, args = ["seq > %s"], [_seq_cursor(cursor)]
+        if since is not None:
+            cond.append("at >= %s")
+            args.append(since)  # type: ignore[arg-type]
+        if until is not None:
+            cond.append("at < %s")
+            args.append(until)  # type: ignore[arg-type]
+        with self.db.tx() as c:
+            rows = c.execute(
+                f"SELECT doc, seq FROM ti_audit WHERE {' AND '.join(cond)} ORDER BY seq LIMIT %s",  # noqa: S608
+                (*args, limit + 1),
+            ).fetchall()
+        items = [AuditEvent.model_validate(d) for d, _ in rows[:limit]]
+        return Page[AuditEvent](items=items, next_cursor=str(rows[limit - 1][1]) if len(rows) > limit else None)

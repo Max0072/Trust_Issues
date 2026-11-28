@@ -1,4 +1,5 @@
-"""Реестр моделей на одном JSON-файле с атомарной записью."""
+"""Реестр моделей: состояние RegistryState в хранилище ``RegistryStore`` (от слоя сборки) или,
+если передан путь, в одном JSON-файле с атомарной записью (прежнее поведение)."""
 
 from __future__ import annotations
 
@@ -21,6 +22,7 @@ from ti.contracts import (
     ModelVersions,
     RegistryEvent,
     RegistryState,
+    RegistryStore,
     TrainingReport,
     read_json,
     read_model_manifest,
@@ -39,16 +41,31 @@ def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def load_state(registry_path: Path) -> RegistryState:
-    path = Path(registry_path)
+Registry = Path | RegistryStore
+"""Где лежит реестр: путь к registry.json или хранилище из ti.contracts.storage."""
+
+
+def _is_path(registry: Registry) -> bool:
+    return isinstance(registry, (str, os.PathLike))
+
+
+def load_state(registry_path: Registry) -> RegistryState:
+    if not _is_path(registry_path):
+        return registry_path.load()  # type: ignore[union-attr]
+    path = Path(registry_path)  # type: ignore[arg-type]
     if not path.exists():
         return RegistryState()
     return read_json(path, RegistryState, REGISTRY_SCHEMA_VERSION, "registry")
 
 
-def save_state(registry_path: Path, state: RegistryState) -> None:
-    """Атомарная запись: временный файл в той же папке → fsync → os.replace."""
-    path = Path(registry_path)
+def save_state(registry_path: Registry, state: RegistryState) -> None:
+    """Атомарная запись: временный файл в той же папке → fsync → os.replace (хранилище — транзакцией)."""
+    if not _is_path(registry_path):
+        with registry_path.transaction() as cur:  # type: ignore[union-attr]
+            for name in RegistryState.model_fields:
+                setattr(cur, name, getattr(state, name))
+        return
+    path = Path(registry_path)  # type: ignore[arg-type]
     path.parent.mkdir(parents=True, exist_ok=True)
     data = state.model_dump_json(indent=2, by_alias=True) + "\n"
     fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
@@ -68,7 +85,7 @@ _DEPTH = threading.local()
 
 
 @contextmanager
-def _file_lock(registry_path: Path) -> Iterator[None]:
+def _file_lock(registry_path: Registry) -> Iterator[None]:
     """Межпроцессная блокировка (fcntl.flock на ``registry.json.lock``); внутри потока — повторно входимая."""
     depth = getattr(_DEPTH, "n", 0)
     if depth:
@@ -94,9 +111,13 @@ def _file_lock(registry_path: Path) -> Iterator[None]:
 
 
 @contextmanager
-def _transaction(registry_path: Path) -> Iterator[RegistryState]:
+def _transaction(registry_path: Registry) -> Iterator[RegistryState]:
     """Прочитать → изменить → записать под блокировкой потоков и процессов. При исключении файл не меняется."""
-    with _LOCK, _file_lock(registry_path):
+    if not _is_path(registry_path):
+        with registry_path.transaction() as state:  # type: ignore[union-attr]
+            yield state
+        return
+    with _LOCK, _file_lock(registry_path):  # type: ignore[arg-type]
         state = load_state(registry_path)
         yield state
         save_state(registry_path, state)
@@ -125,7 +146,7 @@ def _version_number(name: str, version: str) -> int | None:
     return int(m.group(1)) if m else None
 
 
-def next_model_version(registry_path: Path, models_root: Path, name: ModelName) -> str:
+def next_model_version(registry_path: Registry, models_root: Path, name: ModelName) -> str:
     name = ModelName(name)
     best = 0
     for e in load_state(registry_path).entries:
@@ -148,7 +169,7 @@ def _relative(package_dir: Path, data_root: Path) -> str:
         return str(Path(package_dir).resolve())
 
 
-def register(registry_path: Path, package_dir: Path, *, data_root: Path, actor: str = "system") -> ModelEntry:
+def register(registry_path: Registry, package_dir: Path, *, data_root: Path, actor: str = "system") -> ModelEntry:
     manifest = read_model_manifest(package_dir)
     with _transaction(registry_path) as state:
         if any(e.version == manifest.version for e in state.entries):
@@ -169,7 +190,7 @@ def register(registry_path: Path, package_dir: Path, *, data_root: Path, actor: 
 
 
 def attach_decision_config(
-    registry_path: Path, version: str, decision_config_version: str, *, actor: str = "system"
+    registry_path: Registry, version: str, decision_config_version: str, *, actor: str = "system"
 ) -> ModelEntry:
     with _transaction(registry_path) as state:
         entry = _find(state, version)
@@ -182,24 +203,24 @@ def _sort_key(e: ModelEntry) -> tuple:
     return (e.registered_at, _version_number(e.name.value, e.version) or 0)
 
 
-def list_models(registry_path: Path, name: ModelName | None = None) -> list[ModelEntry]:
+def list_models(registry_path: Registry, name: ModelName | None = None) -> list[ModelEntry]:
     entries = load_state(registry_path).entries
     if name is not None:
         entries = [e for e in entries if e.name == ModelName(name)]
     return sorted(entries, key=_sort_key, reverse=True)
 
 
-def get_entry(registry_path: Path, version: str) -> ModelEntry:
+def get_entry(registry_path: Registry, version: str) -> ModelEntry:
     return _find(load_state(registry_path), version)
 
 
-def champion(registry_path: Path, name: ModelName) -> ModelEntry | None:
+def champion(registry_path: Registry, name: ModelName) -> ModelEntry | None:
     """Текущая версия модели (CHAMPION) по имени; нет — None."""
     return _champion(load_state(registry_path), ModelName(name))
 
 
 def approve(
-    registry_path: Path, version: str, report: TrainingReport, *, actor: str, force: bool = False, reason: str = ""
+    registry_path: Registry, version: str, report: TrainingReport, *, actor: str, force: bool = False, reason: str = ""
 ) -> ModelEntry:
     with _transaction(registry_path) as state:
         entry = _find(state, version)
@@ -223,7 +244,7 @@ def approve(
     return entry
 
 
-def set_active_decision_config(registry_path: Path, decision_config_version: str, *, actor: str) -> RegistryState:
+def set_active_decision_config(registry_path: Registry, decision_config_version: str, *, actor: str) -> RegistryState:
     """Сделать конфигурацию решений активной без смены моделей (PUT /v1/decision-config).
     Совместимость конфигурации с CHAMPION проверяет вызывающий (check_config_models)."""
     with _transaction(registry_path) as state:
@@ -288,7 +309,7 @@ def _activate(
         _event(state, "set_config", fraud.decision_config_version, actor, f"{action}; from {prev_config}")
 
 
-def promote(registry_path: Path, version: str, *, actor: str, check: ReleaseCheck | None = None) -> ModelEntry:
+def promote(registry_path: Registry, version: str, *, actor: str, check: ReleaseCheck | None = None) -> ModelEntry:
     with _transaction(registry_path) as state:
         entry = _find(state, version)
         members = _release_members(state, entry.training_run_id, version)
@@ -333,7 +354,7 @@ def _rollback_target(state: RegistryState, current: dict[ModelName, ModelEntry])
     return best[1] if best else None
 
 
-def rollback(registry_path: Path, name: ModelName, *, actor: str, check: ReleaseCheck | None = None) -> ModelEntry:
+def rollback(registry_path: Registry, name: ModelName, *, actor: str, check: ReleaseCheck | None = None) -> ModelEntry:
     name = ModelName(name)
     with _transaction(registry_path) as state:
         if _champion(state, name) is None:
@@ -351,11 +372,11 @@ def rollback(registry_path: Path, name: ModelName, *, actor: str, check: Release
     return target[name]
 
 
-def active_release(registry_path: Path) -> ActiveRelease:
+def active_release(registry_path: Registry) -> ActiveRelease:
     return _release_of(load_state(registry_path))
 
 
-def release_versions(registry_path: Path, training_run_id: str) -> ModelVersions:
+def release_versions(registry_path: Registry, training_run_id: str) -> ModelVersions:
     entries = [e for e in load_state(registry_path).entries if e.training_run_id == training_run_id]
     found: dict[ModelName, ModelEntry] = {}
     for e in sorted(entries, key=_sort_key):

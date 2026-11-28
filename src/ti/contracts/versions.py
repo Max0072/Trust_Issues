@@ -18,7 +18,7 @@ DATASET_SCHEMA_VERSION = "1.0"
 FEATURE_TABLE_SCHEMA_VERSION = "1.0"
 MODEL_PACKAGE_SCHEMA_VERSION = "1.1"  # 1.1: ControlCaseResult.threshold
 DECISION_CONFIG_SCHEMA_VERSION = "1.1"  # 1.1: ThresholdFitReport.warnings, ThresholdFitSegment.unreachable_budgets
-DECISION_LOG_SCHEMA_VERSION = "1.2"  # 1.1: Decision.degraded; 1.2: request без открытого IBAN (LoggedPaymentRequest)
+DECISION_LOG_SCHEMA_VERSION = "1.3"  # 1.1: Decision.degraded; 1.2: request без открытого IBAN (LoggedPaymentRequest); 1.3: Decision.applied_action
 LABELS_SCHEMA_VERSION = "1.0"
 # Служебные файлы (не артефакты границы, но тоже версионируются).
 CONTROL_CASES_SCHEMA_VERSION = "1.1"  # 1.1: ControlCase.request — LoggedPaymentRequest (хеш IBAN)

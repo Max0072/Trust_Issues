@@ -26,7 +26,8 @@
 uv sync
 export TI_DATA_DIR=./data                # корень данных (по умолчанию ./data)
 export TI_IBAN_HASH_KEY=...              # ключ HMAC для IBAN; для образца — ti-fixture-iban-key
-export TI_DATA_KEY=... TI_ADMIN_KEY=...  # ключи X-API-Key
+export TI_DATA_KEY=... TI_ADMIN_KEY=...  # ключи X-API-Key (TI_READ_KEY — только чтение, для дашбордов)
+# export TI_DATABASE_URL=postgresql://... # необязательно: реестр, журнал и состояние в Postgres
 uv run ti serve                          # http://127.0.0.1:8000, uvicorn ti.api:app
 ```
 
@@ -107,6 +108,23 @@ curl -s -X POST $URL/v1/payments/cc_maria/outcome -H "X-API-Key: $DK" \
 так что обучение видит ту же историю, что и онлайн. Повтор того же исхода ничего не меняет
 (`"repeated": true`), другой исход для того же платежа — 409, решения по платежу нет — 404.
 
+## Режим сервиса: SHADOW и LIVE
+
+Один переключатель «тестирование / бой». Новая установка стартует в `SHADOW`; установка, где
+выпуск уже действовал до появления переключателя, при первом старте получает `LIVE` (прежнее
+поведение). Режим хранится в состоянии сервиса и переживает перезапуск.
+
+```sh
+curl -s $URL/v1/mode -H "X-API-Key: $DK"                      # режим, кто и когда менял, можно ли в LIVE
+curl -s -X PUT $URL/v1/mode -H "X-API-Key: $AK" -H "Content-Type: application/json" \
+  -d '{"mode": "LIVE", "reason": "запуск"}'                    # без CHAMPION или в деградации → 409 с причиной
+```
+
+Итоговый режим решения — `SHADOW`, если `SHADOW` указан в режиме сервиса, в конфигурации решений
+или в запросе (`PaymentRequest.mode`). Ответ `/v1/decision` (и `/answers`) содержит `decision` —
+что решил сервис, и `applied_action` — что применить банку: в `SHADOW` всегда `ALLOW`, в `LIVE`
+равен `decision`. В журнал решений пишутся оба поля и `mode`.
+
 ## Пример `/v1/decision`
 
 Запрос (`PaymentRequest`, формат — `docs/spec/data-spec.md`; это контрольный случай Марии из
@@ -162,11 +180,12 @@ curl -s -X POST $URL/v1/decision -H "X-API-Key: $DK" -H "Content-Type: applicati
   "model_version": "fraud-0001+scam_type-0001+mule-0001@dc-0001",
   "mode": "LIVE",
   "latency_ms": 52,
-  "degraded": false
+  "degraded": false,
+  "applied_action": "HOLD"
 }
 ```
 
-Тот же запрос на пустом сервисе (режим деградации):
+Тот же запрос на пустом сервисе (режим деградации; новая установка — в `SHADOW`):
 
 ```json
 {
@@ -185,9 +204,10 @@ curl -s -X POST $URL/v1/decision -H "X-API-Key: $DK" -H "Content-Type: applicati
   "override": null,
   "analyst_summary": null,
   "model_version": "rules-only@dc-0000",
-  "mode": "LIVE",
+  "mode": "SHADOW",
   "latency_ms": 74,
-  "degraded": true
+  "degraded": true,
+  "applied_action": "ALLOW"
 }
 ```
 
@@ -205,25 +225,28 @@ ti monitor                                  # сводка по журналу �
 ti bootstrap <dir> [--force]                # commit → train → approve → promote
 ti serve [--host] [--port]                  # uvicorn ti.api:app
 ti contracts export                         # JSON Schema контрактов → contracts/schemas/
+ti storage migrate                          # схема Postgres + перенос файлов TI_DATA_DIR в TI_DATABASE_URL (повторяемо)
 ```
 
 ## Маршруты
 
 | Маршрут | Ключ | Что делает |
 | --- | --- | --- |
-| `GET /healthz` | — | `status` и `mode` (`full`/`degraded`); с ключом данных — ещё версии моделей и конфигурации, датасет, причина деградации, `mule_scores_as_of` |
+| `GET /healthz` | — | `status` и `mode` (`full`/`degraded`); с любым ключом — ещё версии моделей и конфигурации, датасет, причина деградации, `mule_scores_as_of`, `service_mode` (SHADOW/LIVE), `storage` |
+| `GET /v1/mode` | чтение | режим сервиса SHADOW/LIVE, `live_allowed`, `live_blockers` |
+| `PUT /v1/mode` | админ | сменить режим (`{"mode": "LIVE", "reason": "..."}`); LIVE без CHAMPION или в деградации → 409 |
 | `POST /v1/datasets` | данные | создать загрузку → `upload_id` |
-| `GET /v1/datasets` | данные | версии датасета |
+| `GET /v1/datasets` | чтение | версии датасета |
 | `PUT /v1/datasets/{upload_id}/files/{entity}` | данные | файл сущности (Parquet/CSV) или `control_cases` |
 | `POST /v1/datasets/{upload_id}/commit` | данные | проверка → версия датасета (422 с отчётом при отказе) |
 | `POST /v1/labels` | данные | метки пакетом (`{"labels": [...]}`) |
-| `POST /v1/decision` | данные | решение по платежу |
+| `POST /v1/decision` | данные | решение по платежу (`decision` и `applied_action`) |
 | `POST /v1/decision/{decision_id}/answers` | данные | ответы клиента на вопросы (только повышают решение) |
 | `POST /v1/payments/{payment_id}/outcome` | данные | исход платежа: `EXECUTED` / `CANCELLED` / `REJECTED` и `occurred_at` (идемпотентно) |
-| `GET /v1/training-runs/{run_id}` | данные | статус обучения |
-| `GET /v1/models` | данные | реестр и текущий выпуск |
-| `GET /v1/decision-config` | данные | активная конфигурация решений |
-| `GET /v1/monitoring` | данные | сводка по журналу решений |
+| `GET /v1/training-runs/{run_id}` | чтение | статус обучения |
+| `GET /v1/models` | чтение | реестр и текущий выпуск |
+| `GET /v1/decision-config` | чтение | активная конфигурация решений |
+| `GET /v1/monitoring` | чтение | сводка по журналу решений |
 | `POST /v1/training-runs` | админ | запустить обучение в фоне (одно за раз) |
 | `POST /v1/models/{version}/approve` | админ | CANDIDATE → CHALLENGER; `{"force": true}` — вопреки провалам |
 | `POST /v1/models/{version}/promote` | админ | выпуск целиком (три модели запуска `version` + их конфигурация) → CHAMPION, перезагрузка; не загружается → 409, реестр не меняется |
@@ -231,11 +254,11 @@ ti contracts export                         # JSON Schema контрактов �
 | `PUT /v1/decision-config` | админ | новая версия конфигурации для текущих моделей, сразу активна |
 | `POST /v1/decision-config/simulate` | админ | прогон конфигурации на истории |
 
-Ключ передаётся заголовком `X-API-Key`. Ключ администратора разрешает и всё, что разрешает
-ключ данных. Ошибки — JSON `{"error": "...", "message": "..."}` без трассировок.
+Ключ передаётся заголовком `X-API-Key`. Права по возрастанию: чтение (`TI_READ_KEY`) <
+данные (`TI_DATA_KEY`) < администратор (`TI_ADMIN_KEY`); старший ключ разрешает всё, что младший. Ошибки — JSON `{"error": "...", "message": "..."}` без трассировок.
 
 `/healthz` без ключа отвечает только `status` и `mode`; версии, датасет и причина деградации — с
-ключом данных. `/docs` и `/openapi.json` при включённых ключах отключены. Файл загрузки больше
+любым ключом. `/docs` и `/openapi.json` при включённых ключах отключены. Файл загрузки больше
 `TI_MAX_UPLOAD_MB` → 413. В журнале решений и в `control_cases.json` версии датасета нет открытого
 IBAN (хеш тем же ключом и производные), а после commit в `data/uploads/<upload_id>/` остаётся только
 `report.json`.
@@ -246,11 +269,13 @@ IBAN (хеш тем же ключом и производные), а после 
 | --- | --- |
 | `TI_DATA_DIR` | корень данных: датасеты, признаки, модели, реестр, журнал (по умолчанию `./data`, в образе `/data`) |
 | `TI_IBAN_HASH_KEY` | ключ HMAC для IBAN; должен совпадать с ключом, которым зафиксированы данные |
-| `TI_DATA_KEY` | ключ X-API-Key для загрузки данных и `/v1/decision` |
+| `TI_READ_KEY` | ключ X-API-Key только для маршрутов чтения (дашборды) |
+| `TI_DATA_KEY` | ключ X-API-Key для загрузки данных и `/v1/decision` (и чтения) |
 | `TI_ADMIN_KEY` | ключ X-API-Key для обучения, одобрения моделей и конфигурации |
 | `TI_ALLOW_NO_AUTH` | `1` — разрешить старт без ключей (только для разработки) |
 | `TI_ALLOW_EMPTY_IBAN_KEY` | `1` — разрешить старт с пустым `TI_IBAN_HASH_KEY` (только для разработки) |
 | `TI_MAX_UPLOAD_MB` | предел размера одного файла загрузки, МБ (по умолчанию 200; больше → 413) |
+| `TI_DATABASE_URL` | Postgres для реестра, конфигураций решений, журнала решений, запусков обучения, состояния сервиса, watchlist и аудита (миграции схемы при старте); не задан — файлы в `TI_DATA_DIR`. Датасеты, признаки и пакеты моделей всегда в `TI_DATA_DIR` |
 | `TI_RUN_AS` | пользователь, до которого entrypoint понижает права при запуске от root (по умолчанию `ti`) |
 | `PORT` | порт uvicorn в контейнере (Railway задаёт сам) |
 
@@ -274,4 +299,10 @@ docker run --rm -p 8000:8000 -v ti-data:/data \
 ```sh
 uv run pytest -q                 # всё (включая полный цикл через HTTP и ti bootstrap)
 uv run pytest -q -m "not slow"   # быстрые
+# тесты хранилищ на Postgres (иначе пропускаются), например на временной базе в Docker:
+docker run -d --rm --name ti-pg -e POSTGRES_USER=ti -e POSTGRES_PASSWORD=ti -e POSTGRES_DB=ti_test -p 55432:5432 postgres:16-alpine
+TI_TEST_DATABASE_URL=postgresql://ti:ti@localhost:55432/ti_test uv run pytest -q
 ```
+
+CI (`.github/workflows/tests.yml`) на каждый push и pull request: `uv sync`, все тесты, Postgres
+сервисом и `TI_TEST_DATABASE_URL`.

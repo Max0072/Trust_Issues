@@ -13,18 +13,26 @@ import pytest
 
 SRC = Path(__file__).resolve().parents[1] / "src" / "ti"
 
-MODULES = [
-    "sources.generator",
-    "datasets",
-    "features",
-    "training",
-    "models",
-    "decision",
-    "registry",
-    "mule",
-    "monitoring",
-]
 ASSEMBLY = {"cli", "api"}
+EXPECTED = {"sources.generator", "datasets", "features", "training", "models", "decision", "registry", "mule",
+            "monitoring", "storage"}
+"""Модули, которые точно должны быть; новые пакеты ti.<модуль> подхватываются сами (_discover)."""
+
+
+def _discover() -> list[str]:
+    """Каждый пакет src/ti/<имя>/ (кроме слоя сборки и контрактов) — модуль; sources — по подпакетам."""
+    out: list[str] = []
+    for p in sorted(SRC.iterdir()):
+        if not (p.is_dir() and (p / "__init__.py").exists()) or p.name in ASSEMBLY | {"contracts"}:
+            continue
+        if p.name == "sources":
+            out += [f"sources.{q.name}" for q in sorted(p.iterdir()) if q.is_dir() and (q / "__init__.py").exists()]
+        else:
+            out.append(p.name)
+    return out
+
+
+MODULES = _discover()
 
 
 def _imports(path: Path) -> list[tuple[int, str]]:
@@ -91,6 +99,10 @@ def test_contracts_import_nothing_else() -> None:
         if not _allowed("contracts", imp)
     ]
     assert not bad, "\n".join(bad)
+
+
+def test_expected_modules_present() -> None:
+    assert EXPECTED <= set(MODULES), sorted(EXPECTED - set(MODULES))
 
 
 def test_every_package_is_covered() -> None:

@@ -30,6 +30,7 @@ from ti.contracts import (
     ReasonCode,
     SegmentPolicy,
     append_decision_records,
+    applied_action_for,
     format_model_version,
     render_reason_text,
 )
@@ -189,7 +190,8 @@ def apply_challenge_answers(
         action = action.model_copy(update={"cooling_off_hours": record.decision.action.cooling_off_hours})
 
     decision = record.decision.model_copy(
-        update={"decision": new, "override": override, "reasons": reasons[:3], "action": action}
+        update={"decision": new, "override": override, "reasons": reasons[:3], "action": action,
+                "applied_action": applied_action_for(new, record.decision.mode)}
     )
     return record.model_copy(
         update={

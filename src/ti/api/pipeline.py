@@ -7,26 +7,24 @@
 from __future__ import annotations
 
 import io
-import json
 import logging
 import os
-import re
 import tempfile
 import threading
 import time
 from collections import OrderedDict
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Iterator, Literal, Sequence
+from typing import Any, Callable, Iterator, Literal, Sequence
 
 import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 from pydantic import BaseModel, Field
 
-from ti import datasets, decision, features, models, monitoring, mule, registry, training
+from ti import datasets, decision, features, models, monitoring, mule, registry, storage as storage_pkg, training
 from ti.contracts import (
     CONTROL_CASES_FILE,
     ActiveRelease,
@@ -34,6 +32,8 @@ from ti.contracts import (
     ControlCaseResult,
     Decision,
     DecisionConfig,
+    DecisionLogStore,
+    DecisionMode,
     DecisionRecord,
     LabelRow,
     ModelEntry,
@@ -45,32 +45,30 @@ from ti.contracts import (
     PaymentAction,
     PaymentOutcome,
     PaymentRequest,
+    SERVICE_MODE_KEY,
+    ServiceModeState,
     SubjectType,
     ThresholdFitReport,
     TrainingParams,
     TrainingRun,
     TrainingRunStatus,
     ValidationReport,
-    append_decision_records,
     arrow_schema,
     check_config_models,
     iban_key_fingerprint,
     paths,
     read_control_cases,
     read_dataset_manifest,
-    read_decision_config,
-    read_decision_log,
-    read_json,
     read_labels,
     read_model_manifest,
     read_training_report,
     redact_decision_record,
     redact_payment_request,
-    write_decision_config,
-    write_json,
+    with_mode,
     write_training_report,
 )
-from ti.contracts.versions import TRAINING_RUN_SCHEMA_VERSION, ContractMismatch
+from ti.contracts.versions import ContractMismatch
+from ti.storage import Storage
 
 log = logging.getLogger("ti")
 
@@ -80,6 +78,7 @@ NO_MODEL = "none"
 _ID_LOCK = threading.Lock()
 ALLOW_EMPTY_IBAN_KEY_ENV = "TI_ALLOW_EMPTY_IBAN_KEY"
 MAX_UPLOAD_MB_ENV = "TI_MAX_UPLOAD_MB"
+DATABASE_URL_ENV = "TI_DATABASE_URL"
 DEFAULT_MAX_UPLOAD_MB = 200
 
 
@@ -97,6 +96,9 @@ class Settings:
     """Пустой TI_IBAN_HASH_KEY допустим только явно (разработка): TI_ALLOW_EMPTY_IBAN_KEY=1."""
     max_upload_bytes: int = DEFAULT_MAX_UPLOAD_MB * 1024 * 1024
     """Предел размера одного файла загрузки (TI_MAX_UPLOAD_MB, по умолчанию 200)."""
+    database_url: str | None = field(default=None, repr=False)
+    """TI_DATABASE_URL: задан — реестр, конфигурации, журнал решений, запуски обучения, состояние
+    сервиса, watchlist и аудит в Postgres; иначе файлы в data_root. В repr не попадает (пароль)."""
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -110,6 +112,7 @@ class Settings:
             iban_hash_key=key.encode(),
             allow_empty_iban_key=os.environ.get(ALLOW_EMPTY_IBAN_KEY_ENV, "") == "1",
             max_upload_bytes=int(max_mb * 1024 * 1024),
+            database_url=os.environ.get(DATABASE_URL_ENV) or None,
         )
 
     def validate(self) -> None:
@@ -122,7 +125,37 @@ class Settings:
 
     @property
     def registry(self) -> Path:
+        """Путь registry.json файловой реализации (для тестов и CLI на файлах); слой сборки
+        работает с реестром через :func:`storage` (``storage(s).registry``)."""
         return paths.registry_path(self.data_root)
+
+
+_STORAGES: dict[tuple[str, str | None], Storage] = {}
+_STORAGES_LOCK = threading.Lock()
+
+
+def storage(s: Settings) -> Storage:
+    """Хранилища процесса для настроек ``s`` (одни на (data_root, database_url)):
+    TI_DATABASE_URL задан → Postgres (миграции при первом открытии), иначе файлы."""
+    key = (str(Path(s.data_root).absolute()), s.database_url)
+    with _STORAGES_LOCK:
+        st = _STORAGES.get(key)
+        if st is None:
+            st = _STORAGES[key] = storage_pkg.open_storage(s.data_root, s.database_url)
+            log.info("хранилище: %s", st.kind)
+        return st
+
+
+def close_storage(s: Settings) -> None:
+    key = (str(Path(s.data_root).absolute()), s.database_url)
+    with _STORAGES_LOCK:
+        st = _STORAGES.pop(key, None)
+    if st is not None:
+        st.close()
+
+
+def _reg(s: Settings):  # type: ignore[no-untyped-def]
+    return storage(s).registry
 
 
 @contextmanager
@@ -210,7 +243,7 @@ def run_features(dataset_id: str, subject: SubjectType, s: Settings):
 
 
 def _champion_dir(s: Settings, name: ModelName) -> Path | None:
-    entry = registry.champion(s.registry, name)
+    entry = registry.champion(_reg(s), name)
     return paths.model_package_dir(entry.version, s.data_root) if entry is not None else None
 
 
@@ -218,18 +251,16 @@ def new_training_run(dataset_id: str, s: Settings) -> TrainingRun:
     """Выдать run_id и записать запуск со статусом QUEUED (для фонового обучения)."""
     if not (paths.dataset_dir(dataset_id, s.data_root) / "manifest.json").exists():
         raise FileNotFoundError(f"версии датасета {dataset_id} нет")
+    runs = storage(s).training_runs
     with _ID_LOCK:
-        run_id = paths.next_id(paths.data_dir(s.data_root) / "training_runs", "tr_", ".json")
+        run_id = runs.next_id()
         run = TrainingRun(run_id=run_id, status=TrainingRunStatus.QUEUED, dataset_id=dataset_id, created_at=_now())
-        write_json(paths.training_run_path(run_id, s.data_root), run)
+        runs.save(run)
     return run
 
 
 def read_training_run(run_id: str, s: Settings) -> TrainingRun:
-    p = paths.training_run_path(run_id, s.data_root)
-    if not p.exists():
-        raise FileNotFoundError(f"запуска обучения {run_id} нет")
-    return read_json(p, TrainingRun, TRAINING_RUN_SCHEMA_VERSION, "training_run")
+    return storage(s).training_runs.get(run_id)  # нет → NotFound (FileNotFoundError)
 
 
 def _report_warnings(version: str, s: Settings) -> list[str]:
@@ -261,8 +292,8 @@ def run_training(
     else:
         run = read_training_run(run_id, s)
     run.status, run.started_at = TrainingRunStatus.RUNNING, _now()
-    run_path = paths.training_run_path(run.run_id, root)
-    write_json(run_path, run)
+    save_run = storage(s).training_runs.save
+    save_run(run)
     t = run.timings_s
     try:
         ds_dir = paths.dataset_dir(dataset_id, root)
@@ -276,10 +307,10 @@ def run_training(
             acct = features.build_feature_table(ds_dir, SubjectType.ACCOUNT, ft_root)
             pay = features.build_feature_table(ds_dir, SubjectType.PAYMENT, ft_root)
         run.feature_tables.update(accounts=acct.feature_table_id, payments=pay.feature_table_id)
-        write_json(run_path, run)
+        save_run(run)
 
         # Модель 3
-        mule_v = registry.next_model_version(s.registry, paths.models_root(root), ModelName.MULE)
+        mule_v = registry.next_model_version(_reg(s), paths.models_root(root), ModelName.MULE)
         with _timed(t, "mule"):
             training.train_mule(
                 paths.feature_table_dir(acct.feature_table_id, root),
@@ -289,9 +320,9 @@ def run_training(
                 params=params,
                 champion_package_dir=_champion_dir(s, ModelName.MULE),
             )
-        registry.register(s.registry, paths.model_package_dir(mule_v, root), data_root=root)
+        registry.register(_reg(s), paths.model_package_dir(mule_v, root), data_root=root)
         run.models[ModelName.MULE] = mule_v
-        write_json(run_path, run)
+        save_run(run)
 
         # mule_score без утечки → таблица платежей
         with _timed(t, "mule_oof"):
@@ -306,7 +337,7 @@ def run_training(
 
         # Модель 1, затем 2
         for name, fn in ((ModelName.FRAUD, training.train_fraud), (ModelName.SCAM_TYPE, training.train_scam_type)):
-            v = registry.next_model_version(s.registry, paths.models_root(root), name)
+            v = registry.next_model_version(_reg(s), paths.models_root(root), name)
             with _timed(t, name.value):
                 fn(
                     pay_dir,
@@ -316,9 +347,9 @@ def run_training(
                     params=params,
                     champion_package_dir=_champion_dir(s, name),
                 )
-            registry.register(s.registry, paths.model_package_dir(v, root), data_root=root)
+            registry.register(_reg(s), paths.model_package_dir(v, root), data_root=root)
             run.models[name] = v
-            write_json(run_path, run)
+            save_run(run)
 
         mv = ModelVersions(fraud=run.models[ModelName.FRAUD], scam_type=run.models[ModelName.SCAM_TYPE], mule=mule_v)
         with _timed(t, "thresholds"):
@@ -351,7 +382,7 @@ def run_training(
         raise
     finally:
         run.finished_at = _now()
-        write_json(run_path, run)
+        save_run(run)
     return run
 
 
@@ -365,26 +396,25 @@ def _fraud_scores(fraud_version: str, s: Settings) -> tuple[Path, pd.DataFrame]:
 
 def run_fit_thresholds(fraud_version: str, s: Settings, *, models: ModelVersions | None = None) -> DecisionConfig:
     """`ti thresholds fit --model <version>`: черновик порогов под модель, привязка в реестре."""
-    root = s.data_root
     if models is None:
-        entry = registry.get_entry(s.registry, fraud_version)
+        entry = registry.get_entry(_reg(s), fraud_version)
         if entry.training_run_id is None:
             raise ContractMismatch(f"{fraud_version}: нет training_run_id, не найти версии моделей запуска")
-        models = registry.release_versions(s.registry, entry.training_run_id)
+        models = registry.release_versions(_reg(s), entry.training_run_id)
     table_dir, scores = _fraud_scores(models.fraud, s)
 
-    cfg_root = paths.decision_configs_root(root)
+    configs = storage(s).decision_configs
     with _ID_LOCK:
-        version = paths.next_id(cfg_root, "dc-", ".json")
-        rel = registry.active_release(s.registry)
+        version = configs.next_version()
+        rel = registry.active_release(_reg(s))
         if rel.decision_config_version:
-            base = read_decision_config(paths.decision_config_path(rel.decision_config_version, root))
+            base = configs.get(rel.decision_config_version)
         else:
             base = decision.default_config(models, version=version)
         cfg = decision.fit_thresholds(table_dir, scores, base, models=models, version=version)
-        write_decision_config(paths.decision_config_path(cfg.version, root), cfg)
+        configs.add(cfg)
     for v in models.as_dict().values():
-        registry.attach_decision_config(s.registry, v, cfg.version)
+        registry.attach_decision_config(_reg(s), v, cfg.version)
     return cfg
 
 
@@ -414,9 +444,9 @@ def run_control_cases(dataset_id: str, mv: ModelVersions, cfg: DecisionConfig, s
 def run_approve(version: str, s: Settings, *, actor: str, force: bool = False, reason: str = "") -> ModelEntry:
     """CANDIDATE → CHALLENGER. Провалы проверок и контрольных случаев блокируют одобрение;
     ``force`` одобряет вопреки им, и это записывается в реестр (forced_approval, history)."""
-    registry.get_entry(s.registry, version)  # нет версии → RegistryError раньше чтения файлов
+    registry.get_entry(_reg(s), version)  # нет версии → RegistryError раньше чтения файлов
     report = read_training_report(paths.model_package_dir(version, s.data_root))
-    entry = registry.approve(s.registry, version, report, actor=actor, force=force, reason=reason)
+    entry = registry.approve(_reg(s), version, report, actor=actor, force=force, reason=reason)
     if entry.forced_approval:
         log.warning("%s одобрена с force (%s): %s", version, actor, ", ".join(entry.forced_approval))
     return entry
@@ -461,22 +491,23 @@ def run_promote(version: str, s: Settings, *, actor: str, memory: "DecisionMemor
     Перед записью реестра движок нового выпуска собирается в полном режиме; не собрался →
     ReleaseNotLoadable (HTTP 409, CLI код 1), реестр не меняется."""
     built: list[DecisionEngine] = []
-    entry = registry.promote(s.registry, version, actor=actor, check=_full_mode_check(s, memory, built))
+    current_service_mode(s, persist=True)  # до первого выпуска: новая установка остаётся в SHADOW
+    entry = registry.promote(_reg(s), version, actor=actor, check=_full_mode_check(s, memory, built))
     return ReleaseChange(entry=entry, engine=built[0] if built else None)
 
 
 def run_rollback(name: ModelName, s: Settings, *, actor: str, memory: "DecisionMemory | None" = None) -> ReleaseChange:
     """Откат выпуска целиком к прежнему; проверка полного режима — как в :func:`run_promote`."""
     built: list[DecisionEngine] = []
-    entry = registry.rollback(s.registry, name, actor=actor, check=_full_mode_check(s, memory, built))
+    entry = registry.rollback(_reg(s), name, actor=actor, check=_full_mode_check(s, memory, built))
     return ReleaseChange(entry=entry, engine=built[0] if built else None)
 
 
 def active_decision_config(s: Settings) -> DecisionConfig | None:
-    rel = registry.active_release(s.registry)
+    rel = registry.active_release(_reg(s))
     if rel.decision_config_version is None:
         return None
-    return read_decision_config(paths.decision_config_path(rel.decision_config_version, s.data_root))
+    return storage(s).decision_configs.get(rel.decision_config_version)
 
 
 def run_put_decision_config(cfg: DecisionConfig, s: Settings, *, actor: str) -> DecisionConfig:
@@ -485,23 +516,24 @@ def run_put_decision_config(cfg: DecisionConfig, s: Settings, *, actor: str) -> 
     Версию выдаёт сервис (следующий dc-NNNN), based_on = прежняя активная. Модели
     конфигурации должны совпасть с CHAMPION (иначе ContractMismatch).
     """
-    rel = registry.active_release(s.registry)
+    rel = registry.active_release(_reg(s))
     if rel.models is None:
         raise registry.RegistryError("нет CHAMPION всех трёх моделей: конфигурацию не к чему привязать")
     check_config_models(cfg, rel.models)
+    configs = storage(s).decision_configs
     with _ID_LOCK:
-        version = paths.next_id(paths.decision_configs_root(s.data_root), "dc-", ".json")
+        version = configs.next_version()
         new = cfg.model_copy(
             update={"version": version, "created_at": _now(), "based_on": rel.decision_config_version or cfg.based_on}
         )
-        write_decision_config(paths.decision_config_path(version, s.data_root), new)
-    registry.set_active_decision_config(s.registry, version, actor=actor)
+        configs.add(new)
+    registry.set_active_decision_config(_reg(s), version, actor=actor)
     return new
 
 
 def run_simulate(config: DecisionConfig | None, s: Settings) -> ThresholdFitReport:
     """POST /v1/decision-config/simulate: конфигурация (по умолчанию активная) на истории модели fraud."""
-    rel = registry.active_release(s.registry)
+    rel = registry.active_release(_reg(s))
     if rel.models is None:
         raise registry.RegistryError("нет CHAMPION: симулировать не на чем")
     cfg = config or active_decision_config(s)
@@ -558,80 +590,41 @@ class EngineStatus(BaseModel):
     """Момент сетки (полночь UTC), на который загружены оценки модели 3."""
 
 
-_IDS_RE = re.compile(r'"decision_id":"([^"]+)","payment_id":"([^"]+)"')
-
-
 class DecisionMemory:
     """Решения процесса по decision_id и payment_id. Одна на Service: переживает перезагрузку
-    движка (promote, rollback, PUT конфигурации). При первом обращении восстанавливается из
-    журнала решений (``log_dir``), так что ответы на вопросы и повтор /v1/decision работают и
-    после рестарта процесса. В памяти — последние ``limit`` записей; более старые ищутся в журнале.
+    движка (promote, rollback, PUT конфигурации). Чего нет в памяти, ищется в журнале решений
+    (``journal``, DecisionLogStore), так что ответы на вопросы и повтор /v1/decision работают и
+    после рестарта процесса. В памяти — последние ``limit`` записей.
     """
 
-    def __init__(self, log_dir: Path | None, *, limit: int = 10_000) -> None:
-        self.log_dir = log_dir
+    def __init__(self, journal: DecisionLogStore | None, *, limit: int = 10_000) -> None:
+        self.journal = journal
         self.limit = limit
         self.lock = threading.RLock()
         self._records: OrderedDict[str, DecisionRecord] = OrderedDict()
         self._by_payment: dict[str, str] = {}
-        self._loaded = log_dir is None
-
-    def _ensure_loaded(self) -> None:
-        if self._loaded:
-            return
-        self._loaded = True
-        if self.log_dir is None or not self.log_dir.is_dir():
-            return
-        tail: OrderedDict[str, str] = OrderedDict()
-        for path in sorted(self.log_dir.glob("*.jsonl")):
-            for line in path.read_text(encoding="utf-8").splitlines():
-                if not line.strip():
-                    continue
-                m = _IDS_RE.search(line)
-                if m is not None:
-                    decision_id, payment_id = m.group(1), m.group(2)
-                else:
-                    raw = json.loads(line)
-                    decision_id, payment_id = raw.get("decision_id"), raw.get("payment_id")
-                if not decision_id or not payment_id:
-                    continue
-                self._by_payment.setdefault(payment_id, decision_id)
-                tail[decision_id] = line
-                tail.move_to_end(decision_id)
-                while len(tail) > self.limit:
-                    tail.popitem(last=False)
-        for decision_id, line in tail.items():
-            self._records[decision_id] = DecisionRecord.model_validate_json(line)
-
-    def _from_log(self, decision_id: str) -> DecisionRecord | None:
-        """Последняя запись decision_id в журнале (DECISION или CHALLENGE_ANSWERED)."""
-        if self.log_dir is None or not self.log_dir.is_dir():
-            return None
-        needle = f'"decision_id":"{decision_id}"'
-        for path in sorted(self.log_dir.glob("*.jsonl"), reverse=True):
-            found = None
-            for line in path.read_text(encoding="utf-8").splitlines():
-                if needle in line:
-                    found = line
-            if found is not None:
-                return DecisionRecord.model_validate_json(found)
-        return None
 
     def get(self, decision_id: str) -> DecisionRecord | None:
         with self.lock:
-            self._ensure_loaded()
             rec = self._records.get(decision_id)
-            return rec if rec is not None else self._from_log(decision_id)
+            if rec is None and self.journal is not None:
+                rec = self.journal.get(decision_id)
+            return rec
 
     def by_payment(self, payment_id: str) -> DecisionRecord | None:
         with self.lock:
-            self._ensure_loaded()
             decision_id = self._by_payment.get(payment_id)
-            return self.get(decision_id) if decision_id is not None else None
+            if decision_id is not None:
+                return self.get(decision_id)
+            if self.journal is None:
+                return None
+            rec = self.journal.by_payment(payment_id)
+            if rec is not None:
+                self._by_payment[payment_id] = rec.decision_id
+            return rec
 
     def remember(self, record: DecisionRecord) -> None:
         with self.lock:
-            self._ensure_loaded()
             self._by_payment.setdefault(record.payment_id, record.decision_id)
             self._records[record.decision_id] = record
             self._records.move_to_end(record.decision_id)
@@ -655,7 +648,7 @@ class DecisionEngine:
         store: OnlineStore,
         runners: dict[ModelName, ModelRunner] | None,
         config: DecisionConfig,
-        log_dir: Path | None,
+        journal: DecisionLogStore | None,
         *,
         dataset_id: str | None = None,
         degraded_reason: str | None = None,
@@ -677,7 +670,8 @@ class DecisionEngine:
         self.store = store
         self.runners = runners
         self.config = config
-        self.log_dir = log_dir
+        self.journal = journal
+        """Журнал решений; None — решения не пишутся (контрольные случаи)."""
         self.status = EngineStatus(
             mode="full" if runners is not None else "degraded",
             degraded_reason=None if runners is not None else (degraded_reason or "нет выпущенных моделей"),
@@ -687,7 +681,9 @@ class DecisionEngine:
             loaded_at=_now(),
         )
         self._lock = threading.Lock()
-        self.memory = memory if memory is not None else DecisionMemory(log_dir, limit=self.RECENT_LIMIT)
+        self.memory = memory if memory is not None else DecisionMemory(journal, limit=self.RECENT_LIMIT)
+        self.service_mode: Callable[[], DecisionMode] | None = None
+        """Режим сервиса (SHADOW/LIVE) на момент решения; None — не учитывается (контрольные случаи)."""
         self.iban_hash_key = iban_hash_key
         self.clock = _now
         """Текущее время для смены суток оценок модели 3 (в тестах подставляется)."""
@@ -719,7 +715,7 @@ class DecisionEngine:
         runners = {ModelName(n): models_load(paths.model_package_dir(v, root)) for n, v in models_versions.as_dict().items()}
         store = features.build_online_store(ds_dir, iban_hash_key=s.iban_hash_key, as_of=as_of)
         grid = _load_mule_scores(store, ds_dir, runners[ModelName.MULE], as_of)
-        engine = cls(store, runners, config, paths.decision_log_dir(root) if log else None, dataset_id=dataset_id,
+        engine = cls(store, runners, config, storage(s).decisions if log else None, dataset_id=dataset_id,
                      memory=memory, iban_hash_key=s.iban_hash_key)
         engine._mule_grid = grid
         engine.status.mule_scores_as_of = grid
@@ -731,7 +727,7 @@ class DecisionEngine:
     def from_registry(cls, s: Settings, *, memory: DecisionMemory | None = None) -> "DecisionEngine":
         """Текущий выпуск: CHAMPION всех трёх моделей + активная конфигурация + актуальный датасет
         (если он не собирается или хеширован другим ключом — датасет модели fraud)."""
-        return cls.from_release(s, registry.active_release(s.registry), memory=memory)
+        return cls.from_release(s, registry.active_release(_reg(s)), memory=memory)
 
     @classmethod
     def from_release(cls, s: Settings, rel: ActiveRelease, *, memory: DecisionMemory | None = None) -> "DecisionEngine":
@@ -740,7 +736,8 @@ class DecisionEngine:
         if rel.models is None or rel.decision_config_version is None:
             raise RuntimeError("нет выпущенной модели: выполните `ti bootstrap <каталог>` или approve/promote")
         root = s.data_root
-        cfg = read_decision_config(paths.decision_config_path(rel.decision_config_version, root), rel.models)
+        cfg = storage(s).decision_configs.get(rel.decision_config_version)
+        check_config_models(cfg, rel.models)
         dataset_id = current_dataset_id(s)
         try:
             if dataset_id is None:
@@ -779,7 +776,7 @@ class DecisionEngine:
             none = ModelVersions(fraud=NO_MODEL, scam_type=NO_MODEL, mule=NO_MODEL)
             cfg = decision.default_config(none, version=RULES_ONLY_CONFIG_VERSION)
         return cls(
-            store, None, cfg, paths.decision_log_dir(s.data_root) if log else None,
+            store, None, cfg, storage(s).decisions if log else None,
             dataset_id=dataset_id, degraded_reason=reason, memory=memory, iban_hash_key=s.iban_hash_key,
         )
 
@@ -790,19 +787,21 @@ class DecisionEngine:
         """Текущий выпуск, а если его нет или он не загружается — режим деградации. Не бросает."""
         t0 = time.perf_counter()
         try:
-            rel = registry.active_release(s.registry)
+            rel = registry.active_release(_reg(s))
             if rel.models is None or rel.decision_config_version is None:
                 engine = cls.rules_only(s, reason="нет выпущенных моделей (CHAMPION)", log=log_decisions,
                                         memory=memory)
             else:
                 engine = cls.from_registry(s, memory=memory)
                 if not log_decisions:
-                    engine.log_dir = None
+                    engine.journal = None
         except Exception as exc:  # noqa: BLE001 - сервис должен отвечать и без моделей
             log.exception("выпуск не загрузился, режим деградации")
             engine = cls.rules_only(s, reason=f"выпуск не загрузился: {type(exc).__name__}: {exc}", log=log_decisions,
                                     memory=memory)
         engine.status.load_seconds = round(time.perf_counter() - t0, 3)
+        mode = current_service_mode(s).mode  # CLI: режим на момент запуска; Service подставляет свой
+        engine.service_mode = lambda: mode
         if engine.degraded:
             log.warning("решения в режиме деградации (только жёсткие правила): %s", engine.status.degraded_reason)
         else:
@@ -886,9 +885,13 @@ class DecisionEngine:
                 record.models = None
                 log.info("решение %s в режиме деградации (%s): %s", record.decision_id,
                          ", ".join(snap.missing), record.decision.decision)
+            final = record.decision.mode
+            if self.service_mode is not None and self.service_mode() == DecisionMode.SHADOW:
+                final = DecisionMode.SHADOW  # SHADOW, если он в режиме сервиса, конфигурации или запросе
+            record.decision = with_mode(record.decision, final)
             record = redact_decision_record(record, self.iban_hash_key)
-            if self.log_dir is not None:
-                append_decision_records(self.log_dir, [record])
+            if self.journal is not None:
+                self.journal.append([record])
             self.store.record_decision(request, record.decision)
             self.memory.remember(record)
             return record
@@ -903,8 +906,9 @@ class DecisionEngine:
             if rec is None:
                 raise FileNotFoundError(f"решения {decision_id} нет ни в памяти процесса, ни в журнале решений")
             new = redact_decision_record(decision.apply_challenge_answers(rec, answers, self.config), self.iban_hash_key)
-            if self.log_dir is not None:
-                append_decision_records(self.log_dir, [new])
+            new.decision = with_mode(new.decision, rec.decision.mode)  # режим — тот, в котором принято решение
+            if self.journal is not None:
+                self.journal.append([new])
             self.memory.remember(new)
             return new.decision
 
@@ -1077,18 +1081,83 @@ def write_outcome_events(
 
 
 # ---------------------------------------------------------------------------
+# Режим сервиса SHADOW / LIVE (GET/PUT /v1/mode)
+# ---------------------------------------------------------------------------
+
+
+class ModeConflict(Exception):
+    """Перейти в LIVE нельзя (HTTP 409): нет выпущенных моделей или движок в режиме деградации."""
+
+
+def _initial_mode(s: Settings) -> ServiceModeState:
+    """Режима в хранилище ещё нет. Новая установка (нет CHAMPION) — SHADOW. Установка, где выпуск
+    уже действовал до появления режима сервиса, сохраняет прежнее поведение — LIVE."""
+    rel = registry.active_release(_reg(s))
+    if rel.models is not None:
+        return ServiceModeState(mode=DecisionMode.LIVE, changed_at=_now(), changed_by="system",
+                                reason="существующая установка с выпуском: прежнее поведение (LIVE)")
+    return ServiceModeState(mode=DecisionMode.SHADOW, changed_at=_now(), changed_by="system",
+                            reason="новая установка")
+
+
+def current_service_mode(s: Settings, *, persist: bool = False) -> ServiceModeState:
+    """Режим из хранилища состояния; нет — начальный (:func:`_initial_mode`), с ``persist`` он записывается."""
+    st = storage(s).state
+    raw = st.get(SERVICE_MODE_KEY)
+    if raw is not None:
+        return ServiceModeState.model_validate(raw)
+    mode = _initial_mode(s)
+    if persist:
+        st.set(SERVICE_MODE_KEY, mode.model_dump(mode="json"))
+        log.info("режим сервиса: %s (%s)", mode.mode.value, mode.reason)
+    return mode
+
+
+def live_blockers(s: Settings, engine: "DecisionEngine | None") -> list[str]:
+    """Почему нельзя в LIVE (пусто — можно)."""
+    out: list[str] = []
+    if registry.active_release(_reg(s)).models is None:
+        out.append("нет выпущенных моделей (CHAMPION): выполните approve/promote или `ti bootstrap`")
+    if engine is not None and engine.degraded:
+        out.append(f"движок решений в режиме деградации: {engine.status.degraded_reason}")
+    return out
+
+
+def set_service_mode(
+    s: Settings, mode: DecisionMode, *, actor: str, reason: str = "", engine: "DecisionEngine | None" = None
+) -> ServiceModeState:
+    """Записать режим сервиса. LIVE при :func:`live_blockers` → ModeConflict, режим не меняется."""
+    if mode == DecisionMode.LIVE:
+        blockers = live_blockers(s, engine)
+        if blockers:
+            raise ModeConflict("; ".join(blockers))
+    new = ServiceModeState(mode=mode, changed_at=_now(), changed_by=actor[:100], reason=reason[:500])
+    storage(s).state.set(SERVICE_MODE_KEY, new.model_dump(mode="json"))
+    # аудит смены режима — через AuditStore, когда появится модуль ti.audit (шаг 1)
+    log.info("режим сервиса → %s (%s)%s", mode.value, new.changed_by, f": {new.reason}" if new.reason else "")
+    return new
+
+
+# ---------------------------------------------------------------------------
 # Мониторинг
 # ---------------------------------------------------------------------------
 
 
 def run_monitor(s: Settings) -> MonitoringSummary:
     root = s.data_root
-    records = read_decision_log(paths.decision_log_dir(root)) if paths.decision_log_dir(root).exists() else []
+    records: list[DecisionRecord] = []
+    cursor: str | None = None
+    while True:
+        page = storage(s).decisions.query(cursor=cursor, limit=1000)
+        records += page.items
+        if page.next_cursor is None:
+            break
+        cursor = page.next_cursor
     labels: list[LabelRow] = []
-    rel = registry.active_release(s.registry)
+    rel = registry.active_release(_reg(s))
     cfg = None
     if rel.models is not None and rel.decision_config_version:
-        cfg = read_decision_config(paths.decision_config_path(rel.decision_config_version, root))
+        cfg = storage(s).decision_configs.get(rel.decision_config_version)
         dataset_id = read_model_manifest(paths.model_package_dir(rel.models.fraud, root)).dataset_id
         labels_path = paths.dataset_dir(dataset_id, root) / "labels.parquet"
         if labels_path.exists():
@@ -1176,7 +1245,7 @@ def run_bootstrap(
         for n in order:
             run_promote(run.models[n], s, actor=actor)
     res.promoted = True
-    res.release = registry.active_release(s.registry)
+    res.release = registry.active_release(_reg(s))
     t["total"] = round(time.perf_counter() - t_all, 3)
     return res
 

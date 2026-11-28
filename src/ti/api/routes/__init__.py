@@ -1,0 +1,19 @@
+"""Маршруты HTTP API по областям: один файл — один ``router = APIRouter(...)``.
+
+Подключение — одна строка в :data:`ROUTE_MODULES` (имя файла без ``.py``). Модуль может
+дополнительно объявить ``EXCEPTION_HANDLERS: dict[type[Exception], handler]`` — app.py
+зарегистрирует их сам. Общие зависимости (ключи, сервис, хранилища) — ``ti.api.deps``.
+"""
+
+from __future__ import annotations
+
+ROUTE_MODULES: tuple[str, ...] = (
+    "health",
+    "mode",
+    "datasets",
+    "training",
+    "models",
+    "decision_config",
+    "decisions",
+    "monitoring",
+)

@@ -249,9 +249,9 @@ run_monitor: read_decision_log + read_labels → monitoring.summarize(records, l
 - `src/ti/cli.py` — все команды BUILD.md, тела вызывают `ti.api.pipeline`. Известные ошибки — одна строка в stderr, код 1; `ti bootstrap`, остановленный на approve, — код 2.
 - `src/ti/api/pipeline.py` — цепочки выше: `Settings`, `run_commit`, `upload_create/put/commit`, `run_append_labels`, `current_dataset_id`, `run_training`, `run_fit_thresholds`, `run_control_cases`, `run_approve(force)`, `run_promote`, `run_rollback`, `run_put_decision_config`, `run_simulate`, `run_monitor`, `run_bootstrap`, `DecisionMemory` (решения по `decision_id`/`payment_id`, одна на процесс, восстанавливается из журнала), `OutcomeLog` (записанные исходы), `DecisionEngine` (`load`, `from_registry`, `from_release`, `rules_only`, `build`, `decide`, `answer`, `record_outcome`, `clock`, `wait_mule_refresh`).
 - `src/ti/api/service.py` — `AuthConfig` (X-API-Key, `hmac.compare_digest`), `Service` (текущий движок, перезагрузка, фоновое обучение — одно за раз).
-- `src/ti/api/app.py` — `create_app(settings=None, auth=None)`: маршруты BUILD.md + `GET /v1/datasets`, `POST /v1/decision/{decision_id}/answers`, `POST /v1/payments/{payment_id}/outcome`; `ti.api.app` = `create_app()` (окружение читается при старте). `GET /healthz` без ключа отвечает только `status` и `mode`, подробности (версии, датасет, причина деградации, `mule_scores_as_of`) — с ключом данных; `/docs` и `/openapi.json` при включённых ключах отключены.
+- `src/ti/api/app.py` — `create_app(settings=None, auth=None)` (с шага 0 второй волны маршруты — в `src/ti/api/routes/`, см. «Шаг 0»): маршруты BUILD.md + `GET /v1/datasets`, `POST /v1/decision/{decision_id}/answers`, `POST /v1/payments/{payment_id}/outcome`; `ti.api.app` = `create_app()` (окружение читается при старте). `GET /healthz` без ключа отвечает только `status` и `mode`, подробности (версии, датасет, причина деградации, `mule_scores_as_of`) — с ключом данных; `/docs` и `/openapi.json` при включённых ключах отключены.
 - `src/ti/api/entrypoint.py` — запуск в контейнере: проверка записи в `TI_DATA_DIR` (нет — код 78), при запуске от root — `chown` и понижение прав до `TI_RUN_AS`.
-- Переменные окружения: `TI_DATA_DIR` (корень данных), `TI_IBAN_HASH_KEY` (ключ HMAC для IBAN; пустой — сервис не стартует), `TI_ALLOW_EMPTY_IBAN_KEY` (`1` — разрешить пустой ключ, только для разработки), `TI_DATA_KEY`, `TI_ADMIN_KEY`, `TI_ALLOW_NO_AUTH`, `TI_MAX_UPLOAD_MB` (предел файла загрузки, по умолчанию 200; больше → 413), `TI_RUN_AS` (пользователь entrypoint, по умолчанию `ti`), `PORT`.
+- Переменные окружения: `TI_READ_KEY`, `TI_DATABASE_URL` (шаг 0 второй волны), `TI_DATA_DIR` (корень данных), `TI_IBAN_HASH_KEY` (ключ HMAC для IBAN; пустой — сервис не стартует), `TI_ALLOW_EMPTY_IBAN_KEY` (`1` — разрешить пустой ключ, только для разработки), `TI_DATA_KEY`, `TI_ADMIN_KEY`, `TI_ALLOW_NO_AUTH`, `TI_MAX_UPLOAD_MB` (предел файла загрузки, по умолчанию 200; больше → 413), `TI_RUN_AS` (пользователь entrypoint, по умолчанию `ti`), `PORT`.
 
 ## Образцы (`tests/fixtures/`)
 
@@ -306,3 +306,56 @@ run_monitor: read_decision_log + read_labels → monitoring.summarize(records, l
 3. **Исход поручения** — `POST /v1/payments/{payment_id}/outcome` (ключ данных), тело `{"outcome": "EXECUTED" | "CANCELLED" | "REJECTED", "occurred_at": …}`. Строка поручения с `outcome` (`CANCELLED` → `CANCELLED_BY_CUSTOMER`) пишется в `data/events/` и входит в актуальный датасет, поэтому офлайн-признаки видят ту же историю, что онлайн.
 4. **Оценки модели 3 пересчитываются при смене суток** (см. «Цепочка сборки»); `EngineStatus.mule_scores_as_of` — в `/healthz` с ключом.
 5. **Утечки из будущего в признаках счёта и истории** (`dormant_then_active`, пара «поручение — проводка») исправлены, тесты — `tests/features/test_late_known_leaks.py`.
+
+## Шаг 0 второй волны (`docs/BUILD-2.md`): основа
+
+### Хранилища: `ti.contracts.storage` + `ti.storage`
+
+- Протоколы (без реализации) в `ti.contracts`: `ServiceStateStore` (ключ → JSON), `RegistryStore`
+  (`load`, `transaction` — RegistryState целиком, атомарно, вложенный вызов — та же транзакция),
+  `DecisionConfigStore` (`next_version`, `add`, `get`, `versions`), `DecisionLogStore` (`append`, `get(decision_id)`,
+  `by_payment(payment_id)`, `query(DecisionLogQuery, cursor, limit) → Page`), `TrainingRunStore`,
+  `WatchlistStore` (+ модель `WatchlistEntry`), `AuditStore` (+ `AuditEvent`; только добавление, хранилище
+  проверяет `prev_hash` = `hash` последней записи, хеши считает модуль аудита). Ошибки: `NotFound`
+  (подкласс FileNotFoundError → HTTP 404), `StorageConflict` (→ 409). Страница — `Page[T]` (`items`, `next_cursor`).
+- `ti.storage` — модуль (импортирует только `ti.contracts`): `open_storage(data_root, database_url)` → `Storage`
+  (поля `state`, `registry`, `decision_configs`, `decisions`, `training_runs`, `watchlist`, `audit`, `kind`).
+  `files` — прежний формат файлов (`registry/registry.json`, `config/decision/*.json`, `decisions/<день>.jsonl`,
+  `training_runs/*.json`) плюс новые `state/service_state.json`, `watchlist/entries.json`, `audit/audit.jsonl`.
+  `postgres` — psycopg 3, пул, миграции `postgres.MIGRATIONS` при открытии (только дописывать в конец),
+  без ORM. `copy_storage(src, dst)` — перенос (`ti storage migrate`), повторяемый.
+- Выбор — слой сборки: `Settings.database_url` (`TI_DATABASE_URL`) → `pipeline.storage(s)` (один набор на процесс).
+  Датасеты, таблицы признаков и пакеты моделей остаются файлами в `TI_DATA_DIR`.
+- `registry`: каждая функция принимает `registry_path: Path | RegistryStore` (`registry.Registry`); слой сборки
+  передаёт `storage(s).registry`. Конфигурации, журнал решений и запуски обучения пишет слой сборки через хранилища.
+- Тесты: `tests/storage/test_contract.py` — один набор на обе реализации; Postgres — при `TI_TEST_DATABASE_URL`.
+
+### Режим сервиса и `applied_action`
+
+- Состояние: ключ `SERVICE_MODE_KEY` (`ServiceModeState`: mode, changed_at, changed_by, reason).
+  Нет ключа → новая установка `SHADOW`; есть действующий выпуск — `LIVE` (прежнее поведение). `pipeline.current_service_mode`,
+  `set_service_mode` (LIVE при `live_blockers` → `ModeConflict`, HTTP 409), `Service.mode` / `Service.set_mode`.
+- Итоговый режим решения — SHADOW, если он в режиме сервиса, `DecisionConfig.mode` или `PaymentRequest.mode`
+  (`DecisionEngine.service_mode`, подставляет Service). `Decision.applied_action` (журнал решений 1.3):
+  SHADOW → ALLOW, LIVE → `decision`; записи 1.2 читаются, поле выводится из `mode` (`applied_action_for`, `with_mode`).
+- Смена режима пока только в журнале процесса; запись в аудит — модуль `ti.audit` (шаг 1).
+
+### Ключи
+
+`TI_READ_KEY` < `TI_DATA_KEY` < `TI_ADMIN_KEY` (старший может всё, что младший). Зависимости в `ti.api.deps`:
+`require_read`, `require_data`, `require_admin` и аннотации `ReadSvc`, `DataSvc`, `AdminSvc`. Чтение — GET, кроме
+отдающих секреты и требующих администратора.
+
+### Маршруты по областям: как добавить роутер (шаг 1)
+
+1. Файл `src/ti/api/routes/<область>.py` с `router = APIRouter(tags=[...])` (и, если нужно,
+   `EXCEPTION_HANDLERS = {МояОшибка: async_handler}` — app.py зарегистрирует их сам).
+2. Одна строка — имя файла — в `ROUTE_MODULES` в `src/ti/api/routes/__init__.py`. `app.py` не править.
+3. Зависимости — из `ti.api.deps`: `svc: ReadSvc | DataSvc | AdminSvc` (`Service`); хранилища —
+   `svc.storage.<имя>` (например, `svc.storage.watchlist`, `svc.storage.audit`, `svc.storage.decisions`),
+   настройки — `svc.settings`, движок — `svc.engine`; `ApiError(status, error, message)` для ответа с кодом,
+   `check_id`, `actor`. Модуль (`ti.watchlist`, `ti.audit` …) получает хранилище аргументом из роутера или
+   `pipeline`, сам `ti.storage` не открывает.
+4. Новый пакет `ti.<модуль>` правило изоляции подхватит само (`tests/test_isolation.py` находит пакеты `src/ti/*`): правок не нужно.
+5. Тесты — `tests/api/test_<область>.py` (фикстуры `tests/api/conftest.py`).
+

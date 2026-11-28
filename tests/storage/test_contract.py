@@ -1,0 +1,365 @@
+"""Один набор контрактных тестов на обе реализации хранилищ (ti.contracts.storage).
+
+Postgres — если задан TI_TEST_DATABASE_URL (каждый тест в своей схеме), иначе пропускается.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import uuid
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Iterator
+
+import pytest
+
+from ti.contracts import (
+    AuditEvent,
+    DecisionEventType,
+    DecisionLogQuery,
+    DecisionMode,
+    DecisionRecord,
+    ModelEntry,
+    ModelName,
+    ModelStatus,
+    NotFound,
+    PaymentAction,
+    RegistryState,
+    StorageConflict,
+    TrainingRun,
+    TrainingRunStatus,
+    WatchlistEntry,
+    paths,
+    read_decision_config,
+    read_decision_log,
+)
+from ti.storage import Storage, copy_storage, open_files, open_postgres
+
+FIX = Path(__file__).resolve().parents[1] / "fixtures" / "data"
+PG_URL = os.environ.get("TI_TEST_DATABASE_URL")
+T0 = datetime(2026, 11, 26, 9, 0, tzinfo=timezone.utc)
+
+KINDS = ["files", pytest.param("postgres", marks=pytest.mark.skipif(not PG_URL, reason="TI_TEST_DATABASE_URL не задан"))]
+
+
+def _drop_schema(schema: str) -> None:
+    import psycopg
+
+    with psycopg.connect(PG_URL, autocommit=True) as c:  # type: ignore[arg-type]
+        c.execute(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')
+
+
+@pytest.fixture
+def opener(request: pytest.FixtureRequest, tmp_path: Path) -> Iterator:
+    """Функция «открыть хранилище заново» той же реализации над теми же данными."""
+    kind = request.param
+    opened: list[Storage] = []
+    schema = f"ti_test_{uuid.uuid4().hex[:12]}"
+
+    def open_() -> Storage:
+        st = open_files(tmp_path / "data") if kind == "files" else open_postgres(PG_URL, schema=schema)  # type: ignore[arg-type]
+        opened.append(st)
+        return st
+
+    yield open_
+    for st in opened:
+        st.close()
+    if kind == "postgres":
+        _drop_schema(schema)
+
+
+@pytest.fixture
+def st(opener) -> Storage:  # noqa: ANN001
+    return opener()
+
+
+def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
+    if "opener" in metafunc.fixturenames:
+        metafunc.parametrize("opener", KINDS, indirect=True)
+
+
+def fixture_records() -> list[DecisionRecord]:
+    return read_decision_log(paths.decision_log_dir(FIX))
+
+
+def _rec(base: DecisionRecord, i: int, *, day: int = 0, mode: DecisionMode = DecisionMode.LIVE,
+         customer: str | None = None) -> DecisionRecord:
+    at = T0 + timedelta(days=day, minutes=i)
+    dec = base.decision.model_copy(update={"decision_id": f"dec_{i:03d}", "payment_id": f"pmt_{i:03d}", "mode": mode,
+                                           "applied_action": PaymentAction.ALLOW if mode == DecisionMode.SHADOW
+                                           else base.decision.decision})
+    req = base.request.model_copy(update={"payment_id": f"pmt_{i:03d}",
+                                          "customer_id": customer or base.request.customer_id})
+    return base.model_copy(update={"decision_id": f"dec_{i:03d}", "payment_id": f"pmt_{i:03d}", "created_at": at,
+                                   "decision": dec, "request": req})
+
+
+# --- состояние сервиса -----------------------------------------------------------------
+
+
+def test_state_roundtrip_and_persistence(opener) -> None:  # noqa: ANN001
+    st = opener()
+    assert st.state.get("x") is None and st.state.items() == {}
+    st.state.set("service_mode", {"mode": "SHADOW", "n": 1})
+    st.state.set("other", [1, 2])
+    st.state.set("service_mode", {"mode": "LIVE"})
+    assert opener().state.get("service_mode") == {"mode": "LIVE"}
+    assert st.state.items() == {"service_mode": {"mode": "LIVE"}, "other": [1, 2]}
+    assert st.state.delete("other") and not st.state.delete("other")
+    with pytest.raises(TypeError):
+        st.state.set("bad", object())
+
+
+# --- реестр ----------------------------------------------------------------------------
+
+
+def _entry(v: str) -> ModelEntry:
+    return ModelEntry(name=ModelName.FRAUD, version=v, status=ModelStatus.CANDIDATE, package_dir=f"models/{v}",
+                      feature_set_version="fs", registered_at=T0)
+
+
+def test_registry_transaction_commit_rollback_nested(opener) -> None:  # noqa: ANN001
+    st = opener()
+    assert st.registry.load() == RegistryState()
+    with st.registry.transaction() as state:
+        state.entries.append(_entry("fraud-0001"))
+        with st.registry.transaction() as inner:  # вложенный вызов — та же транзакция
+            assert inner is state
+            inner.active_decision_config = "dc-0001"
+    assert [e.version for e in opener().registry.load().entries] == ["fraud-0001"]
+    with pytest.raises(RuntimeError):
+        with st.registry.transaction() as state:
+            state.entries.append(_entry("fraud-0002"))
+            raise RuntimeError("отмена")
+    loaded = st.registry.load()
+    assert [e.version for e in loaded.entries] == ["fraud-0001"] and loaded.active_decision_config == "dc-0001"
+
+
+def test_registry_transactions_are_serialized(opener) -> None:  # noqa: ANN001
+    import threading
+
+    st = opener()
+
+    def add(i: int) -> None:
+        with st.registry.transaction() as state:
+            state.entries.append(_entry(f"fraud-{i:04d}"))
+
+    threads = [threading.Thread(target=add, args=(i,)) for i in range(1, 9)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert sorted(e.version for e in st.registry.load().entries) == [f"fraud-{i:04d}" for i in range(1, 9)]
+
+
+# --- конфигурации решений --------------------------------------------------------------
+
+
+def test_decision_configs(st: Storage) -> None:
+    cfg = read_decision_config(paths.decision_config_path("dc-0001", FIX))
+    store = st.decision_configs
+    assert store.versions() == [] and store.next_version() == "dc-0001"
+    store.add(cfg)
+    with pytest.raises(StorageConflict):
+        store.add(cfg)
+    for n in (2, 10):
+        store.add(cfg.model_copy(update={"version": f"dc-{n:04d}"}))
+    assert store.versions() == ["dc-0001", "dc-0002", "dc-0010"] and store.next_version() == "dc-0011"
+    assert store.get("dc-0001") == cfg
+    with pytest.raises(NotFound):
+        store.get("dc-0404")
+
+
+# --- журнал решений --------------------------------------------------------------------
+
+
+def test_decision_log_lookup(st: Storage) -> None:
+    recs = fixture_records()
+    log = st.decisions
+    assert log.get("nope") is None and log.by_payment("nope") is None
+    assert log.append(recs) == len(recs)
+    first = recs[0]
+    assert log.get(first.decision_id) == first
+    assert log.by_payment(first.payment_id) == first
+    answered = first.model_copy(update={"event_type": DecisionEventType.CHALLENGE_ANSWERED, "created_at": first.created_at
+                                        + timedelta(minutes=5)})
+    log.append([answered])
+    assert log.get(first.decision_id).event_type == "CHALLENGE_ANSWERED"  # последняя запись решения
+    assert log.by_payment(first.payment_id).event_type == "CHALLENGE_ANSWERED"
+
+
+def test_old_records_get_applied_action(st: Storage) -> None:
+    """Записи журнала 1.2 (до applied_action) читаются: applied_action выводится из mode."""
+    st.decisions.append(fixture_records())
+    for r in st.decisions.query(limit=100).items:
+        want = PaymentAction.ALLOW if r.decision.mode == DecisionMode.SHADOW else r.decision.decision
+        assert r.decision.applied_action == want
+
+
+def test_decision_log_query_filters_and_pages(st: Storage) -> None:
+    base = fixture_records()[0]
+    recs = [_rec(base, i, day=i % 3, mode=DecisionMode.SHADOW if i % 2 else DecisionMode.LIVE,
+                 customer="cust_x" if i < 4 else "cust_y") for i in range(10)]
+    st.decisions.append(recs)
+    log = st.decisions
+
+    # порядок: день, затем порядок добавления
+    expected = sorted(recs, key=lambda r: (r.created_at.date(), recs.index(r)))
+    got, cursor = [], None
+    while True:
+        page = log.query(cursor=cursor, limit=3)
+        got += page.items
+        assert len(page.items) <= 3
+        if page.next_cursor is None:
+            break
+        cursor = page.next_cursor
+    assert [r.decision_id for r in got] == [r.decision_id for r in expected]
+
+    desc, cursor = [], None
+    while True:
+        page = log.query(DecisionLogQuery(descending=True), cursor=cursor, limit=4)
+        desc += page.items
+        if page.next_cursor is None:
+            break
+        cursor = page.next_cursor
+    assert [r.decision_id for r in desc] == [r.decision_id for r in reversed(expected)]
+
+    shadow = log.query(DecisionLogQuery(mode=DecisionMode.SHADOW), limit=100).items
+    assert {r.decision_id for r in shadow} == {r.decision_id for r in recs if r.decision.mode == DecisionMode.SHADOW}
+    assert all(r.decision.applied_action == PaymentAction.ALLOW for r in shadow)
+    q = DecisionLogQuery(customer_id="cust_x", since=T0 + timedelta(days=1), until=T0 + timedelta(days=3))
+    assert {r.decision_id for r in log.query(q).items} == {
+        r.decision_id for r in recs if r.request.customer_id == "cust_x" and r.created_at >= T0 + timedelta(days=1)}
+    assert [r.decision_id for r in log.query(DecisionLogQuery(payment_id="pmt_005")).items] == ["dec_005"]
+    act = base.decision.decision
+    assert len(log.query(DecisionLogQuery(decision=act), limit=100).items) == 10
+    assert log.query(DecisionLogQuery(event_type=DecisionEventType.CHALLENGE_ANSWERED)).items == []
+    with pytest.raises(ValueError):
+        log.query(limit=0)
+    with pytest.raises(ValueError):
+        log.query(cursor="garbage")
+
+
+# --- запуски обучения ------------------------------------------------------------------
+
+
+def test_training_runs(st: Storage) -> None:
+    runs = st.training_runs
+    assert runs.list() == [] and runs.next_id() == "tr_0001"
+    for rid in ("tr_9999", "tr_10000"):
+        runs.save(TrainingRun(run_id=rid, status=TrainingRunStatus.QUEUED, dataset_id="ds_0001", created_at=T0))
+    run = runs.get("tr_9999")
+    run.status = TrainingRunStatus.SUCCEEDED
+    runs.save(run)  # замена
+    assert runs.get("tr_9999").status == TrainingRunStatus.SUCCEEDED
+    assert [r.run_id for r in runs.list()] == ["tr_9999", "tr_10000"] and runs.next_id() == "tr_10001"
+    with pytest.raises(NotFound):
+        runs.get("tr_0404")
+
+
+# --- watchlist -------------------------------------------------------------------------
+
+
+def _wl(i: int) -> WatchlistEntry:
+    return WatchlistEntry(entry_id=f"wl_{i:04d}", subject_type="IBAN_HASH", subject_id=f"ih_{i:032x}",
+                          source="operator", created_at=T0, created_by="test")
+
+
+def test_watchlist(st: Storage) -> None:
+    wl = st.watchlist
+    for i in range(1, 6):
+        wl.add(_wl(i))
+    with pytest.raises(StorageConflict):
+        wl.add(_wl(1))
+    removed = wl.remove("wl_0002", at=T0 + timedelta(hours=1), by="admin")
+    assert removed.removed_by == "admin" and wl.get("wl_0002").removed_at is not None
+    assert wl.remove("wl_0002", at=T0 + timedelta(hours=2), by="other").removed_by == "admin"  # уже снята
+    with pytest.raises(NotFound):
+        wl.remove("wl_0404", at=T0, by="x")
+    with pytest.raises(NotFound):
+        wl.get("wl_0404")
+    ids, cursor = [], None
+    while True:
+        page = wl.list(cursor=cursor, limit=2)
+        ids += [e.entry_id for e in page.items]
+        if page.next_cursor is None:
+            break
+        cursor = page.next_cursor
+    assert ids == ["wl_0001", "wl_0003", "wl_0004", "wl_0005"]
+    assert len(wl.list(include_removed=True).items) == 5
+
+
+# --- аудит -----------------------------------------------------------------------------
+
+
+def _ev(i: int, prev: str | None) -> AuditEvent:
+    return AuditEvent(event_id=f"au_{i}", at=T0 + timedelta(minutes=i), actor="test", action="mode",
+                      detail={"i": i}, prev_hash=prev, hash=f"h{i}")
+
+
+def test_audit_append_only_chain(opener) -> None:  # noqa: ANN001
+    st = opener()
+    au = st.audit
+    assert au.last() is None
+    with pytest.raises(StorageConflict):
+        au.append(_ev(0, "not-empty"))
+    prev = None
+    for i in range(5):
+        au.append(_ev(i, prev))
+        prev = f"h{i}"
+    with pytest.raises(StorageConflict):  # prev_hash не последней записи
+        au.append(_ev(9, "h1"))
+    assert opener().audit.last() == _ev(4, "h3")
+    got, cursor = [], None
+    while True:
+        page = au.list(cursor=cursor, limit=2)
+        got += [e.event_id for e in page.items]
+        if page.next_cursor is None:
+            break
+        cursor = page.next_cursor
+    assert got == [f"au_{i}" for i in range(5)]
+    assert [e.event_id for e in au.list(since=T0 + timedelta(minutes=3)).items] == ["au_3", "au_4"]
+    assert [e.event_id for e in au.list(until=T0 + timedelta(minutes=1)).items] == ["au_0"]
+
+
+# --- перенос (ti storage migrate) ------------------------------------------------------
+
+
+def test_copy_from_fixture_files_is_repeatable(opener, tmp_path: Path) -> None:  # noqa: ANN001
+    src_root = tmp_path / "src"
+    shutil.copytree(FIX, src_root)
+    src = open_files(src_root)
+    src.state.set("service_mode", {"mode": "SHADOW"})
+    dst = opener()
+    first = copy_storage(src, dst)
+    assert first["registry"] == len(src.registry.load().entries) and first["decision_configs"] == 1
+    assert first["decisions"] == len(fixture_records()) and first["training_runs"] == 1 and first["state"] == 1
+    assert dst.registry.load() == src.registry.load()
+    assert dst.decision_configs.get("dc-0001") == src.decision_configs.get("dc-0001")
+    assert [r.decision_id for r in dst.decisions.query(limit=100).items] == [r.decision_id for r in fixture_records()]
+    again = copy_storage(src, dst)
+    assert again["decision_configs"] == 0 and again["training_runs"] == 0 and again["state"] == 0
+    assert isinstance(again["registry"], str)
+    assert len(dst.decisions.query(limit=100).items) == len(fixture_records())  # без дублей
+
+
+# --- формат файлов не меняется ---------------------------------------------------------
+
+
+def test_file_formats_unchanged(tmp_path: Path) -> None:
+    root = tmp_path / "data"
+    shutil.copytree(FIX, root)
+    before = {p: p.read_bytes() for p in [paths.registry_path(root), paths.decision_config_path("dc-0001", root)]}
+    st = open_files(root)
+    with st.registry.transaction():
+        pass  # чтение и запись без изменений — тот же файл
+    assert paths.registry_path(root).read_bytes() == before[paths.registry_path(root)]
+    rec = _rec(fixture_records()[0], 1, day=1)
+    st.decisions.append([rec])
+    day_file = paths.decision_log_dir(root) / f"{rec.created_at.date().isoformat()}.jsonl"
+    assert json.loads(day_file.read_text().splitlines()[-1])["decision_id"] == "dec_001"
+    run = TrainingRun(run_id="tr_0002", status=TrainingRunStatus.QUEUED, dataset_id="ds_0001", created_at=T0)
+    st.training_runs.save(run)
+    assert paths.training_run_path("tr_0002", root).exists()
