@@ -30,7 +30,7 @@ class RuleOutcome:
 
     segment: SegmentPolicy | None
     threshold_action: PaymentAction | None
-    """Решение по порогам до правил; None — модель не вызывалась или нет оценки."""
+    """Решение по порогам до правил; None — только для перевода на свой счёт (модель не вызывается)."""
     model_action: PaymentAction
     """Что решила бы модель вместе с правилами (для holdout отличается от final_action)."""
     final_action: PaymentAction
@@ -111,21 +111,21 @@ def watchlist_rule(
 
 
 def apply_rules(
-    thr: PaymentAction | None,
+    thr: PaymentAction,
     facts: PaymentFacts,
     segment: SegmentPolicy,
     config: DecisionConfig,
     *,
     holdout: bool,
 ) -> RuleOutcome:
-    """Пункты 3–5 порядка: существенность, watchlist, holdout. ``thr`` None — только жёсткие правила."""
+    """Пункты 3–5 порядка: существенность, watchlist, holdout. ``thr`` — действие по порогам модели 1."""
     applied: list[OverrideCode] = []
     override: OverrideCode | None = None
-    model = thr if thr is not None else PA.ALLOW
+    model = thr
 
     # Потолок записывается в applied_rules, когда решение по порогам дошло до него (>= WARN);
     # override — только если потолок действительно понизил решение.
-    if thr is not None and thr.at_least(PA.WARN) and materiality_capped(facts, segment, config):
+    if thr.at_least(PA.WARN) and materiality_capped(facts, segment, config):
         applied.append(OverrideCode.MATERIALITY_CAP)
         capped = PA.min(model, PA.WARN)
         if capped != model:
@@ -180,10 +180,11 @@ def evaluate(
             applied_rules=[OverrideCode.OWN_ACCOUNT],
             override=OverrideCode.OWN_ACCOUNT,
         )
+    if risk_score is None:
+        raise ValueError(f"{payment_id}: нет оценки модели 1; без неё решается только перевод на свой счёт")
     segment = select_segment(config, facts)
     hold = is_holdout(payment_id, config.holdout_share) if holdout is None else holdout
-    thr = threshold_action(segment, risk_score) if risk_score is not None else None
-    return apply_rules(thr, facts, segment, config, holdout=hold)
+    return apply_rules(threshold_action(segment, risk_score), facts, segment, config, holdout=hold)
 
 
 # ---------------------------------------------------------------------------

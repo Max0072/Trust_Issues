@@ -1,0 +1,130 @@
+"""Линтер имён HTTP-маршрутов ядра и порядок маршрутов под /v1/settings/.
+
+Правила: всё под /v1/ (кроме /healthz и /readyz); статические сегменты — строчные слова через дефис, без
+подчёркиваний; первый сегмент после /v1 — из утверждённого списка. Каталог настроек
+``/v1/settings/{section_id}`` не должен перехватывать собственные маршруты разделов настроек.
+"""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+import pytest
+from fastapi.routing import APIRoute
+from fastapi.testclient import TestClient
+from starlette.routing import Match
+
+from ti.api import create_app
+from ti.api.pipeline import Settings
+from ti.api.service import AuthConfig
+
+from .conftest import ADMIN_KEY, DATA, DATA_KEY, IBAN_KEY
+
+TOP_LEVEL = {
+    "datasets", "labels", "training-runs", "models", "decisions", "payments", "watchlist", "mule-alerts",
+    "accounts", "monitoring", "settings", "audit", "subjects", "sources",
+}
+SEGMENT = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
+PARAM = re.compile(r"^\{[a-z_][a-z0-9_]*(:[a-z]+)?\}$")
+
+
+def _app():
+    # без запуска lifespan: только сборка роутеров, данные не читаются
+    return create_app(Settings(data_root=Path("/nonexistent-ti-route-lint"), iban_hash_key=IBAN_KEY),
+                      AuthConfig(data_key=DATA_KEY, admin_key=ADMIN_KEY))
+
+
+def _walk(routes: list) -> list:  # type: ignore[type-arg]
+    """Маршруты по порядку, включая подключённые роутеры (FastAPI ≥ 0.16x оборачивает их в
+    _IncludedRouter с ``original_router``), — как ``route_paths`` в tests/test_assembly.py."""
+    out = []
+    for r in routes:
+        inner = getattr(r, "original_router", None)
+        sub = list(getattr(inner, "routes", []) or ([] if isinstance(r, APIRoute) else getattr(r, "routes", []) or []))
+        if isinstance(r, APIRoute):
+            out.append(r)
+        out += _walk(sub)
+    return out
+
+
+def _routes() -> list[APIRoute]:
+    return _walk(list(_app().routes))
+
+
+def test_core_routes_follow_naming_rules() -> None:
+    routes = _routes()
+    paths = {r.path for r in routes}
+    assert {"/healthz", "/readyz", "/v1/decisions", "/v1/settings/mode", "/v1/audit"} <= paths  # обход полный
+    bad: list[str] = []
+    for r in routes:
+        if r.path in ("/healthz", "/readyz"):
+            continue
+        if not r.path.startswith("/v1/"):
+            bad.append(f"{r.path}: не под /v1/")
+            continue
+        segs = r.path[len("/v1/"):].split("/")
+        if segs[0] not in TOP_LEVEL:
+            bad.append(f"{r.path}: первый сегмент {segs[0]!r} не из утверждённого списка")
+        for s in segs:
+            if not (PARAM.match(s) or SEGMENT.match(s)):
+                bad.append(f"{r.path}: сегмент {s!r} (строчные слова через дефис)")
+    assert not bad, "\n".join(bad)
+
+
+def _first_match(method: str, path: str) -> APIRoute:
+    scope = {"type": "http", "method": method, "path": path, "root_path": ""}
+    for r in _routes():  # в порядке подключения: первый совпавший и обслужит запрос
+        if r.matches(scope)[0] == Match.FULL:
+            return r
+    raise AssertionError(f"нет маршрута для {method} {path}")
+
+
+@pytest.mark.parametrize(("method", "path", "module"), [
+    ("GET", "/v1/settings/mode", "ti.api.routes.mode"),
+    ("PUT", "/v1/settings/mode", "ti.api.routes.mode"),
+    ("GET", "/v1/settings/decision-config", "ti.api.routes.decision_config"),
+    ("PUT", "/v1/settings/decision-config", "ti.api.routes.decision_config"),
+    ("PATCH", "/v1/settings/decision-config", "ti.api.routes.decision_config"),
+    ("GET", "/v1/settings/retraining-policy", "ti.api.routes.monitoring"),
+    ("PUT", "/v1/settings/retraining-policy", "ti.api.routes.monitoring"),
+    ("GET", "/v1/settings/help", "ti.api.routes.settings"),
+    ("GET", "/v1/settings/budgets", "ti.api.routes.settings"),
+])
+def test_settings_catalog_does_not_shadow_routes(method: str, path: str, module: str) -> None:
+    r = _first_match(method, path)
+    assert r.endpoint.__module__ == module, f"{method} {path} → {r.endpoint.__module__}.{r.endpoint.__name__}"
+    if path != "/v1/settings/budgets":
+        assert "{" not in r.path, f"{method} {path} перехвачен шаблоном {r.path}"
+
+
+def test_get_settings_mode_is_mode_route(client: TestClient) -> None:
+    body = client.get("/v1/settings/mode", headers=DATA).json()
+    assert body["mode"] in ("SHADOW", "LIVE") and "live_allowed" in body
+
+
+def test_get_settings_decision_config_is_config_route(client: TestClient) -> None:
+    r = client.get("/v1/settings/decision-config", headers=DATA)
+    # без выпущенной модели — 404 маршрута конфигурации, а не «нет раздела» каталога
+    assert r.status_code == 404 and "sections" not in r.json()
+    assert "конфигурации" in r.json()["message"]
+
+
+def test_get_settings_retraining_policy_is_policy_route(client: TestClient) -> None:
+    body = client.get("/v1/settings/retraining-policy", headers=DATA).json()
+    assert "min_new_labels" in body and "sections" not in body
+
+
+def test_get_settings_help_is_help_route(client: TestClient) -> None:
+    body = client.get("/v1/settings/help", headers=DATA).json()
+    assert "routes" in body and "scenarios" in body
+
+
+def test_settings_router_is_last_and_audit_included() -> None:
+    """Раньше ``audit`` подключался после ``settings`` (или не был в списке): каталог мог перехватить
+    маршрут, а путь — не попасть в линтер."""
+    from ti.api.routes import ROUTE_MODULES
+
+    assert ROUTE_MODULES[-1] == "settings" and "audit" in ROUTE_MODULES
+    assert _first_match("GET", "/v1/audit").endpoint.__module__ == "ti.api.routes.audit"
+    assert _first_match("GET", "/readyz").endpoint.__module__ == "ti.api.routes.health"

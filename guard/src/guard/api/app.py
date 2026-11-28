@@ -1,11 +1,14 @@
 """FastAPI guard: сборка lifecycle, cases, support, storage и core_client.
 
-Маршруты банка (X-API-Key = GUARD_BANK_KEY): /payments...
-Маршруты оператора (X-API-Key = GUARD_OPERATOR_KEY, X-Operator = имя): /cases..., /operator-log.
+Маршруты банка (X-API-Key = GUARD_BANK_KEY): /v1/payments...
+Маршруты оператора (X-API-Key = GUARD_OPERATOR_KEY, X-Operator = имя): /v1/cases..., /v1/operator-log,
+POST /v1/payments/expire-due.
 """
 
 
+import hashlib
 import hmac
+import json
 import logging
 import re
 import uuid
@@ -34,6 +37,7 @@ from guard.contracts import (
     CoreClient,
     CoreRejected,
     CoreUnavailable,
+    FinalState,
     FlowId,
     GuardError,
     GuardStore,
@@ -41,6 +45,7 @@ from guard.contracts import (
     NotFound,
     OperatorDecision,
     OperatorLogEntry,
+    OutcomeRejection,
     Page,
     PaymentAction,
     PaymentEvent,
@@ -58,8 +63,11 @@ from guard.storage import FileStore
 
 log = logging.getLogger("guard.api")
 
-_ID = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
-_OPERATOR = re.compile(r"^[^\x00-\x1f]{1,100}$")
+_ID = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
+_OPERATOR = re.compile(r"[^\x00-\x1f\x7f]{1,100}")
+"""Проверяются через fullmatch: ``$`` пропустил бы перевод строки в конце."""
+
+LogAction = Literal["create", "assign", "resolve", "takeover", "close", "expire_due", "core_rejected"]
 
 Clock = Callable[[], datetime]
 
@@ -110,6 +118,8 @@ class ResolveBody(_Body):
     decision: OperatorDecision
     comment: str = Field(default="", max_length=2000)
     scam_type: str | None = None
+    takeover: bool = False
+    """Решить кейс, назначенный на другого оператора; пишется в журнал (action=takeover)."""
 
 
 class ClientReason(BaseModel):
@@ -152,10 +162,12 @@ class PaymentView(BaseModel):
     review_case_id: str | None = None
     final_at: datetime | None = None
     outcome_reported: bool | None = None
+    outcome_error: str | None = None
+    """Ядро отклонило исход (4xx): исход не доставлен и не повторяется."""
 
 
 class PaymentCard(BaseModel):
-    """Платёж в карточке оператора (GET /cases/{id}): структурированные поля, без открытого IBAN."""
+    """Платёж в карточке оператора (GET /v1/cases/{id}): структурированные поля, без открытого IBAN."""
 
     payment_id: str
     decision_id: str
@@ -187,6 +199,7 @@ class PaymentCard(BaseModel):
     history: list[PaymentEvent] = Field(default_factory=list)
     final_at: datetime | None = None
     outcome_reported: bool | None = None
+    outcome_rejected: OutcomeRejection | None = None
 
 
 def _card(p: StoppedPayment, now: datetime) -> PaymentCard:
@@ -201,6 +214,7 @@ def _card(p: StoppedPayment, now: datetime) -> PaymentCard:
         released_by_operator=p.released_by_operator, notify_trusted_contact=p.notify_trusted_contact,
         history=list(p.history), final_at=p.final_at,
         outcome_reported=p.outcome_reported if p.final is not None else None,
+        outcome_rejected=p.outcome_rejected,
     )
 
 
@@ -219,6 +233,7 @@ def _view(p: StoppedPayment, now: datetime) -> PaymentView:
         ),
         case_ids=list(p.case_ids), review_case_id=p.review_case_id, final_at=p.final_at,
         outcome_reported=p.outcome_reported if p.final is not None else None,
+        outcome_error=p.outcome_rejected.message if p.outcome_rejected is not None else None,
     )
 
 
@@ -244,47 +259,111 @@ class GuardService:
         self.last_mode, self.last_mode_at = mode, self.now()
 
     # --- платёж: загрузка с ленивым истечением и досылкой исхода -------------
+    #
+    # Хранилище — один процесс, transaction() без отката (README, «Хранилище»). Поэтому порядок записей:
+    #   * платёж пишется раньше своего кейса (номер кейса заранее в case_ids): сбой между записями даёт
+    #     платёж со ссылкой на несуществующий кейс, а не кейс без платежа; _settle при следующем обращении
+    #     (или POST /v1/payments/expire-due) создаёт кейс с этим номером;
+    #   * resolve: ядро → решение закреплено в кейсе (sent.decision) → платёж (событие с case_id) →
+    #     кейс HOLD, если нужен → журнал → кейс RESOLVED. Повтор после сбоя видит по case_id в истории
+    #     платежа, что решение уже применено, и доделывает остальное.
+
     def _load(self, payment_id: str) -> StoppedPayment:
         p = self.store.get_payment(payment_id)
         if p is None:
             raise NotFound(f"остановленного платежа {payment_id} нет")
-        now = self.now()
-        p, changed = lifecycle.expire_if_due(p, now)
+        return self._settle(p)
+
+    def _settle(self, p: StoppedPayment) -> StoppedPayment:
+        """Истечение срока, закрытие кейсов отменённого или истёкшего платежа, кейс для HOLD, досылка исхода."""
+        p, changed = lifecycle.expire_if_due(p, self.now())
         if changed:
             log.info("платёж %s: срок истёк", p.payment_id)
             self.store.put_payment(p)
+        if p.final in (FinalState.CANCELLED, FinalState.EXPIRED):
+            self._close_cases(p, "платёж отменён клиентом" if p.final == FinalState.CANCELLED else "срок платежа истёк")
+        p = self._ensure_hold_case(p)
         return self._report(p)
 
     def _report(self, p: StoppedPayment) -> StoppedPayment:
-        """Сообщить ядру исход завершённого платежа. Ядро недоступно — повтор при следующем обращении."""
+        """Сообщить ядру исход завершённого платежа. Ядро недоступно — повтор при следующем обращении
+        или POST /v1/payments/expire-due. Ядро отклонило (4xx) — отдельное состояние и запись в журнал."""
         if not lifecycle.needs_outcome(p):
             return p
         assert p.final is not None and p.final_at is not None
+        outcome = FINAL_TO_OUTCOME[p.final]
         try:
-            self.core.report_outcome(p.payment_id, FINAL_TO_OUTCOME[p.final], p.final_at)
+            self.core.report_outcome(p.payment_id, outcome, p.final_at)
         except CoreUnavailable:
             log.warning("платёж %s: исход %s не доставлен в ядро, повтор позже", p.payment_id, p.final.value)
             return p
         except CoreRejected as e:
             log.warning("платёж %s: ядро не приняло исход (%s)", p.payment_id, e.core_status)
+            p = lifecycle.mark_outcome_rejected(p, e.core_status, str(e), self.now())
+            self.store.put_payment(p)
+            self._log("guard", None, "core_rejected", payment_id=p.payment_id,
+                      comment=f"исход {outcome} не принят ядром (HTTP {e.core_status}): {str(e)[:300]}")
+            return p
         p = lifecycle.mark_reported(p)
         self.store.put_payment(p)
         return p
 
-    def _payment_case(self, kind: CaseKind, p: StoppedPayment) -> tuple[StoppedPayment, Case]:
-        existing = self.store.find_case(kind, payment_id=p.payment_id)
-        if existing is not None:
-            return p, existing
-        case = case_ops.payment_case(self.store.next_case_id(), kind, p, self.now())
-        self.store.put_case(case)
-        p = p.model_copy(update={"case_ids": [*p.case_ids, case.case_id]})
-        log.info("кейс %s (%s) по платежу %s", case.case_id, kind.value, p.payment_id)
-        return p, case
+    def _open_case(self, kind: CaseKind, p: StoppedPayment) -> StoppedPayment:
+        """Новый кейс по платежу: сначала платёж с номером кейса, затем кейс. Номер из case_ids, по
+        которому кейса нет (сбой между записями), используется повторно."""
+        missing = next((cid for cid in p.case_ids if cid != p.review_case_id and self.store.get_case(cid) is None),
+                       None)
+        cid = missing or self.store.next_case_id()
+        if missing is None:
+            p = p.model_copy(update={"case_ids": [*p.case_ids, cid]})
+            self.store.put_payment(p)
+        self.store.put_case(case_ops.payment_case(cid, kind, p, self.now()))
+        log.info("кейс %s (%s) по платежу %s", cid, kind.value, p.payment_id)
+        return p
+
+    def _ensure_hold_case(self, p: StoppedPayment, exclude: str | None = None,
+                          kind: CaseKind | None = None) -> StoppedPayment:
+        """Платёж в HOLD всегда в очереди: есть открытый кейс PAYMENT_HOLD или ALARMING_ANSWER (кроме
+        ``exclude`` — кейса, который сейчас решается). Нет — создаётся (``kind``, иначе по последнему
+        событию: тревожный ответ → ALARMING_ANSWER, остальное → PAYMENT_HOLD)."""
+        if p.final is not None or p.action != PaymentAction.HOLD:
+            return p
+        hold_kinds = (CaseKind.PAYMENT_HOLD, CaseKind.ALARMING_ANSWER)
+        found = [c for c in self.store.payment_cases(p.payment_id)
+                 if c.kind in hold_kinds and c.case_id != exclude]
+        if found:
+            orphans = [c.case_id for c in found if c.case_id not in p.case_ids]
+            if orphans:
+                p = p.model_copy(update={"case_ids": [*p.case_ids, *orphans]})
+                self.store.put_payment(p)
+            return p
+        if kind is None:
+            raised = bool(p.history) and p.history[-1].event == "raised_by_answers"
+            kind = CaseKind.ALARMING_ANSWER if raised else CaseKind.PAYMENT_HOLD
+        return self._open_case(kind, p)
+
+    def _close_cases(self, p: StoppedPayment, reason: str) -> None:
+        for c in self.store.payment_cases(p.payment_id):
+            self.store.put_case(case_ops.auto_close(c, reason, self.now()))
+            self._log("guard", c.case_id, "close", payment_id=p.payment_id, comment=reason)
+            log.info("кейс %s закрыт: %s", c.case_id, reason)
+
+    def _fingerprint(self, req: PaymentRequest) -> str:
+        """Отпечаток тела запроса банка. HMAC (ключ — ключ банка), чтобы по отпечатку на диске нельзя
+        было перебором восстановить IBAN."""
+        body = json.dumps(req.model_dump(mode="json"), sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+        key = (self.rt.settings.bank_key or "guard-no-auth").encode()
+        return hmac.new(key, body.encode(), hashlib.sha256).hexdigest()
 
     # --- банк ------------------------------------------------------------------
     def create_payment(self, req: PaymentRequest) -> PaymentView | dict[str, Any]:
         with self.store.transaction():
-            if self.store.get_payment(req.payment_id) is not None:
+            fp = self._fingerprint(req)
+            stored = self.store.get_payment(req.payment_id)
+            if stored is not None:
+                if stored.request_fingerprint is not None and not hmac.compare_digest(stored.request_fingerprint, fp):
+                    raise Conflict(f"payment_id {req.payment_id} уже использован с другим телом запроса: "
+                                   "реквизиты, сумма или другие поля отличаются; новый платёж — новый payment_id")
                 p = self._load(req.payment_id)
                 return _view(p, self.now())
             core = self.core.decide(req)
@@ -307,8 +386,8 @@ class GuardService:
                     "decision": d.decision, "applied_action": core.applied_action, "mode": d.mode.value,
                     "passes": True, "show": {"warning": False, "reasons": [], "questions": []},
                 }
-            if p.action == PaymentAction.HOLD:
-                p, _ = self._payment_case(CaseKind.PAYMENT_HOLD, p)
+            p = p.model_copy(update={"request_fingerprint": fp})
+            p = self._ensure_hold_case(p)  # HOLD: платёж с номером кейса, затем кейс
             self.store.put_payment(p)
             log.info("платёж %s: %s", p.payment_id, p.action.value)
             return _view(p, now)
@@ -328,7 +407,10 @@ class GuardService:
             self._saw_mode(core.decision.mode.value)
             p, raised = lifecycle.apply_core_update(p, core, answers, self.policy, self.now())
             if raised:
-                p, _ = self._payment_case(CaseKind.ALARMING_ANSWER, p)
+                if p.action == PaymentAction.HOLD:
+                    p = self._ensure_hold_case(p)
+                elif not any(c.kind == CaseKind.ALARMING_ANSWER for c in self.store.payment_cases(payment_id)):
+                    p = self._open_case(CaseKind.ALARMING_ANSWER, p)
             self.store.put_payment(p)
             return _view(p, self.now())
 
@@ -345,7 +427,7 @@ class GuardService:
             p = self._load(payment_id)
             p = lifecycle.cancel(p, self.now())
             self.store.put_payment(p)
-            p = self._report(p)
+            p = self._settle(p)  # закрыть кейсы платежа и сообщить исход
             return _view(p, self.now())
 
     def review_request(self, payment_id: str) -> dict[str, Any]:
@@ -354,14 +436,17 @@ class GuardService:
             now = self.now()
             existing = self.store.find_case(CaseKind.REVIEW_REQUEST, payment_id=payment_id)
             in_pause = lifecycle.can_request_review(p, now)
-            new_id = self.store.next_case_id() if existing is None and in_pause else ""
+            new_id = ""
+            if existing is None and in_pause:
+                dangling = p.review_case_id is not None and self.store.get_case(p.review_case_id) is None
+                new_id = p.review_case_id if dangling and p.review_case_id else self.store.next_case_id()
             case, created = support.review_case(p, in_cooling_off=in_pause, existing=existing,
                                                 new_case_id=new_id, now=now)
             if created:
+                ids = p.case_ids if case.case_id in p.case_ids else [*p.case_ids, case.case_id]
+                p = p.model_copy(update={"review_case_id": case.case_id, "case_ids": ids, "updated_at": now})
+                self.store.put_payment(p)  # сначала платёж, затем кейс
                 self.store.put_case(case)
-                p = p.model_copy(update={"review_case_id": case.case_id, "case_ids": [*p.case_ids, case.case_id],
-                                         "updated_at": now})
-                self.store.put_payment(p)
                 log.info("кейс %s: клиент просит ускорить паузу %s", case.case_id, payment_id)
             return {"case_id": case.case_id, "created": created, "payment": _view(p, now)}
 
@@ -372,11 +457,11 @@ class GuardService:
             raise NotFound(f"кейса {case_id} нет")
         return c
 
-    def _log(self, operator: str, case_id: str, action: Literal["create", "assign", "resolve"],
-             decision: OperatorDecision | None = None, comment: str = "") -> None:
+    def _log(self, operator: str, case_id: str | None, action: LogAction,
+             decision: OperatorDecision | None = None, comment: str = "", payment_id: str | None = None) -> None:
         self.store.append_log(OperatorLogEntry(entry_id=f"log_{uuid.uuid4().hex[:16]}", at=self.now(),
-                                               operator=operator, case_id=case_id, action=action,
-                                               decision=decision, comment=comment))
+                                               operator=operator, case_id=case_id, payment_id=payment_id,
+                                               action=action, decision=decision, comment=comment))
 
     def get_case(self, case_id: str) -> dict[str, Any]:
         with self.store.transaction():
@@ -384,6 +469,7 @@ class GuardService:
             payment = card = None
             if c.payment_id is not None and self.store.get_payment(c.payment_id) is not None:
                 p = self._load(c.payment_id)
+                c = self._case(case_id)  # _load мог закрыть кейс (платёж отменён или истёк)
                 payment, card = _view(p, self.now()), _card(p, self.now())
             return {"case": c, "payment": payment, "card": card}
 
@@ -404,9 +490,36 @@ class GuardService:
             self._log(operator, case_id, "assign", comment=f"исполнитель {assignee}")
             return c
 
+    def expire_due(self, operator: str) -> dict[str, Any]:
+        """Маршрут оператора (или планировщика снаружи): зафиксировать истёкшие сроки, закрыть их кейсы,
+        создать недостающие кейсы HOLD и дослать недоставленные исходы. Фоновых потоков нет."""
+        with self.store.transaction():
+            out: dict[str, list[str]] = {"expired": [], "reported": [], "rejected": [], "pending": [],
+                                         "cases_opened": []}
+            for before in self.store.unsettled_payments():
+                missing = [c for c in before.case_ids
+                           if c != before.review_case_id and self.store.get_case(c) is None]
+                after = self._settle(before)
+                pid = after.payment_id
+                if before.final is None and after.final == FinalState.EXPIRED:
+                    out["expired"].append(pid)
+                if after.outcome_reported and not before.outcome_reported:
+                    out["reported"].append(pid)
+                elif after.outcome_rejected is not None and before.outcome_rejected is None:
+                    out["rejected"].append(pid)
+                elif lifecycle.needs_outcome(after):
+                    out["pending"].append(pid)
+                if len(after.case_ids) > len(before.case_ids) or any(self.store.get_case(c) for c in missing):
+                    out["cases_opened"].append(pid)
+            self._log(operator, None, "expire_due",
+                      comment=f"истекло {len(out['expired'])}, исходов доставлено {len(out['reported'])}, "
+                              f"отклонено ядром {len(out['rejected'])}, ждут ядра {len(out['pending'])}")
+            return out
+
     def _send(self, case: Case, fx: ResolutionEffects, decision: OperatorDecision, now: datetime) -> Case:
         """Метка и запись watchlist в ядро, каждая не больше одного раза на кейс: после каждой
-        доставки кейс сохраняется с отметкой (``case.sent``), повтор после сбоя шлёт только недошедшее."""
+        доставки кейс сохраняется с отметкой (``case.sent``), повтор после сбоя шлёт только недошедшее.
+        Метка ушла, а watchlist ядро отклонило (4xx) — отказ записывается в кейс и журнал, кейс решается."""
         sent = case.sent
         if sent.decision is not None and sent.decision != decision:
             raise Conflict(f"по кейсу {case.case_id} в ядро уже ушло решение {sent.decision.value}; "
@@ -416,29 +529,59 @@ class GuardService:
             sent = sent.model_copy(update={"decision": decision, "label": fx.label.label, "label_at": now})
             case = case.model_copy(update={"sent": sent})
             self.store.put_case(case)
-        if fx.watchlist is not None and sent.watchlist_at is None:
-            self.core.add_watchlist(fx.watchlist)
-            sent = sent.model_copy(update={"decision": decision, "watchlist_at": now})
-            case = case.model_copy(update={"sent": sent})
-            self.store.put_case(case)
+        if fx.watchlist is not None and sent.watchlist_at is None and sent.watchlist_rejected is None:
+            try:
+                self.core.add_watchlist(fx.watchlist)
+            except CoreRejected as e:
+                if sent.label_at is None:
+                    raise  # ничего не ушло: оператор может выбрать другое решение
+                sent = sent.model_copy(update={"decision": decision, "watchlist_rejected": str(e)[:500],
+                                               "watchlist_rejected_at": now})
+                case = case.model_copy(update={"sent": sent})
+                self.store.put_case(case)
+                self._log("guard", case.case_id, "core_rejected", decision, payment_id=case.payment_id,
+                          comment=f"запись watchlist не принята ядром (HTTP {e.core_status}): {str(e)[:300]}")
+                log.warning("кейс %s: ядро отклонило watchlist (%s), метка уже ушла", case.case_id, e.core_status)
+            else:
+                sent = sent.model_copy(update={"decision": decision, "watchlist_at": now})
+                case = case.model_copy(update={"sent": sent})
+                self.store.put_case(case)
         return case
+
+    @staticmethod
+    def _check_same_state(case: Case, payment: StoppedPayment) -> None:
+        """Решение кейса применяется только к тому состоянию платежа, в котором кейс открыт."""
+        if case.payment_action is None or payment.action == case.payment_action:
+            return
+        others = [c for c in payment.case_ids if c != case.case_id]
+        raise Conflict(
+            f"кейс {case.case_id} открыт, когда к платежу применялось {case.payment_action.value}, а сейчас "
+            f"{payment.action.value}: состояние изменило другое событие (кейсы платежа: {', '.join(others) or '—'}). "
+            "Решение этого кейса к платежу не применяется: решите кейс текущего состояния, этот закройте решением keep")
 
     def resolve(self, case_id: str, body: ResolveBody, operator: str) -> dict[str, Any]:
         failed: GuardError | None = None
         with self.store.transaction():
             case = self._case(case_id)
+            payment: StoppedPayment | None = None
+            if case.payment_id is not None and self.store.get_payment(case.payment_id) is not None:
+                payment = self._load(case.payment_id)
+                case = self._case(case_id)  # _load мог закрыть кейс
             now = self.now()
             fx = case_ops.effects(case, body.decision, now, body.scam_type)
-            payment: StoppedPayment | None = None
-            if case.payment_id is not None:
-                payment = self._load(case.payment_id) if self.store.get_payment(case.payment_id) else None
+            takeover_from = case_ops.check_operator(case, operator, body.takeover)
+            if case.sent.decision is not None and case.sent.decision != body.decision:
+                raise Conflict(f"по кейсу {case_id} уже начато решение {case.sent.decision.value}; повторите его же")
             new_payment = payment
-            if payment is not None and fx.payment_op not in (None, PaymentOp.KEEP):
+            applied = payment is not None and lifecycle.applied_by_case(payment, case_id)
+            if payment is not None and not applied and fx.payment_op not in (None, PaymentOp.KEEP):
                 if payment.final is not None:
                     if fx.label is None:
                         raise Conflict(f"платёж уже завершён: {payment.final.value}")
                 else:
-                    new_payment = lifecycle.apply_operator(payment, fx.payment_op, self.policy, now, operator)
+                    self._check_same_state(case, payment)
+                    new_payment = lifecycle.apply_operator(payment, fx.payment_op, self.policy, now, operator,
+                                                           case_id)
             # Сначала ядро: если оно недоступно, кейс и платёж не меняются и оператор повторит.
             # Ошибка не выходит из transaction(): отметки о доставленном должны сохраниться.
             try:
@@ -446,26 +589,41 @@ class GuardService:
             except (CoreUnavailable, CoreRejected) as e:
                 failed = e
             else:
-                resolved = case_ops.resolve(case, body.decision, operator, body.comment, now)
-                self.store.put_case(resolved)
-                self._log(operator, case_id, "resolve", body.decision, body.comment)
-                view = None
-                if new_payment is not None:
-                    if new_payment is not payment:
-                        self.store.put_payment(new_payment)
-                        if new_payment.action == PaymentAction.HOLD and payment is not None \
-                                and payment.action != PaymentAction.HOLD:
-                            new_payment, _ = self._payment_case(CaseKind.PAYMENT_HOLD, new_payment)
-                            self.store.put_payment(new_payment)
-                        new_payment = self._report(new_payment)
-                    view = _view(new_payment, now)
-                log.info("кейс %s решён: %s", case_id, body.decision.value)
-                return {"case": resolved, "payment": view,
-                        "sent": {"label": fx.label.label if fx.label else None,
-                                 "watchlist": fx.watchlist is not None}}
+                return self._finish_resolve(case, body, operator, takeover_from, payment, new_payment, fx, now)
         assert failed is not None
         log.warning("кейс %s: ядро не приняло итог (%s), кейс не решён", case_id, failed.code)
         raise failed
+
+    def _finish_resolve(self, case: Case, body: ResolveBody, operator: str, takeover_from: str | None,
+                        payment: StoppedPayment | None, new_payment: StoppedPayment | None,
+                        fx: ResolutionEffects, now: datetime) -> dict[str, Any]:
+        case_id = case.case_id
+        if case.sent.decision is None:  # решение закреплено за кейсом до изменения платежа
+            case = case.model_copy(update={"sent": case.sent.model_copy(update={"decision": body.decision})})
+            self.store.put_case(case)
+        if new_payment is not None:
+            if new_payment is not payment:
+                self.store.put_payment(new_payment)
+            new_payment = self._ensure_hold_case(new_payment, exclude=case_id, kind=CaseKind.PAYMENT_HOLD)
+        if not any(e.action == "resolve" for e in self.store.read_log(0, 10_000, case_id).items):
+            if takeover_from is not None:
+                self._log(operator, case_id, "takeover", body.decision,
+                          comment=f"кейс был назначен на {takeover_from}")
+            self._log(operator, case_id, "resolve", body.decision, body.comment)
+        resolved = case_ops.resolve(case, body.decision, operator, body.comment, now, takeover_from)
+        self.store.put_case(resolved)
+        view = None
+        if new_payment is not None:
+            new_payment = self._report(new_payment)
+            view = _view(new_payment, now)
+        log.info("кейс %s решён: %s", case_id, body.decision.value)
+        undelivered = []
+        if resolved.sent.watchlist_rejected is not None:
+            undelivered.append({"what": "watchlist", "message": resolved.sent.watchlist_rejected})
+        return {"case": resolved, "payment": view,
+                "sent": {"label": fx.label.label if fx.label else None,
+                         "watchlist": fx.watchlist is not None and resolved.sent.watchlist_at is not None},
+                "undelivered": undelivered}
 
 
 # ---------------------------------------------------------------------------
@@ -478,7 +636,7 @@ def _err(status: int, error: str, message: str) -> JSONResponse:
 
 
 def _check_id(value: str, what: str) -> str:
-    if not _ID.match(value):
+    if not _ID.fullmatch(value):
         raise GuardError(f"некорректный {what}")
     return value
 
@@ -521,7 +679,7 @@ def create_app(runtime: Runtime | None = None) -> FastAPI:
         return svc
 
     def operator_name(x_operator: Annotated[str | None, Header()] = None) -> str:
-        if not x_operator or not _OPERATOR.match(x_operator.strip()):
+        if not x_operator or not _OPERATOR.fullmatch(x_operator.strip()):
             raise GuardError("нужен заголовок X-Operator: кто действует")
         return x_operator.strip()
 
@@ -565,33 +723,38 @@ def create_app(runtime: Runtime | None = None) -> FastAPI:
                 "core_mode_at": svc.last_mode_at.isoformat() if svc is not None and svc.last_mode_at else None}
 
     # --- банк ----------------------------------------------------------------
-    @app.post("/payments")
+    @app.post("/v1/payments")
     def create_payment(req: PaymentRequest, svc: Bank) -> Any:
         _check_id(req.payment_id, "payment_id")
         return svc.create_payment(req)
 
-    @app.get("/payments/{payment_id}", response_model=PaymentView)
+    @app.post("/v1/payments/expire-due")
+    def expire_due(svc: Op, who: OpName) -> dict[str, Any]:
+        """Оператор: зафиксировать истёкшие сроки и дослать исходы (вызывать по расписанию снаружи)."""
+        return svc.expire_due(who)
+
+    @app.get("/v1/payments/{payment_id}", response_model=PaymentView)
     def get_payment(payment_id: str, svc: Bank) -> PaymentView:
         return svc.get_payment(_check_id(payment_id, "payment_id"))
 
-    @app.post("/payments/{payment_id}/answers", response_model=PaymentView)
+    @app.post("/v1/payments/{payment_id}/answers", response_model=PaymentView)
     def post_answers(payment_id: str, body: AnswersBody, svc: Bank) -> PaymentView:
         return svc.answers(_check_id(payment_id, "payment_id"), body.answers)
 
-    @app.post("/payments/{payment_id}/confirm", response_model=PaymentView)
+    @app.post("/v1/payments/{payment_id}/confirm", response_model=PaymentView)
     def confirm(payment_id: str, svc: Bank) -> PaymentView:
         return svc.confirm(_check_id(payment_id, "payment_id"))
 
-    @app.post("/payments/{payment_id}/cancel", response_model=PaymentView)
+    @app.post("/v1/payments/{payment_id}/cancel", response_model=PaymentView)
     def cancel(payment_id: str, svc: Bank) -> PaymentView:
         return svc.cancel(_check_id(payment_id, "payment_id"))
 
-    @app.post("/payments/{payment_id}/review-request")
+    @app.post("/v1/payments/{payment_id}/review-request")
     def review_request(payment_id: str, svc: Bank) -> dict[str, Any]:
         return svc.review_request(_check_id(payment_id, "payment_id"))
 
     # --- оператор --------------------------------------------------------------
-    @app.get("/cases", response_model=Page[Case])
+    @app.get("/v1/cases", response_model=Page[Case])
     def list_cases(
         svc: Op,
         status: CaseStatus | None = None,
@@ -603,26 +766,26 @@ def create_app(runtime: Runtime | None = None) -> FastAPI:
         with svc.store.transaction():
             return svc.store.list_cases(CaseFilter(status=status, kind=kind, assignee=assignee), offset, limit)
 
-    @app.get("/cases/{case_id}")
+    @app.get("/v1/cases/{case_id}")
     def get_case(case_id: str, svc: Op) -> dict[str, Any]:
         return svc.get_case(_check_id(case_id, "case_id"))
 
-    @app.post("/cases")
+    @app.post("/v1/cases")
     def create_case(body: NewCaseBody, svc: Op, who: OpName) -> JSONResponse:
         case, created = svc.create_case(body, who)
         return JSONResponse(status_code=201 if created else 200,
                             content={"case": case.model_dump(mode="json"), "created": created})
 
-    @app.post("/cases/{case_id}/assign", response_model=Case)
+    @app.post("/v1/cases/{case_id}/assign", response_model=Case)
     def assign(case_id: str, svc: Op, who: OpName, body: AssignBody | None = None) -> Case:
         assignee = (body.assignee if body and body.assignee else None) or who
         return svc.assign(_check_id(case_id, "case_id"), assignee, who)
 
-    @app.post("/cases/{case_id}/resolve")
+    @app.post("/v1/cases/{case_id}/resolve")
     def resolve(case_id: str, body: ResolveBody, svc: Op, who: OpName) -> dict[str, Any]:
         return svc.resolve(_check_id(case_id, "case_id"), body, who)
 
-    @app.get("/operator-log", response_model=Page[OperatorLogEntry])
+    @app.get("/v1/operator-log", response_model=Page[OperatorLogEntry])
     def operator_log(
         svc: Op,
         case_id: str | None = None,

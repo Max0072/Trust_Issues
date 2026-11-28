@@ -1,5 +1,5 @@
 {
-  "feature_set_version": "fs-1.0",
+  "feature_set_version": "fs-1.1",
   "payment": [
     {
       "name": "amount_eur_log",
@@ -247,6 +247,54 @@
       "group": "payee",
       "reason_code": "PAYEE_MULE_SCORE",
       "description": "mule_score счёта получателя (модель 3), максимум за 24 ч",
+      "categorical": false
+    },
+    {
+      "name": "supplier_known",
+      "kind": "bool",
+      "group": "supplier",
+      "reason_code": null,
+      "description": "Клиент уже платил этому поставщику (исполненные платежи)",
+      "categorical": false
+    },
+    {
+      "name": "supplier_prior_payments_count",
+      "kind": "number",
+      "group": "supplier",
+      "reason_code": null,
+      "description": "Исполненных платежей клиента этому поставщику",
+      "categorical": false
+    },
+    {
+      "name": "supplier_days_since_first_payment",
+      "kind": "number",
+      "group": "supplier",
+      "reason_code": null,
+      "description": "Дней с первого исполненного платежа поставщику; NaN, если не платил",
+      "categorical": false
+    },
+    {
+      "name": "supplier_distinct_ibans_count",
+      "kind": "number",
+      "group": "supplier",
+      "reason_code": "SUPPLIER_IBAN_CHANGED",
+      "description": "Разных IBAN в исполненных платежах поставщику",
+      "categorical": false
+    },
+    {
+      "name": "iban_new_for_known_supplier",
+      "kind": "bool",
+      "group": "supplier",
+      "reason_code": "SUPPLIER_IBAN_CHANGED",
+      "description": "Поставщик известен, а на этот IBAN ему ещё не платили",
+      "categorical": false
+    },
+    {
+      "name": "supplier_iban_changed_days_ago",
+      "kind": "number",
+      "group": "supplier",
+      "reason_code": "SUPPLIER_IBAN_CHANGED",
+      "description": "Дней с первого платежа на самый новый из прошлых IBAN поставщика; NaN, если IBAN был один",
       "categorical": false
     },
     {
@@ -746,14 +794,6 @@
       "reason_code": null,
       "description": "RETAIL / SME / CORPORATE",
       "categorical": true
-    },
-    {
-      "name": "analyst_dismissed_days",
-      "kind": "number",
-      "group": "context",
-      "reason_code": null,
-      "description": "Дней с отклонённого алерта (NOT_MULE); NaN, если не было",
-      "categorical": false
     }
   ]
 }

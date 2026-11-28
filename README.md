@@ -2,7 +2,7 @@
 
 Сервис оценки платежей на APP-фрод (мошенник уговорил клиента перевести деньги) и поиска
 дропов. Принимает данные банка через загрузку, сам обучает три модели CatBoost и отвечает на
-`POST /v1/decision` действием (`ALLOW` / `WARN` / `CHALLENGE` / `COOLING_OFF` / `HOLD`) с
+`POST /v1/decisions` действием (`ALLOW` / `WARN` / `CHALLENGE` / `COOLING_OFF` / `HOLD`) с
 причинами.
 
 - Модель 3 (`mule`) — P(счёт BoC — дроп); её оценка идёт в модель 1.
@@ -34,8 +34,11 @@ uv run ti serve                          # http://127.0.0.1:8000, uvicorn ti.api
 Без ключей сервис стартует только с `TI_ALLOW_NO_AUTH=1` (для разработки).
 С пустым `TI_IBAN_HASH_KEY` сервис не стартует; для разработки — `TI_ALLOW_EMPTY_IBAN_KEY=1`.
 
-Без данных и моделей сервис тоже стартует: `/healthz` показывает `"mode": "degraded"`, а
-`/v1/decision` решает только жёсткими правилами и пишет `"degraded": true` в ответ и в журнал.
+Без данных и моделей сервис тоже стартует и работает (загрузка данных, обучение, выпуск, настройки,
+чтение, аудит), но решений не принимает: `POST /v1/decisions` и `/answers` отвечают 503
+`{"error": "not_ready", "reason": "..."}` и ничего не пишут в журнал. `/healthz` всегда 200 с
+`ready` и причиной, `GET /readyz` — 200, когда решения принимаются, иначе 503. Режима «только
+правила» нет.
 
 Всё одной командой, без HTTP:
 
@@ -44,7 +47,7 @@ uv run ti bootstrap tests/fixtures/upload          # commit → обучение
 uv run ti decide --request request.json
 ```
 
-На образце калибровка и один контрольный случай ожидаемо не проходят (данных — десятки строк),
+На образце часть проверок (например, контрольный случай) ожидаемо не проходит (данных — десятки строк),
 поэтому `ti bootstrap` останавливается перед approve с кодом 2 и объясняет почему.
 `--force` одобряет вопреки провалам; это записывается в реестр (`forced_approval` и событие
 `approve` с `FORCED: ...`).
@@ -76,11 +79,12 @@ for v in mule-0001 fraud-0001 scam_type-0001; do
     -H "Content-Type: application/json" -d '{"force": true, "reason": "образец"}'
 done
 curl -s -X POST $URL/v1/models/fraud-0001/promote -H "X-API-Key: $AK"   # выпуск целиком: все три модели
-curl -s $URL/healthz                                                  # {"status": "ok", "mode": "full"}
+curl -s $URL/healthz                                                  # {"status": "ok", "ready": true, "reason": null}
+curl -s $URL/readyz                                                   # 200 {"ready": true}; без моделей — 503
 curl -s $URL/healthz -H "X-API-Key: $DK"                              # + версии моделей, датасет, mule_scores_as_of
 ```
 
-После promote, rollback и `PUT /v1/decision-config` сервис перезагружает модели и пороги без
+После promote, rollback и `PUT /v1/settings/decision-config` сервис перезагружает модели и пороги без
 рестарта. Оценки модели 3 (дроп) действуют сутки от своей полуночи UTC: первое решение новых суток
 запускает их пересчёт в фоне, решения его не ждут (до конца пересчёта — прежние оценки, если они
 ещё действуют, иначе оценки нет).
@@ -88,7 +92,7 @@ curl -s $URL/healthz -H "X-API-Key: $DK"                              # + вер
 promote и rollback меняют выпуск целиком: три модели одного запуска обучения и их конфигурацию
 решений, одной транзакцией реестра (promote любой версии выпуска выводит все три). Если новый
 выпуск не загружается в полном режиме, реестр не меняется, работающие модели остаются, а запрос
-получает 409 с причиной (`ti models promote|rollback` — код 1). Повтор `POST /v1/decision` с тем же
+получает 409 с причиной (`ti models promote|rollback` — код 1). Повтор `POST /v1/decisions` с тем же
 `payment_id` возвращает прежнее решение и не пишет вторую запись журнала (и после рестарта).
 
 ## Исход платежа
@@ -115,23 +119,23 @@ curl -s -X POST $URL/v1/payments/cc_maria/outcome -H "X-API-Key: $DK" \
 поведение). Режим хранится в состоянии сервиса и переживает перезапуск.
 
 ```sh
-curl -s $URL/v1/mode -H "X-API-Key: $DK"                      # режим, кто и когда менял, можно ли в LIVE
-curl -s -X PUT $URL/v1/mode -H "X-API-Key: $AK" -H "Content-Type: application/json" \
-  -d '{"mode": "LIVE", "reason": "запуск"}'                    # без CHAMPION или в деградации → 409 с причиной
+curl -s $URL/v1/settings/mode -H "X-API-Key: $DK"                      # режим, кто и когда менял, можно ли в LIVE
+curl -s -X PUT $URL/v1/settings/mode -H "X-API-Key: $AK" -H "Content-Type: application/json" \
+  -d '{"mode": "LIVE", "reason": "запуск"}'                    # без CHAMPION или модели не загружены → 409 с причиной
 ```
 
 Итоговый режим решения — `SHADOW`, если `SHADOW` указан в режиме сервиса, в конфигурации решений
-или в запросе (`PaymentRequest.mode`). Ответ `/v1/decision` (и `/answers`) содержит `decision` —
+или в запросе (`PaymentRequest.mode`). Ответ `/v1/decisions` (и `/answers`) содержит `decision` —
 что решил сервис, и `applied_action` — что применить банку: в `SHADOW` всегда `ALLOW`, в `LIVE`
 равен `decision`. В журнал решений пишутся оба поля и `mode`.
 
-## Пример `/v1/decision`
+## Пример `/v1/decisions`
 
 Запрос (`PaymentRequest`, формат — `docs/spec/data-spec.md`; это контрольный случай Марии из
 образца):
 
 ```sh
-curl -s -X POST $URL/v1/decision -H "X-API-Key: $DK" -H "Content-Type: application/json" -d '{
+curl -s -X POST $URL/v1/decisions -H "X-API-Key: $DK" -H "Content-Type: application/json" -d '{
   "payment_id": "cc_maria", "customer_id": "cust_maria", "debtor_account_id": "acc_maria_cur",
   "amount": 48000.0, "currency": "EUR",
   "creditor_iban": "CY14002001280000000000000004", "creditor_name": "Student Mule",
@@ -180,36 +184,19 @@ curl -s -X POST $URL/v1/decision -H "X-API-Key: $DK" -H "Content-Type: applicati
   "model_version": "fraud-0001+scam_type-0001+mule-0001@dc-0001",
   "mode": "LIVE",
   "latency_ms": 52,
-  "degraded": false,
   "applied_action": "HOLD"
 }
 ```
 
-Тот же запрос на пустом сервисе (режим деградации; новая установка — в `SHADOW`):
+Тот же запрос на сервисе без выпущенных моделей — 503, в журнал ничего не пишется:
 
 ```json
-{
-  "decision_id": "dec_3d7057edf83040aa",
-  "payment_id": "cc_maria",
-  "decision": "ALLOW",
-  "risk_score": 0.0,
-  "reasons": [],
-  "scam_type_guess": "UNKNOWN",
-  "action": {
-    "type": "ALLOW",
-    "flow_id": null,
-    "cooling_off_hours": null,
-    "notify_trusted_contact": false
-  },
-  "override": null,
-  "analyst_summary": null,
-  "model_version": "rules-only@dc-0000",
-  "mode": "SHADOW",
-  "latency_ms": 74,
-  "degraded": true,
-  "applied_action": "ALLOW"
-}
+{"error": "not_ready", "message": "нет выпущенных моделей (CHAMPION): …", "reason": "нет выпущенных моделей (CHAMPION)"}
 ```
+
+Сервис в `LIVE`, а модели после перезапуска не загрузились (битый пакет, несовместимая версия) —
+режим остаётся `LIVE`, решения отвечают 503, событие `readiness` — в аудите и в `GET /v1/monitoring`
+(`readiness`). Ошибка модели на конкретном запросе — тоже 503 (`reason`: модель не ответила).
 
 ## Команды
 
@@ -232,39 +219,49 @@ ti storage migrate                          # схема Postgres + перено
 
 | Маршрут | Ключ | Что делает |
 | --- | --- | --- |
-| `GET /healthz` | — | `status` и `mode` (`full`/`degraded`); с любым ключом — ещё версии моделей и конфигурации, датасет, причина деградации, `mule_scores_as_of`, `service_mode` (SHADOW/LIVE), `storage` |
-| `GET /v1/mode` | чтение | режим сервиса SHADOW/LIVE, `live_allowed`, `live_blockers` |
-| `PUT /v1/mode` | админ | сменить режим (`{"mode": "LIVE", "reason": "..."}`); LIVE без CHAMPION или в деградации → 409 |
+| `GET /healthz` | — | всегда 200: `status`, `ready` (принимаются ли решения), `reason`; с любым ключом — ещё `reason_detail`, версии моделей и конфигурации, датасет, `mule_scores_as_of`, `service_mode` (SHADOW/LIVE), `storage` |
+| `GET /readyz` | — | 200 `{"ready": true}` — решения принимаются; 503 `{"ready": false, "error": "not_ready", "reason"}` — нет |
+| `GET /v1/settings/mode` | чтение | режим сервиса SHADOW/LIVE, `live_allowed`, `live_blockers` |
+| `PUT /v1/settings/mode` | админ | сменить режим (`{"mode": "LIVE", "reason": "..."}`); LIVE без CHAMPION или без загруженных моделей → 409 |
 | `POST /v1/datasets` | данные | создать загрузку → `upload_id` |
 | `GET /v1/datasets` | чтение | версии датасета |
 | `PUT /v1/datasets/{upload_id}/files/{entity}` | данные | файл сущности (Parquet/CSV) или `control_cases` |
 | `POST /v1/datasets/{upload_id}/commit` | данные | проверка → версия датасета (422 с отчётом при отказе) |
 | `POST /v1/labels` | данные | метки пакетом (`{"labels": [...]}`) |
-| `POST /v1/decision` | данные | решение по платежу (`decision` и `applied_action`) |
-| `POST /v1/decision/{decision_id}/answers` | данные | ответы клиента на вопросы (только повышают решение) |
+| `POST /v1/decisions` | данные | решение по платежу (`decision` и `applied_action`) |
+| `POST /v1/decisions/{decision_id}/answers` | данные | ответы клиента на вопросы (только повышают решение) |
 | `POST /v1/payments/{payment_id}/outcome` | данные | исход платежа: `EXECUTED` / `CANCELLED` / `REJECTED` и `occurred_at` (идемпотентно) |
 | `GET /v1/training-runs/{run_id}` | чтение | статус обучения |
 | `GET /v1/models` | чтение | реестр и текущий выпуск |
-| `GET /v1/decision-config` | чтение | активная конфигурация решений |
-| `GET /v1/monitoring` | чтение | сводка по журналу решений |
+| `GET /v1/settings/decision-config` | чтение | активная конфигурация решений |
+| `GET /v1/monitoring` | чтение | сводка по журналу решений, дрейф последней проверки, политика, готовность; только читает |
 | `POST /v1/training-runs` | админ | запустить обучение в фоне (одно за раз) |
 | `POST /v1/models/{version}/approve` | админ | CANDIDATE → CHALLENGER; `{"force": true}` — вопреки провалам |
 | `POST /v1/models/{version}/promote` | админ | выпуск целиком (три модели запуска `version` + их конфигурация) → CHAMPION, перезагрузка; не загружается → 409, реестр не меняется |
 | `POST /v1/models/{name}/rollback` | админ | откат выпуска целиком к прежнему (`name` — имя модели или любая её версия); не загружается → 409 |
-| `PUT /v1/decision-config` | админ | новая версия конфигурации для текущих моделей, сразу активна |
-| `POST /v1/decision-config/simulate` | админ | прогон конфигурации на истории |
+| `PUT /v1/settings/decision-config` | админ | новая версия конфигурации для текущих моделей, сразу активна |
+| `POST /v1/settings/decision-config/simulate` | админ | прогон конфигурации на истории |
 | `GET /v1/settings` | чтение | каталог всех настроек по разделам: что делает (рус/англ), тип, единицы, диапазон, умолчание, текущее значение, как менять |
 | `GET /v1/settings/{section}` | чтение | один раздел каталога (`mode`, `budgets`, `segments`, `materiality`, `watchlist`, `challenge`, `pause`, `accounts`, `holdout`, `retrain`, `service`) |
 | `GET /v1/settings/help` | чтение | порядок слоя решений, что работает без моделей, типовые сценарии |
-| `PATCH /v1/decision-config[?dry_run=true]` | админ | правка `{"comment", "changes": [{"path", "value"}]}` по путям каталога → новая версия; бюджеты пересчитывают пороги; `dry_run` — разница и симуляция без записи |
-| `GET /v1/decision-config/versions` | чтение | история версий: кто, когда, комментарий, разница |
-| `POST /v1/decision-config/versions/{version}/activate` | админ | откат на прежнюю версию (`{"comment": "..."}`) |
+| `PATCH /v1/settings/decision-config[?dry_run=true]` | админ | правка `{"comment", "changes": [{"path", "value"}]}` по путям каталога → новая версия; бюджеты пересчитывают пороги; `dry_run` — разница и симуляция без записи |
+| `GET /v1/settings/decision-config/versions` | чтение | история версий: кто, когда, комментарий, разница |
+| `POST /v1/settings/decision-config/versions/{version}/activate` | админ | откат на прежнюю версию (`{"comment": "..."}`) |
+| `GET /v1/audit` | админ | журнал аудита: фильтры `event`, `subject`, `actor`, `since`, `until`; постранично (`cursor`, `limit`, `next_cursor`) |
+| `GET /v1/audit/verify` | админ | проверка цепочки хешей журнала аудита: `ok`, сколько проверено, первая повреждённая запись |
+| `POST /v1/subjects/{customer_id}/erase[?dry_run=true]` | админ | удаление клиента по запросу: строки — из сырого хранилища и версий датасета, запросы в журнале решений обезличиваются, онлайн-хранилище забывает клиента; повтор идемпотентен; `dry_run` — только план |
+
+Аудит (`ti.audit`): каждое изменяющее действие (решение, загрузка и commit, метки, обучение, одобрение,
+выпуск, откат, конфигурация, режим, watchlist, политика переобучения, удаление) пишется в журнал с
+хешем предыдущей записи. Персональных данных и открытых IBAN в журнале нет: решение — только
+`decision_id` и действие, субъект удаления — необратимый псевдоним. Сбой записи аудита
+административного действия отклоняет действие (503 `audit_unavailable`).
 
 Ключ передаётся заголовком `X-API-Key`. Права по возрастанию: чтение (`TI_READ_KEY`) <
 данные (`TI_DATA_KEY`) < администратор (`TI_ADMIN_KEY`); старший ключ разрешает всё, что младший. Ошибки — JSON `{"error": "...", "message": "..."}` без трассировок.
 
-`/healthz` без ключа отвечает только `status` и `mode`; версии, датасет и причина деградации — с
-любым ключом. `/docs` и `/openapi.json` при включённых ключах отключены. Файл загрузки больше
+`/healthz` без ключа отвечает только `status`, `ready` и `reason`; версии, датасет и текст ошибки
+загрузки — с любым ключом. `/docs` и `/openapi.json` при включённых ключах отключены. Файл загрузки больше
 `TI_MAX_UPLOAD_MB` → 413. В журнале решений и в `control_cases.json` версии датасета нет открытого
 IBAN (хеш тем же ключом и производные), а после commit в `data/uploads/<upload_id>/` остаётся только
 `report.json`.
@@ -276,7 +273,7 @@ IBAN (хеш тем же ключом и производные), а после 
 | `TI_DATA_DIR` | корень данных: датасеты, признаки, модели, реестр, журнал (по умолчанию `./data`, в образе `/data`) |
 | `TI_IBAN_HASH_KEY` | ключ HMAC для IBAN; должен совпадать с ключом, которым зафиксированы данные |
 | `TI_READ_KEY` | ключ X-API-Key только для маршрутов чтения (дашборды) |
-| `TI_DATA_KEY` | ключ X-API-Key для загрузки данных и `/v1/decision` (и чтения) |
+| `TI_DATA_KEY` | ключ X-API-Key для загрузки данных и `/v1/decisions` (и чтения) |
 | `TI_ADMIN_KEY` | ключ X-API-Key для обучения, одобрения моделей и конфигурации |
 | `TI_ALLOW_NO_AUTH` | `1` — разрешить старт без ключей (только для разработки) |
 | `TI_ALLOW_EMPTY_IBAN_KEY` | `1` — разрешить старт с пустым `TI_IBAN_HASH_KEY` (только для разработки) |

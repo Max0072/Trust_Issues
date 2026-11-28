@@ -13,7 +13,6 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 from ti.contracts.decision_api import ModelVersions, Reason
 from ti.contracts.enums import (
     AccountAction,
-    CalibrationMethod,
     DecisionMode,
     ModelName,
     ModelStatus,
@@ -40,9 +39,6 @@ class TrainingParams(_M):
     depth: int = 6
     learning_rate: float = 0.05
     seed: int = 42
-    calibration: CalibrationMethod = CalibrationMethod.ISOTONIC
-    min_rows_for_isotonic: int = 1000
-    """Если в valid меньше строк (или < 50 положительных) — Platt вместо isotonic."""
     split_fractions: tuple[float, float, float] = (0.6, 0.2, 0.2)
     """train / valid / test по времени (as_of)."""
     maturation_days: int = 30
@@ -53,8 +49,6 @@ class TrainingParams(_M):
     """Число временных фолдов для out-of-fold mule_score."""
     dominant_feature_share: float = 0.5
     """Порог проверки «подозрительно сильный признак»: доля важности одного признака."""
-    calibration_tolerance: float = 0.05
-    """Допуск ECE для проверки калибровки."""
 
 
 class TrainingRun(_M):

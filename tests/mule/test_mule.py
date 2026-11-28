@@ -14,6 +14,7 @@ import pytest
 
 from ti import mule as M
 from ti.contracts import (
+    FEATURE_SET_VERSION,
     AccountAction as AA,
     AccountPolicy,
     ContractMismatch,
@@ -48,7 +49,7 @@ class FakeMuleRunner:
     classes = ["0", "1"]
 
     def __init__(self, features: list[str], by_account: dict[str, float] | None = None,
-                 accounts: pd.Series | None = None, feature_set_version: str = "fs-1.0") -> None:
+                 accounts: pd.Series | None = None, feature_set_version: str = FEATURE_SET_VERSION) -> None:
         self.features = list(features)
         self.feature_set_version = feature_set_version
         self.by_account = by_account or {}
@@ -96,7 +97,7 @@ def test_score_accounts(tmp_path: Path) -> None:
     assert m.extra_columns == ["mule_score"] and m.derived_from == "ft_0002" and m.mule_scores_from == "mule-0001"
     ref = read_feature_table_manifest(FIX / "features" / "ft_0003")
     assert m.columns == ref.columns  # та же форма, что у эталона оценённой таблицы
-    m2, df = read_feature_table(tmp_path / m.feature_table_id, expected_feature_set_version="fs-1.0")
+    m2, df = read_feature_table(tmp_path / m.feature_table_id, expected_feature_set_version=FEATURE_SET_VERSION)
     assert m2.rows == len(df) == 52
     assert set(df.loc[df["account_id"] == "acc_r01", "mule_score"]) == {0.66}
     # счёт с действующей меткой MULE получает 1.0
@@ -127,7 +128,7 @@ def test_latest_scores() -> None:
     assert set(scores) == set(df["account_id"])
     last = df.sort_values("as_of").groupby("account_id").tail(1).set_index("account_id")["mule_score"]
     assert scores == pytest.approx(last.to_dict())
-    assert scores["acc_r14"] == 0.95 and scores["acc_student_mule"] == 0.0685
+    assert scores["acc_r14"] == 0.95 and scores["acc_student_mule"] == 0.0641
     with pytest.raises(ContractMismatch):
         M.latest_scores(FIX / "features" / "ft_0002")  # нет mule_score
 

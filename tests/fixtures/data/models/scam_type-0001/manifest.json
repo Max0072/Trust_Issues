@@ -1,9 +1,9 @@
 {
-  "schema_version": "1.1",
+  "schema_version": "2.0",
   "name": "scam_type",
   "version": "scam_type-0001",
   "task": "MULTICLASS",
-  "feature_set_version": "fs-1.0",
+  "feature_set_version": "fs-1.1",
   "features": [
     "amount_eur_log",
     "amount_x_p95",
@@ -36,6 +36,12 @@
     "payee_boc_senders_30d",
     "payee_new_senders_48h",
     "payee_mule_score",
+    "supplier_known",
+    "supplier_prior_payments_count",
+    "supplier_days_since_first_payment",
+    "supplier_distinct_ibans_count",
+    "iban_new_for_known_supplier",
+    "supplier_iban_changed_days_ago",
     "age",
     "protection_mode",
     "self_declared_vulnerability",
@@ -101,7 +107,6 @@
     "PURCHASE",
     "OTHER"
   ],
-  "calibration": "ISOTONIC",
   "metrics": {
     "accuracy": 1.0
   },

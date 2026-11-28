@@ -19,8 +19,11 @@ from pydantic import BaseModel, ConfigDict, computed_field
 from ti.contracts.enums import SubjectType
 from ti.contracts.reasons import ReasonCode as R
 
-FEATURE_SET_VERSION = "fs-1.0"
-"""Версия набора признаков. Меняется при любом изменении списка, смысла или типа признака."""
+FEATURE_SET_VERSION = "fs-1.1"
+"""Версия набора признаков. Меняется при любом изменении списка, смысла или типа признака.
+
+fs-1.1: признаки поставщика supplier_* и iban_new_for_known_supplier (модели 1 и 2); из признаков
+модели 3 убран analyst_dismissed_days (считался из меток NOT_MULE — класса 0 её цели)."""
 
 CAT_MISSING = "__NA__"
 """Значение категориального признака для CatBoost, когда признак неизвестен."""
@@ -92,6 +95,18 @@ PAYMENT_FEATURES: tuple[FeatureSpec, ...] = (
     _f("payee_boc_senders_30d", N, "payee", R.PAYEE_MANY_SENDERS, "То же за 30 дней"),
     _f("payee_new_senders_48h", N, "payee", R.PAYEE_MANY_SENDERS, "Отправителей за 48 ч, впервые заплативших за 30 дней"),
     _f("payee_mule_score", N, "payee", R.PAYEE_MULE_SCORE, "mule_score счёта получателя (модель 3), максимум за 24 ч"),
+    # Поставщик (ключ: TIN / VAT / рег. номер, иначе нормализованное имя получателя; NaN — ключа нет).
+    # Учитываются только исполненные платежи клиента (проводка или outcome = EXECUTED), видимые на момент.
+    _f("supplier_known", BO, "supplier", None, "Клиент уже платил этому поставщику (исполненные платежи)"),
+    _f("supplier_prior_payments_count", N, "supplier", None, "Исполненных платежей клиента этому поставщику"),
+    _f("supplier_days_since_first_payment", N, "supplier", None,
+       "Дней с первого исполненного платежа поставщику; NaN, если не платил"),
+    _f("supplier_distinct_ibans_count", N, "supplier", R.SUPPLIER_IBAN_CHANGED,
+       "Разных IBAN в исполненных платежах поставщику"),
+    _f("iban_new_for_known_supplier", BO, "supplier", R.SUPPLIER_IBAN_CHANGED,
+       "Поставщик известен, а на этот IBAN ему ещё не платили"),
+    _f("supplier_iban_changed_days_ago", N, "supplier", R.SUPPLIER_IBAN_CHANGED,
+       "Дней с первого платежа на самый новый из прошлых IBAN поставщика; NaN, если IBAN был один"),
     # Клиент
     _f("age", N, "customer", R.VULNERABILITY, "Возраст в годах"),
     _f("protection_mode", C, "customer", R.VULNERABILITY, "STANDARD / ENHANCED"),
@@ -166,7 +181,6 @@ ACCOUNT_FEATURES: tuple[FeatureSpec, ...] = (
     _f("employment_status", C, "context", None, "Занятость владельца"),
     _f("income_band", N, "context", None, "IncomeBand.rank: 0..3"),
     _f("customer_type", C, "context", None, "RETAIL / SME / CORPORATE"),
-    _f("analyst_dismissed_days", N, "context", None, "Дней с отклонённого алерта (NOT_MULE); NaN, если не было"),
 )
 
 FEATURES_BY_SUBJECT: dict[SubjectType, tuple[FeatureSpec, ...]] = {

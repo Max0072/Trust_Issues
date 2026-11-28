@@ -37,7 +37,7 @@ ACCOUNT_ID = re.compile(r"^[A-Za-z0-9_.:\-]{1,128}$")
 DECISION_ID = re.compile(r"^[A-Za-z0-9_.:\-]{1,128}$")
 FRAUD_LABELS = {"FRAUD", "PROBABLE_FRAUD"}
 MAX_SCAN = 200_000
-"""Предел записей журнала, которые читает /v1/stats/timeseries за один запрос."""
+"""Предел записей журнала, которые читает /v1/monitoring/timeseries за один запрос."""
 
 
 def _aware(t: datetime | None) -> datetime | None:
@@ -273,7 +273,7 @@ def _bucket(t: datetime, by: str) -> datetime:
         hour=0, minute=0, second=0, microsecond=0)
 
 
-@router.get("/v1/stats/timeseries")
+@router.get("/v1/monitoring/timeseries")
 def timeseries(
     svc: ReadSvc,
     since: datetime | None = None,

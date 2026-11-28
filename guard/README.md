@@ -26,40 +26,48 @@ Docker (контекст — корень репозитория): `docker build
 | `GUARD_CORE_KEY` | — | ключ данных ядра (`TI_DATA_KEY`) |
 | `GUARD_CORE_TIMEOUT_S` | `5` | таймаут вызова ядра |
 | `GUARD_BANK_KEY` | — | `X-API-Key` маршрутов банка |
-| `GUARD_OPERATOR_KEY` | — | `X-API-Key` маршрутов оператора (+ заголовок `X-Operator`) |
+| `GUARD_OPERATOR_KEY` | — | `X-API-Key` маршрутов оператора (+ заголовок `X-Operator`); должен отличаться от ключа банка, иначе guard не стартует |
 | `GUARD_ALLOW_NO_AUTH` | — | `1` — старт без ключей (разработка) |
 | `GUARD_CHALLENGE_TTL_MIN` | `30` | срок ответа на вопросы, если его нет у ядра |
 | `GUARD_COOLING_OFF_DEFAULT_H` | `24` | пауза, если ядро не прислало `cooling_off_hours` |
-| `GUARD_CONFIRM_WINDOW_H` | `48` | сколько ждать подтверждения после конца паузы (крайний срок) |
+| `GUARD_CONFIRM_WINDOW_H` | `48` | сколько ждать подтверждения после конца паузы и после WARN (крайний срок) |
 | `PORT` | `8080` | порт `guard serve` |
 
 ## Маршруты
 
 Банк (`X-API-Key: $GUARD_BANK_KEY`):
 
-- `POST /payments` — тело как у `POST /v1/decision` ядра; решение, состояние и что показать клиенту. Повтор с тем же `payment_id` — то же состояние. Ядро недоступно → 503.
-- `GET /payments/{id}`, `POST /payments/{id}/answers`, `/confirm`, `/cancel`, `/review-request`.
+- `POST /v1/payments` — тело как у `POST /v1/decisions` ядра; решение, состояние и что показать клиенту. Повтор с тем же `payment_id` и тем же телом — то же состояние; с другим телом — 409 (guard хранит HMAC-отпечаток тела, ключ — `GUARD_BANK_KEY`; после смены ключа повтор старого платежа тоже даст 409). Ядро недоступно → 503.
+- `GET /v1/payments/{id}`, `POST /v1/payments/{id}/answers`, `/confirm`, `/cancel`, `/review-request`.
 
 Оператор (`X-API-Key: $GUARD_OPERATOR_KEY`, `X-Operator: <имя>`):
 
-- `GET /cases?status=&kind=&assignee=&offset=&limit=`, `GET /cases/{id}`
-- `POST /cases` — алерт ядра по дропу: `{"kind": "MULE_ALERT", "alert": <MuleAlert>}`
-- `POST /cases/{id}/assign` `{"assignee": "..."}`, `POST /cases/{id}/resolve` `{"decision": "...", "comment": "..."}`
-- `GET /operator-log` — журнал действий оператора (только добавление).
+- `GET /v1/cases?status=&kind=&assignee=&offset=&limit=`, `GET /v1/cases/{id}`
+- `POST /v1/cases` — алерт ядра по дропу: `{"kind": "MULE_ALERT", "alert": <MuleAlert>}`
+- `POST /v1/cases/{id}/assign` `{"assignee": "..."}`, `POST /v1/cases/{id}/resolve` `{"decision": "...", "comment": "...", "takeover": false}`.
+  Решить кейс может его исполнитель (`assignee`); кейс без исполнителя — любой оператор; чужой — только
+  с `takeover: true` (иначе 403 `not_assignee`), перехват пишется в журнал (`action: takeover`) и в
+  `resolution.takeover_from`. Ответ: `{"case", "payment", "sent": {"label", "watchlist"}, "undelivered": [{"what", "message"}]}`.
+- `POST /v1/payments/expire-due` — зафиксировать истёкшие сроки, закрыть их кейсы, создать недостающие
+  кейсы HOLD и дослать недоставленные исходы. Ответ `{"expired", "reported", "rejected", "pending",
+  "cases_opened"}` (списки `payment_id`). Фоновых потоков нет: вызывать по расписанию снаружи (cron).
+- `GET /v1/operator-log` — журнал действий (только добавление): `create`, `assign`, `resolve`, `takeover`,
+  `expire_due`; от имени `guard` — `close` (кейс закрыт: платёж отменён или истёк) и `core_rejected`
+  (ядро отклонило исход или запись watchlist; у записи есть `payment_id`).
 
 `GET /healthz` — без ключа: `{"status", "core_mode", "core_mode_at"}`, где `core_mode` — режим
 (`SHADOW`/`LIVE`) последнего решения ядра, которое видел guard (в памяти процесса; до первого решения — `null`).
 
-## Что показать клиенту (`show` в ответах `/payments`)
+## Что показать клиенту (`show` в ответах `/v1/payments`)
 
 - `reasons: [{code, text}]` — код из справочника ядра и текст ядра как есть; язык интерфейс выбирает по коду.
 - `questions: [{question_id, text, options}]` — `options` — коды ответов; пометки «тревожный» нет.
 - `confirm_from`, `expires_at`.
 
 Вопросы, `expires_at` и `can_confirm_from` берутся из ответа решения ядра; если их там нет —
-вопросы и срок из `GET /v1/decision-config`, пауза и крайний срок — из настроек guard.
+вопросы и срок из `GET /v1/settings/decision-config`, пауза и крайний срок — из настроек guard.
 
-## Карточка кейса (`GET /cases/{id}`)
+## Карточка кейса (`GET /v1/cases/{id}`)
 
 `{"case": Case, "payment": PaymentView | null, "card": PaymentCard | null}`. В `case` — `amount`,
 `currency`, `core_decision`, `reasons` (код, вес, текст), `sent` (что уже доставлено в ядро).
@@ -75,14 +83,18 @@ Docker (контекст — корень репозитория): `docker build
 | `applied_action` | Состояние | Что дальше |
 | --- | --- | --- |
 | ALLOW | `ALLOWED` (не хранится) | платёж проходит |
-| WARN | `WARNED` | предупреждение; подтвердить можно сразу |
+| WARN | `WARNED` | предупреждение; подтвердить можно сразу; без подтверждения до `GUARD_CONFIRM_WINDOW_H` → `EXPIRED` |
 | CHALLENGE | `AWAITING_ANSWERS` → `READY_TO_CONFIRM` | без ответа до срока → `EXPIRED` (отмена) |
 | COOLING_OFF | `COOLING_OFF` → `READY_TO_CONFIRM` | подтвердить раньше срока нельзя (409); после крайнего срока → `EXPIRED` |
 | HOLD | `HOLD` | ждёт оператора, срока нет |
 
 Итоговые: `CONFIRMED` (исход EXECUTED), `CANCELLED`, `EXPIRED` (CANCELLED), `REJECTED` (REJECTED).
-Сроки не отслеживаются таймерами: истечение фиксируется при следующем обращении к платежу,
-тогда же исход уходит в ядро (если ядро было недоступно — повтор при следующем обращении).
+Сроки не отслеживаются таймерами: истечение фиксируется при следующем обращении к платежу или
+вызовом `POST /v1/payments/expire-due`, тогда же исход уходит в ядро (ядро недоступно — повтор при
+следующем обращении или вызове). Если ядро отклонило исход (4xx, например 409 «уже записан другой
+исход»), платёж не помечается доставленным: `outcome_reported: false`, `outcome_error` в ответе,
+`outcome_rejected` в карточке, запись `core_rejected` в журнале; автоматического повтора нет.
+Отмена клиентом и истечение закрывают открытые кейсы платежа (`resolution.auto: true`, оператор `guard`).
 
 ## Кейсы и решения оператора
 
@@ -91,7 +103,7 @@ Docker (контекст — корень репозитория): `docker build
 | `PAYMENT_HOLD` | платёж в HOLD | `release`, `keep`, `hold`, `fraud_confirmed`, `honest_confirmed` |
 | `ALARMING_ANSWER` | ядро подняло решение после ответов | те же |
 | `REVIEW_REQUEST` | клиент на паузе просит проверку (повтор — тот же кейс) | `release`, `keep`, `hold` |
-| `MULE_ALERT` | `POST /cases` | `mule_confirmed`, `not_mule` |
+| `MULE_ALERT` | `POST /v1/cases` | `mule_confirmed`, `not_mule` |
 
 Метки в ядро: `fraud_confirmed` → FRAUD (платёж отклонён) + получатель в `POST /v1/watchlist` по
 `payment_id`, `honest_confirmed` → HONEST, `mule_confirmed` → MULE + `POST /v1/watchlist` по `account_id`,
@@ -100,8 +112,29 @@ Docker (контекст — корень репозитория): `docker build
 
 Повтор после сбоя: каждая доставка (метка, watchlist) отмечается в кейсе (`case.sent`) сразу после
 успеха, так что повтор того же решения шлёт только недошедшее. Повтор с другим решением после
-частичной доставки — 409.
-`hold` по кейсу переводит платёж в HOLD и открывает кейс `PAYMENT_HOLD`.
+частичной доставки — 409. Если метка ушла, а запись watchlist ядро отклонило (4xx), кейс всё равно
+решается: отказ — в `case.sent.watchlist_rejected`, в `undelivered` ответа и в журнале (`core_rejected`).
+
+Кейс помнит применяемое действие платежа на момент открытия (`case.payment_action`). Если с тех пор
+платёж перешёл в другое действие (например, тревожный ответ поставил HOLD, пока висел запрос
+«ускорить паузу»), `release`/`hold`/метка по этому кейсу — 409 с объяснением; закрыть его можно `keep`.
+
+Платёж в HOLD всегда в очереди: если после решения (`hold`, `keep`) у него не осталось открытого кейса
+`PAYMENT_HOLD` или `ALARMING_ANSWER`, guard открывает новый `PAYMENT_HOLD`.
+
+## Хранилище
+
+Файловое хранилище рассчитано на **один процесс** guard: `transaction()` — блокировка внутри процесса,
+отката нет; несколько экземпляров над одной папкой дадут гонки и одинаковые `case_id`. Для нескольких
+экземпляров нужна реализация `GuardStore` на Postgres с настоящей транзакцией.
+
+Без отката порядок записей выбран так, чтобы сбой посередине чинился повтором:
+- платёж пишется раньше своего кейса, номер кейса заранее в `case_ids`: сбой между записями даёт
+  платёж со ссылкой на ещё не созданный кейс (не кейс без платежа); следующее обращение к платежу или
+  `expire-due` создаёт кейс с этим номером;
+- `resolve`: ядро → решение закреплено в кейсе (`sent.decision`) → платёж (событие истории с `case_id`)
+  → новый кейс HOLD, если нужен → журнал → кейс `RESOLVED`. Повтор того же решения видит по `case_id`
+  в истории платежа, что оно уже применено, и доделывает остальное; другое решение — 409.
 
 В хранилище, журнале и логах guard нет открытого IBAN: хранятся ответ ядра, идентификаторы и имя
 получателя (для карточки оператора).

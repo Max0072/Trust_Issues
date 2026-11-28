@@ -245,7 +245,7 @@ def approve(
 
 
 def set_active_decision_config(registry_path: Registry, decision_config_version: str, *, actor: str) -> RegistryState:
-    """Сделать конфигурацию решений активной без смены моделей (PUT /v1/decision-config).
+    """Сделать конфигурацию решений активной без смены моделей (PUT /v1/settings/decision-config).
     Совместимость конфигурации с CHAMPION проверяет вызывающий (check_config_models)."""
     with _transaction(registry_path) as state:
         if _champion(state, ModelName.FRAUD) is None:

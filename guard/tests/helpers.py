@@ -11,6 +11,7 @@ from guard.contracts import (
     ChallengeInfo,
     ClientQuestion,
     CoreDecision,
+    CoreRejected,
     CoreUnavailable,
     Decision,
     FlowId,
@@ -82,6 +83,10 @@ class FakeCore:
     watchlist: list[WatchlistEntry] = field(default_factory=list)
     watchlist_down: bool = False
     """Ядро отвечает, но POST /v1/watchlist недоступен (метка уходит, запись — нет)."""
+    watchlist_rejects: bool = False
+    """POST /v1/watchlist отвечает 4xx (CoreRejected)."""
+    outcome_rejects: bool = False
+    """POST /v1/payments/{id}/outcome отвечает 4xx (CoreRejected)."""
     extra: dict[str, dict[str, Any]] = field(default_factory=dict)
     """payment_id → поля CoreDecision сверх Decision (questions, expires_at, can_confirm_from, …)."""
 
@@ -112,6 +117,9 @@ class FakeCore:
 
     def report_outcome(self, payment_id: str, outcome: OutcomeKind, occurred_at: datetime) -> None:
         self._up("outcome")
+        self.calls.append(("outcome", payment_id))
+        if self.outcome_rejects:
+            raise CoreRejected("ядро отклонило POST /v1/payments/x/outcome: уже записан другой исход", 409)
         self.outcomes.append((payment_id, outcome, occurred_at))
 
     def send_label(self, label: LabelRow) -> None:
@@ -122,6 +130,8 @@ class FakeCore:
         self._up("watchlist")
         if self.watchlist_down:
             raise CoreUnavailable("ядро недоступно (watchlist)")
+        if self.watchlist_rejects:
+            raise CoreRejected("ядро отклонило POST /v1/watchlist: решения по платежу нет", 404)
         self.watchlist.append(entry)
 
     def challenge_info(self, flow_id: FlowId) -> ChallengeInfo | None:

@@ -4,7 +4,8 @@
 строках частей < k, у которых метка известна до начала части k (``label_known_at`` < начала):
 у такой строки метка таблицы и есть действующая на этот момент (позже неё меток нет). Счета,
 которые есть в части k, в обучение её модели не входят (группа = account_id): иначе модель
-запоминает счёт и его будущую метку. Внутри истории train/valid делятся так же по счетам.
+запоминает счёт и его будущую метку. Внутри истории train/valid делятся так же по счетам. Цель — как в train_mule (select_rows):
+снимки дропа раньше label_event_time в обучение фолдов не входят (оценку получают, как все строки).
 """
 
 from __future__ import annotations
@@ -26,7 +27,6 @@ from ti.contracts import (
     read_feature_table,
     write_feature_table,
 )
-from ti.training import _calibration as cal
 from ti.training._data import (
     GROUP_COLUMN,
     check_table,
@@ -43,7 +43,7 @@ def _fold_score(
     hist_x: pd.DataFrame, hist_y: pd.Series, hist_rows: pd.DataFrame, score_x: pd.DataFrame, categorical: list[str],
     params: TrainingParams,
 ) -> np.ndarray | None:
-    """Обучить модель 3 на истории (train/valid по счетам и времени, та же калибровка) и оценить часть."""
+    """Обучить модель 3 на истории (train/valid по счетам и времени) и оценить часть сырой вероятностью."""
     f_train, f_valid = params.split_fractions[0], params.split_fractions[1]
     split = group_time_split(hist_rows, [f_train, f_valid], names=["train", "valid"], target=hist_y)
     tr, va = split.parts["train"], split.parts["valid"]
@@ -54,9 +54,7 @@ def _fold_score(
             return None
     fitted = fit(hist_x.iloc[tr], hist_y.iloc[tr], hist_x.iloc[va], hist_y.iloc[va], categorical, params,
                  multiclass=False)
-    calibrator, _ = cal.fit_binary(raw_proba(fitted, hist_x.iloc[va], multiclass=False),
-                                   hist_y.iloc[va].to_numpy(dtype=int), params)
-    return cal.apply_binary(calibrator, raw_proba(fitted, score_x, multiclass=False))
+    return raw_proba(fitted, score_x, multiclass=False)
 
 
 def time_parts(times: pd.Series, n_parts: int) -> list[np.ndarray]:

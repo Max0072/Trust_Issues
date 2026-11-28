@@ -19,8 +19,8 @@ def payment():
 
 def test_protocol(store: FileStore) -> None:
     s: GuardStore = store  # проверка типа протоколом (mypy) и наличия методов
-    for name in ("transaction", "get_payment", "put_payment", "next_case_id", "get_case", "put_case",
-                 "find_case", "list_cases", "append_log", "read_log", "ping"):
+    for name in ("transaction", "get_payment", "put_payment", "unsettled_payments", "next_case_id", "get_case",
+                 "put_case", "find_case", "payment_cases", "list_cases", "append_log", "read_log", "ping"):
         assert callable(getattr(s, name))
     assert s.ping()
 
@@ -37,6 +37,26 @@ def test_payment_roundtrip_and_reopen(store: FileStore) -> None:
 def test_ids_are_safe(store: FileStore) -> None:
     with pytest.raises(ValueError):
         store.get_payment("../etc/passwd")
+    with pytest.raises(ValueError):  # «$» пропускал перевод строки в конце: файл «abc\n.json»
+        store.get_payment("abc\n")
+    with pytest.raises(ValueError):
+        store.put_payment(stopped_payment(payment_id="pay_1\n"))
+
+
+def test_unsettled_payments_and_payment_cases(store: FileStore) -> None:
+    from guard.contracts import FinalState
+
+    open_ = stopped_payment(payment_id="p_open")
+    pending = stopped_payment(payment_id="p_pending", final=FinalState.CANCELLED, final_at=T0)
+    done = stopped_payment(payment_id="p_done", final=FinalState.CANCELLED, final_at=T0, outcome_reported=True)
+    for p in (open_, pending, done):
+        store.put_payment(p)
+    assert sorted(p.payment_id for p in store.unsettled_payments()) == ["p_open", "p_pending"]
+    store.put_case(make_case("case_000001", payment_id="p_open"))
+    store.put_case(make_case("case_000002", "REVIEW_REQUEST", payment_id="p_open", status="RESOLVED"))
+    store.put_case(make_case("case_000003", payment_id="other"))
+    assert [c.case_id for c in store.payment_cases("p_open")] == ["case_000001"]
+    assert len(store.payment_cases("p_open", open_only=False)) == 2
 
 
 def test_cases_filter_page_order(store: FileStore) -> None:

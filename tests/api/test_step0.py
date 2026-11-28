@@ -19,7 +19,7 @@ from typer.testing import CliRunner
 
 from ti.api import create_app, pipeline, routes
 from ti.api.deps import ReadSvc
-from ti.api.pipeline import Settings
+from ti.api.pipeline import NotReady, Settings
 from ti.api.service import AuthConfig
 from ti.cli import app as cli_app
 from ti.contracts import Decision, read_decision_log, paths
@@ -41,14 +41,6 @@ def empty(tmp_path: Path) -> Settings:
     return Settings(data_root=tmp_path / "data", iban_hash_key=IBAN_KEY)
 
 
-@pytest.fixture
-def released(tmp_path: Path) -> Settings:
-    """Существующая установка: данные образца, выпуск 0001 действует, режима в состоянии ещё нет."""
-    root = tmp_path / "data"
-    shutil.copytree(FIX / "data", root)
-    return Settings(data_root=root, iban_hash_key=IBAN_KEY)
-
-
 def req(case: str = "maria_safe_account", **upd: object) -> dict:
     return {**control_requests()[case], **upd}
 
@@ -58,43 +50,42 @@ def req(case: str = "maria_safe_account", **upd: object) -> dict:
 
 def test_new_install_is_shadow_and_live_needs_champion(empty: Settings) -> None:
     with _client(empty) as c:
-        m = c.get("/v1/mode", headers=READ).json()
+        m = c.get("/v1/settings/mode", headers=READ).json()
         assert m["mode"] == "SHADOW" and m["live_allowed"] is False and m["live_blockers"]
-        r = c.put("/v1/mode", json={"mode": "LIVE"}, headers=ADMIN)
+        r = c.put("/v1/settings/mode", json={"mode": "LIVE"}, headers=ADMIN)
         assert r.status_code == 409 and r.json()["error"] == "mode_conflict"
         assert "CHAMPION" in r.json()["message"]
-        assert c.get("/v1/mode", headers=DATA).json()["mode"] == "SHADOW"
+        assert c.get("/v1/settings/mode", headers=DATA).json()["mode"] == "SHADOW"
 
-        d = c.post("/v1/decision", json=req(), headers=DATA).json()
-        assert d["degraded"] is True and d["mode"] == "SHADOW" and d["applied_action"] == "ALLOW"
+        r = c.post("/v1/decisions", json=req(), headers=DATA)
+        assert r.status_code == 503 and r.json()["error"] == "not_ready"  # без моделей решений нет
         assert c.get("/healthz", headers=READ).json()["service_mode"] == "SHADOW"
-        assert c.put("/v1/mode", json={"mode": "SHADOW", "reason": "тест"}, headers=ADMIN).status_code == 200
-    rec = read_decision_log(paths.decision_log_dir(empty.data_root))[-1]
-    assert rec.decision.mode == "SHADOW" and rec.decision.applied_action == "ALLOW"
+        assert c.put("/v1/settings/mode", json={"mode": "SHADOW", "reason": "тест"}, headers=ADMIN).status_code == 200
+    assert read_decision_log(paths.decision_log_dir(empty.data_root)) == []
 
 
 def test_mode_switch_persists_and_drives_applied_action(released: Settings) -> None:
     with _client(released) as c:
-        m = c.get("/v1/mode", headers=DATA).json()
+        m = c.get("/v1/settings/mode", headers=DATA).json()
         assert m["mode"] == "LIVE" and m["changed_by"] == "system"  # выпуск уже действовал: прежнее поведение
-        live = c.post("/v1/decision", json=req(), headers=DATA).json()
+        live = c.post("/v1/decisions", json=req(), headers=DATA).json()
         assert live["mode"] == "LIVE" and live["applied_action"] == live["decision"]
         assert live["decision"] != "ALLOW"  # Мария: остановленный платёж
 
-        r = c.put("/v1/mode", json={"mode": "SHADOW", "reason": "пилот"}, headers=ADMIN)
+        r = c.put("/v1/settings/mode", json={"mode": "SHADOW", "reason": "пилот"}, headers=ADMIN)
         assert r.status_code == 200 and r.json()["mode"] == "SHADOW" and r.json()["reason"] == "пилот"
-        shadow = c.post("/v1/decision", json=req(payment_id="pmt_shadow_1"), headers=DATA).json()
+        shadow = c.post("/v1/decisions", json=req(payment_id="pmt_shadow_1"), headers=DATA).json()
         assert shadow["mode"] == "SHADOW" and shadow["applied_action"] == "ALLOW"
         assert shadow["decision"] == live["decision"]  # сервис решает так же, банк применяет ALLOW
 
     with _client(released) as c:  # рестарт: режим из хранилища состояния
-        assert c.get("/v1/mode", headers=READ).json()["mode"] == "SHADOW"
-        assert c.put("/v1/mode", json={"mode": "LIVE"}, headers=ADMIN).json()["mode"] == "LIVE"
+        assert c.get("/v1/settings/mode", headers=READ).json()["mode"] == "SHADOW"
+        assert c.put("/v1/settings/mode", json={"mode": "LIVE"}, headers=ADMIN).json()["mode"] == "LIVE"
         # повтор платежа — прежнее решение, в прежнем режиме
-        again = c.post("/v1/decision", json=req(payment_id="pmt_shadow_1"), headers=DATA).json()
+        again = c.post("/v1/decisions", json=req(payment_id="pmt_shadow_1"), headers=DATA).json()
         assert again["decision_id"] == shadow["decision_id"] and again["applied_action"] == "ALLOW"
         # запрос с mode=SHADOW в LIVE — итог SHADOW
-        r = c.post("/v1/decision", json=req(payment_id="pmt_req_shadow", mode="SHADOW"), headers=DATA).json()
+        r = c.post("/v1/decisions", json=req(payment_id="pmt_req_shadow", mode="SHADOW"), headers=DATA).json()
         assert r["mode"] == "SHADOW" and r["applied_action"] == "ALLOW"
 
     log = {r.payment_id: r for r in read_decision_log(paths.decision_log_dir(released.data_root))}
@@ -109,20 +100,20 @@ def test_fresh_install_bootstrapped_by_cli_stays_shadow(empty: Settings) -> None
     res = pipeline.run_bootstrap(UPLOAD, empty, actor="test", force=True)
     assert res.promoted
     with _client(empty) as c:
-        m = c.get("/v1/mode", headers=READ).json()
+        m = c.get("/v1/settings/mode", headers=READ).json()
         assert m["mode"] == "SHADOW" and m["live_allowed"] is True
-        assert c.put("/v1/mode", json={"mode": "LIVE"}, headers=ADMIN).json()["mode"] == "LIVE"
-        d = c.post("/v1/decision", json=req(), headers=DATA).json()
+        assert c.put("/v1/settings/mode", json={"mode": "LIVE"}, headers=ADMIN).json()["mode"] == "LIVE"
+        d = c.post("/v1/decisions", json=req(), headers=DATA).json()
         assert d["mode"] == "LIVE" and d["applied_action"] == d["decision"]
 
 
 def test_config_shadow_makes_decision_shadow(released: Settings) -> None:
     with _client(released) as c:
-        cfg = c.get("/v1/decision-config", headers=READ).json()
-        r = c.put("/v1/decision-config", json={**cfg, "mode": "SHADOW"}, headers=ADMIN)
+        cfg = c.get("/v1/settings/decision-config", headers=READ).json()
+        r = c.put("/v1/settings/decision-config", json={**cfg, "mode": "SHADOW"}, headers=ADMIN)
         assert r.status_code == 200, r.text
-        assert c.get("/v1/mode", headers=READ).json()["mode"] == "LIVE"
-        d = c.post("/v1/decision", json=req(payment_id="pmt_cfg_shadow"), headers=DATA).json()
+        assert c.get("/v1/settings/mode", headers=READ).json()["mode"] == "LIVE"
+        d = c.post("/v1/decisions", json=req(payment_id="pmt_cfg_shadow"), headers=DATA).json()
         assert d["mode"] == "SHADOW" and d["applied_action"] == "ALLOW"
 
 
@@ -130,25 +121,56 @@ def test_answers_keep_mode_and_applied_action(released: Settings) -> None:
     from .test_release_and_journal import alarming
 
     with _client(released) as c:
-        d = c.post("/v1/decision", json=req("andreas_new_iban", payment_id="pmt_ans_live"), headers=DATA).json()
+        d = c.post("/v1/decisions", json=req("andreas_new_iban", payment_id="pmt_ans_live"), headers=DATA).json()
         if d["decision"] != "CHALLENGE":
             pytest.skip(f"на моделях образца решение {d['decision']}, а не CHALLENGE")
-        up = c.post(f"/v1/decision/{d['decision_id']}/answers", json=alarming(c, d), headers=DATA).json()
+        up = c.post(f"/v1/decisions/{d['decision_id']}/answers", json=alarming(c, d), headers=DATA).json()
         assert up["mode"] == "LIVE" and up["applied_action"] == up["decision"]
-        c.put("/v1/mode", json={"mode": "SHADOW"}, headers=ADMIN)
-        s = c.post("/v1/decision", json=req("andreas_new_iban", payment_id="pmt_ans_shadow"), headers=DATA).json()
-        up = c.post(f"/v1/decision/{s['decision_id']}/answers", json=alarming(c, s), headers=DATA).json()
+        c.put("/v1/settings/mode", json={"mode": "SHADOW"}, headers=ADMIN)
+        s = c.post("/v1/decisions", json=req("andreas_new_iban", payment_id="pmt_ans_shadow"), headers=DATA).json()
+        up = c.post(f"/v1/decisions/{s['decision_id']}/answers", json=alarming(c, s), headers=DATA).json()
         assert up["mode"] == "SHADOW" and up["applied_action"] == "ALLOW"
 
 
-def test_live_refused_while_degraded(released: Settings) -> None:
-    """Выпуск в реестре есть, но не грузится (нет пакета модели) → деградация → 409."""
+def test_live_refused_while_models_not_loaded(released: Settings) -> None:
+    """Выпуск в реестре есть, но не грузится (нет пакета модели) → LIVE нельзя (409), решения 503."""
     shutil.rmtree(paths.model_package_dir("fraud-0001", released.data_root))
     released.data_root.joinpath("state").mkdir()
     with _client(released) as c:
-        c.put("/v1/mode", json={"mode": "SHADOW"}, headers=ADMIN)
-        r = c.put("/v1/mode", json={"mode": "LIVE"}, headers=ADMIN)
-        assert r.status_code == 409 and "деградации" in r.json()["message"]
+        assert c.get("/v1/settings/mode", headers=READ).json()["mode"] == "SHADOW"  # выпуск не загрузился
+        r = c.put("/v1/settings/mode", json={"mode": "LIVE"}, headers=ADMIN)
+        assert r.status_code == 409 and "модели не загружены" in r.json()["message"]
+        r = c.post("/v1/decisions", json=req(), headers=DATA)
+        assert r.status_code == 503 and r.json()["reason"] == NotReady.LOAD_FAILED
+        assert c.get("/readyz").status_code == 503
+
+
+def test_live_and_models_broken_after_restart(released: Settings) -> None:
+    """LIVE записан, после перезапуска пакет модели не грузится: режим остаётся LIVE, решения 503,
+    готовность — в состоянии сервиса и в аудите (role system)."""
+    with _client(released) as c:
+        assert c.get("/v1/settings/mode", headers=READ).json()["mode"] == "LIVE"
+        assert c.post("/v1/decisions", json=req(), headers=DATA).status_code == 200
+    shutil.rmtree(paths.model_package_dir("fraud-0001", released.data_root))
+    with _client(released) as c:
+        assert c.get("/v1/settings/mode", headers=READ).json()["mode"] == "LIVE"  # режим не подменён
+        r = c.post("/v1/decisions", json=req(payment_id="pay_after_restart"), headers=DATA)
+        assert r.status_code == 503 and r.json()["reason"] == NotReady.LOAD_FAILED
+        h = c.get("/healthz", headers=READ).json()
+        assert h["ready"] is False and h["service_mode"] == "LIVE" and "fraud-0001" in h["reason_detail"]
+    st = pipeline.storage(released).state.get(pipeline.READINESS_KEY)
+    assert st["ready"] is False and st["mode"] == "LIVE" and st["reason"] == NotReady.LOAD_FAILED
+    ev = [e for e in pipeline.storage(released).audit.list(limit=1000).items if e.action == "readiness"]
+    assert ev and ev[-1].detail["live_without_models"] is True and ev[-1].actor.startswith("system")
+    assert not any(r.payment_id == "pay_after_restart"
+                   for r in read_decision_log(paths.decision_log_dir(released.data_root)))
+
+
+def test_initial_mode_without_loadable_release_is_shadow(released: Settings) -> None:
+    from ti.contracts import DecisionMode
+
+    assert pipeline._initial_mode(released, ready=True).mode == DecisionMode.LIVE
+    assert pipeline._initial_mode(released, ready=False).mode == DecisionMode.SHADOW
 
 
 def test_decision_contract_has_applied_action() -> None:
@@ -164,29 +186,29 @@ def test_decision_contract_has_applied_action() -> None:
 
 def test_read_key_reads_only(released: Settings) -> None:
     with _client(released) as c:
-        for path in ("/v1/mode", "/v1/models", "/v1/datasets", "/v1/decision-config", "/v1/monitoring",
+        for path in ("/v1/settings/mode", "/v1/models", "/v1/datasets", "/v1/settings/decision-config", "/v1/monitoring",
                      "/v1/training-runs/tr_0001"):
             for h in (READ, DATA, ADMIN):
                 assert c.get(path, headers=h).status_code == 200, (path, h)
             assert c.get(path).status_code == 401
             assert c.get(path, headers={"X-API-Key": "wrong"}).status_code == 401
         assert "service_mode" in c.get("/healthz", headers=READ).json()
-        writes = [("post", "/v1/decision", req()), ("post", "/v1/datasets", None), ("put", "/v1/mode", {"mode": "SHADOW"}),
+        writes = [("post", "/v1/decisions", req()), ("post", "/v1/datasets", None), ("put", "/v1/settings/mode", {"mode": "SHADOW"}),
                   ("post", "/v1/labels", {"labels": []}), ("post", "/v1/models/fraud-0001/approve", None),
-                  ("post", "/v1/training-runs", None), ("post", "/v1/decision-config/simulate", None)]
+                  ("post", "/v1/training-runs", None), ("post", "/v1/settings/decision-config/simulate", None)]
         for method, path, body in writes:
             r = getattr(c, method)(path, headers=READ, **({"json": body} if body is not None else {}))
             assert r.status_code == 403, (path, r.status_code)
-        assert c.put("/v1/mode", json={"mode": "SHADOW"}, headers=DATA).status_code == 403
-        assert c.post("/v1/decision", json=req(), headers=DATA).status_code == 200
+        assert c.put("/v1/settings/mode", json={"mode": "SHADOW"}, headers=DATA).status_code == 403
+        assert c.post("/v1/decisions", json=req(), headers=DATA).status_code == 200
 
 
 def test_read_key_alone_enables_auth(empty: Settings) -> None:
     auth = AuthConfig(read_key=READ_KEY)
     assert auth.enabled and "set" in repr(auth) and READ_KEY not in repr(auth)
     with TestClient(create_app(empty, auth)) as c:
-        assert c.get("/v1/mode").status_code == 401
-        assert c.get("/v1/mode", headers=READ).status_code == 200
+        assert c.get("/v1/settings/mode").status_code == 401
+        assert c.get("/v1/settings/mode", headers=READ).status_code == 200
         assert c.post("/v1/datasets", headers=READ).status_code == 403
 
 
@@ -227,7 +249,7 @@ def test_new_router_plugs_in_with_one_line(empty: Settings, monkeypatch: pytest.
     with _client(empty) as c:
         assert c.get("/v1/_probe", headers=READ).json() == {"storage": "files", "watchlist": 0}
         assert c.get("/v1/_probe/boom", headers=READ).status_code == 418
-        assert c.get("/v1/mode", headers=READ).status_code == 200
+        assert c.get("/v1/settings/mode", headers=READ).status_code == 200
 
 
 # --- хранилища за слоем сборки ---------------------------------------------------------
@@ -278,13 +300,13 @@ def test_service_on_postgres_after_migrate(released: Settings, pg_url: str, monk
     with _client(s) as c:
         h = c.get("/healthz", headers=READ).json()
         assert h["storage"] == "postgres" and h["models_loaded"] is True
-        c.put("/v1/mode", json={"mode": "SHADOW"}, headers=ADMIN)
-        d = c.post("/v1/decision", json=req(payment_id="pmt_pg_1"), headers=DATA).json()
+        c.put("/v1/settings/mode", json={"mode": "SHADOW"}, headers=ADMIN)
+        d = c.post("/v1/decisions", json=req(payment_id="pmt_pg_1"), headers=DATA).json()
         assert d["applied_action"] == "ALLOW"
         assert c.get("/v1/models", headers=READ).json()["active"]["decision_config_version"] == "dc-0001"
         assert c.get("/v1/monitoring", headers=READ).status_code == 200
     assert {p: p.stat().st_size for p in log_files} == sizes
     with _client(s) as c:
-        assert c.get("/v1/mode", headers=READ).json()["mode"] == "SHADOW"
-        again = c.post("/v1/decision", json=req(payment_id="pmt_pg_1"), headers=DATA).json()
+        assert c.get("/v1/settings/mode", headers=READ).json()["mode"] == "SHADOW"
+        again = c.post("/v1/decisions", json=req(payment_id="pmt_pg_1"), headers=DATA).json()
         assert again["decision_id"] == d["decision_id"]

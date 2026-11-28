@@ -6,7 +6,8 @@
 
 - :func:`catalog` / :func:`section` — каталог для ``GET /v1/settings``;
 - :func:`help_text` — справка ``GET /v1/settings/help``;
-- :func:`apply_changes` — правка списком :class:`Change` (``PATCH /v1/decision-config``);
+- :func:`apply_changes` — правка списком :class:`Change` (``PATCH /v1/settings/decision-config``);
+- :func:`check_config` — те же проверки для конфигурации целиком (``PUT /v1/settings/decision-config``);
 - :func:`diff` — разница двух версий по путям каталога.
 
 Импортирует только ti.contracts.
@@ -22,11 +23,12 @@ from ti.contracts import DecisionConfig, ServiceModeState
 from ti.settings import _meta as M
 from ti.settings._catalog import config_sections, diff, flatten, split_description, type_info, walk
 from ti.settings._help import help_text
-from ti.settings._patch import Change, PatchResult, SettingsError, apply_changes, with_thresholds
+from ti.settings._patch import Change, PatchResult, SettingsError, apply_changes, check_config, with_thresholds
 from ti.settings._paths import PathError, parse_path
 
 __all__ = [
-    "Change", "PatchResult", "PathError", "SECTION_IDS", "SettingsError", "apply_changes", "catalog", "diff",
+    "Change", "PatchResult", "PathError", "SECTION_IDS", "SettingsError", "apply_changes", "catalog", "check_config",
+    "diff",
     "flatten", "help_text", "parse_path", "section", "split_description", "walk", "with_thresholds",
 ]
 
@@ -88,7 +90,7 @@ def catalog(
         sid = meta["id"]
         s: dict[str, Any] = {**meta, "status": "available", "groups": by_section[sid]["groups"],
                              "settings": list(by_section[sid]["settings"])}
-        if sid == "mode":
+        if sid == M.MODE_SECTION:
             s["settings"].insert(0, _mode_entry(service_mode))
         if sid == "retrain":
             if retrain is None:

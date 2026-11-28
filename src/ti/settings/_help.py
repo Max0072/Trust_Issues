@@ -1,4 +1,4 @@
-"""Короткая справка по слою решений: порядок, что работает без моделей, типовые сценарии."""
+"""Короткая справка по слою решений: порядок, что работает без моделей (всё, кроме решений), типовые сценарии."""
 
 from __future__ import annotations
 
@@ -26,23 +26,28 @@ ORDER = [
 
 WITHOUT_MODELS = {
     "works": [
-        bi("перевод себе (own_account_action)", "own-account transfers (own_account_action)"),
-        bi("watchlist (watchlist.*)", "watchlist (watchlist.*)"),
-        bi("режим сервиса SHADOW/LIVE (LIVE только с выпущенными моделями)",
-           "service mode SHADOW/LIVE (LIVE only with released models)"),
-        bi("сценарий вопросов по умолчанию (challenge.default_flow), тревожные ответы, срок ответа",
-           "default question flow (challenge.default_flow), alarming answers, answer deadline"),
-        bi("длительность паузы для пауз от watchlist", "pause length for watchlist pauses"),
+        bi("загрузка данных и метки (POST /v1/datasets, /v1/labels), исходы платежей",
+           "data uploads and labels (POST /v1/datasets, /v1/labels), payment outcomes"),
+        bi("обучение, одобрение и выпуск моделей", "training, approval and model release"),
+        bi("каталог настроек, режим сервиса SHADOW (LIVE — только с загруженными моделями), политика переобучения",
+           "settings catalog, SHADOW service mode (LIVE only with models loaded), retraining policy"),
+        bi("чтение (журнал решений, watchlist, алерты, мониторинг), аудит", "reads (decision log, watchlist, alerts, "
+           "monitoring), audit"),
     ],
     "needs_models": [
-        bi("бюджеты и пороги — модель fraud (без неё оценки риска нет)", "budgets and thresholds — fraud model"),
+        bi("решения по платежам и ответы на вопросы (POST /v1/decisions, …/answers): без загруженных моделей — "
+           "503 not_ready, в журнал ничего не пишется", "payment decisions and answers (POST /v1/decisions, "
+           "…/answers): without loaded models — 503 not_ready, nothing is logged"),
+        bi("бюджеты и пороги — модель fraud", "budgets and thresholds — fraud model"),
         bi("выбор сценария по типу схемы — модель scam_type", "flow by scam type — scam_type model"),
         bi("пороги счетов-дропов, исключение по mule_score — модель mule", "mule thresholds, mule_score exception — mule model"),
     ],
-    "note": bi("Без выпущенных моделей сервис работает в режиме деградации: только жёсткие правила. Правка "
-               "конфигурации (PATCH) требует выпуска: пороги привязаны к версиям моделей.",
-               "Without released models the service runs degraded: hard rules only. Editing the config (PATCH) "
-               "needs a release: thresholds are tied to model versions."),
+    "note": bi("Решений без моделей нет: пока выпущенные модели не загружены (нет CHAMPION, пакет не загрузился, "
+               "несовместимая версия), /readyz отвечает 503, /healthz — 200 с ready=false и причиной. Правка "
+               "конфигурации (PATCH/PUT) требует выпуска: пороги привязаны к версиям моделей.",
+               "There are no decisions without models: until released models are loaded (no CHAMPION, the package "
+               "failed to load, incompatible version) /readyz answers 503 and /healthz 200 with ready=false and a "
+               "reason. Editing the config (PATCH/PUT) needs a release: thresholds are tied to model versions."),
 }
 
 SCENARIOS: list[dict[str, Any]] = [
@@ -83,15 +88,15 @@ SCENARIOS: list[dict[str, Any]] = [
                  "decisions without applying them."),
      "settings": ["service.mode", "mode"]},
     {"id": "undo", "title": bi("Откатить правку", "Undo a change"),
-     "steps": bi("GET /v1/decision-config/versions — история; POST /v1/decision-config/versions/{version}/activate — "
+     "steps": bi("GET /v1/settings/decision-config/versions — история; POST /v1/settings/decision-config/versions/{version}/activate — "
                  "вернуть прежнюю.",
-                 "GET /v1/decision-config/versions — history; POST /v1/decision-config/versions/{version}/activate — "
+                 "GET /v1/settings/decision-config/versions — history; POST /v1/settings/decision-config/versions/{version}/activate — "
                  "restore a previous one."),
      "settings": []},
 ]
 
 PATCH_FORMAT = {
-    "route": "PATCH /v1/decision-config[?dry_run=true]",
+    "route": "PATCH /v1/settings/decision-config[?dry_run=true]",
     "key": "admin",
     "body": {"comment": "зачем меняем (обязательно)",
              "changes": [{"path": "segments[retail_payment].materiality_min_amount_eur", "value": 1500}],
@@ -121,10 +126,10 @@ def help_text() -> dict[str, Any]:
         "routes": {
             "catalog": "GET /v1/settings (read)",
             "section": "GET /v1/settings/{section} (read)",
-            "edit": "PATCH /v1/decision-config (admin)",
-            "versions": "GET /v1/decision-config/versions (read)",
-            "activate": "POST /v1/decision-config/versions/{version}/activate (admin)",
-            "mode": "PUT /v1/mode (admin)",
-            "retrain_policy": "PUT /v1/monitoring/policy (admin)",
+            "edit": "PATCH /v1/settings/decision-config (admin)",
+            "versions": "GET /v1/settings/decision-config/versions (read)",
+            "activate": "POST /v1/settings/decision-config/versions/{version}/activate (admin)",
+            "mode": "PUT /v1/settings/mode (admin)",
+            "retrain_policy": "PUT /v1/settings/retraining-policy (admin)",
         },
     }

@@ -10,8 +10,8 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from ti.contracts import DecisionConfig
 from ti.settings import _meta as M
-from ti.settings._catalog import Leaf, editable_leaves, type_info, walk
-from ti.settings._paths import PathError, loc_to_path, parse_path, set_path
+from ti.settings._catalog import Leaf, editable_leaves, flatten, type_info, walk
+from ti.settings._paths import MISSING, PathError, get_path, loc_to_path, parse_path, set_path
 
 
 class Change(BaseModel):
@@ -166,6 +166,31 @@ def apply_changes(config: DecisionConfig, changes: list[Change]) -> PatchResult:
     bud = [s.name for s in new.segments
            if s.name not in thr and any(p.startswith(f"segments[{s.name}].budgets.") for p in touched)]
     return PatchResult(config=new, paths=touched, budget_segments=bud, threshold_segments=thr)
+
+
+def check_config(config: DecisionConfig, base: DecisionConfig | None = None) -> list[str]:
+    """Проверки PATCH для конфигурации целиком (PUT /v1/settings/decision-config): пределы каталога и
+    согласованность — для настроек, отличающихся от ``base`` (нет ``base`` — для всех). Ошибка →
+    SettingsError со всеми ошибками сразу. Возвращает проверенные пути."""
+    leaves = editable_leaves(config)
+    data = config.model_dump(mode="json", by_alias=True)
+    if base is None:
+        touched = list(leaves)
+    else:
+        names = [s.name for s in config.segments]
+        before, after = flatten(base, names), flatten(config, names)
+        touched = [p for p in leaves if before.get(p, MISSING) != after.get(p, MISSING)]
+    errors: list[dict[str, Any]] = []
+    for path in touched:
+        value = get_path(data, parse_path(path))
+        if value is MISSING:
+            continue
+        if (msg := _check_value(path, leaves[path], value)) is not None:
+            errors.append(_err(path, msg, leaves[path], value))
+    errors += _cross_checks(config, touched, leaves)
+    if errors:
+        raise SettingsError(errors)
+    return touched
 
 
 def _all_paths(config: DecisionConfig) -> list[str]:

@@ -6,17 +6,21 @@ from __future__ import annotations
 
 from typing import Any
 
-PATCH_ROUTE = {"method": "PATCH", "route": "/v1/decision-config", "key": "admin"}
-MODE_ROUTE = {"method": "PUT", "route": "/v1/mode", "key": "admin"}
-RETRAIN_ROUTE = {"method": "PUT", "route": "/v1/monitoring/policy", "key": "admin"}
+PATCH_ROUTE = {"method": "PATCH", "route": "/v1/settings/decision-config", "key": "admin"}
+MODE_ROUTE = {"method": "PUT", "route": "/v1/settings/mode", "key": "admin"}
+RETRAIN_ROUTE = {"method": "PUT", "route": "/v1/settings/retraining-policy", "key": "admin"}
 
 
 def bi(ru: str, en: str) -> dict[str, str]:
     return {"ru": ru, "en": en}
 
 
+MODE_SECTION = "service-mode"
+"""Раздел каталога «режим сервиса» (GET /v1/settings/service-mode; сам режим меняется PUT /v1/settings/mode).
+Не ``mode``: GET /v1/settings/mode — маршрут режима, раздел каталога с ним не совпадает."""
+
 SECTIONS: list[dict[str, Any]] = [
-    {"id": "mode", "title": bi("Режим сервиса", "Service mode"),
+    {"id": MODE_SECTION, "title": bi("Режим сервиса", "Service mode"),
      "summary": bi("Тестирование (SHADOW) или бой (LIVE): применяет ли банк решения.",
                    "Testing (SHADOW) or live (LIVE): whether the bank applies decisions.")},
     {"id": "budgets", "title": bi("Бюджеты трения", "Friction budgets"),
@@ -52,7 +56,7 @@ SECTIONS: list[dict[str, Any]] = [
 SECTION_IDS = [s["id"] for s in SECTIONS]
 
 FIELD_SECTION: dict[str, str] = {
-    "DecisionConfig.mode": "mode",
+    "DecisionConfig.mode": MODE_SECTION,
     "Budgets.challenge_or_above": "budgets",
     "Budgets.cooling_off_or_above": "budgets",
     "Budgets.hold_cases_per_day": "budgets",
@@ -199,10 +203,11 @@ SERVICE_MODE = {
     "title": bi("Режим сервиса", "Service mode"),
     "description": bi(
         "SHADOW — тестирование: решения считаются и пишутся в журнал, банк применяет ALLOW. LIVE — бой: банк "
-        "применяет решение. Новая установка стартует в SHADOW; в LIVE нельзя без выпущенных моделей и в режиме "
-        "деградации.",
+        "применяет решение. Новая установка стартует в SHADOW; в LIVE нельзя, пока выпущенные модели не "
+        "загружены (без них решения не принимаются вовсе: 503 not_ready).",
         "SHADOW — testing: decisions are computed and logged, the bank applies ALLOW. LIVE — the bank applies "
-        "the decision. A new install starts in SHADOW; LIVE needs released models and no degraded mode."),
+        "the decision. A new install starts in SHADOW; LIVE needs released models loaded (without them no "
+        "decisions are made at all: 503 not_ready)."),
     "applies": bi("Сразу, для следующих платежей.", "Immediately, for next payments."),
 }
 

@@ -34,6 +34,7 @@ const REASONS = {
   MULE_NETWORK: "Linked to known mule accounts",
   ACCOUNT_TAKEOVER: "Contacts or device changed recently",
   PAYEE_ON_WATCHLIST: "The payee is on the confirmed mule list",
+  SUPPLIER_IBAN_CHANGED: "This supplier's bank details have changed",
   CUSTOMER_ANSWER: "One of your answers matches a scam pattern",
 };
 

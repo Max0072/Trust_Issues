@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import os
+import tempfile
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -14,6 +17,7 @@ from ti.contracts import (
     dataset_entity_path,
     read_dataset_entity,
 )
+from ti.contracts import paths
 
 # Сущности, которые нужны расчёту признаков (decisions в модели не идут).
 FEATURE_ENTITIES: tuple[str, ...] = (
@@ -84,9 +88,78 @@ def to_utc(t: datetime) -> datetime:
     return t.astimezone(timezone.utc)
 
 
+MEMORY_LIMIT_ENV = "TI_DUCKDB_MEMORY_LIMIT"
+"""Лимит памяти DuckDB на одно соединение: строка DuckDB ('8GB', '512MiB') или доля памяти
+машины ('60%'). По умолчанию — :data:`DEFAULT_MEMORY_SHARE` памяти машины (или контейнера)."""
+TEMP_DIR_ENV = "TI_DUCKDB_TEMP_DIR"
+"""Каталог сброса промежуточных данных на диск. По умолчанию ``<TI_DATA_DIR>/tmp/duckdb``."""
+DEFAULT_MEMORY_SHARE = 0.6
+
+
+def _total_memory_bytes() -> int | None:
+    """Память машины; в контейнере — лимит cgroup, если он меньше."""
+    total: int | None = None
+    try:
+        total = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
+    except (AttributeError, OSError, ValueError):
+        total = None
+    for path in ("/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes"):
+        try:
+            raw = Path(path).read_text().strip()
+        except OSError:
+            continue
+        if raw.isdigit() and int(raw) > 0:
+            total = int(raw) if total is None else min(total, int(raw))
+    return total
+
+
+def memory_limit() -> str | None:
+    """Значение ``memory_limit`` для DuckDB из окружения (None — оставить умолчание DuckDB)."""
+    raw = os.environ.get(MEMORY_LIMIT_ENV, "").strip()
+    share = DEFAULT_MEMORY_SHARE
+    if raw and not raw.endswith("%"):
+        return raw
+    if raw:
+        share = float(raw[:-1]) / 100.0
+        if not 0 < share <= 1:
+            raise ValueError(f"{MEMORY_LIMIT_ENV}={raw!r}: доля должна быть в (0%, 100%]")
+    total = _total_memory_bytes()
+    if total is None:
+        return None
+    return f"{max(64, int(total * share) // 2**20)}MiB"
+
+
+def temp_directory() -> Path:
+    raw = os.environ.get(TEMP_DIR_ENV, "").strip()
+    return Path(raw) if raw else paths.data_dir() / "tmp" / "duckdb"
+
+
+def _quote(value: str) -> str:
+    return "'" + value.replace("'", "''") + "'"
+
+
 def connect(*, threads: int | None = None) -> duckdb.DuckDBPyConnection:
+    """Соединение DuckDB в памяти: UTC, лимит памяти, сброс на диск, без сохранения порядка вставки.
+
+    У каждого соединения свой подкаталог сброса: DuckDB создаёт его при первом сбросе и удаляет
+    при закрытии, поэтому параллельные соединения (процессы, потоки) не мешают друг другу.
+    Порядок строк результата запросы задают явно (ORDER BY), поэтому ``preserve_insertion_order``
+    выключен: так DuckDB меньше держит в памяти.
+    """
     con = duckdb.connect(":memory:")
     con.execute("SET TimeZone = 'UTC'")
+    limit = memory_limit()
+    if limit is not None:
+        con.execute(f"SET memory_limit = {_quote(limit)}")
+    base = temp_directory()
+    try:
+        base.mkdir(parents=True, exist_ok=True)
+    except OSError:  # TI_DATA_DIR только для чтения: системная временная папка
+        base = Path(tempfile.gettempdir()) / "ti-duckdb"
+        base.mkdir(parents=True, exist_ok=True)
+    spill = base / f"duckdb-{os.getpid()}-{uuid.uuid4().hex[:12]}"
+    con.execute(f"SET temp_directory = {_quote(str(spill))}")
+    con.execute("SET preserve_insertion_order = false")
     if threads is not None:
         con.execute(f"SET threads = {int(threads)}")
     return con

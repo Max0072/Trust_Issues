@@ -42,7 +42,7 @@ def decision_json(action: PA = PA.COOLING_OFF, **extra) -> dict:
 def test_decide_sends_key_and_parses() -> None:
     c, seen = client_with(lambda r: httpx.Response(200, json=decision_json(applied_action="ALLOW")))
     d = c.decide(PaymentRequest.model_validate(request_body()))
-    assert seen[0].url.path == "/v1/decision" and seen[0].headers["X-API-Key"] == "core-key"
+    assert seen[0].url.path == "/v1/decisions" and seen[0].headers["X-API-Key"] == "core-key"
     assert d.decision.decision == PA.COOLING_OFF and d.applied_action == PA.ALLOW and d.applied_action_from_core
 
 
@@ -64,7 +64,7 @@ def test_answers_outcome_labels_watchlist_paths() -> None:
     c.add_watchlist(WatchlistEntry(payment_id="pay_1", decision_id="dec_1", reason="FRAUD_CONFIRMED",
                                    case_id="case_2", added_at=T0))
     paths = [r.url.path for r in seen]
-    assert paths == ["/v1/decision/dec_1/answers", "/v1/payments/pay_1/outcome", "/v1/labels", "/v1/watchlist",
+    assert paths == ["/v1/decisions/dec_1/answers", "/v1/payments/pay_1/outcome", "/v1/labels", "/v1/watchlist",
                      "/v1/watchlist"]
     assert json.loads(seen[1].content)["outcome"] == "EXECUTED"
     assert json.loads(seen[2].content)["labels"][0]["label"] == "MULE"
@@ -126,7 +126,7 @@ def test_challenge_info_hides_alarming_flag() -> None:
          "answers": [{"code": "nobody", "alarming": False}, {"code": "bank_police_support", "alarming": True}]}]}}}
     c, seen = client_with(lambda r: httpx.Response(200, json=cfg))
     info = c.challenge_info(FlowId.SAFE_ACCOUNT_SCAM)
-    assert seen[0].url.path == "/v1/decision-config" and info.expires_after_minutes == 15
+    assert seen[0].url.path == "/v1/settings/decision-config" and info.expires_after_minutes == 15
     assert info.questions[0].options == ["nobody", "bank_police_support"]
     assert "alarming" not in info.model_dump_json()
     c, _ = client_with(lambda r: httpx.Response(404, json={"message": "нет конфигурации"}))

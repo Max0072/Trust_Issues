@@ -74,20 +74,21 @@ def test_bootstrap_force_then_decide(tmp_path: Path) -> None:
     r = runner.invoke(app, ["decide", "--request", str(req_file)], env=_env(root))
     assert r.exit_code == 0, r.output
     d = _json(r.stdout)
-    assert d["payment_id"] == req.payment_id and d["reasons"] and d["degraded"] is False
+    assert d["payment_id"] == req.payment_id and d["reasons"] and "degraded" not in d
     assert d["model_version"] == f"{rel.models.fraud}+{rel.models.scam_type}+{rel.models.mule}@{rel.decision_config_version}"
 
     r = runner.invoke(app, ["monitor"], env=_env(root))
     assert r.exit_code == 0 and _json(r.stdout)["decisions_total"] == 1
 
 
-def test_decide_without_models_is_degraded(tmp_path: Path) -> None:
+def test_decide_without_models_is_refused(tmp_path: Path) -> None:
+    """Без выпущенных моделей решения нет (режима «только правила» больше нет): код 1, причина в stderr."""
     req = read_control_cases(UPLOAD / "control_cases.json").cases[1].request
     req_file = tmp_path / "req.json"
     req_file.write_text(req.model_dump_json(), encoding="utf-8")
     r = CliRunner().invoke(app, ["decide", "--request", str(req_file)], env=_env(tmp_path / "data"))
-    assert r.exit_code == 0, r.output
-    assert _json(r.stdout)["degraded"] is True and "режим деградации" in r.stderr
+    assert r.exit_code == 1 and r.stdout.strip() == ""
+    assert "решения не принимаются" in r.stderr
 
 
 def test_train_with_one_class_fails_clearly(tmp_path: Path) -> None:

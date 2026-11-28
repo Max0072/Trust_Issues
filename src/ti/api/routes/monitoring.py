@@ -1,22 +1,26 @@
 """Мониторинг: сводка, дрейф и политика автозапуска обучения.
 
 - ``GET /v1/monitoring`` (чтение) — прежняя сводка ``MonitoringSummary`` плюс поля ``drift``
-  (отчёт последней проверки) и ``retrain`` (политика, последняя проверка, последний автозапуск).
-  Проверка политики выполняется здесь же, не чаще ``check_interval_minutes``.
+  (отчёт последней проверки), ``retrain`` (политика, последняя проверка, последний автозапуск) и
+  ``readiness`` (принимаются ли решения). Только читает: ничего не запускает и не пишет.
 - ``POST /v1/monitoring/check`` (администратор) — проверка сейчас, без учёта интервала.
-- ``GET /v1/monitoring/policy`` (чтение), ``PUT /v1/monitoring/policy`` (администратор; поля тела
+- При решениях (``POST /v1/decisions``) — проверка, если с прошлой прошло ``check_interval_minutes``:
+  в фоновом потоке, ответ на решение её не ждёт (:func:`schedule_check`). В аудите такой запуск
+  обучения — от ``system:monitoring``.
+- ``GET /v1/settings/retraining-policy`` (чтение), ``PUT /v1/settings/retraining-policy`` (администратор; поля тела
   заменяют текущие, остальные остаются).
 
 Сработала политика → ``Service.start_training`` (как ``POST /v1/training-runs``) на актуальном
 датасете; новая модель остаётся кандидатом. Одновременно — одна проверка на процесс и одно обучение.
 Причина запуска — в состоянии сервиса (``monitoring.state``: ``last_trigger``, ``triggers``).
-Фоновых потоков и планировщика нет.
+Планировщика нет: проверку запускают решения (фоновый поток) и POST /v1/monitoring/check.
 """
 
 from __future__ import annotations
 
 import logging
 import threading
+import time
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -24,7 +28,7 @@ import pandas as pd
 from fastapi import APIRouter, Body
 from pydantic import ValidationError
 
-from ti import monitoring, registry
+from ti import audit, monitoring, registry
 from ti.api import pipeline
 from ti.api.deps import AdminSvc, ApiError, ReadSvc
 from ti.api.pipeline import dump
@@ -44,7 +48,13 @@ log = logging.getLogger("ti.api.monitoring")
 router = APIRouter(tags=["monitoring"])
 
 TRIGGER_HISTORY = 20
+FAILED_RETRY = timedelta(hours=24)
+"""Автозапуск по дрейфу или калибровке упал → следующий по тем же причинам не раньше чем через столько."""
+PROBE_SECONDS = 60.0
+"""Решения проверяют «пора ли» (чтение состояния сервиса) не чаще чем раз в столько секунд на процесс."""
 _check_lock = threading.Lock()
+_probe_lock = threading.Lock()
+_next_probe: dict[int, float] = {}
 _ref_cache: dict[str, pd.DataFrame] = {}
 """feature_table_id → таблица признаков обучения (одна последняя; таблицы неизменяемы)."""
 
@@ -134,16 +144,27 @@ def gather_inputs(svc: Service, policy: RetrainPolicy, now: datetime, last_trigg
     }
 
 
-def _quality_allowed(svc: Service, last_trigger: dict[str, Any] | None, champion: str) -> bool:
+def clear_reference_cache() -> None:
+    """После удаления субъекта: таблица признаков обучения в памяти могла содержать его строки."""
+    _ref_cache.clear()
+
+
+def _quality_allowed(svc: Service, last_trigger: dict[str, Any] | None, champion: str,
+                     now: datetime | None = None) -> bool:
     """Дрейф и калибровка запускают обучение один раз на выпуск: если уже был автозапуск при этом
-    же CHAMPION и он не упал — повторно по ним не запускаем (кандидат ждёт одобрения)."""
+    же CHAMPION и он не упал — повторно по ним не запускаем (кандидат ждёт одобрения). Упал —
+    повтор не раньше :data:`FAILED_RETRY` после него (иначе запуск падал бы на каждой проверке)."""
     if not last_trigger or last_trigger.get("champion") != champion:
         return True
     run_id = last_trigger.get("run_id")
     try:
-        return svc.storage.training_runs.get(run_id).status == TrainingRunStatus.FAILED
+        failed = svc.storage.training_runs.get(run_id).status == TrainingRunStatus.FAILED
     except Exception:  # noqa: BLE001 - запуска нет в хранилище → считаем, что не состоялся
         return True
+    if not failed:
+        return False
+    at = _parse_dt(last_trigger.get("at"))
+    return at is None or (now or _now()) - at >= FAILED_RETRY
 
 
 def run_check(svc: Service, *, forced: bool, now: datetime | None = None) -> RetrainCheck:
@@ -160,7 +181,8 @@ def run_check(svc: Service, *, forced: bool, now: datetime | None = None) -> Ret
     else:
         champion = inputs.pop("champion")
         report = monitoring.drift_report(**inputs, policy=policy, now=now)
-        check.reasons = monitoring.retrain_reasons(report, policy, quality=_quality_allowed(svc, last_trigger, champion))
+        check.reasons = monitoring.retrain_reasons(report, policy,
+                                                   quality=_quality_allowed(svc, last_trigger, champion, now))
         if check.reasons:
             if not policy.enabled:
                 check.skipped = "автозапуск выключен политикой (enabled=false)"
@@ -168,15 +190,17 @@ def run_check(svc: Service, *, forced: bool, now: datetime | None = None) -> Ret
                 check.skipped = f"уже идёт обучение {svc.training_run_id}"
             else:
                 try:
-                    run = svc.start_training(None, None)
+                    run = svc.start_training(None, None, trigger="monitoring")
                 except TrainingBusy as exc:
                     check.skipped = str(exc)
                 except FileNotFoundError as exc:
                     check.skipped = str(exc)
                 else:
                     check.triggered, check.run_id = True, run.run_id
+                    by = audit.CALLER.get()
                     trigger = {"at": now.isoformat(), "run_id": run.run_id, "champion": champion,
-                               "reasons": check.reasons, "forced": forced}
+                               "reasons": check.reasons, "forced": forced,
+                               "by": by.role if by is not None else "system"}
                     state["last_trigger"] = trigger
                     state["triggers"] = ([trigger] + list(state.get("triggers") or []))[:TRIGGER_HISTORY]
                     log.info("мониторинг запустил обучение %s: %s", run.run_id, "; ".join(check.reasons))
@@ -221,12 +245,43 @@ def _maybe_check(svc: Service, *, forced: bool) -> bool:
         _check_lock.release()
 
 
+def _background_check(svc: Service) -> None:
+    with audit.caller("system", "monitoring"):  # автозапуск: в аудите — system, не ключ запроса
+        try:
+            _maybe_check(svc, forced=False)
+        except Exception:  # noqa: BLE001 - проверка не влияет на решения
+            log.exception("фоновая проверка мониторинга не выполнена")
+
+
+def schedule_check(svc: Service, *, now: float | None = None) -> threading.Thread | None:
+    """После решения: если пора (интервал политики), проверка в фоновом потоке. Сама «пора ли» читает
+    состояние сервиса не чаще :data:`PROBE_SECONDS`; идёт проверка — ничего. Возвращает поток (тесты)."""
+    t = time.monotonic() if now is None else now
+    with _probe_lock:
+        if t < _next_probe.get(id(svc), 0.0):
+            return None
+        _next_probe[id(svc)] = t + PROBE_SECONDS
+    if _check_lock.locked():
+        return None
+    try:
+        if not monitoring.due(_parse_dt(_state(svc).get("last_check_at")), read_policy(svc), _now()):
+            return None
+    except Exception:  # noqa: BLE001 - состояние не читается: решение важнее
+        log.exception("мониторинг: состояние не прочитано")
+        return None
+    th = threading.Thread(target=_background_check, args=(svc,), name="monitoring-check", daemon=True)
+    th.start()
+    return th
+
+
 @router.get("/v1/monitoring")
 def get_monitoring(svc: ReadSvc) -> dict[str, Any]:
+    """Сводка, отчёт последней проверки, политика и готовность. Только читает (ключ чтения ничего не
+    запускает): проверка — ``POST /v1/monitoring/check`` и при решениях."""
     out = dump(pipeline.run_monitor(svc.settings))
-    checked = _maybe_check(svc, forced=False)
     out["drift"] = _state(svc).get("last_report")
-    out["retrain"] = _retrain_block(svc, read_policy(svc), checked)
+    out["retrain"] = _retrain_block(svc, read_policy(svc), False)
+    out["readiness"] = svc.storage.state.get(pipeline.READINESS_KEY)
     return out
 
 
@@ -236,12 +291,12 @@ def post_check(svc: AdminSvc) -> dict[str, Any]:
     return {"drift": _state(svc).get("last_report"), "retrain": _retrain_block(svc, read_policy(svc), True)}
 
 
-@router.get("/v1/monitoring/policy")
+@router.get("/v1/settings/retraining-policy")
 def get_policy(svc: ReadSvc) -> dict[str, Any]:
     return read_policy(svc).model_dump(mode="json")
 
 
-@router.put("/v1/monitoring/policy")
+@router.put("/v1/settings/retraining-policy")
 def put_policy(svc: AdminSvc, body: dict[str, Any] = Body(...)) -> dict[str, Any]:
     merged = {**read_policy(svc).model_dump(mode="json"), **body}
     try:

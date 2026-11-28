@@ -100,7 +100,7 @@ def record_matches(r: DecisionRecord, q: DecisionLogQuery) -> bool:
         (q.customer_id, r.request.customer_id),
         (q.payment_id, r.payment_id),
         (q.segment, r.segment),
-        (q.degraded, r.decision.degraded),
+        (q.degraded, r.degraded),
     ]
     if any(want is not None and want != got for want, got in checks):
         return False

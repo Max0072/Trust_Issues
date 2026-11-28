@@ -79,7 +79,7 @@ def add_release(s: Settings, n: int, *, config_models: ModelVersions | None = No
 
 def alarming(c: TestClient, decision: dict) -> dict:
     """Тревожный ответ на первый подходящий вопрос сценария этого решения."""
-    cfg = c.get("/v1/decision-config", headers=DATA).json()["challenge"]
+    cfg = c.get("/v1/settings/decision-config", headers=DATA).json()["challenge"]
     flow = decision["action"]["flow_id"] or cfg["default_flow"]
     for q in cfg["flows"][flow]:
         for a in q["answers"]:
@@ -97,32 +97,32 @@ def health(c: TestClient) -> dict:
 
 
 def test_promote_and_rollback_whole_release(client: TestClient, fx: Settings) -> None:
-    """Promote одной модели второго выпуска или rollback одной fraud переводили сервис в режим
-    деградации (ContractMismatch конфигурации) при ответе 200."""
-    assert health(client)["mode"] == "full"
+    """Promote одной модели второго выпуска или rollback одной fraud ломали загрузку движка
+    (ContractMismatch конфигурации) при ответе 200."""
+    assert health(client)["ready"] is True
     mv2 = add_release(fx, 2)
     r = client.post("/v1/models/mule-0002/promote", headers=ADMIN)
     assert r.status_code == 200, r.text
     h = health(client)
-    assert h["mode"] == "full" and h["models"] == mv2.as_dict() and h["decision_config_version"] == "dc-0002"
+    assert h["ready"] is True and h["models"] == mv2.as_dict() and h["decision_config_version"] == "dc-0002"
     r = client.post("/v1/models/fraud/rollback", headers=ADMIN)
     assert r.status_code == 200, r.text
     h = health(client)
-    assert h["mode"] == "full" and h["models"]["scam_type"] == "scam_type-0001"
+    assert h["ready"] is True and h["models"]["scam_type"] == "scam_type-0001"
     assert h["decision_config_version"] == "dc-0001"
 
 
 def test_not_loadable_release_is_refused_with_409(client: TestClient, fx: Settings) -> None:
     before_engine = health(client)
-    # конфигурация выпуска 3 рассчитана на чужие модели — в полном режиме не загрузится
+    # конфигурация выпуска 3 рассчитана на чужие модели — не загрузится
     add_release(fx, 3, config_models=ModelVersions(fraud="fraud-0001", scam_type="scam_type-0001", mule="mule-0001"))
     before_registry = fx.registry.read_text()
     r = client.post("/v1/models/fraud-0003/promote", headers=ADMIN)
-    assert r.status_code == 409 and "не загружается в полном режиме" in r.json()["message"]
+    assert r.status_code == 409 and "не загружается" in r.json()["message"]
     assert "ContractMismatch" in r.json()["message"]
     assert fx.registry.read_text() == before_registry  # реестр не изменён
     after = health(client)
-    assert after["mode"] == "full" and after["models"] == before_engine["models"]
+    assert after["ready"] is True and after["models"] == before_engine["models"]
     assert after["loaded_at"] == before_engine["loaded_at"]  # работающий движок не подменён
 
 
@@ -132,7 +132,7 @@ def test_cli_promote_refuses_like_http(fx: Settings, monkeypatch: pytest.MonkeyP
     monkeypatch.setenv("TI_IBAN_HASH_KEY", IBAN_KEY.decode())
     before = fx.registry.read_text()
     res = CliRunner().invoke(cli_app, ["models", "promote", "fraud-0003", "--actor", "t"])
-    assert res.exit_code == 1 and "не загружается в полном режиме" in res.output
+    assert res.exit_code == 1 and "не загружается" in res.output
     assert fx.registry.read_text() == before
     add_release(fx, 4)
     res = CliRunner().invoke(cli_app, ["models", "promote", "scam_type-0004", "--actor", "t"])
@@ -147,20 +147,20 @@ def test_cli_promote_refuses_like_http(fx: Settings, monkeypatch: pytest.MonkeyP
 
 
 def test_answers_survive_reload_and_restart(client: TestClient, fx: Settings) -> None:
-    """Ответы на вопросы после PUT /v1/decision-config получали 404 («нет среди недавних»)."""
-    d = client.post("/v1/decision", json=control_requests()["maria_safe_account"], headers=DATA).json()
-    cfg = client.get("/v1/decision-config", headers=DATA).json()
-    assert client.put("/v1/decision-config", json=cfg, headers=ADMIN).status_code == 200
-    r = client.post(f"/v1/decision/{d['decision_id']}/answers", json=alarming(client, d), headers=DATA)
+    """Ответы на вопросы после PUT /v1/settings/decision-config получали 404 («нет среди недавних»)."""
+    d = client.post("/v1/decisions", json=control_requests()["maria_safe_account"], headers=DATA).json()
+    cfg = client.get("/v1/settings/decision-config", headers=DATA).json()
+    assert client.put("/v1/settings/decision-config", json=cfg, headers=ADMIN).status_code == 200
+    r = client.post(f"/v1/decisions/{d['decision_id']}/answers", json=alarming(client, d), headers=DATA)
     assert r.status_code == 200, r.text
     assert r.json()["decision"] == "HOLD"
-    d2 = client.post("/v1/decision", json=control_requests()["andreas_new_iban"], headers=DATA).json()
+    d2 = client.post("/v1/decisions", json=control_requests()["andreas_new_iban"], headers=DATA).json()
     ans2 = alarming(client, d2)
     with _app(fx) as restarted:  # новый процесс: решение ищется в журнале
-        r = restarted.post(f"/v1/decision/{d2['decision_id']}/answers", json=ans2, headers=DATA)
+        r = restarted.post(f"/v1/decisions/{d2['decision_id']}/answers", json=ans2, headers=DATA)
         assert r.status_code == 200, r.text
         assert r.json()["decision"] == "HOLD"
-        assert restarted.post("/v1/decision/dec_nope/answers", json=ans2, headers=DATA).status_code == 404
+        assert restarted.post("/v1/decisions/dec_nope/answers", json=ans2, headers=DATA).status_code == 404
 
 
 def test_decision_is_idempotent_by_payment_id(client: TestClient, fx: Settings) -> None:
@@ -168,16 +168,16 @@ def test_decision_is_idempotent_by_payment_id(client: TestClient, fx: Settings) 
     req = control_requests()["maria_safe_account"]
     log_dir = paths.decision_log_dir(fx.data_root)
     n0 = len(read_decision_log(log_dir))
-    first = client.post("/v1/decision", json=req, headers=DATA).json()
-    second = client.post("/v1/decision", json=req, headers=DATA).json()
+    first = client.post("/v1/decisions", json=req, headers=DATA).json()
+    second = client.post("/v1/decisions", json=req, headers=DATA).json()
     assert second == first
     assert len(read_decision_log(log_dir)) == n0 + 1
     # после перезагрузки движка (promote) и после рестарта процесса — то же решение
     add_release(fx, 2)
     assert client.post("/v1/models/fraud-0002/promote", headers=ADMIN).status_code == 200
-    assert client.post("/v1/decision", json=req, headers=DATA).json()["decision_id"] == first["decision_id"]
+    assert client.post("/v1/decisions", json=req, headers=DATA).json()["decision_id"] == first["decision_id"]
     with _app(fx) as restarted:
-        again = restarted.post("/v1/decision", json=req, headers=DATA).json()
+        again = restarted.post("/v1/decisions", json=req, headers=DATA).json()
         assert again["decision_id"] == first["decision_id"] and again["decision"] == first["decision"]
     assert len(read_decision_log(log_dir)) == n0 + 1
 
@@ -188,10 +188,10 @@ def test_decision_is_idempotent_by_payment_id(client: TestClient, fx: Settings) 
 def test_decision_log_has_no_open_iban(client: TestClient, fx: Settings) -> None:
     reqs = control_requests()
     ibans = {r["creditor_iban"] for r in reqs.values()}
-    d = client.post("/v1/decision", json=reqs["maria_safe_account"], headers=DATA).json()
-    r = client.post(f"/v1/decision/{d['decision_id']}/answers", json=alarming(client, d), headers=DATA)
+    d = client.post("/v1/decisions", json=reqs["maria_safe_account"], headers=DATA).json()
+    r = client.post(f"/v1/decisions/{d['decision_id']}/answers", json=alarming(client, d), headers=DATA)
     assert r.status_code == 200, r.text
-    client.post("/v1/decision", json=reqs["andreas_usual_supplier"], headers=DATA)
+    client.post("/v1/decisions", json=reqs["andreas_usual_supplier"], headers=DATA)
     log_dir = paths.decision_log_dir(fx.data_root)
     written = [r for r in read_decision_log(log_dir) if r.payment_id in {q["payment_id"] for q in reqs.values()}]
     assert len(written) == 3
@@ -225,7 +225,7 @@ def test_no_open_iban_left_in_uploads_or_logs(tmp_path: Path, caplog: pytest.Log
         c.put(f"/v1/datasets/{up}/files/control_cases", content=(UPLOAD / "control_cases.json").read_bytes(),
               headers=DATA)
         assert c.post(f"/v1/datasets/{up}/commit", headers=DATA).status_code == 200
-        c.post("/v1/decision", json=control_requests()["maria_safe_account"], headers=DATA)
+        c.post("/v1/decisions", json=control_requests()["maria_safe_account"], headers=DATA)
     for f in s.data_root.rglob("*"):
         if not f.is_file():
             continue
@@ -286,10 +286,10 @@ def test_upload_size_limit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> N
 
 def test_healthz_without_key_is_minimal(client: TestClient) -> None:
     h = client.get("/healthz").json()
-    assert h == {"status": "ok", "mode": "full"}
+    assert h == {"status": "ok", "ready": True, "reason": None}
     assert client.get("/healthz", headers={"X-API-Key": "wrong"}).json() == h
     full = client.get("/healthz", headers=DATA).json()
-    assert full["models"] and full["dataset_id"] and "degraded_reason" in full
+    assert full["models"] and full["dataset_id"] and full["reason_detail"] is None
     for path in ("/docs", "/openapi.json", "/redoc"):
         assert client.get(path).status_code == 404
 

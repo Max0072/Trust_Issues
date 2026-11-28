@@ -91,7 +91,7 @@ def build_online_store(
     """Построить онлайн-хранилище из версии датасета на момент ``as_of`` (None — конец данных).
 
     Сессия запроса берётся из PaymentRequest.session; устройство — из devices по
-    (request.device_id, customer_id); нет записи → признаки устройства NaN, snapshot.degraded=True.
+    (request.device_id, customer_id); нет записи → признаки устройства NaN, snapshot.missing непуст.
     """
     return _online.build_online_store(dataset_dir, iban_hash_key=iban_hash_key, as_of=as_of)
 

@@ -34,6 +34,7 @@ from ti.contracts import (
     iban_country,
     iban_key_fingerprint,
     read_dataset_manifest,
+    supplier_hashes,
 )
 from ti.features import sql as S
 from ti.features.definitions import MULE_SCORE_WINDOW_HOURS
@@ -68,6 +69,8 @@ _Q_SCHEMA = pa.schema(
         ("session_id", pa.string()),
         ("t", _TS),
         ("bank_fraud_score", pa.float64()),
+        ("sup_id", pa.string()),
+        ("sup_name", pa.string()),
     ]
 )
 assert tuple(_Q_SCHEMA.names) == S.PAYMENT_QUERY_COLUMNS
@@ -223,7 +226,7 @@ class InMemoryOnlineStore:
         if self._withdrawn and out_all.num_rows:
             keep = pc.invert(pc.is_in(out_all.column("ref_id"), value_set=pa.array(sorted(self._withdrawn), pa.string())))
             out_all = out_all.filter(keep)
-        q = self._query_row(request, iban, country, bank, amount_eur, t)
+        q = self._query_row(request, iban, country, bank, amount_eur, t, self._supplier(request))
 
         con = self._con
         register_all(con, tables)
@@ -255,7 +258,6 @@ class InMemoryOnlineStore:
             feature_set_version=self.feature_set_version,
             features=features,
             facts=facts,
-            degraded=bool(missing),
             missing=missing,
         )
 
@@ -315,7 +317,7 @@ class InMemoryOnlineStore:
         self._tick(known)
         iban, country, bank = self._payee(request)
         amount_eur, _ = self._to_eur(request.amount, request.currency)
-        payment = self._payment_row(request, iban, country, bank, amount_eur, t, known)
+        payment = self._payment_row(request, iban, country, bank, amount_eur, t, known, self._supplier(request))
         tables = {name: complete_entity(empty_entity(name), name) for name in FEATURE_ENTITIES}
         tables["payments"] = payment
         tables["accounts"] = self._tables["accounts"].select(customer_id=[request.customer_id])
@@ -404,6 +406,19 @@ class InMemoryOnlineStore:
             raise ValueError(f"{request.payment_id}: нет ни creditor_iban, ни creditor_iban_hash")
         return iban_hash, getattr(request, "creditor_country", None), getattr(request, "creditor_bank_code", None)
 
+    def _supplier(self, request: PaymentRequest) -> tuple[str | None, str | None]:
+        """(supplier_id_hash, supplier_name_hash) запроса — так же, как при commit.
+
+        Открытые реквизиты хешируются ключом хранилища; запрос из журнала или контрольного случая
+        (LoggedPaymentRequest) несёт готовые хеши. Рег. номер в запросе адаптера Jinius называется
+        ``supplier_registration_number``."""
+        reg_no = request.supplier_reg_no or getattr(request, "supplier_registration_number", None)
+        id_hash, name_hash = supplier_hashes(
+            request.supplier_tin, request.supplier_vat, reg_no, request.creditor_name, self._iban_key
+        )
+        return (id_hash or getattr(request, "supplier_id_hash", None),
+                name_hash or getattr(request, "supplier_name_hash", None))
+
     def _to_eur(self, amount: float, currency: str) -> tuple[float, bool]:
         cur = currency.upper()
         if cur == "EUR":
@@ -464,7 +479,13 @@ class InMemoryOnlineStore:
 
     @staticmethod
     def _query_row(
-        request: PaymentRequest, iban: str, country: str | None, bank: str | None, amount_eur: float, t: datetime
+        request: PaymentRequest,
+        iban: str,
+        country: str | None,
+        bank: str | None,
+        amount_eur: float,
+        t: datetime,
+        supplier: tuple[str | None, str | None],
     ) -> pa.Table:
         row = {
             "payment_id": request.payment_id,
@@ -486,6 +507,8 @@ class InMemoryOnlineStore:
             "session_id": request.session.session_id,
             "t": t,
             "bank_fraud_score": request.bank_fraud_score,
+            "sup_id": supplier[0],
+            "sup_name": supplier[1],
         }
         return pa.Table.from_pylist([row], schema=_Q_SCHEMA)
 
@@ -498,6 +521,7 @@ class InMemoryOnlineStore:
         amount_eur: float,
         t: datetime,
         known_at: datetime,
+        supplier: tuple[str | None, str | None],
     ) -> pa.Table:
         row = {
             "payment_id": request.payment_id,
@@ -521,8 +545,12 @@ class InMemoryOnlineStore:
             "requested_at": t,
             "mode": request.mode.value if request.mode else None,
             "bank_fraud_score": request.bank_fraud_score,
-            "outcome": None,
+            # В историю попадают только ушедшие платежи (ALLOW / WARN сразу, остановленные — после
+            # confirm_execution): для признаков поставщика это исполненный платёж.
+            "outcome": "EXECUTED",
             "transaction_id": None,
+            "supplier_id_hash": supplier[0],
+            "supplier_name_hash": supplier[1],
             "event_time": t,
             "known_at": known_at,
         }
@@ -556,7 +584,7 @@ def build_online_store(
     """Построить онлайн-хранилище из версии датасета на момент ``as_of`` (None — конец данных).
 
     Сессия запроса берётся из PaymentRequest.session; устройство — из devices по
-    (request.device_id, customer_id); нет записи → признаки устройства NaN, snapshot.degraded=True.
+    (request.device_id, customer_id); нет записи → признаки устройства NaN, snapshot.missing непуст.
     """
     dataset_dir = Path(dataset_dir)
     manifest = read_dataset_manifest(dataset_dir)

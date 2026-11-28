@@ -21,10 +21,10 @@ from ti.api.pipeline import DecisionEngine, Settings
 from ti.api.service import AuthConfig
 from ti.contracts import PaymentRequest, paths
 
-from .conftest import ADMIN_KEY, DATA, DATA_KEY, FIX, IBAN_KEY, control_requests
+from .conftest import ADMIN, ADMIN_KEY, DATA, DATA_KEY, FIX, IBAN_KEY, control_requests
 
-MARIA = "maria_safe_account"  # на образце — CHALLENGE (остановлен)
-ANDREAS = "andreas_usual_supplier"  # на образце — WARN (сразу в истории)
+MARIA = "maria_safe_account"  # при порогах `stops` — CHALLENGE (остановлен)
+ANDREAS = "andreas_usual_supplier"  # при порогах `stops` — WARN (сразу в истории)
 
 
 @pytest.fixture
@@ -51,7 +51,7 @@ def _req(case: str, *, payment_id: str | None = None, at: datetime | None = None
 @pytest.fixture
 def engine(fx: Settings) -> DecisionEngine:
     e = DecisionEngine.load(fx, log_decisions=False)
-    assert not e.degraded and e.status.mule_scores_as_of is not None
+    assert e.status.models is not None and e.status.mule_scores_as_of is not None
     return e
 
 
@@ -150,9 +150,32 @@ def _app(s: Settings) -> TestClient:
     return TestClient(create_app(s, AuthConfig(data_key=DATA_KEY, admin_key=ADMIN_KEY)))
 
 
+def _score(s: Settings, case: str) -> float:
+    """Оценка модели образца на контрольном случае — на отдельной копии данных (без журнала и следов)."""
+    return DecisionEngine.load(s, log_decisions=False).decide(_req(case)).risk_score
+
+
 @pytest.fixture
-def client(fx: Settings) -> Iterator[TestClient]:
+def stops(fx: Settings, tmp_path: Path) -> Settings:
+    """Пороги по фактическим оценкам образца: платёж Марии останавливается (CHALLENGE), платёж Андреаса —
+    WARN (сразу в истории). Сырые оценки CatBoost (без калибровки) ниже порогов dc-0001 образца, а здесь
+    проверяется жизненный цикл исхода, не качество модели."""
+    probe = Settings(data_root=tmp_path / "probe", iban_hash_key=IBAN_KEY)
+    shutil.copytree(fx.data_root, probe.data_root)
+    maria, andreas = _score(probe, MARIA), _score(probe, ANDREAS)
+    assert andreas < maria
+    th = [{"min": (maria + andreas) / 2, "action": "CHALLENGE"}, {"min": andreas / 2, "action": "WARN"},
+          {"min": 0, "action": "ALLOW"}]
     with _app(fx) as c:
+        r = c.patch("/v1/settings/decision-config", headers=ADMIN,
+                    json={"comment": "пороги под оценки образца", "changes": [{"path": "segments[*].thresholds", "value": th}]})
+        assert r.status_code == 200, r.text
+    return fx
+
+
+@pytest.fixture
+def client(stops: Settings) -> Iterator[TestClient]:
+    with _app(stops) as c:
         yield c
 
 
@@ -174,7 +197,7 @@ def _events(s: Settings) -> list[Path]:
 
 def test_outcome_executed_enters_history_like_offline(client: TestClient, fx: Settings) -> None:
     body = control_requests()[MARIA]
-    d = client.post("/v1/decision", json=body, headers=DATA).json()
+    d = client.post("/v1/decisions", json=body, headers=DATA).json()
     assert d["decision"] == "CHALLENGE"
     t0 = datetime.fromisoformat(body["requested_at"].replace("Z", "+00:00"))
     executed = t0 + timedelta(minutes=30)
@@ -212,7 +235,7 @@ def test_outcome_executed_enters_history_like_offline(client: TestClient, fx: Se
 
 def test_outcome_cancelled_keeps_stopped_payment_out(client: TestClient, fx: Settings) -> None:
     body = control_requests()[MARIA]
-    assert client.post("/v1/decision", json=body, headers=DATA).json()["decision"] == "CHALLENGE"
+    assert client.post("/v1/decisions", json=body, headers=DATA).json()["decision"] == "CHALLENGE"
     store = client.app.state.service.engine.store
     assert body["payment_id"] in store.pending_payments()
     t0 = datetime.fromisoformat(body["requested_at"].replace("Z", "+00:00"))
@@ -231,7 +254,7 @@ def test_outcome_cancelled_keeps_stopped_payment_out(client: TestClient, fx: Set
 def test_outcome_rejected_removes_allowed_payment(client: TestClient, fx: Settings) -> None:
     """WARN вошёл в историю сразу; REJECTED исключает его — офлайн неисполненные исходы не видны."""
     body = control_requests()[ANDREAS]
-    assert client.post("/v1/decision", json=body, headers=DATA).json()["decision"] == "WARN"
+    assert client.post("/v1/decisions", json=body, headers=DATA).json()["decision"] == "WARN"
     store = client.app.state.service.engine.store
     t0 = datetime.fromisoformat(body["requested_at"].replace("Z", "+00:00"))
     later = _req(ANDREAS, payment_id="pmt_next_andreas", at=t0 + timedelta(hours=2))
@@ -246,11 +269,12 @@ def test_outcome_rejected_removes_allowed_payment(client: TestClient, fx: Settin
         _features_without_mule(without)
 
 
-def test_outcome_after_restart_and_errors(fx: Settings) -> None:
+def test_outcome_after_restart_and_errors(stops: Settings) -> None:
+    fx = stops
     """Ожидание не переживает рестарт, но исход всё равно вводит платёж в историю (запрос из журнала)."""
     body = control_requests()[MARIA]
     with _app(fx) as c:
-        assert c.post("/v1/decision", json=body, headers=DATA).json()["decision"] == "CHALLENGE"
+        assert c.post("/v1/decisions", json=body, headers=DATA).json()["decision"] == "CHALLENGE"
     t0 = datetime.fromisoformat(body["requested_at"].replace("Z", "+00:00"))
     with _app(fx) as c:
         store = c.app.state.service.engine.store
@@ -267,7 +291,7 @@ def test_outcome_after_restart_and_errors(fx: Settings) -> None:
         assert c.post("/v1/payments/pmt_unknown/outcome", json=ok_body, headers=DATA).status_code == 404
         early = {"outcome": "EXECUTED", "occurred_at": (t0 - timedelta(hours=1)).isoformat()}
         assert c.post(f"/v1/payments/{_req(ANDREAS).payment_id}/outcome", json=early).status_code == 401
-        c.post("/v1/decision", json=control_requests()[ANDREAS], headers=DATA)
+        c.post("/v1/decisions", json=control_requests()[ANDREAS], headers=DATA)
         assert c.post(f"/v1/payments/{_req(ANDREAS).payment_id}/outcome", json=early,
                       headers=DATA).status_code == 400
         assert c.post(f"/v1/payments/{body['payment_id']}/outcome", json={"outcome": "HELD", "occurred_at":

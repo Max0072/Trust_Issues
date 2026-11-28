@@ -570,10 +570,10 @@
         {
           "name": "bank_bic",
           "type": "string",
-          "required": true,
-          "nullable": false,
+          "required": false,
+          "nullable": true,
           "enum": null,
-          "description": ""
+          "description": "Необязательно (B2B-выгрузки часто без BIC)"
         },
         {
           "name": "bank_country",
@@ -648,6 +648,30 @@
             "UNKNOWN"
           ],
           "description": ""
+        },
+        {
+          "name": "supplier_tin",
+          "type": "string",
+          "required": false,
+          "nullable": true,
+          "enum": null,
+          "description": "ИНН поставщика (TIN); при commit → supplier_id_hash"
+        },
+        {
+          "name": "supplier_vat",
+          "type": "string",
+          "required": false,
+          "nullable": true,
+          "enum": null,
+          "description": "VAT-номер поставщика; при commit → supplier_id_hash"
+        },
+        {
+          "name": "supplier_reg_no",
+          "type": "string",
+          "required": false,
+          "nullable": true,
+          "enum": null,
+          "description": "Регистрационный номер компании; при commit → supplier_id_hash"
         },
         {
           "name": "event_time",
@@ -1003,18 +1027,18 @@
         {
           "name": "device_id",
           "type": "string",
-          "required": true,
-          "nullable": false,
+          "required": false,
+          "nullable": true,
           "enum": null,
-          "description": ""
+          "description": "Необязательно (B2B): пропуск → признаки устройства NaN"
         },
         {
           "name": "session_id",
           "type": "string",
-          "required": true,
-          "nullable": false,
+          "required": false,
+          "nullable": true,
           "enum": null,
-          "description": ""
+          "description": "Необязательно (B2B): пропуск → признаки сессии NaN"
         },
         {
           "name": "requested_at",
@@ -1063,6 +1087,30 @@
           "nullable": true,
           "enum": null,
           "description": "Проводка, если платёж исполнен"
+        },
+        {
+          "name": "supplier_tin",
+          "type": "string",
+          "required": false,
+          "nullable": true,
+          "enum": null,
+          "description": "ИНН поставщика (TIN); при commit → supplier_id_hash"
+        },
+        {
+          "name": "supplier_vat",
+          "type": "string",
+          "required": false,
+          "nullable": true,
+          "enum": null,
+          "description": "VAT-номер поставщика; при commit → supplier_id_hash"
+        },
+        {
+          "name": "supplier_reg_no",
+          "type": "string",
+          "required": false,
+          "nullable": true,
+          "enum": null,
+          "description": "Регистрационный номер компании; при commit → supplier_id_hash"
         },
         {
           "name": "event_time",

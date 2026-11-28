@@ -70,7 +70,8 @@ def select_rows(
 ) -> tuple[pd.DataFrame, pd.Series, list[str]]:
     """Строки, которые идут в обучение, и цель.
 
-    Модель 3: MULE=1, NOT_MULE=0. Модель 1: FRAUD=1 (PROBABLE_FRAUD=1 при include_probable_fraud),
+    Модель 3: MULE=1 (снимки с as_of ≥ label_event_time; более ранние снимки дропа исключены),
+    NOT_MULE=0. Модель 1: FRAUD=1 (PROBABLE_FRAUD=1 при include_probable_fraud),
     HONEST=0. Модель 2: FRAUD с заданным scam_type, цель — scam_type (строка).
     Для платежей строки с as_of > labels_cutoff − maturation_days исключаются (метка не созрела).
     Возвращает (строки, цель, заметки для отчёта).
@@ -88,6 +89,8 @@ def select_rows(
 
     if name == ModelName.MULE:
         keep &= label.isin([AccountLabel.MULE.value, AccountLabel.NOT_MULE.value])
+        keep, mule_notes = _mule_time_target(df, label, keep)
+        notes += mule_notes
         target = (label[keep] == AccountLabel.MULE.value).astype(int)
     else:
         if manifest.labels_cutoff is None:
@@ -113,6 +116,50 @@ def select_rows(
 
     rows = df.loc[keep]
     return rows, target.loc[rows.index], notes
+
+
+def _mule_time_target(df: pd.DataFrame, label: pd.Series, keep: pd.Series) -> tuple[pd.Series, list[str]]:
+    """Цель модели 3 по времени: снимок счёта-дропа с as_of ≥ label_event_time → 1; более ранние
+    снимки этого счёта исключаются (до начала активности счёт ещё не дроп, но и не «чистый»).
+    label_event_time пуст → все снимки дропа = 1 (как раньше), число таких счетов — в заметках."""
+    notes: list[str] = []
+    is_mule = keep & (label == AccountLabel.MULE.value)
+    if not is_mule.any():
+        return keep, notes
+    accounts = df[GROUP_COLUMN].astype(str) if GROUP_COLUMN in df.columns else pd.Series(df.index.astype(str), index=df.index)
+    if "label_event_time" in df.columns:
+        event = pd.to_datetime(df["label_event_time"], utc=True)
+        as_of = pd.to_datetime(df[AS_OF_COLUMN], utc=True)
+        early = is_mule & event.notna() & (as_of < event)
+        if early.any():
+            lost = set(accounts[early]) - set(accounts[is_mule & ~early])
+            notes.append(
+                f"модель 3: исключено {int(early.sum())} снимков {accounts[early].nunique()} счетов-дропов "
+                f"раньше label_event_time (начала активности)"
+                + (f"; у {len(lost)} счетов не осталось ни одного снимка" if lost else "")
+            )
+            keep = keep & ~early
+        no_event = is_mule & event.isna()
+    else:
+        no_event = is_mule
+    if no_event.any():
+        notes.append(
+            f"модель 3: у {accounts[no_event].nunique()} счетов-дропов нет label_event_time — "
+            "цель 1 на всех их снимках"
+        )
+    return keep, notes
+
+
+def group_overlap(rows: pd.DataFrame, parts: dict[str, np.ndarray], group_col: str) -> int:
+    """Число групп (значений ``group_col``), чьи строки попали больше чем в одну часть разбиения."""
+    if group_col not in rows.columns:
+        return 0
+    col = rows[group_col]
+    seen: dict[str, int] = {}
+    for idx in parts.values():
+        for g in set(col.iloc[idx].dropna().astype(str)):
+            seen[g] = seen.get(g, 0) + 1
+    return sum(1 for v in seen.values() if v > 1)
 
 
 def model_input(

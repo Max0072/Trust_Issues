@@ -20,6 +20,7 @@ from ti.contracts import (
     ENTITY_NAMES,
     ENTITY_SPECS,
     IBAN_COLUMNS,
+    SUPPLIER_COLUMNS,
     LABELS_FILE,
     MANIFEST_FILE,
     arrow_schema,
@@ -38,6 +39,7 @@ from ti.contracts import (
     iban_country,
     iban_key_fingerprint,
     normalize_iban,
+    supplier_hashes,
     read_control_cases,
     read_dataset_entity,
     read_dataset_manifest,
@@ -285,17 +287,49 @@ def _hash_one(v: str | None, key: bytes) -> tuple[str | None, str | None, str | 
     return hash_iban(n, key), iban_country(n), iban_bank_code(n)
 
 
+def _supplier_columns(table: pa.Table, entity: str, iban_hash_key: bytes, have: set[str]) -> dict[str, pa.Array]:
+    """Хеши реквизита и имени поставщика (SUPPLIER_COLUMNS), которых ещё нет в ``have``.
+
+    Upload-форма: из supplier_tin / supplier_vat / supplier_reg_no и имени. Stored-форма без
+    хешей: имя есть в stored-форме — его хеш считается; реквизиты не восстановить — пусто."""
+    sup = SUPPLIER_COLUMNS.get(entity)
+    if sup is None:
+        return {}
+    n = table.num_rows
+
+    def values(col: str) -> list:
+        return table.column(col).to_pylist() if col in table.column_names else [None] * n
+
+    ids = [values(c) for c in sup.id_columns]
+    names = values(sup.name_column)
+    out: dict[str, pa.Array] = {}
+    id_hashes: list[str | None] = []
+    name_hashes: list[str | None] = []
+    for i in range(n):
+        parts = [col[i] for col in ids] + [None] * (3 - len(ids))
+        h_id, h_name = supplier_hashes(parts[0], parts[1], parts[2], names[i], iban_hash_key)
+        id_hashes.append(h_id)
+        name_hashes.append(h_name)
+    if sup.id_hash and sup.id_hash not in have and any(c in table.column_names for c in sup.id_columns):
+        out[sup.id_hash] = pa.array(id_hashes, pa.string())
+    if sup.name_hash not in have and sup.name_column in table.column_names:
+        out[sup.name_hash] = pa.array(name_hashes, pa.string())
+    return out
+
+
 def to_stored(chk: C.EntityCheck, iban_hash_key: bytes) -> pa.Table:
-    """Приведённая таблица сущности → stored-форма (IBAN → hash + производные)."""
+    """Приведённая таблица сущности → stored-форма (IBAN → hash + производные; реквизиты и имя
+    поставщика → supplier_id_hash / supplier_name_hash)."""
     entity = chk.entity
     table = chk.table
-    mapping = IBAN_COLUMNS.get(entity)
-    if not mapping or chk.form == C.STORED_FORM:
+    mapping = IBAN_COLUMNS.get(entity, {}) if chk.form != C.STORED_FORM else {}
+    if not mapping and entity not in SUPPLIER_COLUMNS:
         return table
     cols: dict[str, pa.Array] = {}
     for name in stored_spec(entity).column_names:
         if name in table.column_names:
             cols[name] = table.column(name).combine_chunks()
+    cols.update(_supplier_columns(table, entity, iban_hash_key, set(cols)))
     for raw, (hash_col, country_col, bank_col) in mapping.items():
         if raw not in table.column_names:
             continue

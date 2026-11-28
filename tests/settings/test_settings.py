@@ -75,7 +75,7 @@ def test_catalog_values_ranges_and_model_dependency(cfg: DecisionConfig) -> None
     assert not w["depends_on_models"] and "HOLD" in w["allowed"]["values"] and w["default"] == "HOLD"
     assert by["segments[sme_payment].materiality_min_amount_eur"]["default"] == 5000.0
     assert by["version"]["editable"] is False
-    assert by["service.mode"]["change"]["route"] == "/v1/mode"
+    assert by["service.mode"]["change"]["route"] == "/v1/settings/mode"
 
 
 def test_catalog_without_config_shows_defaults() -> None:

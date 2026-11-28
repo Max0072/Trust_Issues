@@ -14,14 +14,21 @@ class ContractMismatch(Exception):
     """Артефакт несовместим с читателем: версия схемы, feature_set_version или версии моделей."""
 
 
-DATASET_SCHEMA_VERSION = "1.0"
+# 1.1: payees/payments.supplier_id_hash, supplier_name_hash, transactions.supplier_name_hash (необязательные);
+#      payments.device_id/session_id и payees.bank_bic стали необязательными
+DATASET_SCHEMA_VERSION = "1.1"
 FEATURE_TABLE_SCHEMA_VERSION = "1.0"
-MODEL_PACKAGE_SCHEMA_VERSION = "1.1"  # 1.1: ControlCaseResult.threshold
+# 1.1: ControlCaseResult.threshold; 2.0: оценка — сырая вероятность CatBoost (в пакете нет отдельного
+#      файла пост-обработки и поля её метода в manifest), report.reliability_curve/reliability_error
+MODEL_PACKAGE_SCHEMA_VERSION = "2.0"
 DECISION_CONFIG_SCHEMA_VERSION = "1.1"  # 1.1: ThresholdFitReport.warnings, ThresholdFitSegment.unreachable_budgets
-DECISION_LOG_SCHEMA_VERSION = "1.3"  # 1.1: Decision.degraded; 1.2: request без открытого IBAN (LoggedPaymentRequest); 1.3: Decision.applied_action
+# 1.1: Decision.degraded; 1.2: request без открытого IBAN (LoggedPaymentRequest); 1.3: Decision.applied_action;
+# 1.5: Decision.degraded удалён; 1.4: request.supplier_tin/vat/reg_no (в журнале — None) и supplier_id_hash/supplier_name_hash
+DECISION_LOG_SCHEMA_VERSION = "1.5"
 LABELS_SCHEMA_VERSION = "1.0"
 # Служебные файлы (не артефакты границы, но тоже версионируются).
-CONTROL_CASES_SCHEMA_VERSION = "1.1"  # 1.1: ControlCase.request — LoggedPaymentRequest (хеш IBAN)
+# 1.1: ControlCase.request — LoggedPaymentRequest (хеш IBAN); 1.2: реквизиты поставщика в запросе
+CONTROL_CASES_SCHEMA_VERSION = "1.2"
 REGISTRY_SCHEMA_VERSION = "1.1"  # 1.1: ModelEntry.forced_approval
 TRAINING_RUN_SCHEMA_VERSION = "1.1"  # 1.1: TrainingRun.warnings, timings_s
 

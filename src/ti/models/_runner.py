@@ -13,7 +13,6 @@ from ti.contracts import (
     CAT_MISSING,
     FEATURE_SET_VERSION,
     MODEL_FILE,
-    Calibrator,
     ContractMismatch,
     FeatureVector,
     ModelName,
@@ -22,11 +21,14 @@ from ti.contracts import (
     Prediction,
     SubjectType,
     model_file_path,
-    read_calibrator,
     read_model_manifest,
 )
-from ti.models._calibration import calibrate_binary, calibrate_multiclass
 from ti.models._reasons import contributions_to_reasons
+
+
+P_MAX = 1.0 - 1e-6
+"""Верхняя граница P(1) бинарной модели: оценка ровно 1.0 (сигмоида большого логита в float64)
+не отсекается никаким порогом (правило срабатывает при score >= min, порог не больше 1.0)."""
 
 
 def subject_for(name: ModelName) -> SubjectType:
@@ -59,12 +61,11 @@ def _to_cat(v: object, missing: str) -> str:
 
 
 class CatBoostModelRunner:
-    """Реализация ti.contracts.ModelRunner над CatBoost + calibrator.json.
+    """Реализация ti.contracts.ModelRunner над CatBoost (model.cbm).
 
     predict: вектор → DataFrame из одной строки в порядке ``features`` манифеста
-    (отсутствующий признак → NaN/CAT_MISSING), сырой выход CatBoost → калибровка
-    (Calibrator: isotonic = np.interp по кривой, Platt; MULTICLASS — по классу и нормировка)
-    → Prediction. Причины — :func:`contributions_to_reasons` по TreeSHAP
+    (отсутствующий признак → NaN/CAT_MISSING) → сырая вероятность CatBoost ``predict_proba``
+    (BINARY — P(1), сигмоида логита; MULTICLASS — softmax по классам) → Prediction. Причины — :func:`contributions_to_reasons` по TreeSHAP
     (``get_feature_importance(type="ShapValues")``; для MULTICLASS — по top_class).
 
     Создаётся через :func:`ti.models.load_model` (или напрямую из папки пакета).
@@ -80,7 +81,6 @@ class CatBoostModelRunner:
     def __init__(self, package_dir: Path, *, expected_feature_set_version: str | None = FEATURE_SET_VERSION) -> None:
         package_dir = Path(package_dir)
         manifest = read_model_manifest(package_dir, expected_feature_set_version)
-        calibrator = read_calibrator(package_dir)
         model = CatBoostClassifier()
         try:
             model.load_model(str(model_file_path(package_dir)))
@@ -104,7 +104,6 @@ class CatBoostModelRunner:
 
         self.package_dir = package_dir
         self.manifest: ModelPackageManifest = manifest
-        self.calibrator: Calibrator = calibrator
         self.model = model
         self.name = manifest.name
         self.version = manifest.version
@@ -145,11 +144,12 @@ class CatBoostModelRunner:
     def _pool(self, x: pd.DataFrame) -> Pool:
         return Pool(x, cat_features=self._cat_idx)
 
-    def _calibrated(self, pool: Pool) -> np.ndarray:
+    def _proba(self, pool: Pool) -> np.ndarray:
+        """BINARY → P(1) shape (n,) в [0, P_MAX]; MULTICLASS → softmax shape (n, k) в порядке classes."""
         raw = np.asarray(self.model.predict_proba(pool), dtype=float)
         if self.task == ModelTask.MULTICLASS:
-            return calibrate_multiclass(self.calibrator, raw, self.classes)
-        return calibrate_binary(self.calibrator, raw[:, 1])
+            return raw
+        return np.clip(raw[:, 1], 0.0, P_MAX)
 
     # ------------------------------------------------------------------ API
     def predict(self, x: FeatureVector) -> Prediction:
@@ -157,7 +157,7 @@ class CatBoostModelRunner:
         row = pd.DataFrame([values], columns=self.features)
         frame = self._frame(row)
         pool = self._pool(frame)
-        proba = self._calibrated(pool)
+        proba = self._proba(pool)
         shap = np.asarray(self.model.get_feature_importance(pool, type="ShapValues"), dtype=float)
 
         if self.task == ModelTask.MULTICLASS:
@@ -190,7 +190,7 @@ class CatBoostModelRunner:
             columns = ["probability"]
         if len(df) == 0:
             return pd.DataFrame(columns=columns, index=df.index)
-        proba = self._calibrated(self._pool(self._frame(df)))
+        proba = self._proba(self._pool(self._frame(df)))
         if self.task == ModelTask.MULTICLASS:
             out = pd.DataFrame(proba, index=df.index, columns=columns[:-1])
             out["top_class"] = np.asarray(self.classes, dtype=object)[np.argmax(proba, axis=1)]

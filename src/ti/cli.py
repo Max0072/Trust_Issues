@@ -27,7 +27,13 @@ models_app = typer.Typer(help="Реестр моделей.", no_args_is_help=Tr
 thresholds_app = typer.Typer(help="Пороги слоя решений.", no_args_is_help=True)
 contracts_app = typer.Typer(help="Контракты и JSON Schema.", no_args_is_help=True)
 storage_app = typer.Typer(help="Хранилища сервиса (файлы или Postgres).", no_args_is_help=True)
+sources_app = typer.Typer(help="Внешние источники: Bank of Cyprus, Jinius.", no_args_is_help=True)
+boc_app = typer.Typer(help="Песочница Bank of Cyprus (BOC_*).", no_args_is_help=True)
+jinius_app = typer.Typer(help="Jinius, B2B-платежи поставщикам (JINIUS_*).", no_args_is_help=True)
+sources_app.add_typer(boc_app, name="boc")
+sources_app.add_typer(jinius_app, name="jinius")
 for sub, name in (
+    (sources_app, "sources"),
     (storage_app, "storage"),
     (datasets_app, "datasets"),
     (features_app, "features"),
@@ -74,11 +80,15 @@ def _errors(fn: F) -> F:
         from ti.registry import RegistryError
         from ti.contracts.versions import ContractMismatch
         from ti.training import TrainingDataError
+        from ti.api.pipeline import NotReady
 
         try:
             return fn(*args, **kwargs)
         except (typer.Exit, typer.Abort):
             raise
+        except NotReady as exc:  # нет загруженных моделей выпуска: решений нет
+            typer.echo(f"Ошибка: решения не принимаются — {exc}", err=True)
+            raise typer.Exit(code=1)
         except DatasetRejected as exc:
             _print(exc.report)
             typer.echo("Ошибка: данные отклонены проверками (см. отчёт выше)", err=True)
@@ -176,7 +186,7 @@ def models_approve(
 @_errors
 def models_promote(version: str, actor: str | None = typer.Option(None, "--actor")) -> None:
     """Выпуск (три модели запуска + пороги) CHALLENGER → CHAMPION целиком. Если выпуск не
-    загружается в полном режиме — отказ, реестр не меняется (как HTTP 409)."""
+    загружается — отказ, реестр не меняется (как HTTP 409)."""
     from ti.api.pipeline import run_promote
 
     change = run_promote(version, _settings(), actor=_actor(actor))
@@ -194,6 +204,50 @@ def models_rollback(name: ModelName, actor: str | None = typer.Option(None, "--a
     _print({"entry": change.entry, "engine": change.engine.status if change.engine else None, "changed": True})
 
 
+@models_app.command("score")
+@_errors
+def models_score(
+    model: str = typer.Option(..., "--model", help="Версия модели, например mule-0003"),
+    features: str = typer.Option(..., "--features", help="id таблицы признаков (ft_NNNN) или путь к её папке"),
+    out: Path = typer.Option(..., "--out", dir_okay=False, help="Parquet: ключ, момент, оценка"),
+) -> None:
+    """Оценить моделью таблицу признаков (в том числе другого датасета); есть метки — метрики."""
+    from ti import models as runner_mod
+    from ti import training
+    from ti.contracts import AS_OF_COLUMN, ContractMismatch, read_feature_table_manifest
+
+    s = _settings()
+    pkg = paths.model_package_dir(model, s.data_root)
+    as_path = Path(features)
+    table_dir = as_path if as_path.is_dir() else paths.feature_table_dir(features, s.data_root)
+    if not table_dir.is_dir():
+        raise FileNotFoundError(f"таблица признаков не найдена: {features}")
+    runner = runner_mod.load_model(pkg)  # пакет: feature_set_version == текущий набор признаков
+    table = read_feature_table_manifest(table_dir, expected_feature_set_version=runner.feature_set_version)
+    want = SubjectType.ACCOUNT if runner.name == ModelName.MULE else SubjectType.PAYMENT
+    if table.subject != want:
+        raise ContractMismatch(f"{model}: нужна таблица {want}, а {table.feature_table_id} — {table.subject}")
+    if runner.name == ModelName.FRAUD and table.mule_scores_from is None:
+        typer.echo("Внимание: в таблице нет mule_score (attach_mule_scores не выполнялся) — "
+                   "payee_mule_score и sender_mule_score пусты", err=True)
+
+    scored = runner_mod.score_feature_table(runner, table_dir)
+    key = table.key_columns[0]
+    score_cols = ["probability"] if "probability" in scored.columns else [
+        c for c in scored.columns if c.startswith("proba_") or c == "top_class"
+    ]
+    frame = scored[[key, AS_OF_COLUMN, *score_cols]].rename(columns={"probability": "score"})
+    out.parent.mkdir(parents=True, exist_ok=True)
+    frame.to_parquet(out, index=False)
+
+    metrics, n_rows, notes = training.evaluate_scores(table_dir, runner.name, scored)
+    _print({
+        "model": model, "feature_table_id": table.feature_table_id, "dataset_id": table.dataset_id,
+        "rows_scored": len(frame), "out": str(out), "rows_with_target": n_rows,
+        "metrics": metrics.model_dump(mode="json") if metrics else None, "notes": notes,
+    })
+
+
 @thresholds_app.command("fit")
 @_errors
 def thresholds_fit(model: str = typer.Option(..., "--model", help="Версия модели fraud, например fraud-0001")) -> None:
@@ -209,13 +263,11 @@ def thresholds_fit(model: str = typer.Option(..., "--model", help="Версия 
 @app.command()
 @_errors
 def decide(request: Path = typer.Option(..., "--request", exists=True, dir_okay=False)) -> None:
-    """Решение по PaymentRequest из JSON-файла (текущий выпуск; без него — режим деградации)."""
+    """Решение по PaymentRequest из JSON-файла (текущий выпуск). Модели не загружены — ошибка, код 1."""
     from ti.api.pipeline import DecisionEngine
 
     req = PaymentRequest.model_validate_json(request.read_text(encoding="utf-8"))
     engine = DecisionEngine.load(_settings())
-    if engine.degraded:
-        typer.echo(f"Внимание: режим деградации — {engine.status.degraded_reason}", err=True)
     _print(engine.decide(req))
 
 
@@ -263,11 +315,108 @@ def storage_migrate() -> None:
     if not s.database_url:
         typer.echo("Ошибка: не задан TI_DATABASE_URL — переносить некуда", err=True)
         raise typer.Exit(code=1)
+    s.validate()  # без TI_IBAN_HASH_KEY открытые IBAN старого журнала не захешировать тем же ключом
     dst = open_postgres(s.database_url)
     try:
-        _print({"from": str(s.data_root), "to": "postgres", "copied": copy_storage(open_files(s.data_root), dst)})
+        # старые записи журнала с открытым IBAN хешируются ключом сервиса до записи в базу
+        copied = copy_storage(open_files(s.data_root), dst, iban_hash_key=s.iban_hash_key)
+        _print({"from": str(s.data_root), "to": "postgres", "copied": copied})
+        if isinstance(copied.get("audit"), str):
+            typer.echo(f"Внимание: аудит из файлов не перенесён ({copied['audit']}). Переносите данные до "
+                       "первого запуска сервиса на Postgres: цепочку хешей нельзя дописать в начало.", err=True)
     finally:
         dst.close()
+
+
+# --- sources ------------------------------------------------------------------
+
+
+def _source_errors(fn: F) -> F:
+    """Ошибки адаптеров (тексты уже без секретов и IBAN) → одна строка в stderr, код 1."""
+
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        from ti.sources.boc import BocError
+
+        try:
+            return fn(*args, **kwargs)
+        except BocError as exc:
+            typer.echo(f"Ошибка: {type(exc).__name__}: {exc}", err=True)
+            raise typer.Exit(code=1)
+
+    return wrapper  # type: ignore[return-value]
+
+
+@boc_app.command("export")
+@_errors
+@_source_errors
+def sources_boc_export(
+    out_dir: Path = typer.Argument(..., file_okay=False, help="Каталог для accounts.parquet и transactions.parquet"),
+    start: str | None = typer.Option(None, "--start", help="Начало выписок, YYYY-MM-DD"),
+    end: str | None = typer.Option(None, "--end", help="Конец выписок, YYYY-MM-DD"),
+    max_count: int = typer.Option(1000, "--max-count", help="Предел операций в выписке счёта"),
+) -> None:
+    """Счета и выписки песочницы BoC → файлы загрузки (дальше `ti datasets commit <dir>`)."""
+    from datetime import date
+
+    from ti.api.routes.sources_boc import missing_env, subscription_id
+    from ti.sources import boc
+
+    missing = missing_env(os.environ, payments=False)
+    if missing:
+        raise RuntimeError(f"BoC не настроен: задайте переменные окружения {', '.join(missing)}")
+    client = boc.BocClient.from_env()
+    tables = boc.fetch_upload(client, subscription_id(), start=date.fromisoformat(start) if start else None,
+                              end=date.fromisoformat(end) if end else None, max_count=max_count)
+    written = boc.write_upload(tables, out_dir)
+    _print({"files": {k: str(v) for k, v in written.items()},
+            "rows": {"accounts": tables.accounts.num_rows, "transactions": tables.transactions.num_rows}})
+
+
+@jinius_app.command("screen")
+@_errors
+def sources_jinius_screen(
+    file: Path = typer.Argument(..., exists=True, dir_okay=False, help="Файл ремиттанса Jinius (JSON)"),
+    customer: str = typer.Option(..., "--customer", help="customer_id клиента банка, чей это файл"),
+    debtor_account: str | None = typer.Option(None, "--debtor-account", help="account_id счёта списания"),
+    no_history: bool = typer.Option(False, "--no-history", help="Не проверять по истории Jinius (без JINIUS_*)"),
+) -> None:
+    """Проверить файл решением ядра (текущий выпуск) и историей поставщиков; ничего не отправляет.
+    Код выхода 2 — итог STOP_FILE."""
+    from ti.api.pipeline import DecisionEngine
+    from ti.api.routes.sources_jinius import ScreenOptions, make_client, parse_file, run_screen, screening_dump
+
+    rem = parse_file(file.read_bytes())
+    opts = ScreenOptions(customer_id=customer, debtor_account_id=debtor_account, use_history=not no_history)
+    client = make_client() if opts.use_history else None
+    engine = DecisionEngine.load(_settings())  # модели не загружены → NotReady, код 1
+    result = run_screen(rem, None, opts, engine.decide, client)
+    _print(screening_dump(result))
+    if result.verdict.value == "STOP_FILE":
+        raise typer.Exit(code=2)
+
+
+@jinius_app.command("export")
+@_errors
+def sources_jinius_export(
+    out_dir: Path = typer.Argument(..., file_okay=False, help="Каталог для payees.parquet и payments.parquet"),
+    customer: str = typer.Option(..., "--customer", help="customer_id клиента банка"),
+    debtor_account: str = typer.Option(..., "--debtor-account", help="account_id счёта списания"),
+    batch_no: str | None = typer.Option(None, "--batch-no", help="Только платежи одного файла"),
+) -> None:
+    """История отправленных платежей Jinius → файлы загрузки (дальше `ti datasets commit <dir>`)."""
+    from ti.api.routes.sources_jinius import JiniusDatasetBody, export_context, make_client
+    from ti.sources import jinius
+
+    body = JiniusDatasetBody(customer_id=customer, debtor_account_id=debtor_account, batch_no=batch_no)
+    client = make_client()
+    export = jinius.history_to_upload(client.sent_payments(**({"batchNo": batch_no} if batch_no else {})),
+                                      export_context(body))
+    written = export.write(out_dir)
+    _print({"files": {k: str(v) for k, v in written.items()},
+            "rows": {"payees": len(export.payees), "payments": len(export.payments)},
+            "skipped": {"pending": export.skipped_pending, "non_eur": export.skipped_non_eur,
+                        "no_time": export.skipped_no_time}})
 
 
 @contracts_app.command("export")

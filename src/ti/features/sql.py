@@ -19,6 +19,13 @@
 оконные ``count(DISTINCT)`` по потоку событий IBAN, упорядоченному по ``known_at``, окно
 [t − N, t): событие считается, когда о нём узнали (как инкрементальные счётчики PayeeStats).
 Так популярный получатель (коммунальная служба) не раздувает соединение.
+
+История клиента за HISTORY_DAYS и признаки поставщика тоже не соединяют платёж со всеми событиями
+клиента (у клиента с тысячами платежей одному получателю — налоговая, соцстрах — это квадратично):
+история — оконными функциями по потоку «события + запросы» (соединение остаётся только для
+платежей, у клиента которых есть событие «в пути» или свой счёт в окне, :func:`_ambiguous_ctes`),
+поставщик — накоплением по ``known_at`` и ASOF (:func:`supplier_ctes`). Прежняя формула —
+``payment_features_sql(reference=True)``; результат совпадает бит-в-бит.
 """
 
 from __future__ import annotations
@@ -72,6 +79,8 @@ PAYMENT_QUERY_COLUMNS: tuple[str, ...] = (
     "session_id",
     "t",
     "bank_fraud_score",
+    "sup_id",
+    "sup_name",
 )
 
 OUT_ALL_COLUMNS: tuple[str, ...] = (
@@ -89,6 +98,9 @@ OUT_ALL_COLUMNS: tuple[str, ...] = (
     "balance_before",
     "is_own",
     "is_transfer",
+    "sup_id",
+    "sup_name",
+    "executed",
 )
 
 
@@ -103,13 +115,17 @@ def out_all_sql() -> str:
     свой счёт клиента» по accounts/payees зависит от момента признака и проверяется в запросах
     через :func:`own_pairs_cte` (``own_since <= t``). ``is_transfer`` — перевод получателю
     (не CARD, не OWN_TRANSFER / CASH_WITHDRAWAL): только такие строки идут в историю клиента.
+    ``sup_id`` / ``sup_name`` — хеши реквизита и имени поставщика из самой операции (у проводки
+    только имя). ``executed`` — деньги точно ушли: проводка или поручение с outcome = EXECUTED
+    (или со ссылкой на проводку); по нему считаются признаки поставщика.
     """
     return f"""
 WITH ops AS (
     SELECT 'tx' AS src, x.transaction_id AS ref_id, a.customer_id, x.account_id, x.event_time, x.known_at,
            x.amount_eur, x.counterparty_iban_hash AS iban, x.counterparty_country AS country, x.category,
            x.payment_type, x.balance_after + x.amount_eur AS balance_before,
-           (x.payment_type <> 'CARD' AND coalesce(x.category, '') NOT IN {sql_in(NON_TRANSFER_CATEGORIES)}) AS is_transfer
+           (x.payment_type <> 'CARD' AND coalesce(x.category, '') NOT IN {sql_in(NON_TRANSFER_CATEGORIES)}) AS is_transfer,
+           NULL::VARCHAR AS sup_id, x.supplier_name_hash AS sup_name, TRUE AS executed
     FROM transactions x JOIN accounts a ON a.account_id = x.account_id
     WHERE x.direction = 'DEBIT'
       AND NOT EXISTS (SELECT 1 FROM payments lp WHERE lp.transaction_id = x.transaction_id
@@ -117,7 +133,9 @@ WITH ops AS (
     UNION ALL
     SELECT 'pmt', p.payment_id, p.customer_id, p.debtor_account_id, p.requested_at, p.known_at,
            p.amount_eur, p.creditor_iban_hash, p.creditor_country, NULL::VARCHAR,
-           p.payment_type, NULL::DOUBLE, TRUE
+           p.payment_type, NULL::DOUBLE, TRUE,
+           p.supplier_id_hash, p.supplier_name_hash,
+           coalesce(p.outcome = 'EXECUTED' OR p.transaction_id IS NOT NULL, FALSE)
     FROM payments p
     WHERE (p.outcome IS NULL OR p.outcome NOT IN {sql_in(EXCLUDED_OUTCOMES)})
       AND NOT EXISTS (SELECT 1 FROM transactions lx JOIN accounts la ON la.account_id = lx.account_id
@@ -127,7 +145,7 @@ WITH ops AS (
 SELECT o.src, o.ref_id, o.customer_id, o.account_id, o.event_time, o.known_at, o.amount_eur, o.iban,
        o.country, o.category, o.payment_type, o.balance_before,
        (coalesce(o.category, '') = 'OWN_TRANSFER') AS is_own,
-       o.is_transfer
+       o.is_transfer, o.sup_id, o.sup_name, o.executed
 FROM ops o
 """
 
@@ -159,13 +177,281 @@ def payment_query_from_payments_sql(as_of_filter: str = "") -> str:
 SELECT payment_id, customer_id, debtor_account_id, amount, currency, amount_eur,
        creditor_iban_hash AS iban, creditor_country AS payee_country, creditor_bank_code AS payee_bank_code,
        creditor_name, remittance_info, payment_type, vop_result, vop_overridden, channel,
-       device_id, session_id, requested_at AS t, bank_fraud_score
+       device_id, session_id, requested_at AS t, bank_fraud_score,
+       supplier_id_hash AS sup_id, supplier_name_hash AS sup_name
 FROM payments {where}
 """
 
 
-def payment_features_sql(*, has_remittance: bool, has_trusted_contact: bool) -> str:
-    """Признаки платежа (feature_names(PAYMENT)) и факты (fact_*) для каждой строки q."""
+def _micros(*, days: int = 0, hours: int = 0) -> int:
+    return (days * 86400 + hours * 3600) * 1_000_000
+
+
+def _open_frame(*, days: int = 0, hours: int = 0) -> str:
+    """Рамка окна по ORDER BY момента: события строго в (t − N, t) — как ``event_time > t − N AND
+    event_time < t`` в соединении (сессия в UTC, сутки = 24 ч, точность — микросекунда)."""
+    return (f"RANGE BETWEEN INTERVAL {_micros(days=days, hours=hours) - 1} MICROSECOND PRECEDING "
+            "AND INTERVAL 1 MICROSECOND PRECEDING")
+
+
+def supplier_ctes(*, reference: bool = False) -> str:
+    """CTE признаков поставщика (нужны ``q``, ``ev``, ``payees_d``, ``prow``); результат — ``qsup``,
+    ``sib`` (платёж × IBAN: число и первое событие), ``sagg``, ``snow``.
+
+    Реквизит и имя поставщика операции — из неё самой, иначе из строки справочника получателей
+    этого клиента для её IBAN, видимой на момент ``t`` (последняя с ``known_at <= t``). Две
+    операции — один поставщик, если у обеих есть реквизит и он совпадает; если реквизита нет
+    хотя бы у одной — если совпадают нормализованные имена. История — все исполненные
+    (``executed``) переводы клиента до ``t``, видимые на ``t``, кроме своих счетов.
+
+    Расчёт не соединяет платёж со всей историей клиента (у массового получателя — десятки тысяч
+    строк на платёж). События делятся на классы (клиент, IBAN, реквизит, имя): у всех событий
+    класса одно решение «тот же поставщик» и «свой счёт» на момент ``t``. Для пары «платёж —
+    класс-кандидат» (совпадение реквизита или имени у события или у строки справочника IBAN)
+    число событий и первое ``event_time`` берутся накопительно по ``known_at`` (ASOF
+    ``known_at <= t``) за вычетом событий с ``known_at <= t <= event_time`` — их немного:
+    ``event_time = known_at = t`` или ``event_time > known_at``. Первое ``event_time`` поправка
+    не меняет: учтённые события раньше ``t``, вычтенные — не раньше.
+
+    ``reference=True`` — прежняя формула через соединение с историей (для тестов на малых данных).
+    """
+    qsup = """qsup AS (
+    SELECT q.payment_id, coalesce(q.sup_id, prow.sup_id) AS sid, coalesce(q.sup_name, prow.sup_name) AS sname
+    FROM q LEFT JOIN prow ON prow.payment_id = q.payment_id
+)"""
+    tail = """sagg AS (
+    SELECT payment_id, sum(n) AS n_pay, min(first_et) AS first_et, count(iban) AS n_ibans,
+           CASE WHEN count(iban) >= 2 THEN max(first_et) FILTER (WHERE iban IS NOT NULL) END AS changed_at
+    FROM sib GROUP BY payment_id
+),
+snow AS (SELECT DISTINCT s.payment_id FROM sib s JOIN q ON q.payment_id = s.payment_id AND s.iban = q.iban)"""
+    if reference:
+        return f"{qsup},\n{_supplier_join_ctes()},\n{tail}"
+    return f"""{qsup},
+sup_q AS (
+    SELECT q.payment_id, q.customer_id, q.t, k.sid, k.sname
+    FROM q JOIN qsup k ON k.payment_id = q.payment_id WHERE k.sid IS NOT NULL OR k.sname IS NOT NULL
+),
+sev AS (SELECT customer_id, iban, sup_id, sup_name, own_since, event_time, known_at FROM ev WHERE executed),
+scls AS (
+    SELECT row_number() OVER () AS cid, *
+    FROM (SELECT DISTINCT customer_id, iban, sup_id, sup_name, own_since FROM sev)
+),
+sevc AS (
+    SELECT c.cid, e.event_time, e.known_at
+    FROM sev e JOIN scls c ON c.customer_id = e.customer_id AND c.iban IS NOT DISTINCT FROM e.iban
+     AND c.sup_id IS NOT DISTINCT FROM e.sup_id AND c.sup_name IS NOT DISTINCT FROM e.sup_name
+),
+srun AS (
+    SELECT cid, known_at, count(*) OVER w AS n_run, min(event_time) OVER w AS first_run
+    FROM sevc WINDOW w AS (PARTITION BY cid ORDER BY known_at RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)
+),
+skeys AS (SELECT DISTINCT customer_id, iban_hash AS iban, r.si AS si, r.sn AS sn FROM payees_d),
+scand AS (
+    SELECT k.payment_id, c.cid FROM sup_q k JOIN scls c ON c.customer_id = k.customer_id AND c.sup_id = k.sid
+    UNION
+    SELECT k.payment_id, c.cid FROM sup_q k JOIN scls c ON c.customer_id = k.customer_id AND c.sup_name = k.sname
+    UNION
+    SELECT k.payment_id, c.cid FROM sup_q k JOIN skeys p ON p.customer_id = k.customer_id AND p.si = k.sid
+    JOIN scls c ON c.customer_id = p.customer_id AND c.iban = p.iban
+    UNION
+    SELECT k.payment_id, c.cid FROM sup_q k JOIN skeys p ON p.customer_id = k.customer_id AND p.sn = k.sname
+    JOIN scls c ON c.customer_id = p.customer_id AND c.iban = p.iban
+),
+scx AS (
+    SELECT s.payment_id, k.t, k.sid AS k_sid, k.sname AS k_sname, c.cid, c.customer_id, c.iban, c.sup_id, c.sup_name
+    FROM scand s JOIN sup_q k ON k.payment_id = s.payment_id JOIN scls c ON c.cid = s.cid
+    WHERE {_not_own("c", "k.t")}
+),
+smatch AS (
+    SELECT x.payment_id, x.t, x.cid, x.iban
+    FROM scx x ASOF LEFT JOIN payees_d p ON p.customer_id = x.customer_id AND p.iban_hash = x.iban AND p.known_at <= x.t
+    WHERE CASE WHEN x.k_sid IS NOT NULL AND coalesce(x.sup_id, p.r.si) IS NOT NULL
+               THEN coalesce(x.sup_id, p.r.si) = x.k_sid
+               ELSE x.k_sname IS NOT NULL AND coalesce(x.sup_name, p.r.sn) = x.k_sname END
+),
+sknown AS (
+    SELECT m.payment_id, m.cid, m.iban, r.n_run, r.first_run
+    FROM smatch m ASOF JOIN srun r ON r.cid = m.cid AND r.known_at <= m.t
+),
+scorr AS (
+    SELECT payment_id, cid, sum(n) AS n FROM (
+        SELECT m.payment_id, m.cid, count(*) AS n
+        FROM smatch m JOIN sevc e ON e.cid = m.cid AND e.event_time = m.t AND e.known_at = m.t GROUP BY ALL
+        UNION ALL
+        SELECT m.payment_id, m.cid, count(*)
+        FROM smatch m JOIN sevc e ON e.cid = m.cid AND e.event_time > e.known_at
+         AND e.known_at <= m.t AND e.event_time >= m.t GROUP BY ALL
+    ) GROUP BY ALL
+),
+scnt AS (
+    SELECT s.payment_id, s.iban, s.first_run, s.n_run - coalesce(c.n, 0) AS n
+    FROM sknown s LEFT JOIN scorr c ON c.payment_id = s.payment_id AND c.cid = s.cid
+),
+sib AS (SELECT payment_id, iban, min(first_run) AS first_et, sum(n) AS n FROM scnt WHERE n > 0 GROUP BY ALL),
+{tail}"""
+
+
+def _supplier_join_ctes() -> str:
+    """Прежний расчёт ``sib``: платёж × все события истории клиента (эталон для тестов)."""
+    return f"""SE AS (
+    SELECT q.payment_id, q.customer_id, q.t, e.iban, e.event_time, e.sup_id, e.sup_name
+    FROM q JOIN qsup k ON k.payment_id = q.payment_id AND (k.sid IS NOT NULL OR k.sname IS NOT NULL)
+    JOIN ev e ON e.customer_id = q.customer_id
+     AND e.event_time < q.t AND e.known_at <= q.t AND e.ref_id <> q.payment_id AND e.executed
+     AND {_not_own("e", "q.t")}
+),
+se_ib AS (SELECT DISTINCT payment_id, customer_id, iban, t FROM SE WHERE iban IS NOT NULL),
+se_pr AS (
+    SELECT x.payment_id, x.iban, p.r.si AS sid, p.r.sn AS sname
+    FROM se_ib x ASOF JOIN payees_d p ON p.customer_id = x.customer_id AND p.iban_hash = x.iban AND p.known_at <= x.t
+),
+SM AS (
+    SELECT s.payment_id, s.iban, s.event_time
+    FROM SE s JOIN qsup k ON k.payment_id = s.payment_id
+    LEFT JOIN se_pr r ON r.payment_id = s.payment_id AND r.iban = s.iban
+    WHERE CASE WHEN k.sid IS NOT NULL AND coalesce(s.sup_id, r.sid) IS NOT NULL
+               THEN coalesce(s.sup_id, r.sid) = k.sid
+               ELSE k.sname IS NOT NULL AND coalesce(s.sup_name, r.sname) = k.sname END
+),
+sib AS (SELECT payment_id, iban, min(event_time) AS first_et, count(*) AS n FROM SM GROUP BY ALL)"""
+
+
+def supplier_select() -> str:
+    """Колонки признаков поставщика (порядок как в реестре). Ключа нет → NaN во всех."""
+    undefined = "(qsup.sid IS NULL AND qsup.sname IS NULL)"
+    n_pay = "coalesce(sagg.n_pay, 0)"
+    return f"""(CASE WHEN {undefined} THEN {NAN} WHEN {n_pay} > 0 THEN 1.0 ELSE 0.0 END) AS supplier_known,
+    (CASE WHEN {undefined} THEN {NAN} ELSE {n_pay}::DOUBLE END) AS supplier_prior_payments_count,
+    (CASE WHEN {undefined} THEN {NAN} ELSE {days_between("q.t", "sagg.first_et")} END) AS supplier_days_since_first_payment,
+    (CASE WHEN {undefined} THEN {NAN} ELSE coalesce(sagg.n_ibans, 0)::DOUBLE END) AS supplier_distinct_ibans_count,
+    (CASE WHEN {undefined} OR q.iban IS NULL THEN {NAN} WHEN {n_pay} = 0 THEN 0.0
+          WHEN snow.payment_id IS NULL THEN 1.0 ELSE 0.0 END) AS iban_new_for_known_supplier,
+    (CASE WHEN {undefined} THEN {NAN} ELSE {days_between("q.t", "sagg.changed_at")} END) AS supplier_iban_changed_days_ago,"""
+
+
+def _ambiguous_ctes(*, reference: bool) -> str:
+    """CTE ``amb(payment_id)``: платежи, историю которых за HISTORY_DAYS считает соединение ``H``.
+
+    Для остальных платежей видимая история — ровно события клиента с ``event_time`` в окне
+    (t − N, t), и признаки считаются оконными функциями (:func:`_window_history_ctes`). Это так,
+    если у клиента нет события «в пути» (``event_time < t < known_at``, любой давности: оно не
+    видно, а окно его взяло бы, и первое событие пары тогда не глобальное) и в окне нет события
+    пары, ставшей своим счётом к ``t``. Оба условия проверяются накоплением и ASOF без соединения
+    с историей. ``reference=True`` — все платежи (прежняя формула)."""
+    if reference:
+        return "amb AS (SELECT payment_id FROM q)"
+    H = HISTORY_DAYS
+    return f"""ev_mk AS (
+    SELECT customer_id, event_time,
+           max(known_at) OVER (PARTITION BY customer_id ORDER BY event_time
+                               RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS mk
+    FROM ev
+),
+amb_flight AS (
+    SELECT q.payment_id FROM q ASOF JOIN ev_mk m ON m.customer_id = q.customer_id AND q.t > m.event_time
+    WHERE m.mk > q.t
+),
+own_ev AS (SELECT customer_id, iban, own_since, event_time FROM ev WHERE own_since IS NOT NULL),
+own_q AS (
+    SELECT q.payment_id, q.t, o.customer_id, o.iban
+    FROM q JOIN (SELECT DISTINCT customer_id, iban, own_since FROM own_ev) o
+      ON o.customer_id = q.customer_id AND o.own_since <= q.t
+),
+amb_own AS (
+    SELECT DISTINCT x.payment_id
+    FROM own_q x ASOF JOIN own_ev e ON e.customer_id = x.customer_id AND e.iban = x.iban AND x.t > e.event_time
+    WHERE e.event_time > x.t - INTERVAL {H} DAY
+),
+amb AS (SELECT payment_id FROM amb_flight UNION SELECT payment_id FROM amb_own)"""
+
+
+def _window_history_ctes() -> str:
+    """CTE ``hist_win``: те же колонки, что ``hist_join``, оконными функциями по потоку «события
+    клиента + запросы», упорядоченному по моменту (верно для платежей вне ``amb``).
+
+    Отличия от соединения, которые не меняют результат вне ``amb``: «первое событие пары»
+    (``pf``) — глобальное первое событие (все события до ``t`` видны); новые получатели за 30 дней —
+    пары, чьё первое событие в окне; дробление за 24 ч — по парам с первым событием в
+    (t − 24 ч, t), каждая со всеми своими событиями до ``t`` (накопительно, ASOF ``event_time < t``).
+    Строки без истории не выдаются — как у GROUP BY по пустому ``H``.
+    """
+    H, R, P, S = HISTORY_DAYS, RECENT_DAYS, PAYEE_REPEAT_DAYS, SPLIT_HOURS
+    return f"""hq AS (
+    SELECT q.payment_id, q.customer_id, q.t, q.iban, c.residency_country AS res
+    FROM q LEFT JOIN cust c ON c.payment_id = q.payment_id
+),
+hev AS (
+    SELECT customer_id, event_time, iban, amount_eur, country, category, balance_before,
+           CASE WHEN iban IS NOT NULL AND row_number() OVER (PARTITION BY customer_id, iban
+                                                             ORDER BY event_time, ref_id) = 1 THEN 1 END AS fe
+    FROM ev
+),
+hs AS (
+    SELECT customer_id, event_time AS ts, NULL::VARCHAR AS payment_id, 1 AS m, iban AS e_iban, iban AS k_iban,
+           amount_eur AS amt, country AS e_country, country AS k_country, category,
+           CASE WHEN balance_before > 0 THEN amount_eur / balance_before END AS bal_share, fe
+    FROM hev
+    UNION ALL
+    SELECT customer_id, t, payment_id, NULL, NULL, iban, NULL, NULL, res, NULL, NULL, NULL
+    FROM hq
+),
+hw AS (
+    SELECT payment_id,
+        count(m) OVER w180 AS n_pay,
+        count(DISTINCT e_iban) OVER w180 AS n_payees,
+        quantile_cont(amt, 0.95) OVER w180 AS p95,
+        max(amt) OVER w180 AS max_amt,
+        count(m) OVER w30 AS out_30,
+        count(m) OVER (PARTITION BY customer_id, hour(ts) ORDER BY ts {_open_frame(days=H)}) AS same_hour,
+        count(e_country) OVER w180 AS n_country,
+        count(m) OVER (PARTITION BY customer_id, k_country ORDER BY ts {_open_frame(days=H)}) AS n_same_country,
+        max(bal_share) OVER w180 AS max_bal_share,
+        count(m) FILTER (WHERE category = 'SUPPLIER') OVER w180 AS n_supplier,
+        count(category) OVER w180 AS n_cat,
+        count(m) OVER (PARTITION BY customer_id, k_iban ORDER BY ts {_open_frame(days=P)}) AS payee_60,
+        median(amt) OVER (PARTITION BY customer_id, k_iban ORDER BY ts {_open_frame(days=H)}) AS payee_median,
+        count(fe) OVER w30 AS new_payees_30
+    FROM hs
+    WINDOW w180 AS (PARTITION BY customer_id ORDER BY ts {_open_frame(days=H)}),
+           w30 AS (PARTITION BY customer_id ORDER BY ts {_open_frame(days=R)})
+    QUALIFY payment_id IS NOT NULL
+),
+pair_run AS (
+    SELECT customer_id, iban, event_time, count(*) OVER w AS c, sum(amount_eur) OVER w AS s
+    FROM ev WHERE iban IS NOT NULL
+    WINDOW w AS (PARTITION BY customer_id, iban ORDER BY event_time RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)
+),
+split_pairs AS (
+    SELECT hq.payment_id, hq.t, f.customer_id, f.iban
+    FROM hq JOIN hev f ON f.customer_id = hq.customer_id AND f.fe = 1
+     AND f.event_time > hq.t - INTERVAL {S} HOUR AND f.event_time < hq.t
+),
+split AS (
+    SELECT sp.payment_id, sum(r.s) AS split_amt, sum(r.c) AS split_cnt
+    FROM split_pairs sp ASOF JOIN pair_run r ON r.customer_id = sp.customer_id AND r.iban = sp.iban
+     AND sp.t > r.event_time
+    GROUP BY sp.payment_id
+),
+hist_win AS (
+    SELECT w.payment_id, w.n_pay, w.n_payees, w.p95, w.max_amt, w.out_30, w.same_hour,
+        CASE WHEN hq.res IS NULL THEN 0 ELSE w.n_country - w.n_same_country END AS n_foreign,
+        w.max_bal_share, w.n_supplier, w.n_cat,
+        CASE WHEN hq.iban IS NULL THEN 0 ELSE w.payee_60 END AS payee_60,
+        CASE WHEN hq.iban IS NOT NULL THEN w.payee_median END AS payee_median,
+        w.new_payees_30, sp.split_amt, sp.split_cnt
+    FROM hw w JOIN hq ON hq.payment_id = w.payment_id
+    LEFT JOIN split sp ON sp.payment_id = w.payment_id
+    WHERE w.n_pay > 0
+)"""
+
+
+def payment_features_sql(*, has_remittance: bool, has_trusted_contact: bool, reference: bool = False) -> str:
+    """Признаки платежа (feature_names(PAYMENT)) и факты (fact_*) для каждой строки q.
+
+    ``reference=True`` — прежняя формула: история клиента и поставщика соединением платежа со
+    всеми событиями клиента (квадратично у клиента с тысячами платежей одному получателю).
+    Оставлена эталоном для тестов на малых данных; по умолчанию — окна и накопление."""
     H = HISTORY_DAYS
     R = RECENT_DAYS
     rem = "q.remittance_info"
@@ -213,14 +499,15 @@ bal AS (
 payees_d AS (
     SELECT customer_id, iban_hash, known_at,
            max(struct_pack(p := payee_id, it := institution_type, nt := name_type, ca := created_at,
-                           own := is_own_account)) AS r
+                           own := is_own_account, si := supplier_id_hash, sn := supplier_name_hash)) AS r
     FROM payees WHERE iban_hash IS NOT NULL GROUP BY ALL
 ),
 prow AS (
     SELECT q.payment_id, p.r.it AS institution_type, p.r.nt AS name_type, p.r.ca AS created_at,
-           p.r.own AS is_own_account
+           p.r.own AS is_own_account, p.r.si AS sup_id, p.r.sn AS sup_name
     FROM q ASOF JOIN payees_d p ON p.customer_id = q.customer_id AND p.iban_hash = q.iban AND p.known_at <= q.t
 ),
+{supplier_ctes(reference=reference)},
 payees_any AS (
     SELECT iban_hash, known_at, max(struct_pack(c := customer_id, p := payee_id, it := institution_type)).it AS it
     FROM payees WHERE iban_hash IS NOT NULL GROUP BY ALL
@@ -237,10 +524,12 @@ ses AS (
     SELECT q.payment_id, s.* EXCLUDE (session_id, customer_id, device_id, event_time, known_at)
     FROM q JOIN sessions s ON s.session_id = q.session_id AND s.known_at <= q.t
 ),
+{_ambiguous_ctes(reference=reference)},
+qh AS (SELECT q.* FROM q SEMI JOIN amb ON amb.payment_id = q.payment_id),
 H AS (
     SELECT q.payment_id, q.t, q.iban AS q_iban, e.iban, e.event_time, e.amount_eur, e.country, e.category,
            e.balance_before
-    FROM q JOIN ev e ON e.customer_id = q.customer_id
+    FROM qh q JOIN ev e ON e.customer_id = q.customer_id
      AND e.event_time < q.t AND e.event_time > q.t - INTERVAL {H} DAY
      AND e.known_at <= q.t AND e.ref_id <> q.payment_id AND {_not_own("e", "q.t")}
 ),
@@ -261,7 +550,7 @@ pf AS (
     SELECT p.payment_id, p.iban, CASE WHEN {_not_own("e", "p.t")} THEN e.pf END AS pf
     FROM pairs p ASOF LEFT JOIN ev_pf e ON e.customer_id = p.customer_id AND e.iban = p.iban AND e.known_at <= p.t
 ),
-hist AS (
+hist_join AS (
     SELECT h.payment_id,
         count(*) AS n_pay,
         count(DISTINCT h.iban) AS n_payees,
@@ -286,6 +575,12 @@ hist AS (
     LEFT JOIN pf ON pf.payment_id = h.payment_id AND pf.iban = h.iban
     LEFT JOIN cust c ON c.payment_id = h.payment_id
     GROUP BY h.payment_id
+),
+{_window_history_ctes()},
+hist AS (
+    SELECT * FROM hist_join
+    UNION ALL BY NAME
+    SELECT w.* FROM hist_win w ANTI JOIN amb ON amb.payment_id = w.payment_id
 ),
 ps_stream AS (
     SELECT iban, known_at AS k, customer_id AS sender, NULL::VARCHAR AS payment_id FROM ev WHERE iban IS NOT NULL
@@ -423,6 +718,8 @@ SELECT
     coalesce(psend.senders_30d, 0)::DOUBLE AS payee_boc_senders_30d,
     coalesce(psend.new_senders_48h, 0)::DOUBLE AS payee_new_senders_48h,
     {NAN} AS payee_mule_score,
+    -- поставщик
+    {supplier_select()}
     -- клиент
     {nz("c.age")} AS age,
     c.protection_mode::VARCHAR AS protection_mode,
@@ -491,6 +788,9 @@ LEFT JOIN psend ON psend.payment_id = q.payment_id
 LEFT JOIN chist ON chist.payment_id = q.payment_id
 LEFT JOIN mm ON mm.payment_id = q.payment_id
 LEFT JOIN wl ON wl.payment_id = q.payment_id
+LEFT JOIN qsup ON qsup.payment_id = q.payment_id
+LEFT JOIN sagg ON sagg.payment_id = q.payment_id
+LEFT JOIN snow ON snow.payment_id = q.payment_id
 ORDER BY q.t, q.payment_id
 """
 
@@ -661,13 +961,7 @@ shared_pairs AS (
     SELECT o.account_id, o.t, d.customer_id FROM own_dev o
     JOIN devices d ON d.ip_hash = o.ip_hash AND d.customer_id <> o.customer_id AND d.known_at <= o.t
 ),
-shared AS (SELECT account_id, t, count(DISTINCT customer_id) AS n FROM shared_pairs GROUP BY ALL),
-dismissed AS (
-    SELECT qa.account_id, qa.t, max(l.known_at) AS last_dismissed
-    FROM qa JOIN labels l ON l.subject_type = 'ACCOUNT' AND l.subject_id = qa.account_id
-     AND l.label = 'NOT_MULE' AND l.known_at <= qa.t
-    GROUP BY ALL
-)
+shared AS (SELECT account_id, t, count(DISTINCT customer_id) AS n FROM shared_pairs GROUP BY ALL)
 SELECT
     qa.account_id,
     qa.customer_id,
@@ -695,8 +989,7 @@ SELECT
     {nz("c.age")} AS age,
     c.employment_status::VARCHAR AS employment_status,
     {nz(income_rank_sql("c.income_band_monthly_eur"))} AS income_band,
-    c.customer_type::VARCHAR AS customer_type,
-    {days_between("qa.t", "dismissed.last_dismissed")} AS analyst_dismissed_days
+    c.customer_type::VARCHAR AS customer_type
 FROM qa
 JOIN accounts a ON a.account_id = qa.account_id
 LEFT JOIN customers c ON c.customer_id = qa.customer_id AND c.known_at <= qa.t
@@ -708,7 +1001,6 @@ LEFT JOIN dwell ON dwell.account_id = qa.account_id AND dwell.t = qa.t
 LEFT JOIN dorm ON dorm.account_id = qa.account_id AND dorm.t = qa.t
 LEFT JOIN rfc ON rfc.account_id = qa.account_id AND rfc.t = qa.t
 LEFT JOIN shared ON shared.account_id = qa.account_id AND shared.t = qa.t
-LEFT JOIN dismissed ON dismissed.account_id = qa.account_id AND dismissed.t = qa.t
 ORDER BY qa.t, qa.account_id
 """
 

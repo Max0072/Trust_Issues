@@ -1,5 +1,5 @@
 {
-  "schema_version": "1.1",
+  "schema_version": "2.0",
   "model_version": "scam_type-0001",
   "name": "scam_type",
   "dataset_id": "ds_0001",
@@ -22,47 +22,48 @@
       "extra": {}
     }
   },
-  "calibration_curve": [],
+  "reliability_curve": [],
+  "reliability_error": null,
   "feature_importance": [
     {
-      "feature": "password_reset_7d",
-      "importance": 10.407801877829993
+      "feature": "amount_eur_log",
+      "importance": 6.7283225108339035
     },
     {
-      "feature": "channel",
-      "importance": 8.532014831294465
-    },
-    {
-      "feature": "payee_added_in_session",
-      "importance": 7.8452747087185895
+      "feature": "remote_access_active",
+      "importance": 6.001779574600193
     },
     {
       "feature": "savings_moved_7d",
-      "importance": 6.211693667437479
+      "importance": 5.4673266143203785
     },
     {
-      "feature": "income_band",
-      "importance": 5.482154521591814
+      "feature": "password_reset_7d",
+      "importance": 5.267375027998894
     },
     {
-      "feature": "digital_days",
-      "importance": 5.113548200220821
+      "feature": "minutes_since_login",
+      "importance": 5.191063799311389
+    },
+    {
+      "feature": "amount_share_of_balance",
+      "importance": 4.574893438934995
+    },
+    {
+      "feature": "screen_sharing_active",
+      "importance": 3.7896594710249705
     },
     {
       "feature": "minutes_since_payee_added",
-      "importance": 4.805823713441626
+      "importance": 3.598686473491957
     },
     {
-      "feature": "payee_boc_senders_7d",
-      "importance": 4.327630563963691
+      "feature": "payee_new_senders_48h",
+      "importance": 3.303209929443476
     },
     {
-      "feature": "amount_eur_log",
-      "importance": 3.4606615240556717
-    },
-    {
-      "feature": "protection_mode",
-      "importance": 3.3738635618136135
+      "feature": "remittance_name_mismatch",
+      "importance": 3.1945995049306037
     }
   ],
   "comparison": null,
@@ -76,18 +77,10 @@
       "detail": ""
     },
     {
-      "check_id": "calibration",
-      "passed": true,
-      "blocking": true,
-      "value": 0.01,
-      "threshold": 0.05,
-      "detail": ""
-    },
-    {
       "check_id": "dominant_feature",
       "passed": true,
       "blocking": false,
-      "value": 0.10407801877829993,
+      "value": 0.06728322510833903,
       "threshold": 0.5,
       "detail": ""
     }

@@ -206,6 +206,11 @@ class TrainingRunStore(Protocol):
         """Записать (создать или заменить) запуск."""
         ...
 
+    def create(self, run: TrainingRun) -> None:
+        """Новый запуск; ``run_id`` уже занят (другой процесс взял тот же номер) → StorageConflict.
+        Проверка и запись атомарны."""
+        ...
+
     def get(self, run_id: str) -> TrainingRun:
         """Запуск; нет → NotFound."""
         ...

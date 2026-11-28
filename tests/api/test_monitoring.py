@@ -37,7 +37,8 @@ class FakeTraining:
     def __init__(self, svc: Any) -> None:
         self.svc, self.calls, self.busy = svc, 0, False
 
-    def __call__(self, dataset_id: str | None, params: Any) -> TrainingRun:
+    def __call__(self, dataset_id: str | None, params: Any, *, trigger: str | None = None) -> TrainingRun:
+        self.trigger = trigger
         if self.busy:
             raise TrainingBusy("уже идёт обучение tr_0099")
         self.calls += 1
@@ -73,7 +74,7 @@ def fake(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> FakeTraining:
 
 
 def _set_policy(c: TestClient, **kw: Any) -> dict:
-    r = c.put("/v1/monitoring/policy", json=kw, headers=ADMIN)
+    r = c.put("/v1/settings/retraining-policy", json=kw, headers=ADMIN)
     assert r.status_code == 200, r.text
     return r.json()
 
@@ -86,32 +87,94 @@ def _age_last_check(c: TestClient, minutes: int) -> None:
 
 
 def test_policy_get_put_and_auth(client: TestClient) -> None:
-    p = client.get("/v1/monitoring/policy", headers=READ).json()
+    p = client.get("/v1/settings/retraining-policy", headers=READ).json()
     assert p["min_new_labels"] == 200 and p["check_interval_minutes"] == 60 and p["enabled"] is True
-    assert client.put("/v1/monitoring/policy", json={"min_new_labels": 5}, headers=DATA).status_code == 403
-    assert client.put("/v1/monitoring/policy", json={"min_new_labels": 5}, headers=READ).status_code == 403
+    assert client.put("/v1/settings/retraining-policy", json={"min_new_labels": 5}, headers=DATA).status_code == 403
+    assert client.put("/v1/settings/retraining-policy", json={"min_new_labels": 5}, headers=READ).status_code == 403
     p2 = _set_policy(client, min_new_labels=5)
     assert p2["min_new_labels"] == 5 and p2["max_feature_psi"] == p["max_feature_psi"]  # остальное не сброшено
-    r = client.put("/v1/monitoring/policy", json={"min_new_labels": 0}, headers=ADMIN)
+    r = client.put("/v1/settings/retraining-policy", json={"min_new_labels": 0}, headers=ADMIN)
     assert r.status_code == 422 and r.json()["error"] == "bad_policy"
-    assert client.put("/v1/monitoring/policy", json={"nope": 1}, headers=ADMIN).status_code == 422
-    assert client.get("/v1/monitoring/policy", headers=DATA).json()["min_new_labels"] == 5
+    assert client.put("/v1/settings/retraining-policy", json={"nope": 1}, headers=ADMIN).status_code == 422
+    assert client.get("/v1/settings/retraining-policy", headers=DATA).json()["min_new_labels"] == 5
     assert client.post("/v1/monitoring/check", headers=DATA).status_code == 403
 
 
 def test_no_release_keeps_old_fields(client: TestClient) -> None:
     m = client.get("/v1/monitoring", headers=READ).json()
     assert "decisions_total" in m and "risk_score_histogram" in m  # прежняя сводка на месте
-    assert m["drift"] is None
-    assert m["retrain"]["checked_now"] is True
-    assert "CHAMPION" in m["retrain"]["last_check"]["skipped"]
-    assert m["retrain"]["last_check"]["triggered"] is False
+    assert m["drift"] is None and "readiness" in m
+    assert m["retrain"]["checked_now"] is False and m["retrain"]["last_check"] is None
+    r = client.post("/v1/monitoring/check", headers=ADMIN).json()
+    assert r["retrain"]["checked_now"] is True
+    assert "CHAMPION" in r["retrain"]["last_check"]["skipped"]
+    assert r["retrain"]["last_check"]["triggered"] is False
+
+
+def test_get_with_read_key_runs_and_writes_nothing(client: TestClient, fake: FakeTraining) -> None:
+    """GET /v1/monitoring ключом чтения раньше запускал проверку (запись состояния, обучение)."""
+    _set_policy(client, min_new_labels=1)
+    fake.new_labels = 5  # type: ignore[attr-defined]
+    st = client.app.state.service.storage.state
+    before = st.get(STATE_KEY)
+    for _ in range(3):
+        m = client.get("/v1/monitoring", headers=READ).json()
+        assert m["retrain"]["checked_now"] is False
+    assert fake.calls == 0 and st.get(STATE_KEY) == before
+
+
+def test_check_after_decision_in_background_as_system(client: TestClient, fake: FakeTraining) -> None:
+    """Проверка при решениях: не чаще интервала, в фоновом потоке, автозапуск — от system:monitoring."""
+    from ti import audit
+
+    svc = client.app.state.service
+    _set_policy(client, min_new_labels=1, check_interval_minutes=30)
+    fake.new_labels = 1  # type: ignore[attr-defined]
+    seen: list[Any] = []
+    orig = fake.__call__
+
+    def spy(dataset_id: Any, params: Any, *, trigger: str | None = None) -> TrainingRun:
+        seen.append(audit.CALLER.get())
+        return orig(dataset_id, params, trigger=trigger)
+
+    svc.start_training = spy  # type: ignore[method-assign]
+    import time
+
+    R._next_probe.pop(id(svc), None)
+    t0 = time.monotonic() + 10_000
+    th = R.schedule_check(svc, now=t0)
+    assert th is not None
+    th.join(10)
+    assert fake.calls == 1 and fake.trigger == "monitoring"  # type: ignore[attr-defined]
+    assert seen[0].role == "system" and seen[0].name == "monitoring"
+    assert svc.storage.state.get(STATE_KEY)["last_trigger"]["by"] == "system"
+    # не чаще PROBE_SECONDS и не чаще интервала политики
+    assert R.schedule_check(svc, now=t0 + 1) is None
+    assert R.schedule_check(svc, now=t0 + R.PROBE_SECONDS + 1) is None  # интервал 30 мин не прошёл
+    _age_last_check(client, 31)
+    th = R.schedule_check(svc, now=t0 + 2 * R.PROBE_SECONDS + 2)
+    assert th is not None
+    th.join(10)
+
+
+def test_failed_auto_run_retried_after_a_day(client: TestClient) -> None:
+    """Упавший автозапуск по дрейфу раньше блокировал повтор навсегда (или запускал на каждой проверке)."""
+    svc = client.app.state.service
+    now = datetime(2026, 11, 28, 12, 0, tzinfo=timezone.utc)
+    run = TrainingRun(run_id="tr_0042", status=TrainingRunStatus.FAILED, dataset_id="ds_0001", created_at=now)
+    svc.storage.training_runs.save(run)
+    lt = {"champion": "fraud-0001", "run_id": "tr_0042", "at": (now - timedelta(hours=1)).isoformat()}
+    assert R._quality_allowed(svc, lt, "fraud-0001", now) is False
+    lt["at"] = (now - R.FAILED_RETRY - timedelta(minutes=1)).isoformat()
+    assert R._quality_allowed(svc, lt, "fraud-0001", now) is True
+    svc.storage.training_runs.save(run.model_copy(update={"status": TrainingRunStatus.SUCCEEDED}))
+    assert R._quality_allowed(svc, lt, "fraud-0001", now) is False  # кандидат ждёт одобрения
 
 
 def test_trigger_and_no_trigger(client: TestClient, fake: FakeTraining) -> None:
     _set_policy(client, min_new_labels=3)
     fake.new_labels = 2  # type: ignore[attr-defined]
-    m = client.get("/v1/monitoring", headers=READ).json()
+    m = client.post("/v1/monitoring/check", headers=ADMIN).json()
     assert m["retrain"]["last_check"]["reasons"] == [] and fake.calls == 0
     assert m["drift"]["new_labels"] == 2
 
@@ -134,15 +197,13 @@ def test_trigger_and_no_trigger(client: TestClient, fake: FakeTraining) -> None:
 def test_rate_limit(client: TestClient, fake: FakeTraining) -> None:
     _set_policy(client, min_new_labels=1, check_interval_minutes=30)
     fake.new_labels = 1  # type: ignore[attr-defined]
-    client.get("/v1/monitoring", headers=READ)
-    assert fake.calls == 1
-    first = client.get("/v1/monitoring", headers=READ).json()["retrain"]
-    assert first["checked_now"] is False and fake.calls == 1
+    svc = client.app.state.service
+    assert R._maybe_check(svc, forced=False) is True and fake.calls == 1
+    assert R._maybe_check(svc, forced=False) is False and fake.calls == 1
     _age_last_check(client, 29)
-    assert client.get("/v1/monitoring", headers=READ).json()["retrain"]["checked_now"] is False
+    assert R._maybe_check(svc, forced=False) is False
     _age_last_check(client, 2)
-    nxt = client.get("/v1/monitoring", headers=READ).json()["retrain"]
-    assert nxt["checked_now"] is True
+    assert R._maybe_check(svc, forced=False) is True
     # принудительная проверка — без учёта интервала
     assert client.post("/v1/monitoring/check", headers=ADMIN).json()["retrain"]["checked_now"] is True
 
@@ -166,7 +227,7 @@ def test_training_already_running(client: TestClient, fake: FakeTraining, monkey
         r = client.post("/v1/monitoring/check", headers=ADMIN)
         assert r.status_code == 409 and r.json()["error"] == "monitoring_busy"
         _age_last_check(client, 120)
-        assert client.get("/v1/monitoring", headers=READ).json()["retrain"]["checked_now"] is False
+        assert R._maybe_check(svc, forced=False) is False  # фоновая проверка пропускает
     finally:
         R._check_lock.release()
 
@@ -188,7 +249,7 @@ def test_real_inputs_on_fixture_release(tmp_path: Path, monkeypatch: pytest.Monk
         now = datetime(2026, 11, 27, 12, 0, tzinfo=timezone.utc)
         policy = R.read_policy(svc)
         calls: list[Any] = []
-        monkeypatch.setattr(svc, "start_training", lambda *a: calls.append(a))
+        monkeypatch.setattr(svc, "start_training", lambda *a, **k: calls.append(a))
         chk = R.run_check(svc, forced=True, now=now)
         rep = svc.storage.state.get(STATE_KEY)["last_report"]
         assert rep["model_version"] == "fraud-0001" and rep["source"] == "features"

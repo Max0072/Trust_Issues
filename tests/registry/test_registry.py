@@ -10,6 +10,7 @@ import pytest
 
 from ti import registry as R
 from ti.contracts import (
+    FEATURE_SET_VERSION,
     REGISTRY_SCHEMA_VERSION,
     CheckResult,
     ContractMismatch,
@@ -99,7 +100,7 @@ def test_next_model_version(reg: Path, root: Path, tmp_path: Path) -> None:
 def test_register(reg: Path, root: Path) -> None:
     entry = R.register(reg, root / "models" / "fraud-0001", data_root=root, actor="trainer")
     assert entry.status == ModelStatus.CANDIDATE and entry.package_dir == "models/fraud-0001"
-    assert entry.training_run_id == "tr_0001" and entry.feature_set_version == "fs-1.0"
+    assert entry.training_run_id == "tr_0001" and entry.feature_set_version == FEATURE_SET_VERSION
     assert R.get_entry(reg, "fraud-0001") == entry
     with pytest.raises(R.RegistryError):
         R.register(reg, root / "models" / "fraud-0001", data_root=root)
@@ -314,7 +315,7 @@ def test_force_approve_is_recorded(reg: Path, root: Path) -> None:
     register_all(reg, root, ["fraud-0001"])
     rep = report(root, "fraud-0001")
     failed = rep.model_copy(update={
-        "checks": [CheckResult(check_id="calibration", passed=False, blocking=True)],
+        "checks": [CheckResult(check_id="log_loss_not_worse", passed=False, blocking=True)],
         "control_cases": [ControlCaseResult(case_id="maria", passed=False, decision=PaymentAction.WARN, risk_score=0.1,
                                             threshold=0.31)],
     })
@@ -322,9 +323,9 @@ def test_force_approve_is_recorded(reg: Path, root: Path) -> None:
         R.approve(reg, "fraud-0001", failed, actor="a")
     entry = R.approve(reg, "fraud-0001", failed, actor="bob", force=True, reason="демо")
     assert entry.status == ModelStatus.CHALLENGER
-    assert entry.forced_approval == ["calibration", "control_case:maria"]
+    assert entry.forced_approval == ["log_loss_not_worse", "control_case:maria"]
     ev = [h for h in R.load_state(reg).history if h.action == "approve"][-1]
-    assert ev.actor == "bob" and ev.detail == "FORCED: calibration, control_case:maria; демо"
+    assert ev.actor == "bob" and ev.detail == "FORCED: log_loss_not_worse, control_case:maria; демо"
     assert R.get_entry(reg, "fraud-0001").forced_approval == entry.forced_approval
 
 

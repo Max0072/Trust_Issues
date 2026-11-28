@@ -12,6 +12,7 @@ import pytest
 
 from ti import decision as D
 from ti.contracts import (
+    FEATURE_SET_VERSION,
     ChallengeAnswer,
     ConfigStatus,
     ContractMismatch,
@@ -168,21 +169,37 @@ def test_own_account_skips_model(config: DecisionConfig, log: list[DecisionRecor
     assert out.decision.override == OverrideCode.OWN_ACCOUNT
     assert out.decision.risk_score == 0.0 and out.decision.reasons == []
     assert out.decision.scam_type_guess == ScamTypeGuess.UNKNOWN
-    assert out.fraud is None and not out.degraded and not out.decision.degraded
+    assert out.fraud is None and not out.degraded and "degraded" not in out.decision.model_dump()
     assert out.decision_id.startswith("dec_") and len(out.decision_id) == 20
 
 
-def test_missing_model_requires_degraded(config: DecisionConfig, log: list[DecisionRecord]) -> None:
+def test_missing_model_is_an_error(config: DecisionConfig, log: list[DecisionRecord]) -> None:
+    """Режима «только правила» нет: без оценки модели решение по чужому счёту не принимается,
+    даже если снимок прежде помечался degraded (флаг отброшен)."""
     rec = by_pid(log, "pmt_0022")
     with pytest.raises(ValueError):
         D.decide(rec.request, snap(rec), None, None, config)
-    degraded = snap(rec).model_copy(update={"degraded": True})
-    out = D.decide(rec.request, degraded, None, None, config)
-    assert out.degraded and out.threshold_action is None
-    assert out.decision.degraded  # режим деградации виден и в ответе
-    assert out.decision.decision == PA.ALLOW  # только жёсткие правила
-    wl = snap(rec, payee_on_watchlist=True).model_copy(update={"degraded": True})
-    assert D.decide(rec.request, wl, None, None, config).decision.decision == PA.HOLD
+    old = snap(rec).model_dump()
+    old["degraded"] = True  # прежний вызов с флагом: принимается, флаг отбрасывается
+    legacy = type(snap(rec)).model_validate(old)
+    with pytest.raises(ValueError):
+        D.decide(rec.request, legacy, None, None, config)
+    wl = snap(rec, payee_on_watchlist=True)
+    with pytest.raises(ValueError):
+        D.decide(rec.request, wl, None, None, config)
+    from ti.decision import _rules
+
+    with pytest.raises(ValueError):
+        _rules.evaluate(snap(rec).facts, None, config, rec.payment_id)
+
+
+def test_missing_customer_data_flagged_in_record(config: DecisionConfig, log: list[DecisionRecord]) -> None:
+    """DecisionRecord.degraded теперь значит «нет части данных о клиенте» (snapshot.missing)."""
+    rec = by_pid(log, "pmt_0022")
+    part = snap(rec).model_copy(update={"missing": ["device"]})
+    out = D.decide(rec.request, part, fraud(0.1), None, config)
+    assert out.degraded is True and "degraded" not in out.decision.model_dump()
+    assert D.decide(rec.request, snap(rec), fraud(0.1), None, config).degraded is False
 
 
 def test_model_version_mismatch(config: DecisionConfig, log: list[DecisionRecord]) -> None:
@@ -330,7 +347,7 @@ def test_unknown_question_or_answer(config: DecisionConfig, log: list[DecisionRe
 
 
 def _case_snapshot(case, facts: PaymentFacts) -> OnlineSnapshot:
-    return OnlineSnapshot(payment_id=case.request.payment_id, feature_set_version="fs-1.0", features={}, facts=facts)
+    return OnlineSnapshot(payment_id=case.request.payment_id, feature_set_version=FEATURE_SET_VERSION, features={}, facts=facts)
 
 
 def test_control_cases(config: DecisionConfig, log: list[DecisionRecord]) -> None:

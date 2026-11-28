@@ -35,3 +35,8 @@ def test_repeat_returns_same_case() -> None:
 def test_only_during_pause() -> None:
     with pytest.raises(Conflict):
         support.review_case(cooling(), in_cooling_off=False, existing=None, new_case_id="c", now=T0)
+
+
+def test_review_case_remembers_payment_action() -> None:
+    case, _ = support.review_case(cooling(), in_cooling_off=True, existing=None, new_case_id="case_1", now=T0)
+    assert case.payment_action == PA.COOLING_OFF

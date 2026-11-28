@@ -1,4 +1,4 @@
-"""Вход и выход /v1/decision (data-spec.md: PaymentRequest, Session, Decision) и связанные типы.
+"""Вход и выход /v1/decisions (data-spec.md: PaymentRequest, Session, Decision) и связанные типы.
 
 Здесь же типы, которыми обмениваются модули на пути решения:
 FeatureVector, PaymentFacts, OnlineSnapshot, Reason, Prediction, ModelVersions.
@@ -65,7 +65,7 @@ class SessionInfo(BaseModel):
 
 
 class PaymentRequest(BaseModel):
-    """Тело POST /v1/decision. Лишние поля игнорируются (банк может слать больше)."""
+    """Тело POST /v1/decisions. Лишние поля игнорируются (банк может слать больше)."""
 
     model_config = ConfigDict(extra="ignore")
 
@@ -87,6 +87,11 @@ class PaymentRequest(BaseModel):
     requested_at: AwareDatetime
     mode: DecisionMode | None = None
     bank_fraud_score: Probability | None = None
+    supplier_tin: str | None = None
+    """Реквизиты поставщика (необязательно, B2B). Ключ поставщика для признаков supplier_* —
+    первый непустой из TIN, VAT, рег. номера; без них — нормализованное ``creditor_name``."""
+    supplier_vat: str | None = None
+    supplier_reg_no: str | None = None
 
 
 class LoggedPaymentRequest(PaymentRequest):
@@ -101,6 +106,10 @@ class LoggedPaymentRequest(PaymentRequest):
     creditor_iban_hash: str | None = None
     creditor_country: str | None = None
     creditor_bank_code: str | None = None
+    supplier_id_hash: str | None = None
+    """HMAC реквизита поставщика (журнал 1.4); открытые supplier_tin/vat/reg_no в журнале — None."""
+    supplier_name_hash: str | None = None
+    """HMAC нормализованного creditor_name (журнал 1.4)."""
 
 
 # ---------------------------------------------------------------------------
@@ -182,9 +191,17 @@ class OnlineSnapshot(_Strict):
     feature_set_version: str
     features: FeatureVector
     facts: PaymentFacts
-    degraded: bool = False
-    """Часть признаков недоступна (например, нет профиля клиента)."""
     missing: list[str] = Field(default_factory=list)
+    """Каких данных о клиенте не нашлось (например, ``device``): их признаки — NaN, модель
+    оценивает по остальным. Флага «деградации» больше нет: без моделей решения не принимаются."""
+
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_degraded(cls, data: Any) -> Any:
+        # прежний флаг degraded удалён; старые вызовы и записи с ним принимаются, значение отбрасывается
+        if isinstance(data, dict) and "degraded" in data:
+            data = {k: v for k, v in data.items() if k != "degraded"}
+        return data
 
 
 # ---------------------------------------------------------------------------
@@ -202,7 +219,7 @@ class Action(_Strict):
 
 
 class ClientQuestion(_Strict):
-    """Вопрос сценария для клиента в ответе /v1/decision: текст и коды вариантов ответа.
+    """Вопрос сценария для клиента в ответе /v1/decisions: текст и коды вариантов ответа.
     Пометки «тревожный ответ» здесь нет: её знает только ядро (DecisionConfig.challenge)."""
 
     question_id: str
@@ -212,7 +229,7 @@ class ClientQuestion(_Strict):
 
 
 class Decision(_Strict):
-    """Ответ POST /v1/decision (data-spec.md, «Выходные данные»).
+    """Ответ POST /v1/decisions (data-spec.md, «Выходные данные»).
 
     Поля ``questions``, ``expires_after_minutes``, ``expires_at``, ``can_confirm_from`` —
     необязательные (журнал 1.3 читается, старые клиенты их игнорируют)."""
@@ -233,9 +250,6 @@ class Decision(_Strict):
     """format_model_version(...): версии моделей и конфигурации решений."""
     mode: DecisionMode
     latency_ms: int = 0
-    degraded: bool = False
-    """Режим деградации: модели не вызывались (нет выпущенных моделей) или нет части данных
-    о клиенте; решение принято только жёсткими правилами и тем, что известно."""
     applied_action: PaymentAction
     """Что банк должен применить: в SHADOW — ALLOW, в LIVE — ``decision`` (журнал 1.3).
     Если не задано (старые записи журнала, конструктор без поля) — выводится из ``mode``;
@@ -252,6 +266,10 @@ class Decision(_Strict):
     @model_validator(mode="before")
     @classmethod
     def _default_applied_action(cls, data: Any) -> Any:
+        if isinstance(data, dict) and "degraded" in data:
+            # поле degraded удалено (журнал 1.5): решений без моделей больше нет; в записях 1.1–1.4 оно
+            # было, при чтении отбрасывается
+            data = {k: v for k, v in data.items() if k != "degraded"}
         if isinstance(data, dict) and data.get("applied_action") is None and "decision" in data:
             data = {**data, "applied_action": applied_action_for(data["decision"], data.get("mode"))}
         return data

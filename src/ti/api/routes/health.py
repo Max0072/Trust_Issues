@@ -1,40 +1,76 @@
-"""GET /healthz."""
+"""GET /healthz (живость, всегда 200) и GET /readyz (готовность: принимаются ли решения).
+
+Решения принимаются, только когда загружены выпущенные модели (CHAMPION). Нет их — сервис жив и
+работает (загрузка данных, метки, обучение, одобрение, выпуск, настройки, чтение, аудит), но
+``POST /v1/decisions`` и ``/answers`` отвечают 503 ``not_ready`` с причиной.
+"""
 
 from __future__ import annotations
 
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Header, Request
+from fastapi.responses import JSONResponse
 
+from ti.api.pipeline import NotReady
 from ti.api.service import Service
 from ti.contracts import FEATURE_SET_VERSION
 
 router = APIRouter(tags=["service"])
 
 
+def _readiness(svc: Service) -> tuple[bool, NotReady | None]:
+    nr = svc.not_ready
+    return nr is None and svc.ready, nr
+
+
 @router.get("/healthz")
 def healthz(request: Request, x_api_key: Annotated[str | None, Header(alias="X-API-Key")] = None) -> dict[str, Any]:
-    """Без ключа — только status и mode (полный/деградация); подробности (версии, датасет, причина
-    деградации, режим сервиса ``service_mode``) — с любым ключом (или когда авторизация отключена)."""
+    """Проверка живости (Railway): всегда 200. ``ready`` — принимаются ли решения, ``reason`` — почему нет
+    (коротко). С любым ключом (или когда авторизация отключена) — подробности: текст ошибки загрузки
+    ``reason_detail``, версии, датасет, ``mule_scores_as_of``, режим сервиса ``service_mode``."""
     svc: Service | None = getattr(request.app.state, "service", None)
     if svc is None:
-        return {"status": "starting"}
-    st = svc.engine.status
+        return {"status": "starting", "ready": False, "reason": "сервис запускается"}
+    ready, nr = _readiness(svc)
+    out: dict[str, Any] = {"status": "ok", "ready": ready, "reason": None if ready else (nr.reason if nr else None)}
     if svc.auth.enabled and svc.auth.scope_of(x_api_key) is None:
-        return {"status": "ok", "mode": st.mode}
-    return {
-        "status": "ok",
-        "mode": st.mode,
-        "models_loaded": st.mode == "full",
-        "degraded_reason": st.degraded_reason,
-        "models": st.models.as_dict() if st.models else None,
-        "decision_config_version": st.decision_config_version,
-        "dataset_id": st.dataset_id,
+        return out
+    engine = svc._engine if ready else None
+    st = engine.status if engine is not None else None
+    out.update({
+        "reason_detail": None if ready or nr is None else nr.detail,
+        "models": st.models.as_dict() if st is not None and st.models else None,
+        "decision_config_version": st.decision_config_version if st is not None else None,
+        "dataset_id": st.dataset_id if st is not None else None,
         "feature_set_version": FEATURE_SET_VERSION,
-        "loaded_at": st.loaded_at.isoformat(),
-        "mule_scores_as_of": st.mule_scores_as_of.isoformat() if st.mule_scores_as_of else None,
+        "loaded_at": st.loaded_at.isoformat() if st is not None else None,
+        "mule_scores_as_of": st.mule_scores_as_of.isoformat() if st is not None and st.mule_scores_as_of else None,
         "auth": "keys" if svc.auth.enabled else "disabled",
         "training_run": svc.training_run_id if svc.training_active else None,
         "service_mode": svc.mode.mode.value,
         "storage": svc.storage.kind,
-    }
+    })
+    return out
+
+
+@router.get("/readyz")
+def readyz(request: Request) -> JSONResponse:
+    """Готовность: 200 — решения принимаются, 503 — нет (``reason``). Без ключа и без подробностей."""
+    svc: Service | None = getattr(request.app.state, "service", None)
+    if svc is None:
+        return JSONResponse(status_code=503, content={"ready": False, "error": "not_ready",
+                                                      "reason": "сервис запускается"})
+    ready, nr = _readiness(svc)
+    if ready:
+        return JSONResponse(status_code=200, content={"ready": True})
+    return JSONResponse(status_code=503, content={"ready": False, "error": "not_ready",
+                                                  "reason": nr.reason if nr else NotReady.NO_RELEASE})
+
+
+async def _not_ready(_: Request, exc: Exception) -> JSONResponse:
+    assert isinstance(exc, NotReady)
+    return JSONResponse(status_code=503, content={"error": "not_ready", "message": str(exc), "reason": exc.reason})
+
+
+EXCEPTION_HANDLERS = {NotReady: _not_ready}

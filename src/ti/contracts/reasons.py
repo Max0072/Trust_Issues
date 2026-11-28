@@ -37,6 +37,7 @@ class ReasonCode(StrEnum):
     LIMIT_RAISED = "LIMIT_RAISED"
     BANK_FRAUD_SCORE = "BANK_FRAUD_SCORE"
     SENDER_MULE_SCORE = "SENDER_MULE_SCORE"
+    SUPPLIER_IBAN_CHANGED = "SUPPLIER_IBAN_CHANGED"
     # --- счёт (модель 3) ---
     MANY_NEW_SENDERS_48H = "MANY_NEW_SENDERS_48H"
     PASSTHROUGH_FLOW = "PASSTHROUGH_FLOW"
@@ -96,6 +97,7 @@ REASON_CATALOG: dict[ReasonCode, ReasonTemplate] = {
         _t(R.LIMIT_RAISED, "Лимит переводов недавно поднят"),
         _t(R.BANK_FRAUD_SCORE, "Высокая оценка фрод-системы банка"),
         _t(R.SENDER_MULE_SCORE, "Счёт отправителя похож на счёт-дроп"),
+        _t(R.SUPPLIER_IBAN_CHANGED, "Привычный поставщик, но новый счёт получателя: реквизиты могли подменить"),
         _t(R.MANY_NEW_SENDERS_48H, "Много новых отправителей за 48 часов",
            "{value:.0f} новых отправителей за 48 часов", "new_senders_48h"),
         _t(R.PASSTHROUGH_FLOW, "Деньги быстро уходят со счёта дальше",

@@ -1,14 +1,20 @@
-"""Сквозной тест: настоящее ядро (ti.api) в том же процессе, без моделей (режим деградации).
+"""Сквозной тест: настоящее ядро (ti.api) в том же процессе.
 
 Ядро поднимается через TestClient (httpx.Client с ASGI-транспортом Starlette, без сети), и этот
 клиент передаётся guard.core_client.HttpCoreClient. Единственное место, где тесты guard
 импортируют ядро за пределами ti.contracts.
+
+Без выпущенных моделей (CHAMPION) ядро решений не принимает (503 not_ready), поэтому основной
+сценарий идёт на установке образца tests/fixtures/data (выпуск 0001 — то же, что даёт
+``ti bootstrap tests/fixtures/upload --force``) в режиме LIVE. Отдельно — ядро без моделей.
 """
 
 from __future__ import annotations
 
+import json
+import shutil
 from pathlib import Path
-from typing import Iterator
+from typing import Any, Iterator
 
 import pytest
 from fastapi.testclient import TestClient
@@ -16,19 +22,30 @@ from fastapi.testclient import TestClient
 from guard.api import GuardSettings, Runtime, create_app
 from guard.core_client import HttpCoreClient
 from guard.storage import FileStore
-from helpers import BANK, BANK_KEY, IBAN, OP, OP_KEY, FakeClock, request_body
+from helpers import BANK, BANK_KEY, OP, OP_KEY, FakeClock
 
 CORE_KEY = "core-data-key"
+CORE_ADMIN_KEY = "core-admin-key"
+FIX = Path(__file__).resolve().parents[2] / "tests" / "fixtures"
+
+# Мария: 48 000 EUR на счёт, открытый 9 дней назад, во время звонка; ядро не должно пропустить платёж
+CONTROL_CASE = "maria_safe_account"
+STOPPING = ("WARN", "COOLING_OFF", "CHALLENGE", "HOLD", "BLOCK")  # всё, кроме ALLOW
 
 
-@pytest.fixture
-def stack(tmp_path: Path) -> Iterator[tuple[TestClient, TestClient]]:
+def _control_request(case_id: str) -> dict[str, Any]:
+    cases = json.loads((FIX / "upload" / "control_cases.json").read_text())["cases"]
+    return next(c["request"] for c in cases if c["case_id"] == case_id)
+
+
+def _stack(tmp_path: Path, data_root: Path) -> Iterator[tuple[TestClient, TestClient]]:
     ti_api = pytest.importorskip("ti.api")
     from ti.api.pipeline import Settings
     from ti.api.service import AuthConfig
 
-    core_app = ti_api.create_app(Settings(data_root=tmp_path / "core", iban_hash_key=b"e2e-key"),
-                                 AuthConfig(data_key=CORE_KEY))
+    iban_key = json.loads((FIX / "fixture_info.json").read_text())["iban_hash_key"].encode()
+    core_app = ti_api.create_app(Settings(data_root=data_root, iban_hash_key=iban_key),
+                                 AuthConfig(data_key=CORE_KEY, admin_key=CORE_ADMIN_KEY))
     with TestClient(core_app, base_url="http://core") as core_http:
         core = HttpCoreClient("http://core", CORE_KEY, client=core_http)
         rt = Runtime(settings=GuardSettings(data_dir=tmp_path / "guard", bank_key=BANK_KEY, operator_key=OP_KEY),
@@ -37,10 +54,30 @@ def stack(tmp_path: Path) -> Iterator[tuple[TestClient, TestClient]]:
             yield guard, core_http
 
 
+@pytest.fixture
+def stack(tmp_path: Path) -> Iterator[tuple[TestClient, TestClient]]:
+    """Ядро с выпущенными моделями образца, режим LIVE."""
+    if not (FIX / "data" / "registry").is_dir():
+        pytest.skip("нет образца tests/fixtures/data")
+    root = tmp_path / "core"
+    shutil.copytree(FIX / "data", root)
+    for guard, core_http in _stack(tmp_path, root):
+        r = core_http.put("/v1/settings/mode", json={"mode": "LIVE", "reason": "e2e"},
+                          headers={"X-API-Key": CORE_ADMIN_KEY})
+        assert r.status_code == 200 and r.json()["mode"] == "LIVE", r.text
+        yield guard, core_http
+
+
+@pytest.fixture
+def bare_stack(tmp_path: Path) -> Iterator[tuple[TestClient, TestClient]]:
+    """Ядро на пустом каталоге: моделей нет, решений нет."""
+    yield from _stack(tmp_path, tmp_path / "core")
+
+
 def _mule_case(guard: TestClient, alert_id: str) -> str:
     alert = {"alert_id": alert_id, "account_id": f"acc_{alert_id}", "created_at": "2026-11-27T10:00:00Z",
              "mule_score": 0.91, "recommended_action": "FREEZE_AND_REPORT", "model_version": "mule-0001"}
-    r = guard.post("/cases", headers=OP, json={"alert": alert})
+    r = guard.post("/v1/cases", headers=OP, json={"alert": alert})
     assert r.status_code == 201
     return r.json()["case"]["case_id"]
 
@@ -48,32 +85,59 @@ def _mule_case(guard: TestClient, alert_id: str) -> str:
 def test_guard_with_real_core(stack: tuple[TestClient, TestClient], tmp_path: Path) -> None:
     guard, core_http = stack
     assert core_http.get("/healthz").status_code == 200
+    req = _control_request(CONTROL_CASE)
 
-    # Решение настоящего ядра (без моделей — только жёсткие правила) и его применение
-    v = guard.post("/payments", json=request_body("cc_maria"), headers=BANK)
+    # Настоящее решение ядра на моделях образца, LIVE: guard применяет то, что решило ядро
+    v = guard.post("/v1/payments", json=req, headers=BANK)
     assert v.status_code == 200, v.text
     body = v.json()
-    assert body["payment_id"] == "cc_maria" and body["decision_id"].startswith("dec_")
-    if body["status"] == "ALLOWED":
-        assert body["passes"] is True
-    again = guard.post("/payments", json=request_body("cc_maria"), headers=BANK).json()
+    assert body["payment_id"] == req["payment_id"] and body["decision_id"].startswith("dec_")
+    assert body["mode"] == "LIVE" and body["applied_action"] == body["decision"]
+    # guard применяет ровно решение ядра: повтор в ядро по тому же payment_id отдаёт то же решение
+    core_d = core_http.post("/v1/decisions", json=req, headers={"X-API-Key": CORE_KEY}).json()
+    assert (core_d["decision_id"], core_d["decision"], core_d["mode"]) == \
+        (body["decision_id"], body["decision"], "LIVE")
+    # Мария не пропускается молча: решение не ALLOW, платёж не исполняется без действия клиента
+    # (ожидание образца — не слабее COOLING_OFF; на моделях образца ядро сейчас даёт WARN)
+    assert body["decision"] in STOPPING, body
+    assert body["passes"] is False and body["status"] != "ALLOWED"
+    assert body["show"]["warning"] is True and body["show"]["reasons"]
+
+    again = guard.post("/v1/payments", json=req, headers=BANK).json()
     assert again["decision_id"] == body["decision_id"]  # идемпотентность по payment_id в ядре и в guard
+    assert guard.get(f"/v1/payments/{req['payment_id']}", headers=BANK).json()["passes"] is False
 
     # Итог кейса уходит меткой в настоящее ядро
     cid = _mule_case(guard, "ma_e2e_1")
-    r = guard.post(f"/cases/{cid}/resolve", headers=OP, json={"decision": "not_mule", "comment": "e2e"})
+    r = guard.post(f"/v1/cases/{cid}/resolve", headers=OP, json={"decision": "not_mule", "comment": "e2e"})
     assert r.status_code == 200, r.text
     assert r.json()["sent"] == {"label": "NOT_MULE", "watchlist": False}
 
     blob = "".join(p.read_text() for p in (tmp_path / "guard").rglob("*") if p.is_file())
-    assert IBAN not in blob
+    assert req["creditor_iban"] not in blob
+
+
+def test_core_without_models_never_passes_payment(bare_stack: tuple[TestClient, TestClient],
+                                                  tmp_path: Path) -> None:
+    """Ядро без CHAMPION отвечает 503 not_ready → guard отвечает банку 503, платёж не разрешён и не
+    сохранён как решённый; повтор по тому же payment_id снова идёт в ядро, а не отдаёт «разрешено»."""
+    guard, core_http = bare_stack
+    req = _control_request(CONTROL_CASE)
+    assert core_http.post("/v1/decisions", json=req, headers={"X-API-Key": CORE_KEY}).status_code == 503
+
+    for _ in range(2):
+        r = guard.post("/v1/payments", json=req, headers=BANK)
+        assert r.status_code == 503, r.text
+        assert r.json()["error"] == "core_unavailable"
+        assert "passes" not in r.json() and "ALLOW" not in r.text
+    assert guard.get(f"/v1/payments/{req['payment_id']}", headers=BANK).status_code == 404
 
 
 def test_mule_confirmed_goes_to_core_watchlist(stack: tuple[TestClient, TestClient]) -> None:
     guard, core_http = stack
     cid = _mule_case(guard, "ma_e2e_2")
-    r = guard.post(f"/cases/{cid}/resolve", headers=OP, json={"decision": "mule_confirmed"})
-    if r.status_code == 422 and "/v1/watchlist" in r.json().get("message", ""):
-        pytest.xfail("в ядре ещё нет POST /v1/watchlist (BUILD-2, шаг 1: ti.watchlist)")
+    r = guard.post(f"/v1/cases/{cid}/resolve", headers=OP, json={"decision": "mule_confirmed"})
+    if r.status_code == 200 and any(u["what"] == "watchlist" for u in r.json()["undelivered"]):
+        pytest.xfail("ядро не приняло POST /v1/watchlist (BUILD-2, шаг 1: ti.watchlist)")
     assert r.status_code == 200, r.text
     assert r.json()["sent"] == {"label": "MULE", "watchlist": True}

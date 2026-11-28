@@ -18,6 +18,7 @@ from ti.contracts import (
     ENTITY_NAMES,
     ENTITY_SPECS,
     IBAN_COLUMNS,
+    SUPPLIER_COLUMNS,
     CheckIssue,
     ColumnType,
     EntityReport,
@@ -51,6 +52,15 @@ AMOUNT_FIELDS: dict[str, tuple[str, ...]] = {
     "payments": ("amount", "amount_eur"),
     "transactions": ("amount", "amount_eur"),
 }
+OPTIONAL_FEATURE_FIELDS: dict[str, dict[str, str]] = {
+    "payments": {
+        "device_id": "признаки устройства (device_*, call_detection_available) будут NaN",
+        "session_id": "признаки сессии (minutes_since_login, on_active_call и др.) будут NaN",
+    },
+    "payees": {"bank_bic": "BIC получателя не используется признаками; тип банка — по коду банка из IBAN"},
+}
+"""Необязательные поля (B2B-выгрузки часто без них): нет колонки → warning missing_optional_field,
+а не ошибка; пропуски в колонке → обычный null_share."""
 ACTIVITY_ENTITIES: tuple[str, ...] = ("transactions", "payments", "sessions")
 """Потоки событий: по ним считаются начало периода и дни без данных."""
 NOT_MATURING_OUTCOMES = {PaymentOutcome.CANCELLED_BY_CUSTOMER.value, PaymentOutcome.REJECTED.value}
@@ -156,13 +166,24 @@ def check_entity(entity: str, table: pa.Table, *, now: datetime) -> EntityCheck:
         warnings.append(CheckIssue(check="schema", field=unknown, expected="колонки нет в контракте, пропущена"))
 
     derived_stored: set[str] = set()
+    supplier_hash_cols: set[str] = set()
     if form == STORED_FORM:
         for _, country, bank in IBAN_COLUMNS[entity].values():
             derived_stored |= {c for c in (country, bank) if c}
+        sup = SUPPLIER_COLUMNS.get(entity)
+        if sup is not None:
+            # Хеши поставщика в stored-форме можно не присылать: хеш имени считается при записи
+            # версии (to_stored), реквизиты без открытых значений не восстановить.
+            supplier_hash_cols = {c for c in (sup.id_hash, sup.name_hash) if c}
 
     arrays: dict[str, pa.Array] = {}
     for col in spec.columns:
         if col.name not in names:
+            if col.name in supplier_hash_cols:
+                continue
+            if col.name in OPTIONAL_FEATURE_FIELDS.get(entity, {}):
+                warnings.append(CheckIssue(check="missing_optional_field", field=col.name,
+                                           expected=OPTIONAL_FEATURE_FIELDS[entity][col.name]))
             if col.name in derived_stored:
                 # Производные от IBAN нельзя восстановить из хеша: пусто.
                 arrays[col.name] = pa.nulls(n, arrow_type(col.type))

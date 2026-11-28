@@ -170,3 +170,26 @@ def test_cancel_any_open_state() -> None:
 def test_mark_reported() -> None:
     q = lc.mark_reported(lc.cancel(opened(PA.WARN), T0))
     assert not lc.needs_outcome(q)
+
+
+def test_warn_has_deadline_and_expires() -> None:
+    """WARN не бессрочен: без подтверждения истекает через confirm_window_hours, исход уходит в ядро."""
+    p = opened(PA.WARN)
+    assert p.expires_at == T0 + timedelta(hours=48)
+    later = T0 + timedelta(hours=48)
+    assert lc.status(p, later) == S.EXPIRED and not lc.can_confirm(p, later)
+    q, changed = lc.expire_if_due(p, later)
+    assert changed and q.final == FinalState.EXPIRED and lc.needs_outcome(q)
+
+
+def test_operator_event_carries_case_id() -> None:
+    p = lc.apply_operator(opened(PA.HOLD), PaymentOp.RELEASE, POLICY, T0, "olga", "case_000007")
+    assert p.history[-1].case_id == "case_000007"
+    assert lc.applied_by_case(p, "case_000007") and not lc.applied_by_case(p, "case_000008")
+
+
+def test_outcome_rejected_is_not_reported_and_not_retried() -> None:
+    q = lc.cancel(opened(PA.WARN), T0)
+    r = lc.mark_outcome_rejected(q, 409, "уже записан другой исход", T0)
+    assert not r.outcome_reported and r.outcome_rejected.core_status == 409
+    assert not lc.needs_outcome(r)

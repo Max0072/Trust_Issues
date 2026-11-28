@@ -125,6 +125,12 @@
     "value_feature": null,
     "fallback_ru": "Счёт отправителя похож на счёт-дроп"
   },
+  "SUPPLIER_IBAN_CHANGED": {
+    "code": "SUPPLIER_IBAN_CHANGED",
+    "text_ru": "Привычный поставщик, но новый счёт получателя: реквизиты могли подменить",
+    "value_feature": null,
+    "fallback_ru": "Привычный поставщик, но новый счёт получателя: реквизиты могли подменить"
+  },
   "MANY_NEW_SENDERS_48H": {
     "code": "MANY_NEW_SENDERS_48H",
     "text_ru": "{value:.0f} новых отправителей за 48 часов",

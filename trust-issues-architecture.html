@@ -109,7 +109,7 @@ code{font-size:13px;overflow-wrap:anywhere}
 <line class="a" x1="128" y1="72" x2="128" y2="148" marker-end="url(#ar)"/>
 <text class="lab" x="136" y="116">файлы, поток, метки</text>
 <line class="ag" x1="371" y1="74" x2="371" y2="148" marker-start="url(#ar)" marker-end="url(#ar)"/>
-<text class="lg" x="380" y="92">POST /v1/decision</text>
+<text class="lg" x="380" y="92">POST /v1/decisions</text>
 <line class="ag" x1="446" y1="180" x2="498" y2="180" marker-end="url(#ar)"/>
 <line class="ag" x1="702" y1="180" x2="758" y2="180" marker-start="url(#ar)" marker-end="url(#ar)"/>
 <text class="lg" x="730" y="170" text-anchor="middle">1–2 мс</text>
@@ -219,7 +219,7 @@ code{font-size:13px;overflow-wrap:anywhere}
 <tr><td>Расследование</td><td>Case Service</td><td>Одна очередь кейсов для платежей и счетов; final_label идёт меткой в обучение</td><td><span class="pill">асинхр.</span></td><td>PostgreSQL</td></tr>
 <tr><td>Расследование</td><td>Analyst Console</td><td>React и Cytoscape: кейс, граф связей, кнопки действий из каталога</td><td><span class="pill">асинхр.</span></td><td>нет</td></tr>
 <tr><td>Расследование</td><td>Explainer</td><td>Claude API пишет понятный текст причин для аналитика; на решение не влияет</td><td><span class="pill">асинхр.</span></td><td>нет</td></tr>
-<tr><td>Управление</td><td>Config Service</td><td>Конфигурация решений с версиями: бюджеты трения, пороги под версию модели, жёсткие правила, holdout. Меняется через /v1/decision-config после симуляции; в репозитории LIVE, в пилоте SHADOW</td><td><span class="pill">асинхр.</span></td><td>PostgreSQL</td></tr>
+<tr><td>Управление</td><td>Config Service</td><td>Конфигурация решений с версиями: бюджеты трения, пороги под версию модели, жёсткие правила, holdout. Меняется через /v1/settings/decision-config после симуляции; в репозитории LIVE, в пилоте SHADOW</td><td><span class="pill">асинхр.</span></td><td>PostgreSQL</td></tr>
 <tr><td>Управление</td><td>Training Service</td><td>Обучает модели в порядке 3 → 1 → 2 на версии датасета, калибрует, запускает автопроверки, собирает черновик порогов, проверяет на нём контрольные случаи и готовит отчёт</td><td><span class="pill">офлайн</span></td><td>Parquet</td></tr>
 <tr><td>Управление</td><td>Model Registry</td><td>Версии моделей: CANDIDATE → CHALLENGER → CHAMPION → RETIRED. Выпуск только после одобрения человеком, откат одной командой</td><td><span class="pill">офлайн</span></td><td>папки версий</td></tr>
 <tr><td>Управление</td><td>Monitoring</td><td>Дрейф признаков и оценок, калибровка на свежих метках, доля вмешательств против бюджета; даёт повод переобучить</td><td><span class="pill">асинхр.</span></td><td>Parquet</td></tr>

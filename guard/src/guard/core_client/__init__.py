@@ -1,7 +1,7 @@
 """guard.core_client — единственное место, где вызывается HTTP API ядра.
 
-POST /v1/decision, /v1/decision/{id}/answers, /v1/payments/{id}/outcome, /v1/labels, /v1/watchlist;
-GET /v1/decision-config — запасной путь для вопросов сценария и срока ответа, если их нет в ответе
+POST /v1/decisions, /v1/decisions/{id}/answers, /v1/payments/{id}/outcome, /v1/labels, /v1/watchlist;
+GET /v1/settings/decision-config — запасной путь для вопросов сценария и срока ответа, если их нет в ответе
 решения. Ключ ядра — X-API-Key (GUARD_CORE_KEY).
 Таймаут → CoreUnavailable; 4xx → CoreRejected с сообщением ядра. Тела запросов в логи не пишутся.
 """
@@ -156,12 +156,12 @@ class HttpCoreClient:
 
     # --- маршруты ядра ---------------------------------------------------------
     def decide(self, request: PaymentRequest) -> CoreDecision:
-        r = self._call("POST", "/v1/decision", request.model_dump(mode="json"))
+        r = self._call("POST", "/v1/decisions", request.model_dump(mode="json"))
         return parse_decision(r.json())
 
     def answer(self, decision_id: str, answers: Sequence[ChallengeAnswer]) -> CoreDecision:
         body = {"answers": [a.model_dump(mode="json") for a in answers]}
-        r = self._call("POST", f"/v1/decision/{decision_id}/answers", body)
+        r = self._call("POST", f"/v1/decisions/{decision_id}/answers", body)
         return parse_decision(r.json())
 
     def report_outcome(self, payment_id: str, outcome: OutcomeKind, occurred_at: datetime) -> None:
@@ -180,10 +180,10 @@ class HttpCoreClient:
         self._call("POST", "/v1/watchlist", body)
 
     def challenge_info(self, flow_id: FlowId) -> ChallengeInfo | None:
-        """Вопросы сценария из GET /v1/decision-config. Нет конфигурации (ядро без моделей) или ядро
+        """Вопросы сценария из GET /v1/settings/decision-config. Нет конфигурации (ядро без моделей) или ядро
         недоступно — None: показать вопросы guard не может, срок берётся из настройки."""
         try:
-            cfg = self._call("GET", "/v1/decision-config").json()
+            cfg = self._call("GET", "/v1/settings/decision-config").json()
         except (CoreUnavailable, CoreRejected, ValueError):
             return None
         challenge = cfg.get("challenge") if isinstance(cfg, dict) else None

@@ -1,4 +1,7 @@
-"""Полный цикл обучения одной модели: выборка → CatBoost → калибровка → метрики → проверки → пакет."""
+"""Полный цикл обучения одной модели: выборка → CatBoost → метрики → проверки → пакет.
+
+Оценка — сырая вероятность CatBoost (predict_proba), без пост-обработки.
+"""
 
 from __future__ import annotations
 
@@ -28,20 +31,19 @@ from ti.contracts import (
     TrainingParams,
     TrainingReport,
     model_file_path,
-    read_calibrator,
     read_feature_table,
     read_model_manifest,
-    write_calibrator,
     write_model_manifest,
     write_training_report,
 )
-from ti.training import _calibration as cal
 from ti.training._data import (
     SCAM_CLASSES,
     SPLITS,
     TimeSplit,
+    GROUP_COLUMN,
     TrainingDataError,
     check_table,
+    group_overlap,
     group_time_split,
     model_input,
     select_rows,
@@ -49,7 +51,7 @@ from ti.training._data import (
     time_order,
 )
 from ti.training._fit import Fitted, fit, raw_proba
-from ti.training._metrics import binary_metrics, calibration_curve, multiclass_metrics
+from ti.training._metrics import binary_metrics, multiclass_metrics, reliability_curve
 
 LEAKAGE_FEATURES: tuple[str, ...] = ("payee_mule_score", "sender_mule_score", "bank_fraud_score")
 LEAKAGE_MAX_DELTA = 0.1
@@ -111,14 +113,12 @@ def _champion_metrics(
         return None, "сравнение с CHAMPION невозможно: test пуст"
     model = CatBoostClassifier()
     model.load_model(str(model_file_path(champion_dir)))
-    calibrator = read_calibrator(champion_dir)
     x = model_input(test_rows, list(m.features), list(m.categorical_features), m.cat_missing_token or CAT_MISSING)
     champ = Fitted(model=model, params={}, best_iteration=0, features=list(m.features),
                    categorical=list(m.categorical_features))
-    raw = raw_proba(champ, x, multiclass=task == ModelTask.MULTICLASS)
+    proba = raw_proba(champ, x, multiclass=task == ModelTask.MULTICLASS)
     if task == ModelTask.MULTICLASS:
         classes = [str(c) for c in model.classes_]
-        proba = cal.apply_multiclass(calibrator, raw, classes)
         # классы теста, которых модель не знает, получают вероятность 0
         known = set(classes)
         if not set(y_test.astype(str)).issubset(known):
@@ -126,7 +126,6 @@ def _champion_metrics(
             classes = classes + extra
             proba = np.column_stack([proba, np.zeros((len(proba), len(extra)))])
         return _metrics_for(task, y_test.astype(str), proba, classes), None
-    proba = cal.apply_binary(calibrator, raw)
     return _metrics_for(task, y_test, proba, ["0", "1"]), None
 
 
@@ -173,6 +172,17 @@ def train_package(
         split = split_by_time(rows[AS_OF_COLUMN], list(params.split_fractions))
         notes += split.notes
         split = _ensure_two_train_classes(split, target, list(params.split_fractions), notes)
+    # Автопроверка разбиения: у модели 3 ни один счёт не должен быть в двух частях сразу.
+    overlap_check: CheckResult | None = None
+    if name == ModelName.MULE:
+        overlap = group_overlap(rows, split.parts, GROUP_COLUMN)
+        overlap_check = CheckResult(
+            check_id="group_overlap", passed=overlap == 0, blocking=True, value=float(overlap), threshold=0.0,
+            detail=f"счетов ({GROUP_COLUMN}) одновременно в нескольких частях train/valid/test: {overlap}",
+        )
+    elif "customer_id" in rows.columns:
+        overlap = group_overlap(rows, split.parts, "customer_id")
+        notes.append(f"разбиение по времени, не по клиентам: {overlap} клиентов есть в нескольких частях")
     part_rows = {s: rows.iloc[split.parts[s]] for s in SPLITS}
     part_y = {s: target.iloc[split.parts[s]] for s in SPLITS}
     part_x = {s: model_input(part_rows[s], features, categorical) for s in SPLITS}
@@ -185,53 +195,35 @@ def train_package(
     if multiclass:
         missing = [c for c in classes if c not in train_classes]
         if missing:
-            notes.append(f"классов нет в train: {', '.join(missing)} — их вероятность 0 после калибровки")
+            notes.append(f"классов нет в train: {', '.join(missing)} — их softmax-вероятность мала, но не 0")
 
     fitted = fit(
         part_x["train"], part_y["train"], part_x["valid"], part_y["valid"], categorical, params,
         multiclass=multiclass, classes=classes,
     )
-    raw = {s: raw_proba(fitted, part_x[s], multiclass=multiclass) for s in SPLITS}
-
-    if multiclass:
-        calibrator, cal_notes = cal.fit_multiclass(
-            raw["valid"], part_y["valid"].to_numpy(dtype=object), classes, train_classes, params
-        )
-        proba = {s: cal.apply_multiclass(calibrator, raw[s], classes) for s in SPLITS}
-    else:
-        calibrator, cal_notes = cal.fit_binary(raw["valid"], part_y["valid"].to_numpy(dtype=int), params)
-        proba = {s: cal.apply_binary(calibrator, raw[s]) for s in SPLITS}
-    notes += cal_notes
+    proba = {s: raw_proba(fitted, part_x[s], multiclass=multiclass) for s in SPLITS}
 
     metrics = {s: _metrics_for(task, part_y[s], proba[s], classes) for s in SPLITS}
     test = metrics["test"]
 
-    # Кривая калибровки на test: бинарная — P(1); многоклассовая — уверенность в top_class.
+    # Справка (не проверка): «предсказано против фактического» на test; бинарная — P(1),
+    # многоклассовая — уверенность в top_class против доли верных.
     if multiclass:
         p_top = proba["test"].max(axis=1) if len(proba["test"]) else np.zeros(0)
         correct = (
             (np.asarray(classes, dtype=object)[proba["test"].argmax(axis=1)] == part_y["test"].to_numpy(dtype=object))
             if len(proba["test"]) else np.zeros(0)
         )
-        curve, ece = calibration_curve(correct.astype(float), p_top)
+        curve, ece = reliability_curve(correct.astype(float), p_top)
     else:
-        curve, ece = calibration_curve(part_y["test"].to_numpy(dtype=float), proba["test"])
+        curve, ece = reliability_curve(part_y["test"].to_numpy(dtype=float), proba["test"])
 
     checks: list[CheckResult] = [
         CheckResult(check_id="future_feature", passed=table.point_in_time_violations == 0, blocking=True,
                     value=float(table.point_in_time_violations), threshold=0.0)
     ]
-    checks.append(
-        CheckResult(
-            check_id="calibration",
-            passed=ece is not None and ece <= params.calibration_tolerance,
-            blocking=True,
-            value=ece,
-            threshold=params.calibration_tolerance,
-            detail=f"ECE на test ({calibrator.method.value})" if ece is not None else "test пуст: калибровку не проверить",
-        )
-    )
-
+    if overlap_check is not None:
+        checks.append(overlap_check)
     importance = _importance(fitted)
     total = sum(max(i.importance, 0.0) for i in importance)
     top = importance[0] if importance else None
@@ -289,7 +281,6 @@ def train_package(
         features=features,
         categorical_features=categorical,
         classes=classes,
-        calibration=calibrator.method,
         metrics=head_metrics,
         dataset_id=table.dataset_id,
         feature_table_id=table.feature_table_id,
@@ -306,7 +297,8 @@ def train_package(
         feature_table_id=table.feature_table_id,
         splits={s: _split_info(part_rows[s], part_y[s], multiclass) for s in SPLITS},
         metrics=metrics,
-        calibration_curve=curve,
+        reliability_curve=curve,
+        reliability_error=ece,
         feature_importance=importance,
         comparison=comparison,
         checks=checks,
@@ -315,7 +307,6 @@ def train_package(
 
     package_dir.mkdir(parents=True, exist_ok=True)
     fitted.model.save_model(str(model_file_path(package_dir)))
-    write_calibrator(package_dir, calibrator)
     write_training_report(package_dir, report)
     write_model_manifest(package_dir, manifest)  # последним: пакет без manifest считается недописанным
     return manifest

@@ -4,7 +4,7 @@
 | ------------------- | ---------------------------------------- | --------------------------------------- |
 | Версия датасета     | DatasetManifest (+ ValidationReport)     | <dir>/manifest.json, <dir>/<entity>.parquet, [control_cases.json] |
 | Таблица признаков   | FeatureTableManifest                     | <dir>/manifest.json, <dir>/data.parquet |
-| Пакет модели        | ModelPackageManifest, Calibrator, TrainingReport | <dir>/manifest.json, model.cbm, calibrator.json, report.json |
+| Пакет модели        | ModelPackageManifest, TrainingReport     | <dir>/manifest.json, model.cbm, report.json |
 | Конфигурация решений| DecisionConfig                           | config/decision/<version>.json          |
 | Журнал решений      | DecisionRecord                           | decisions/<YYYY-MM-DD>.jsonl            |
 | Метки               | LabelRow                                 | labels.parquet (сущность labels)        |
@@ -34,16 +34,17 @@ from ti.contracts.decision_api import (
     Prediction,
 )
 from ti.contracts.entities import (
+    SUPPLIER_ID_FIELDS,
     arrow_schema,
     hash_iban,
     iban_bank_code,
     iban_country,
     read_entity,
+    supplier_hashes,
     write_entity,
 )
 from ti.contracts.enums import (
     AccountAction,
-    CalibrationMethod,
     ConfigStatus,
     CustomerType,
     DatasetStatus,
@@ -80,7 +81,6 @@ M = TypeVar("M", bound=BaseModel)
 MANIFEST_FILE = "manifest.json"
 FEATURE_DATA_FILE = "data.parquet"
 MODEL_FILE = "model.cbm"
-CALIBRATOR_FILE = "calibrator.json"
 REPORT_FILE = "report.json"
 CONTROL_CASES_FILE = "control_cases.json"
 LABELS_FILE = "labels.parquet"
@@ -398,7 +398,6 @@ class ModelPackageManifest(_Artifact):
     categorical_features: list[str]
     classes: list[str]
     """BINARY: ["0", "1"]; MULTICLASS: значения ScamType в порядке выходов модели."""
-    calibration: CalibrationMethod
     metrics: dict[str, float] = Field(default_factory=dict)
     """Главные метрики на test: log_loss, brier, pr_auc (для краткого вывода в list)."""
     dataset_id: str
@@ -411,38 +410,6 @@ class ModelPackageManifest(_Artifact):
     """Параметры CatBoost."""
     cat_missing_token: str
     """features.CAT_MISSING на момент обучения."""
-
-
-class IsotonicCurve(_Artifact):
-    """Кусочно-линейная монотонная кривая: калиброванное = interp(raw, x, y)."""
-
-    x: list[float]
-    y: list[float]
-
-    @model_validator(mode="after")
-    def _same_len(self) -> "IsotonicCurve":
-        if len(self.x) != len(self.y) or not self.x:
-            raise ValueError("x и y должны быть непустыми и одной длины")
-        return self
-
-
-class PlattParams(_Artifact):
-    """p = 1 / (1 + exp(a * raw + b))."""
-
-    a: float
-    b: float
-
-
-class Calibrator(_Artifact):
-    """calibrator.json. Для MULTICLASS — кривая на класс (one-vs-rest), затем нормировка на сумму 1."""
-
-    schema_version: str = MODEL_PACKAGE_SCHEMA_VERSION
-    method: CalibrationMethod
-    isotonic: dict[str, IsotonicCurve] = Field(default_factory=dict)
-    """Класс ("1" для бинарной) → кривая. Заполнено при method=ISOTONIC."""
-    platt: dict[str, PlattParams] = Field(default_factory=dict)
-    """Класс → параметры. Заполнено при method=PLATT."""
-    fitted_on: str = "valid"
 
 
 class SplitInfo(_Artifact):
@@ -462,7 +429,9 @@ class Metrics(_Artifact):
     extra: dict[str, float] = Field(default_factory=dict)
 
 
-class CalibrationBin(_Artifact):
+class ReliabilityBin(_Artifact):
+    """Корзина кривой «предсказано против фактического» (справка в отчёте, не проверка)."""
+
     bin_lo: float
     bin_hi: float
     mean_predicted: float
@@ -479,7 +448,8 @@ class CheckResult(_Artifact):
     """Автопроверка обучения (models-and-features.md, таблица проверок)."""
 
     check_id: str
-    """log_loss_not_worse | pr_auc_not_worse | calibration | future_feature | dominant_feature | leakage_without_feature"""
+    """log_loss_not_worse | pr_auc_not_worse | future_feature | group_overlap | dominant_feature |
+    leakage_without_feature"""
     passed: bool
     blocking: bool
     """True — при провале одобрить нельзя."""
@@ -504,8 +474,12 @@ class TrainingReport(_Artifact):
     splits: dict[str, SplitInfo] = Field(default_factory=dict)
     """train / valid / test."""
     metrics: dict[str, Metrics] = Field(default_factory=dict)
-    """Сплит → метрики (после калибровки)."""
-    calibration_curve: list[CalibrationBin] = Field(default_factory=list)
+    """Сплит → метрики по сырой вероятности модели."""
+    reliability_curve: list[ReliabilityBin] = Field(default_factory=list)
+    """Справка: предсказанная вероятность против фактической доли на test (10 равных корзин;
+    у MULTICLASS — уверенность в top_class против доли верных). Ни на что не влияет."""
+    reliability_error: float | None = None
+    """Справка: ECE на test по reliability_curve (Σ n_i/N · |mean_predicted_i − fraction_positive_i|)."""
     feature_importance: list[FeatureImportance] = Field(default_factory=list)
     comparison: dict[str, float] | None = None
     """Метрики текущего CHAMPION на том же test (если был)."""
@@ -533,20 +507,12 @@ def read_model_manifest(package_dir: Path, expected_feature_set_version: str | N
     """Прочитать manifest пакета; проверить, что все файлы на месте и feature_set_version совпадает."""
     package_dir = Path(package_dir)
     m = read_json(package_dir / MANIFEST_FILE, ModelPackageManifest, MODEL_PACKAGE_SCHEMA_VERSION, "model_package")
-    for f in (MODEL_FILE, CALIBRATOR_FILE, REPORT_FILE):
+    for f in (MODEL_FILE, REPORT_FILE):
         if not (package_dir / f).exists():
             raise ContractMismatch(f"model_package {m.version}: нет файла {f}")
     if expected_feature_set_version is not None:
         check_feature_set_version(m.feature_set_version, expected_feature_set_version, f"model_package {m.version}")
     return m
-
-
-def write_calibrator(package_dir: Path, calibrator: Calibrator) -> None:
-    write_json(Path(package_dir) / CALIBRATOR_FILE, calibrator)
-
-
-def read_calibrator(package_dir: Path) -> Calibrator:
-    return read_json(Path(package_dir) / CALIBRATOR_FILE, Calibrator, MODEL_PACKAGE_SCHEMA_VERSION, "calibrator")
 
 
 def write_training_report(package_dir: Path, report: TrainingReport) -> None:
@@ -931,7 +897,9 @@ def redact_payment_request(request: PaymentRequest, iban_hash_key: bytes) -> Log
     """Запрос для журнала: creditor_iban → creditor_iban_hash, creditor_country, creditor_bank_code."""
     raw = request.model_dump()
     iban = raw.pop("creditor_iban", None)
-    if isinstance(request, LoggedPaymentRequest) and iban is None:
+    has_raw_ids = any(raw.get(f) for f in (*SUPPLIER_ID_FIELDS, "supplier_registration_number"))
+    if isinstance(request, LoggedPaymentRequest) and iban is None and not has_raw_ids \
+            and (request.supplier_name_hash is not None or not request.creditor_name):
         return request
     if iban:
         raw.update(
@@ -939,6 +907,16 @@ def redact_payment_request(request: PaymentRequest, iban_hash_key: bytes) -> Log
             creditor_country=iban_country(iban),
             creditor_bank_code=iban_bank_code(iban),
         )
+    # Реквизиты поставщика → хеши; открытые значения в журнал не пишутся. Подкласс запроса
+    # адаптера Jinius называет рег. номер supplier_registration_number.
+    reg_no = raw.get("supplier_reg_no") or raw.get("supplier_registration_number")
+    id_hash, name_hash = supplier_hashes(raw.get("supplier_tin"), raw.get("supplier_vat"), reg_no,
+                                         raw.get("creditor_name"), iban_hash_key)
+    raw.update(
+        supplier_id_hash=id_hash or raw.get("supplier_id_hash"),
+        supplier_name_hash=name_hash or raw.get("supplier_name_hash"),
+        supplier_tin=None, supplier_vat=None, supplier_reg_no=None,
+    )
     return LoggedPaymentRequest.model_validate({**raw, "creditor_iban": None})
 
 

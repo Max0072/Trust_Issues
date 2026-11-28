@@ -14,6 +14,7 @@ from ti.contracts import (
     ContractMismatch,
     Decision,
     DecisionMode,
+    FEATURE_SET_VERSION,
     LabelRow,
     OnlineStore,
     PaymentAction,
@@ -54,7 +55,7 @@ def _decision(payment_id: str) -> Decision:
 
 def test_protocol(store: InMemoryOnlineStore) -> None:
     assert isinstance(store, OnlineStore)
-    assert store.feature_set_version == "fs-1.0"
+    assert store.feature_set_version == FEATURE_SET_VERSION
 
 
 @pytest.mark.parametrize("payment_id", all_payment_ids())
@@ -72,7 +73,7 @@ def test_parity_with_feature_table(store: InMemoryOnlineStore, offline: pd.DataF
     fact_diff = {k: (v, row["fact_" + k]) for k, v in facts.items() if not same_value(v, row["fact_" + k])}
     assert fact_diff == {}
     assert list(snap.features) == feature_names(SubjectType.PAYMENT)
-    assert not snap.degraded
+    assert not snap.missing
 
 
 def test_control_cases_facts(store: InMemoryOnlineStore) -> None:
@@ -94,7 +95,7 @@ def test_control_cases_facts(store: InMemoryOnlineStore) -> None:
 def test_unknown_device_and_customer_degrade(store: InMemoryOnlineStore) -> None:
     req = request_from_upload("pmt_0030").model_copy(update={"device_id": "dev_unknown"})
     snap = store.snapshot(req)
-    assert snap.degraded and "device" in snap.missing
+    assert "device" in snap.missing
     assert math.isnan(snap.features["device_age_hours"]) and snap.features["device_platform"] is None
     req2 = req.model_copy(update={"customer_id": "cust_nobody", "debtor_account_id": "acc_nobody"})
     snap2 = store.snapshot(req2)
@@ -162,7 +163,7 @@ def test_empty_store_works() -> None:
     store = InMemoryOnlineStore()
     req = request_from_upload("pmt_0001")
     snap = store.snapshot(req)
-    assert snap.degraded
+    assert snap.missing
     assert snap.features["n_payments_180d"] == 0.0
     assert snap.features["payee_is_new"] == 1.0
 

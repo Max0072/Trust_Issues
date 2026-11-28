@@ -61,12 +61,12 @@ class ChallengeInfo(_M):
 
 
 class CoreDecision(_M):
-    """Ответ POST /v1/decision (и /answers) в разборе guard.
+    """Ответ POST /v1/decisions (и /answers) в разборе guard.
 
     ``applied_action`` — что применить (BUILD-2); если ядро поля ещё не шлёт: SHADOW → ALLOW,
     иначе ``decision.decision``. Поля ниже — сверх контракта ``Decision``; ядро может их вернуть
     в корне ответа или в ``action``. Нет поля — None, и guard берёт запасной путь
-    (``GET /v1/decision-config`` для вопросов и срока, настройки guard для паузы).
+    (``GET /v1/settings/decision-config`` для вопросов и срока, настройки guard для паузы).
     """
 
     decision: Decision
@@ -164,6 +164,17 @@ class PaymentEvent(_M):
     action: PaymentAction
     """Применяемое действие после события."""
     operator: str | None = None
+    case_id: str | None = None
+    """Кейс, решение по которому дало событие (operator_*): повтор resolve после сбоя видит, что
+    решение уже применено к платежу."""
+
+
+class OutcomeRejection(_M):
+    """Ядро отклонило исход (4xx): исход не доставлен, повтора нет, оператор видит причину."""
+
+    core_status: int
+    message: str
+    at: AwareDatetime
 
 
 class StoppedPayment(_M):
@@ -207,7 +218,12 @@ class StoppedPayment(_M):
     final: FinalState | None = None
     final_at: AwareDatetime | None = None
     outcome_reported: bool = False
-    """Исход сообщён ядру (POST /v1/payments/{id}/outcome). False при final — повтор при обращении."""
+    """Исход сообщён ядру (POST /v1/payments/{id}/outcome). False при final — повтор при обращении
+    или ``POST /v1/payments/expire-due``, если ядро было недоступно."""
+    outcome_rejected: OutcomeRejection | None = None
+    """Ядро ответило 4xx на исход: не доставлен и не повторяется (отдельно от «ещё не дошёл»)."""
+    request_fingerprint: str | None = None
+    """HMAC-SHA256 тела POST /v1/payments: повтор с тем же payment_id и другим телом — 409."""
 
     case_ids: list[str] = Field(default_factory=list)
     review_case_id: str | None = None
@@ -220,7 +236,7 @@ class LifecyclePolicy(_M):
     default_cooling_off_hours: int = 24
     """Длина паузы, если ядро не прислало cooling_off_hours."""
     confirm_window_hours: int = 48
-    """Сколько после «можно подтвердить с» ждать подтверждения клиента (крайний срок паузы)."""
+    """Сколько после «можно подтвердить с» ждать подтверждения клиента (крайний срок паузы и WARN)."""
 
 
 class PaymentOp(StrEnum):
@@ -287,10 +303,14 @@ ALLOWED_DECISIONS: dict[CaseKind, frozenset[OperatorDecision]] = {
 
 
 class Resolution(_M):
-    decision: OperatorDecision
+    decision: OperatorDecision | None = None
+    """None — кейс закрыт guard сам (``auto``): платёж отменён клиентом или истёк."""
     operator: str
     comment: str = ""
     at: AwareDatetime
+    auto: bool = False
+    takeover_from: str | None = None
+    """Решил не исполнитель кейса (``takeover=true``): на кого кейс был назначен."""
 
 
 class SentToCore(_M):
@@ -299,6 +319,9 @@ class SentToCore(_M):
     label: str | None = None
     label_at: AwareDatetime | None = None
     watchlist_at: AwareDatetime | None = None
+    watchlist_rejected: str | None = None
+    """Ядро отклонило запись watchlist (4xx) после того, как метка ушла: кейс решён, запись не внесена."""
+    watchlist_rejected_at: AwareDatetime | None = None
 
 
 class Case(_M):
@@ -331,6 +354,9 @@ class Case(_M):
     resolution: Resolution | None = None
     sent: SentToCore = Field(default_factory=lambda: SentToCore())
     """Что по решению уже доставлено в ядро: повтор после сбоя не шлёт это снова."""
+    payment_action: PaymentAction | None = None
+    """Применяемое действие платежа на момент открытия кейса. Решение по кейсу, если платёж с тех
+    пор перешёл в другое действие (например, кейс другого вида поставил HOLD), — 409."""
 
 
 
@@ -359,8 +385,10 @@ class OperatorLogEntry(_M):
     entry_id: str
     at: AwareDatetime
     operator: str
-    case_id: str
-    action: Literal["create", "assign", "resolve"]
+    """Имя из X-Operator; ``guard`` — действие самого guard (закрытие кейса, отказ ядра)."""
+    case_id: str | None = None
+    payment_id: str | None = None
+    action: Literal["create", "assign", "resolve", "takeover", "close", "expire_due", "core_rejected"]
     decision: OperatorDecision | None = None
     comment: str = ""
 
@@ -389,6 +417,13 @@ class Conflict(GuardError):
 
     status = 409
     code = "conflict"
+
+
+class Forbidden(GuardError):
+    """Действие не этому оператору (HTTP 403): кейс назначен на другого."""
+
+    status = 403
+    code = "not_assignee"
 
 
 class NotFound(GuardError):
@@ -422,19 +457,25 @@ class CoreRejected(GuardError):
 class GuardStore(Protocol):
     """Хранилище guard. Сейчас — файлы (guard.storage.FileStore); позже Postgres за тем же протоколом.
 
-    Все изменения одного запроса делаются внутри ``transaction()``.
+    Все изменения одного запроса делаются внутри ``transaction()``. Реализация на файлах рассчитана
+    на один процесс: ``transaction()`` — блокировка внутри процесса, без отката. Порядок записей в
+    guard.api выбран так, чтобы сбой посередине оставлял состояние, которое чинит повтор запроса.
     """
 
     def transaction(self) -> AbstractContextManager[None]: ...
 
     def get_payment(self, payment_id: str) -> StoppedPayment | None: ...
     def put_payment(self, payment: StoppedPayment) -> None: ...
+    def unsettled_payments(self) -> list[StoppedPayment]:
+        """Платежи без итога или с итогом, ещё не доставленным в ядро (для POST /v1/payments/expire-due)."""
+        ...
 
     def next_case_id(self) -> str: ...
     def get_case(self, case_id: str) -> Case | None: ...
     def put_case(self, case: Case) -> None: ...
     def find_case(self, kind: CaseKind, *, payment_id: str | None = None, alert_id: str | None = None,
                   open_only: bool = True) -> Case | None: ...
+    def payment_cases(self, payment_id: str, open_only: bool = True) -> list[Case]: ...
     def list_cases(self, flt: CaseFilter, offset: int, limit: int) -> Page[Case]: ...
 
     def append_log(self, entry: OperatorLogEntry) -> None: ...

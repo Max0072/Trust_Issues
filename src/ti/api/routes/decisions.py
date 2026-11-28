@@ -1,4 +1,4 @@
-"""Решения: POST /v1/decision, ответы клиента, исход платежа."""
+"""Решения: POST /v1/decisions, ответы клиента, исход платежа."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ from pydantic import AwareDatetime, BaseModel, Field
 
 from ti.api.deps import DataSvc
 from ti.api.pipeline import dump
+from ti.api.routes.monitoring import schedule_check
 from ti.contracts import ChallengeAnswer, Decision, PaymentRequest
 
 router = APIRouter(tags=["decisions"])
@@ -25,14 +26,19 @@ class OutcomeRequest(BaseModel):
     occurred_at: AwareDatetime
 
 
-@router.post("/v1/decision", response_model=Decision)
+@router.post("/v1/decisions", response_model=Decision)
 def decide(req: PaymentRequest, svc: DataSvc) -> Decision:
-    """``decision`` — что решил сервис; ``applied_action`` — что применить банку (SHADOW → ALLOW)."""
-    return svc.engine.decide(req)
+    """``decision`` — что решил сервис; ``applied_action`` — что применить банку (SHADOW → ALLOW).
+    Модели не загружены или модель упала → 503 ``not_ready`` с причиной, в журнал ничего не пишется.
+    После решения — проверка политики переобучения, если пора (в фоне, ответ её не ждёт)."""
+    out = svc.engine.decide(req)
+    schedule_check(svc)
+    return out
 
 
-@router.post("/v1/decision/{decision_id}/answers", response_model=Decision)
+@router.post("/v1/decisions/{decision_id}/answers", response_model=Decision)
 def answers(decision_id: str, body: AnswersRequest, svc: DataSvc) -> Decision:
+    """Модели не загружены → 503 ``not_ready`` (ответы применяет движок выпуска)."""
     return svc.engine.answer(decision_id, body.answers)
 
 

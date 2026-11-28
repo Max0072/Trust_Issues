@@ -1,5 +1,5 @@
 {
-  "schema_version": "1.1",
+  "schema_version": "1.2",
   "as_of": "2026-11-27T00:00:00Z",
   "cases": [
     {
@@ -38,9 +38,14 @@
         "requested_at": "2026-11-27T14:05:00Z",
         "mode": "LIVE",
         "bank_fraud_score": null,
+        "supplier_tin": null,
+        "supplier_vat": null,
+        "supplier_reg_no": null,
         "creditor_iban_hash": "ih_4f74761e8841e66a35afb3fba7944281",
         "creditor_country": "CY",
-        "creditor_bank_code": "CY:002"
+        "creditor_bank_code": "CY:002",
+        "supplier_id_hash": null,
+        "supplier_name_hash": "sk_24db35aa324e5f4bd043c8e0f4f41518"
       },
       "expect_at_least": "COOLING_OFF",
       "expect_at_most": null
@@ -81,9 +86,14 @@
         "requested_at": "2026-11-27T14:05:00Z",
         "mode": "LIVE",
         "bank_fraud_score": null,
+        "supplier_tin": null,
+        "supplier_vat": null,
+        "supplier_reg_no": null,
         "creditor_iban_hash": "ih_0d51d538a889ed1ca88f6e3f2532a57b",
         "creditor_country": "CY",
-        "creditor_bank_code": "CY:005"
+        "creditor_bank_code": "CY:005",
+        "supplier_id_hash": null,
+        "supplier_name_hash": "sk_69f39322bee714ff4fce2368227d2c87"
       },
       "expect_at_least": null,
       "expect_at_most": "ALLOW"
@@ -124,9 +134,14 @@
         "requested_at": "2026-11-27T14:05:00Z",
         "mode": "LIVE",
         "bank_fraud_score": null,
+        "supplier_tin": null,
+        "supplier_vat": null,
+        "supplier_reg_no": null,
         "creditor_iban_hash": "ih_d80bf0f2803c7fc2dba3dcd1152ccf46",
         "creditor_country": "CY",
-        "creditor_bank_code": "CY:005"
+        "creditor_bank_code": "CY:005",
+        "supplier_id_hash": null,
+        "supplier_name_hash": "sk_69f39322bee714ff4fce2368227d2c87"
       },
       "expect_at_least": "CHALLENGE",
       "expect_at_most": null

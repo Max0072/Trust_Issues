@@ -1,5 +1,5 @@
 {
-  "schema_version": "1.0",
+  "schema_version": "1.1",
   "dataset_id": "ds_0001",
   "version": 1,
   "created_at": "2026-11-27T06:00:00Z",
@@ -101,6 +101,8 @@
         "is_own_account",
         "created_at",
         "name_type",
+        "supplier_id_hash",
+        "supplier_name_hash",
         "event_time",
         "known_at"
       ]
@@ -127,6 +129,7 @@
         "fraud_label",
         "device_id",
         "balance_after",
+        "supplier_name_hash",
         "event_time",
         "known_at"
       ]
@@ -158,6 +161,8 @@
         "bank_fraud_score",
         "outcome",
         "transaction_id",
+        "supplier_id_hash",
+        "supplier_name_hash",
         "event_time",
         "known_at"
       ]
@@ -202,7 +207,7 @@
     "gaps": []
   },
   "report": {
-    "schema_version": "1.0",
+    "schema_version": "1.1",
     "dataset_id": "ds_0001",
     "upload_id": "up_0001",
     "status": "COMMITTED",

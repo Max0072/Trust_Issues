@@ -22,6 +22,7 @@ from ti.contracts import (
     ServiceStateStore,
     TrainingRunStore,
     WatchlistStore,
+    redact_payment_request,
 )
 
 __all__ = ["Storage", "open_files", "open_postgres", "open_storage", "copy_storage"]
@@ -84,11 +85,19 @@ def open_storage(data_root: Path, database_url: str | None = None, *, schema: st
     return open_postgres(database_url, schema=schema) if database_url else open_files(data_root)
 
 
-def copy_storage(src: Storage, dst: Storage) -> dict[str, Any]:
+def copy_storage(src: Storage, dst: Storage, *, iban_hash_key: bytes | None = None) -> dict[str, Any]:
     """Перенести данные ``src`` → ``dst`` (``ti storage migrate``: файлы → Postgres). Повторяемо:
     переносится только то, чего в ``dst`` ещё нет; реестр и аудит — только в пустой ``dst``.
+    С ``iban_hash_key`` записи журнала решений переносятся без открытых IBAN и реквизитов поставщика
+    (старые файлы журнала их содержат): ``redact_payment_request`` тем же ключом, что у сервиса;
+    результат детерминирован, поэтому повтор переноса записи не дублирует.
     Возвращает число перенесённых записей по хранилищам (или причину пропуска)."""
     out: dict[str, Any] = {}
+
+    def clean(records: list[Any]) -> list[Any]:
+        if iban_hash_key is None:
+            return records
+        return [r.model_copy(update={"request": redact_payment_request(r.request, iban_hash_key)}) for r in records]
 
     n = 0
     for key, value in src.state.items().items():
@@ -132,7 +141,7 @@ def copy_storage(src: Storage, dst: Storage) -> dict[str, Any]:
         n, cursor = 0, None
         while True:
             page = src.decisions.query(cursor=cursor, limit=500)
-            n += dst.decisions.append(page.items)
+            n += dst.decisions.append(clean(list(page.items)))
             if page.next_cursor is None:
                 break
             cursor = page.next_cursor

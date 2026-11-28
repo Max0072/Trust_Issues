@@ -67,6 +67,7 @@
         "LIMIT_RAISED",
         "BANK_FRAUD_SCORE",
         "SENDER_MULE_SCORE",
+        "SUPPLIER_IBAN_CHANGED",
         "MANY_NEW_SENDERS_48H",
         "PASSTHROUGH_FLOW",
         "VICTIM_INFLOWS",

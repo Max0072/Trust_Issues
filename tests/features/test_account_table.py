@@ -92,11 +92,13 @@ def test_one_row_per_account_at_as_of(at_as_of: pd.DataFrame) -> None:
     assert (at_as_of["as_of"] == pd.Timestamp(AS_OF)).all()
     assert at_as_of.loc["acc_r14", "label"] == "MULE" and not at_as_of.loc["acc_r14", "label_derived"]
     assert at_as_of.loc["acc_r06", "label"] == "NOT_MULE"
-    assert at_as_of.loc["acc_r06", "analyst_dismissed_days"] == pytest.approx(
-        (AS_OF - datetime(2026, 10, 21, 10, tzinfo=timezone.utc)).total_seconds() / 86400
-    )
     assert pd.isna(at_as_of.loc["acc_maria_cur", "label"])
-    assert math.isnan(at_as_of.loc["acc_maria_cur", "analyst_dismissed_days"])
+
+
+def test_no_feature_from_own_account_labels(at_as_of: pd.DataFrame) -> None:
+    """NOT_MULE — класс 0 цели модели 3: признак «дней с отклонённого алерта» из него не считается."""
+    assert "analyst_dismissed_days" not in feature_names(SubjectType.ACCOUNT)
+    assert "analyst_dismissed_days" not in at_as_of.columns
 
 
 def test_derived_mule_label_and_reported_fraud(

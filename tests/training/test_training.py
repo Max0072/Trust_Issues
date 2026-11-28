@@ -8,10 +8,14 @@ import numpy as np
 import pandas as pd
 import pytest
 from catboost import CatBoostClassifier
+from pydantic import ValidationError
 
 from ti import training
 from ti.contracts import (
-    CalibrationMethod,
+    FEATURE_SET_VERSION,
+    MODEL_FILE,
+    MANIFEST_FILE,
+    REPORT_FILE,
     ContractMismatch,
     ModelName,
     ModelTask,
@@ -19,13 +23,11 @@ from ti.contracts import (
     SubjectType,
     TrainingParams,
     model_file_path,
-    read_calibrator,
     read_feature_table,
     read_model_manifest,
     read_training_report,
     write_feature_table,
 )
-from ti.training._calibration import apply_binary, fit_isotonic, fit_platt
 from ti.training._data import split_by_time
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "data"
@@ -58,7 +60,7 @@ def test_train_mule_on_fixture(tmp_path: Path) -> None:
     m = training.train_mule(FT_ACCOUNTS, pkg, version="mule-0002", training_run_id="tr_0009", params=FAST)
     assert m.name == ModelName.MULE and m.task == ModelTask.BINARY and m.classes == ["0", "1"]
     assert m.feature_table_id == "ft_0002" and m.dataset_id == "ds_0001" and m.training_run_id == "tr_0009"
-    loaded = read_model_manifest(pkg, "fs-1.0")
+    loaded = read_model_manifest(pkg, FEATURE_SET_VERSION)
     assert loaded == m
     report = read_training_report(pkg)
     assert sum(s.rows for s in report.splits.values()) == 12  # только MULE / NOT_MULE
@@ -66,7 +68,8 @@ def test_train_mule_on_fixture(tmp_path: Path) -> None:
     model = CatBoostClassifier()
     model.load_model(str(model_file_path(pkg)))
     assert list(model.feature_names_) == m.features
-    assert read_calibrator(pkg).method == m.calibration
+    # в пакете только модель, manifest и отчёт: оценка — сырая вероятность CatBoost
+    assert sorted(f.name for f in pkg.iterdir()) == sorted([MANIFEST_FILE, MODEL_FILE, REPORT_FILE])
 
 
 def test_train_fraud_on_fixture(tmp_path: Path) -> None:
@@ -79,8 +82,8 @@ def test_train_fraud_on_fixture(tmp_path: Path) -> None:
     assert sum(s.positives for s in report.splits.values()) == 5
     assert any("созревания" in n for n in report.notes)
     ids = {c.check_id for c in report.checks}
-    assert {"future_feature", "calibration", "dominant_feature", "log_loss_not_worse", "pr_auc_not_worse",
-            "leakage_without_feature"} <= ids
+    assert ids == {"future_feature", "dominant_feature", "log_loss_not_worse", "pr_auc_not_worse",
+                   "leakage_without_feature"}
     assert report.comparison is not None and "log_loss" in report.comparison
     assert set(m.metrics) <= {"log_loss", "brier", "pr_auc"} and "log_loss" in m.metrics
     # разбиение по времени
@@ -99,14 +102,10 @@ def test_train_scam_type_on_fixture(tmp_path: Path) -> None:
     report = read_training_report(pkg)
     assert any("классов нет в train" in n for n in report.notes)
     assert sum(s.rows for s in report.splits.values()) == 5  # зрелые FRAUD со scam_type
-    cal = read_calibrator(pkg)
     absent = [c for c in m.classes if c not in report.splits["train"].class_counts]
     assert absent
-    for c in absent:
-        if cal.method == CalibrationMethod.ISOTONIC:
-            assert max(cal.isotonic[c].y) == 0.0
-        else:
-            assert 1 / (1 + np.exp(cal.platt[c].a * 0.9 + cal.platt[c].b)) < 1e-6
+    assert any("softmax" in n for n in report.notes)
+    assert sorted(f.name for f in pkg.iterdir()) == sorted([MANIFEST_FILE, MODEL_FILE, REPORT_FILE])
 
 
 def test_fraud_requires_mule_scores(tmp_path: Path) -> None:
@@ -142,7 +141,7 @@ def test_mule_oof_on_fixture(tmp_path: Path) -> None:
     m = training.mule_oof_scores(FT_ACCOUNTS, out_root, params=FAST)
     assert m.feature_table_id == "ft_0001"
     assert m.derived_from == "ft_0002" and m.extra_columns == ["mule_score"] and m.rows == 52
-    _, df = read_feature_table(out_root / m.feature_table_id, "fs-1.0")
+    _, df = read_feature_table(out_root / m.feature_table_id, FEATURE_SET_VERSION)
     first = df["as_of"] == df["as_of"].min()
     assert df.loc[first, "mule_score"].isna().all()  # первый период — NaN
     later = df.loc[~first, "mule_score"]
@@ -155,28 +154,55 @@ def test_mule_oof_on_fixture(tmp_path: Path) -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_synthetic_fraud_metrics_and_isotonic(tmp_path: Path, payment_table: Path) -> None:
-    params = TrainingParams(iterations=150, depth=4, learning_rate=0.1, min_rows_for_isotonic=500)
+def test_synthetic_fraud_metrics_and_reliability(tmp_path: Path, payment_table: Path) -> None:
+    params = TrainingParams(iterations=150, depth=4, learning_rate=0.1)
     m = training.train_fraud(payment_table, tmp_path / "fraud-0001", version="fraud-0001", params=params)
     report = read_training_report(tmp_path / "fraud-0001")
-    assert m.calibration == CalibrationMethod.ISOTONIC
     assert report.splits["train"].rows == 2400 and report.splits["valid"].rows == 800
     test = report.metrics["test"]
     assert test.pr_auc is not None and test.pr_auc > 0.5
     assert 0 < test.brier < 0.25 and test.log_loss < 0.6
-    assert report.calibration_curve and sum(b.count for b in report.calibration_curve) == 800
-    cal = _check(report, "calibration")[0]
-    assert cal.blocking and cal.value is not None and cal.threshold == params.calibration_tolerance
-    assert cal.passed == (cal.value <= cal.threshold)
+    # «предсказано против фактического» — справка в отчёте, не проверка
+    assert report.reliability_curve and sum(b.count for b in report.reliability_curve) == 800
+    assert report.reliability_error is not None and 0 <= report.reliability_error <= 1
+    assert {c.check_id for c in report.checks} == {"future_feature", "dominant_feature", "leakage_without_feature"}
     top = {i.feature for i in report.feature_importance[:4]}
     assert {"amount_x_p95", "payee_is_new"} & top
     assert m.params["best_iteration"] < 150 + 1
 
 
-def test_platt_when_few_rows(tmp_path: Path, payment_table: Path) -> None:
-    m = training.train_fraud(payment_table, tmp_path / "fraud-0001", version="fraud-0001", params=FAST)
-    assert m.calibration == CalibrationMethod.PLATT  # valid 800 < min_rows_for_isotonic=1000
-    assert "1" in read_calibrator(tmp_path / "fraud-0001").platt
+def test_scores_are_raw_catboost_probability(tmp_path: Path, payment_table: Path, monkeypatch) -> None:
+    """Между predict_proba CatBoost и метриками/справкой нет пост-обработки: среднее
+    mean_predicted корзин справки = среднее сырой P(1) на test."""
+    from ti.training import _core
+
+    seen: dict[int, np.ndarray] = {}
+    orig = _core.raw_proba
+
+    def spy(fitted, x, *, multiclass):
+        out = orig(fitted, x, multiclass=multiclass)
+        seen[len(seen)] = out
+        return out
+
+    monkeypatch.setattr(_core, "raw_proba", spy)
+    pkg = tmp_path / "fraud-0001"
+    training.train_fraud(payment_table, pkg, version="fraud-0001", params=FAST)
+    report = read_training_report(pkg)
+    raw_test = seen[2]  # порядок SPLITS: train, valid, test
+    assert len(raw_test) == report.splits["test"].rows
+    n = sum(b.count for b in report.reliability_curve)
+    mean_pred = sum(b.mean_predicted * b.count for b in report.reliability_curve) / n
+    assert mean_pred == pytest.approx(float(raw_test.mean()), abs=1e-9)
+
+
+def test_training_params_fields() -> None:
+    """Параметров пост-обработки оценок нет; лишний параметр — ошибка, а не тихий пропуск."""
+    assert set(TrainingParams.model_fields) == {
+        "iterations", "depth", "learning_rate", "seed", "split_fractions", "maturation_days",
+        "include_probable_fraud", "oof_folds", "dominant_feature_share",
+    }
+    with pytest.raises(ValidationError):
+        TrainingParams(unknown_param=1)
 
 
 def test_maturation_window_excludes_young(tmp_path: Path, table_factory) -> None:
@@ -310,21 +336,6 @@ def test_split_by_time_respects_ties() -> None:
     two = pd.Series(pd.to_datetime(["2026-01-01"] * 6 + ["2026-01-02"] * 6, utc=True))
     split = split_by_time(two, [0.6, 0.2, 0.2])
     assert all(len(split.parts[s]) > 0 for s in ("train", "valid", "test")) and split.notes
-
-
-def test_calibrators() -> None:
-    rng = np.random.default_rng(0)
-    raw = rng.uniform(0, 1, 5000)
-    y = (rng.uniform(0, 1, 5000) < raw**2).astype(int)
-    curve = fit_isotonic(raw, y)
-    assert curve.x == sorted(curve.x) and curve.y == sorted(curve.y)
-    platt = fit_platt(raw, y)
-    from ti.contracts import Calibrator
-
-    p = apply_binary(Calibrator(method=CalibrationMethod.PLATT, platt={"1": platt}), raw)
-    assert abs(p.mean() - y.mean()) < 0.02
-    one = fit_platt(raw[:20], np.zeros(20))
-    assert 1 / (1 + np.exp(one.a * 0.5 + one.b)) < 0.2
 
 
 def test_train_boundary_moves_when_one_class(tmp_path: Path) -> None:

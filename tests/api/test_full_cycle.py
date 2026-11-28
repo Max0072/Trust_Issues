@@ -70,51 +70,55 @@ def test_full_cycle_over_http(client: TestClient, settings: Settings) -> None:
     assert len(report.control_cases) == 3
     for c in report.control_cases:
         assert c.risk_score is not None and c.threshold is not None and c.detail.startswith(("OK", "FAIL"))
-    blocked = report.blocking_failures
-    assert blocked  # на крошечном образце калибровка не подтверждается — это ожидаемо
-    r = client.post(f"/v1/models/{fraud_v}/approve", headers=ADMIN)
-    assert r.status_code == 409 and "force" in r.json()["message"]
+    if report.blocking_failures:  # провал контрольного случая блокирует approve без force
+        r = client.post(f"/v1/models/{fraud_v}/approve", headers=ADMIN)
+        assert r.status_code == 409 and "force" in r.json()["message"]
     for v in (versions["mule"], versions["fraud"], versions["scam_type"]):
         r = client.post(f"/v1/models/{v}/approve", json={"force": True, "reason": "образец", "actor": "tester"},
                         headers=ADMIN)
         assert r.status_code == 200, r.text
-        assert r.json()["forced_approval"]
+        # forced_approval непуст, только если были блокирующие провалы (у scam_type их может не быть)
+        if v == fraud_v and report.blocking_failures:
+            assert r.json()["forced_approval"]
     state = load_state(paths.registry_path(settings.data_root))
-    forced = [e for e in state.history if e.action == "approve"]
-    assert len(forced) == 3 and all(e.detail.startswith("FORCED") and e.actor == "tester" for e in forced)
+    approved = [e for e in state.history if e.action == "approve"]
+    assert len(approved) == 3 and all(e.actor == "tester" for e in approved)
 
-    assert client.get("/healthz").json()["mode"] == "degraded"
+    # до выпуска решения не принимаются
+    assert client.get("/healthz").json()["ready"] is False
+    assert client.get("/readyz").status_code == 503
+    assert client.post("/v1/decisions", json=control_requests()["maria_safe_account"], headers=DATA).status_code == 503
     for v in (versions["mule"], versions["fraud"], versions["scam_type"]):
         r = client.post(f"/v1/models/{v}/promote", headers=ADMIN)
         assert r.status_code == 200, r.text
 
     # 4. Перезагрузка без рестарта: модели загружены
     h = client.get("/healthz", headers=DATA).json()
-    assert h["mode"] == "full" and h["models"] == versions and h["decision_config_version"] == run["decision_config_version"]
+    assert h["ready"] is True and h["models"] == versions and h["decision_config_version"] == run["decision_config_version"]
     assert h["dataset_id"] is not None
 
     # 5. Решение с причинами
     req = control_requests()["maria_safe_account"]
-    r = client.post("/v1/decision", json=req, headers=DATA)
+    r = client.post("/v1/decisions", json=req, headers=DATA)
     assert r.status_code == 200, r.text
     d = r.json()
-    assert d["degraded"] is False and d["reasons"] and d["model_version"].startswith(f"{fraud_v}+")
+    assert "degraded" not in d and d["reasons"] and d["model_version"].startswith(f"{fraud_v}+")
     assert d["decision"] in ("ALLOW", "WARN", "CHALLENGE", "COOLING_OFF", "HOLD")
     log = read_decision_log(paths.decision_log_dir(settings.data_root))
-    assert log[-1].decision_id == d["decision_id"] and not log[-1].degraded and log[-1].fraud is not None
+    assert log[-1].decision_id == d["decision_id"] and log[-1].fraud is not None
 
     # 6. Конфигурация решений: GET → PUT (новая версия, сразу активна) → simulate
-    cfg = client.get("/v1/decision-config", headers=DATA).json()
+    cfg = client.get("/v1/settings/decision-config", headers=DATA).json()
     cfg["holdout_share"] = 0.0
-    r = client.put("/v1/decision-config", json=cfg, headers={**ADMIN, "X-Actor": "tester"})
+    r = client.put("/v1/settings/decision-config", json=cfg, headers={**ADMIN, "X-Actor": "tester"})
     assert r.status_code == 200, r.text
     new_v = r.json()["config"]["version"]
     assert new_v != cfg["version"] and r.json()["config"]["based_on"] == cfg["version"]
     assert client.get("/healthz", headers=DATA).json()["decision_config_version"] == new_v
-    assert client.get("/v1/decision-config", headers=DATA).json()["holdout_share"] == 0.0
+    assert client.get("/v1/settings/decision-config", headers=DATA).json()["holdout_share"] == 0.0
     bad = dict(cfg, models={"fraud": "fraud-9999", "scam_type": "scam_type-9999", "mule": "mule-9999"})
-    assert client.put("/v1/decision-config", json=bad, headers=ADMIN).status_code == 409
-    r = client.post("/v1/decision-config/simulate", headers=ADMIN)
+    assert client.put("/v1/settings/decision-config", json=bad, headers=ADMIN).status_code == 409
+    r = client.post("/v1/settings/decision-config/simulate", headers=ADMIN)
     assert r.status_code == 200 and r.json()["segments"]
 
     # 7. Мониторинг и откат (прежней версии нет → понятный отказ)

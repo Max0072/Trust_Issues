@@ -45,7 +45,7 @@ def approve(version: str, svc: AdminSvc, body: ApproveRequest | None = None) -> 
 def promote(version: str, svc: AdminSvc, body: ActorRequest | None = None) -> dict[str, Any]:
     check_id(version, MODEL_VERSION, "version")
     change = svc.promote(version, actor=actor(body.actor if body else None))
-    return {"entry": dump(change.entry), "engine": dump(svc.engine.status), "changed": change.engine is not None}
+    return {"entry": dump(change.entry), "engine": svc.status_view(), "changed": change.engine is not None}
 
 
 @router.post("/v1/models/{version}/rollback")
@@ -57,4 +57,4 @@ def rollback(version: str, svc: AdminSvc, body: ActorRequest | None = None) -> d
     except ValueError:
         raise ApiError(400, "bad_request", f"неизвестная модель: {version!r}") from None
     change = svc.rollback(model, actor=actor(body.actor if body else None))
-    return {"entry": dump(change.entry), "engine": dump(svc.engine.status), "changed": True}
+    return {"entry": dump(change.entry), "engine": svc.status_view(), "changed": True}

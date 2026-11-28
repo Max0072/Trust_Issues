@@ -1,39 +1,5 @@
 {
   "$defs": {
-    "CalibrationBin": {
-      "additionalProperties": false,
-      "properties": {
-        "bin_lo": {
-          "title": "Bin Lo",
-          "type": "number"
-        },
-        "bin_hi": {
-          "title": "Bin Hi",
-          "type": "number"
-        },
-        "mean_predicted": {
-          "title": "Mean Predicted",
-          "type": "number"
-        },
-        "fraction_positive": {
-          "title": "Fraction Positive",
-          "type": "number"
-        },
-        "count": {
-          "title": "Count",
-          "type": "integer"
-        }
-      },
-      "required": [
-        "bin_lo",
-        "bin_hi",
-        "mean_predicted",
-        "fraction_positive",
-        "count"
-      ],
-      "title": "CalibrationBin",
-      "type": "object"
-    },
     "CheckResult": {
       "additionalProperties": false,
       "description": "Автопроверка обучения (models-and-features.md, таблица проверок).",
@@ -304,6 +270,41 @@
       "title": "PaymentAction",
       "type": "string"
     },
+    "ReliabilityBin": {
+      "additionalProperties": false,
+      "description": "Корзина кривой «предсказано против фактического» (справка в отчёте, не проверка).",
+      "properties": {
+        "bin_lo": {
+          "title": "Bin Lo",
+          "type": "number"
+        },
+        "bin_hi": {
+          "title": "Bin Hi",
+          "type": "number"
+        },
+        "mean_predicted": {
+          "title": "Mean Predicted",
+          "type": "number"
+        },
+        "fraction_positive": {
+          "title": "Fraction Positive",
+          "type": "number"
+        },
+        "count": {
+          "title": "Count",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "bin_lo",
+        "bin_hi",
+        "mean_predicted",
+        "fraction_positive",
+        "count"
+      ],
+      "title": "ReliabilityBin",
+      "type": "object"
+    },
     "SplitInfo": {
       "additionalProperties": false,
       "properties": {
@@ -368,7 +369,7 @@
   "description": "report.json пакета модели.\n\nПишет training. Поля ``control_cases`` и ``decision_config_version`` дописывает слой\nсборки после подбора порогов и прогона контрольных случаев (единственное\nдопустимое изменение пакета после обучения).",
   "properties": {
     "schema_version": {
-      "default": "1.1",
+      "default": "2.0",
       "title": "Schema Version",
       "type": "string"
     },
@@ -401,12 +402,24 @@
       "title": "Metrics",
       "type": "object"
     },
-    "calibration_curve": {
+    "reliability_curve": {
       "items": {
-        "$ref": "#/$defs/CalibrationBin"
+        "$ref": "#/$defs/ReliabilityBin"
       },
-      "title": "Calibration Curve",
+      "title": "Reliability Curve",
       "type": "array"
+    },
+    "reliability_error": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Reliability Error"
     },
     "feature_importance": {
       "items": {

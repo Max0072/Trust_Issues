@@ -1,5 +1,5 @@
 {
-  "schema_version": "1.1",
+  "schema_version": "2.0",
   "model_version": "mule-0001",
   "name": "mule",
   "dataset_id": "ds_0001",
@@ -15,69 +15,70 @@
   },
   "metrics": {
     "train": {
-      "log_loss": 0.020210794391343042,
-      "brier": 0.00040742236609176595,
+      "log_loss": 0.019054697302397172,
+      "brier": 0.0003654117051488954,
       "pr_auc": 1.0,
       "accuracy": null,
       "extra": {}
     }
   },
-  "calibration_curve": [
+  "reliability_curve": [
     {
       "bin_lo": 0.0,
       "bin_hi": 0.5,
-      "mean_predicted": 0.019419485878820537,
+      "mean_predicted": 0.018017923337691085,
       "fraction_positive": 0.0,
       "count": 8
     },
     {
       "bin_lo": 0.5,
       "bin_hi": 1.0,
-      "mean_predicted": 0.9788263025307302,
+      "mean_predicted": 0.979427220518706,
       "fraction_positive": 1.0,
       "count": 4
     }
   ],
+  "reliability_error": null,
   "feature_importance": [
     {
-      "feature": "dormant_then_active",
-      "importance": 34.311002097438596
+      "feature": "dwell_minutes",
+      "importance": 21.145164733287125
     },
     {
-      "feature": "analyst_dismissed_days",
-      "importance": 15.53579106585579
+      "feature": "inflow_vs_balance",
+      "importance": 15.792595046520244
+    },
+    {
+      "feature": "dormant_then_active",
+      "importance": 15.688335257496217
+    },
+    {
+      "feature": "turnover_30d_vs_income",
+      "importance": 13.571293817416501
     },
     {
       "feature": "new_senders_48h",
-      "importance": 14.469750501315918
+      "importance": 8.797767762224105
+    },
+    {
+      "feature": "hops_to_known_mule",
+      "importance": 6.343126506445376
     },
     {
       "feature": "outflow_new_payees_count",
-      "importance": 8.538973509589159
-    },
-    {
-      "feature": "passthrough_ratio_24h",
-      "importance": 7.581270884992405
-    },
-    {
-      "feature": "inflow_remittance_keywords",
-      "importance": 5.711961371060245
-    },
-    {
-      "feature": "cash_withdrawal_share",
-      "importance": 4.879523000835783
-    },
-    {
-      "feature": "inflow_24h",
-      "importance": 4.764785600872001
+      "importance": 5.318942665055724
     },
     {
       "feature": "employment_status",
-      "importance": 1.8600413754536524
+      "importance": 4.507537106543151
     },
     {
-      "feature": "outflow_crypto_share",
-      "importance": 0.935660632584024
+      "feature": "account_age_days",
+      "importance": 3.3040896279570378
+    },
+    {
+      "feature": "passthrough_ratio_24h",
+      "importance": 3.2804001715798057
     }
   ],
   "comparison": null,
@@ -91,18 +92,10 @@
       "detail": ""
     },
     {
-      "check_id": "calibration",
-      "passed": true,
-      "blocking": true,
-      "value": 0.01,
-      "threshold": 0.05,
-      "detail": ""
-    },
-    {
       "check_id": "dominant_feature",
       "passed": true,
       "blocking": false,
-      "value": 0.343110020974386,
+      "value": 0.21145164733287125,
       "threshold": 0.5,
       "detail": ""
     }

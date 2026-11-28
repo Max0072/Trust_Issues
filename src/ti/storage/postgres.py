@@ -295,7 +295,7 @@ class PgDecisionLog:
                     " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) ON CONFLICT (doc_hash) DO NOTHING",
                     (r.created_at.date(), r.created_at, r.decision_id, r.payment_id, r.request.customer_id,
                      str(r.event_type), str(r.decision.decision), str(r.decision.applied_action),
-                     str(r.decision.mode), r.segment, r.decision.degraded, doc,
+                     str(r.decision.mode), r.segment, r.degraded, doc,
                      hashlib.sha256(doc.encode()).hexdigest()),
                 )
                 n += cur.rowcount
@@ -373,6 +373,15 @@ class PgTrainingRuns:
                 "ON CONFLICT (run_id) DO UPDATE SET doc = EXCLUDED.doc",
                 (run.run_id, _num(run.run_id, "tr_"), Jsonb(run.model_dump(mode="json", by_alias=True))),
             )
+
+    def create(self, run: TrainingRun) -> None:
+        with self.db.tx() as c:
+            cur = c.execute(
+                "INSERT INTO ti_training_runs (run_id, num, doc) VALUES (%s, %s, %s) ON CONFLICT (run_id) DO NOTHING",
+                (run.run_id, _num(run.run_id, "tr_"), Jsonb(run.model_dump(mode="json", by_alias=True))),
+            )
+            if cur.rowcount == 0:
+                raise StorageConflict(f"запуск обучения {run.run_id} уже есть")
 
     @staticmethod
     def _parse(doc: Any) -> TrainingRun:

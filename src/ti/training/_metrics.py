@@ -1,11 +1,11 @@
-"""Метрики на сплитах и кривая калибровки."""
+"""Метрики на сплитах и кривая «предсказано против фактического» (справка)."""
 
 from __future__ import annotations
 
 import numpy as np
-from sklearn.metrics import average_precision_score
+from sklearn.metrics import average_precision_score, roc_auc_score
 
-from ti.contracts import CalibrationBin, Metrics
+from ti.contracts import Metrics, ReliabilityBin
 
 EPS = 1e-15
 
@@ -18,8 +18,20 @@ def binary_metrics(y: np.ndarray, p: np.ndarray) -> Metrics:
     pc = np.clip(p, EPS, 1 - EPS)
     ll = float(-(y * np.log(pc) + (1 - y) * np.log(1 - pc)).mean())
     brier = float(((p - y) ** 2).mean())
-    pr_auc = float(average_precision_score(y, p)) if 0 < y.sum() < len(y) else None
-    return Metrics(log_loss=ll, brier=brier, pr_auc=pr_auc, extra={"positive_rate": float(y.mean())})
+    both = 0 < y.sum() < len(y)
+    pr_auc = float(average_precision_score(y, p)) if both else None
+    extra = {"positive_rate": float(y.mean())}
+    if both:
+        extra["roc_auc"] = float(roc_auc_score(y, p))
+    return Metrics(log_loss=ll, brier=brier, pr_auc=pr_auc, extra=extra)
+
+
+def roc_auc(y: np.ndarray, p: np.ndarray) -> float | None:
+    """ROC-AUC или None, если в y один класс."""
+    y = np.asarray(y, dtype=float)
+    if not (0 < y.sum() < len(y)):
+        return None
+    return float(roc_auc_score(y, np.asarray(p, dtype=float)))
 
 
 def multiclass_metrics(y: np.ndarray, P: np.ndarray, classes: list[str]) -> Metrics:
@@ -46,7 +58,7 @@ def multiclass_metrics(y: np.ndarray, P: np.ndarray, classes: list[str]) -> Metr
     )
 
 
-def calibration_curve(y: np.ndarray, p: np.ndarray, n_bins: int = 10) -> tuple[list[CalibrationBin], float | None]:
+def reliability_curve(y: np.ndarray, p: np.ndarray, n_bins: int = 10) -> tuple[list[ReliabilityBin], float | None]:
     """Кривая надёжности (равные интервалы) и ECE. y — 0/1, p — предсказанная вероятность."""
     y = np.asarray(y, dtype=float)
     p = np.asarray(p, dtype=float)
@@ -54,7 +66,7 @@ def calibration_curve(y: np.ndarray, p: np.ndarray, n_bins: int = 10) -> tuple[l
         return [], None
     edges = np.linspace(0.0, 1.0, n_bins + 1)
     which = np.clip(np.digitize(p, edges[1:-1], right=False), 0, n_bins - 1)
-    bins: list[CalibrationBin] = []
+    bins: list[ReliabilityBin] = []
     ece = 0.0
     for b in range(n_bins):
         mask = which == b
@@ -65,7 +77,7 @@ def calibration_curve(y: np.ndarray, p: np.ndarray, n_bins: int = 10) -> tuple[l
         fp = float(y[mask].mean())
         ece += cnt / len(y) * abs(mp - fp)
         bins.append(
-            CalibrationBin(bin_lo=float(edges[b]), bin_hi=float(edges[b + 1]), mean_predicted=mp,
+            ReliabilityBin(bin_lo=float(edges[b]), bin_hi=float(edges[b + 1]), mean_predicted=mp,
                            fraction_positive=fp, count=cnt)
         )
     return bins, float(ece)

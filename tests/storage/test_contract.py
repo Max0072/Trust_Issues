@@ -363,3 +363,66 @@ def test_file_formats_unchanged(tmp_path: Path) -> None:
     run = TrainingRun(run_id="tr_0002", status=TrainingRunStatus.QUEUED, dataset_id="ds_0001", created_at=T0)
     st.training_runs.save(run)
     assert paths.training_run_path("tr_0002", root).exists()
+
+
+# --- находки ревью ---------------------------------------------------------------------
+
+
+def test_training_run_create_is_exclusive(st: Storage) -> None:
+    """Два процесса брали один next_id и затирали запуск друг друга (save заменяет)."""
+    run = TrainingRun(run_id="tr_0001", status=TrainingRunStatus.QUEUED, dataset_id="ds_0001", created_at=T0)
+    st.training_runs.create(run)
+    with pytest.raises(StorageConflict):
+        st.training_runs.create(run.model_copy(update={"dataset_id": "ds_0002"}))
+    assert st.training_runs.get("tr_0001").dataset_id == "ds_0001"
+
+
+def test_audit_float_survives_roundtrip(opener) -> None:  # noqa: ANN001
+    """jsonb хранит 1e16 как целое: хеш записи с таким float не сходился при проверке цепочки."""
+    from ti import audit
+
+    st = opener()
+    log = audit.AuditLog(st.audit)
+    log.record("mode", actor="test", detail={"big": 1e16, "huge": 3.5e20, "small": 0.1})
+    assert audit.AuditLog(opener().audit).verify().ok
+
+
+def test_torn_audit_line_is_not_a_record(tmp_path: Path) -> None:
+    """Процесс упал посреди записи строки аудита: раньше следующий append приклеивался к обрывку,
+    журнал не читался и цепочка рвалась."""
+    from ti import audit
+
+    st = open_files(tmp_path / "data")
+    log = audit.AuditLog(st.audit)
+    log.record("mode", actor="test", detail={"i": 1})
+    path = st.audit.path  # type: ignore[attr-defined]
+    with path.open("a", encoding="utf-8") as fh:
+        fh.write('{"event_id": "au_torn", "at"')  # без перевода строки
+    assert [e.detail["i"] for e in st.audit.list().items] == [1]
+    log.record("mode", actor="test", detail={"i": 2})
+    assert [e.detail["i"] for e in open_files(tmp_path / "data").audit.list().items] == [1, 2]
+    assert log.verify().ok and "au_torn" not in path.read_text()
+
+
+def test_migrate_hashes_open_iban_in_old_journal(opener, tmp_path: Path) -> None:  # noqa: ANN001
+    """``ti storage migrate`` переносил старые записи журнала с открытым IBAN как есть."""
+    from ti.contracts import hash_iban
+
+    key = b"migrate-key"
+    src_root = tmp_path / "src"
+    shutil.copytree(FIX, src_root)
+    src = open_files(src_root)
+    base = fixture_records()[0]
+    iban = "CY17002001280000001200527600"
+    req = base.request.model_copy(update={"payment_id": "pmt_open", "creditor_iban": iban,
+                                          "creditor_iban_hash": None})
+    old = base.model_copy(update={"decision_id": "dec_open_iban", "payment_id": "pmt_open", "request": req,
+                                  "decision": base.decision.model_copy(update={"decision_id": "dec_open_iban",
+                                                                               "payment_id": "pmt_open"})})
+    src.decisions.append([old])
+    dst = opener()
+    copy_storage(src, dst, iban_hash_key=key)
+    got = dst.decisions.get("dec_open_iban")
+    assert got.request.creditor_iban is None and got.request.creditor_iban_hash == hash_iban(iban, key)
+    copy_storage(src, dst, iban_hash_key=key)  # повтор без дублей
+    assert sum(r.decision_id == "dec_open_iban" for r in dst.decisions.query(limit=1000).items) == 1

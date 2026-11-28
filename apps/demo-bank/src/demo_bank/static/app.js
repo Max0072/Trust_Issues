@@ -1,4 +1,6 @@
-// Demo bank UI: client (mobile) and operator (wide) screens. Talks only to /api/* (proxied to guard).
+// Demo bank UI: client (mobile) and operator (wide) screens.
+// The client screen talks to /api/bank/* (guard bank routes) and /bank/* (execution in the bank);
+// the operator screen talks to /api/operator/* (guard operator routes). The server picks the keys.
 "use strict";
 
 // ---------------------------------------------------------------------------
@@ -44,15 +46,18 @@ class ApiError extends Error {
   }
 }
 
-async function api(method, path, body, extraHeaders) {
+async function call(url, method, body, extraHeaders) {
   const headers = { Accept: "application/json", ...(extraHeaders || {}) };
   if (body !== undefined) headers["Content-Type"] = "application/json";
-  const r = await fetch("/api" + path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+  const r = await fetch(url, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
   let data = null;
   try { data = await r.json(); } catch { /* empty */ }
   if (!r.ok) throw new ApiError(r.status, data);
   return data;
 }
+// Client screen: guard bank routes only. Operator screen: guard operator routes only.
+const bankApi = (method, path, body, extraHeaders) => call("/api/bank" + path, method, body, extraHeaders);
+const opApi = (method, path, body) => call("/api/operator" + path, method, body);
 
 const money = (amount, ccy) =>
   amount == null ? "—" : new Intl.NumberFormat("en-IE", { style: "currency", currency: ccy || "EUR" }).format(amount);
@@ -96,7 +101,7 @@ const FINAL = new Set(["ALLOWED", "CONFIRMED", "CANCELLED", "EXPIRED", "REJECTED
 // Config and view switch
 // ---------------------------------------------------------------------------
 
-const app = { fake: false, personas: [], mode: null };
+const app = { fake: false, personas: [], mode: null, operator: "demo.operator", sandbox: false };
 
 // Core mode (SHADOW / LIVE): from guard's /healthz (mode of the last decision) and from payment views.
 function setMode(mode) {
@@ -110,7 +115,7 @@ function setMode(mode) {
 }
 async function pollHealth() {
   try {
-    const hz = await api("GET", "/healthz");
+    const hz = await call("/api/healthz", "GET");
     if (hz && hz.core_mode) setMode(hz.core_mode);
   } catch { /* guard down: keep the last known mode */ }
   setTimeout(pollHealth, 10000);
@@ -261,7 +266,7 @@ const client = {
     this.render();
     try {
       const headers = app.fake && this.form.scenario ? { "X-Demo-Scenario": this.form.scenario } : undefined;
-      const view = await api("POST", "/payments", req, headers);
+      const view = await bankApi("POST", "/v1/payments", req, headers);
       this.sent = { amount: req.amount, currency: req.currency, name: req.creditor_name };
       this.answers = {};
       this.setPayment(view);
@@ -283,15 +288,33 @@ const client = {
   schedulePoll() {
     clearTimeout(this.pollTimer);
     const p = this.payment;
-    if (!p || FINAL.has(p.status)) return;
+    if (!p) return;
+    if (FINAL.has(p.status)) { if (executionPending(p)) this.pollExecution(); return; }
     const id = p.payment_id;
     this.pollTimer = setTimeout(async () => {
       if (!this.payment || this.payment.payment_id !== id) return;
       try {
-        const v = await api("GET", "/payments/" + encodeURIComponent(id));
+        const v = await bankApi("GET", "/v1/payments/" + encodeURIComponent(id));
         if (this.payment && this.payment.payment_id === id) {
           const changed = JSON.stringify(v) !== JSON.stringify(this.payment);
           this.payment = v;
+          if (changed && !this.busy) this.render();
+        }
+      } catch (e) { /* keep polling; transient */ }
+      this.schedulePoll();
+    }, 3000);
+  },
+
+  // After guard let the payment pass, the bank executes it: wait for the client's approval in the bank.
+  pollExecution() {
+    const id = this.payment.payment_id;
+    this.pollTimer = setTimeout(async () => {
+      if (!this.payment || this.payment.payment_id !== id) return;
+      try {
+        const ex = await call("/bank/payments/" + encodeURIComponent(id) + "/execution", "GET");
+        if (this.payment && this.payment.payment_id === id) {
+          const changed = JSON.stringify(ex) !== JSON.stringify(this.payment.execution);
+          this.payment = { ...this.payment, execution: ex };
           if (changed && !this.busy) this.render();
         }
       } catch (e) { /* keep polling; transient */ }
@@ -305,7 +328,7 @@ const client = {
     this.render();
     try {
       if (op === "review") {
-        const r = await api("POST", `/payments/${encodeURIComponent(id)}/review-request`);
+        const r = await bankApi("POST", `/v1/payments/${encodeURIComponent(id)}/review-request`);
         toast(r.created ? "Request sent to the bank's support queue." : "Your request is already in the support queue.");
         this.payment = r.payment;
       } else if (op === "answers") {
@@ -313,11 +336,11 @@ const client = {
         const missing = qs.filter((q) => !this.answers[q.question_id]);
         if (missing.length) { toast("Please answer every question.", true); return; }
         const at = new Date().toISOString();
-        this.payment = await api("POST", `/payments/${encodeURIComponent(id)}/answers`, {
+        this.payment = await bankApi("POST", `/v1/payments/${encodeURIComponent(id)}/answers`, {
           answers: qs.map((q) => ({ question_id: q.question_id, value: this.answers[q.question_id], answered_at: at })),
         });
       } else {
-        this.payment = await api("POST", `/payments/${encodeURIComponent(id)}/${op}`);
+        this.payment = await bankApi("POST", `/v1/payments/${encodeURIComponent(id)}/${op}`);
       }
     } catch (e) {
       toast(e.message, true);
@@ -331,7 +354,7 @@ const client = {
 
   async refreshNow() {
     if (!this.payment || this.payment.status === "ALLOWED") return;
-    try { this.payment = await api("GET", "/payments/" + encodeURIComponent(this.payment.payment_id)); this.render(); }
+    try { this.payment = await bankApi("GET", "/v1/payments/" + encodeURIComponent(this.payment.payment_id)); this.render(); }
     catch { /* ignore */ }
   },
 
@@ -363,11 +386,11 @@ const client = {
 
     switch (p.status) {
       case "ALLOWED":
-        return state("green", "✓", "Transfer approved", "Checks passed. The bank can send this transfer.", summary,
-          shadowNote, h("div", { class: "stack", style: "margin-top:16px" }, newBtn));
+        return state("green", "✓", "Transfer approved", "Checks passed.", summary,
+          shadowNote, executionView(p), h("div", { class: "stack", style: "margin-top:16px" }, newBtn));
       case "CONFIRMED":
-        return state("green", "✓", "Transfer confirmed", "You confirmed it. The bank can send this transfer.", summary,
-          h("div", { class: "stack", style: "margin-top:16px" }, newBtn));
+        return state("green", "✓", "Transfer confirmed", "You confirmed it.", summary,
+          executionView(p), h("div", { class: "stack", style: "margin-top:16px" }, newBtn));
       case "WARNED":
         return state("amber", "!", "Check before you send", "This transfer has signs we often see in scams.",
           reasonList(), summary, h("div", { class: "note", style: "margin-top:12px" },
@@ -430,21 +453,42 @@ const client = {
 };
 zeroHandlers["client-refresh"] = () => client.refreshNow();
 
+// Execution in the bank (demo_bank.bank): shown once guard let the payment pass.
+const executionPending = (p) => !!(p && p.execution && (!p.execution.status || p.execution.status === "AWAITING_CONSENT"));
+function executionView(p) {
+  const ex = p.execution;
+  if (!ex) return h("p", { class: "muted small", style: "margin-top:12px" }, "Not sent to the bank from this screen.");
+  const box = (cls, ...kids) => h("div", { class: "note " + cls, style: "margin-top:12px" }, ...kids);
+  switch (ex.status) {
+    case "SIMULATED":
+      return box("", ex.text);
+    case "AWAITING_CONSENT":
+      return box("", h("div", {}, ex.text),
+        ex.consent_url ? h("a", { class: "btn", style: "display:block;text-align:center;margin-top:10px;text-decoration:none",
+          href: ex.consent_url, target: "_blank", rel: "noopener noreferrer" }, "Approve in the bank") : null,
+        h("div", { class: "small muted", style: "margin-top:6px" }, "Opens the bank's page in a new tab. This screen updates by itself."));
+    case "EXECUTED":
+      return box("note-green", ex.text, ex.bank_reference ? h("div", { class: "small" }, "Bank reference: " + ex.bank_reference) : null);
+    case "FAILED": case "NOT_AUTHORISED": case "EXPIRED":
+      return box("note-red", ex.text + ". No money left your account.");
+    default:
+      return box("", "Sending to the bank…");
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Operator screen
 // ---------------------------------------------------------------------------
 
 const operator = {
   active: false,
-  name: localStorage.getItem("demo.operator") || "analyst.anna",
+  get name() { return app.operator; },
   filters: { status: "", kind: "", mine: false },
   cases: [], total: 0,
   selectedId: null,
   detail: null, caseLog: [], log: [],
   decision: null, comment: "",
   busy: false, timer: null, lastCard: "", lastList: "",
-
-  headers() { return { "X-Operator": this.name }; },
 
   async refresh() {
     clearTimeout(this.timer);
@@ -455,8 +499,8 @@ const operator = {
       if (this.filters.kind) q.set("kind", this.filters.kind);
       if (this.filters.mine) q.set("assignee", this.name);
       const [page, log] = await Promise.all([
-        api("GET", "/cases?" + q, undefined, this.headers()),
-        api("GET", "/operator-log?limit=50", undefined, this.headers()),
+        opApi("GET", "/v1/cases?" + q),
+        opApi("GET", "/v1/operator-log?limit=50"),
       ]);
       this.cases = page.items; this.total = page.total;
       this.log = log.items;
@@ -472,8 +516,8 @@ const operator = {
   async loadCard(id, quiet) {
     try {
       const [d, log] = await Promise.all([
-        api("GET", "/cases/" + encodeURIComponent(id), undefined, this.headers()),
-        api("GET", "/operator-log?limit=100&case_id=" + encodeURIComponent(id), undefined, this.headers()),
+        opApi("GET", "/v1/cases/" + encodeURIComponent(id)),
+        opApi("GET", "/v1/operator-log?limit=100&case_id=" + encodeURIComponent(id)),
       ]);
       this.detail = d; this.caseLog = log.items;
       if (d.card && d.card.mode) setMode(d.card.mode);
@@ -490,7 +534,7 @@ const operator = {
   },
 
   async assign() {
-    await this.run(() => api("POST", `/cases/${encodeURIComponent(this.selectedId)}/assign`, { assignee: this.name }, this.headers()),
+    await this.run(() => opApi("POST", `/v1/cases/${encodeURIComponent(this.selectedId)}/assign`, { assignee: this.name }),
       "Case is yours.");
   },
 
@@ -498,7 +542,7 @@ const operator = {
     if (!this.decision) { toast("Pick a decision first.", true); return; }
     const body = { decision: this.decision, comment: this.comment.trim() };
     await this.run(async () => {
-      const r = await api("POST", `/cases/${encodeURIComponent(this.selectedId)}/resolve`, body, this.headers());
+      const r = await opApi("POST", `/v1/cases/${encodeURIComponent(this.selectedId)}/resolve`, body);
       this.decision = null; this.comment = "";
       const sent = [r.sent && r.sent.label ? "label " + r.sent.label : null, r.sent && r.sent.watchlist ? "watchlist entry" : null]
         .filter(Boolean);
@@ -537,8 +581,7 @@ const operator = {
       h("label", { class: "check small" }, h("input", { type: "checkbox", checked: this.filters.mine,
         onchange: (e) => { this.filters.mine = e.target.checked; this.refresh(); } }), "Mine only"),
       h("div", { class: "field", style: "margin-left:auto" }, h("span", { class: "label" }, "Signed in as"),
-        h("input", { value: this.name, size: 14, maxlength: 100,
-          onchange: (e) => { this.name = e.target.value.trim() || "analyst"; localStorage.setItem("demo.operator", this.name); this.refresh(); } })),
+        h("strong", { title: "Set on the server (DEMO_OPERATOR_NAME)" }, this.name)),
       this.err ? h("span", { class: "badge badge-red" }, this.err) : null);
   },
 
@@ -688,6 +731,8 @@ function statusBadge(s) {
     const cfg = await (await fetch("/demo/config")).json();
     app.fake = !!cfg.fake;
     app.personas = cfg.personas || [];
+    app.operator = cfg.operator || app.operator;
+    app.sandbox = !!cfg.bank_sandbox;
   } catch { toast("Can't load demo config.", true); }
   $("#fake-badge").hidden = !app.fake;
   pollHealth();

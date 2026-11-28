@@ -161,11 +161,10 @@ def test_model_packages_load(version: str) -> None:
 
     pkg = c.paths.model_package_dir(version, DATA)
     m = c.read_model_manifest(pkg, c.FEATURE_SET_VERSION)
-    cal = c.read_calibrator(pkg)
     rep = c.read_training_report(pkg)
     assert m.version == rep.model_version == version and m.training_run_id == INFO["training_run"]
     assert rep.blocking_failures == []
-    assert cal.method == c.CalibrationMethod.ISOTONIC and cal.isotonic
+    assert sorted(f.name for f in pkg.iterdir()) == sorted([c.MANIFEST_FILE, c.MODEL_FILE, c.REPORT_FILE])
     model = CatBoostClassifier()
     model.load_model(str(c.model_file_path(pkg)))
     _, df = c.read_feature_table(DATA / "features" / m.feature_table_id)
@@ -183,12 +182,17 @@ def test_model_package_incompatibility(tmp_path: Path) -> None:
     with pytest.raises(c.ContractMismatch):
         c.read_model_manifest(pkg, "fs-0.1")
     raw = json.loads((pkg / c.MANIFEST_FILE).read_text())
-    raw["schema_version"] = "2.0"
+    raw["schema_version"] = "3.0"
     (pkg / c.MANIFEST_FILE).write_text(json.dumps(raw))
     with pytest.raises(c.ContractMismatch):
         c.read_model_manifest(pkg)
+    # пакет прежней версии 1.x — ошибка несовместимости, а не тихое чтение
+    raw["schema_version"] = "1.1"
+    (pkg / c.MANIFEST_FILE).write_text(json.dumps(raw))
+    with pytest.raises(c.ContractMismatch, match="MAJOR"):
+        c.read_model_manifest(pkg)
     shutil.copytree(src, tmp_path / "pkg2")
-    (tmp_path / "pkg2" / c.CALIBRATOR_FILE).unlink()
+    (tmp_path / "pkg2" / c.MODEL_FILE).unlink()
     with pytest.raises(c.ContractMismatch):
         c.read_model_manifest(tmp_path / "pkg2")
 
@@ -321,6 +325,8 @@ def test_json_schemas_up_to_date(tmp_path: Path) -> None:
         assert (committed / p.name).read_text(encoding="utf-8") == p.read_text(encoding="utf-8"), (
             f"{p.name} устарел: выполните `uv run ti contracts export`"
         )
+    stale = sorted({f.name for f in committed.glob("*.json")} - {p.name for p in written})
+    assert not stale, f"лишние схемы в contracts/schemas (их больше не экспортируют): {stale}"
 
 
 def _bump(path: Path, version: str) -> None:

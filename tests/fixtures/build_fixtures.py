@@ -28,7 +28,6 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 from catboost import CatBoostClassifier
-from sklearn.isotonic import IsotonicRegression
 
 from ti.contracts import (
     ACCOUNT_LABEL_COLUMNS,
@@ -44,9 +43,6 @@ from ti.contracts import (
     ActiveRelease,
     AnswerOption,
     Budgets,
-    CalibrationBin,
-    CalibrationMethod,
-    Calibrator,
     ChallengePolicy,
     CheckResult,
     ControlCase,
@@ -64,7 +60,6 @@ from ti.contracts import (
     FeatureKind,
     FeatureTableManifest,
     FlowId,
-    IsotonicCurve,
     LabelRow,
     LabelSource,
     Metrics,
@@ -84,6 +79,7 @@ from ti.contracts import (
     Reason,
     ReasonCode,
     RegistryEvent,
+    ReliabilityBin,
     RegistryState,
     ScamType,
     ScamTypeGuess,
@@ -111,7 +107,6 @@ from ti.contracts import (
     iban_key_fingerprint,
     payment_facts_to_row,
     render_reason_text,
-    write_calibrator,
     write_control_cases,
     write_dataset_manifest,
     write_decision_config,
@@ -159,6 +154,10 @@ def foreign_iban(country: str, bank: str, n: int) -> str:
 # ===========================================================================
 
 MARIA, ANDREAS, STUDENT = (DEMO_PERSONAS[k] for k in ("maria", "andreas", "mule_student"))
+SUPPLIER_TIN = {"Olive Supplies Ltd": "CY-10035612L"}
+ANDREAS_NEW_IBAN_DATA = cy_iban(778, bank="005")
+"""Новый IBAN «Olive Supplies» в данных (pmt_0032); в контрольном случае — другой, cy_iban(777)."""
+ANDREAS_NEW_IBAN_PAYMENT = "pmt_0032"
 
 
 def build_entities() -> tuple[dict[str, pd.DataFrame], dict[str, str], dict[str, str]]:
@@ -246,14 +245,15 @@ def build_entities() -> tuple[dict[str, pd.DataFrame], dict[str, str], dict[str,
 
     def add_payee(pid: str, cid: str, iban: str, name: str, inst: str = "BANK", bic: str = "BCYPCY2N",
                   own: bool = False, created: datetime | None = None, name_type: str | None = "COMPANY",
-                  paid: int = 0, total: float = 0.0) -> None:
+                  paid: int = 0, total: float = 0.0, tin: str | None = None, vat: str | None = None) -> None:
         payee_iban[pid] = iban
         created = created or ts(1)
         payees.append(dict(
             payee_id=pid, customer_id=cid, iban=iban, name=name, bank_bic=bic, bank_country=iban[:2],
             institution_type=inst, first_paid_at=(created + timedelta(hours=1)) if paid else None,
             payments_count=paid, total_paid_eur=total, is_own_account=own, created_at=created,
-            name_type=name_type, event_time=created, known_at=created,
+            name_type=name_type, supplier_tin=tin, supplier_vat=vat, supplier_reg_no=None,
+            event_time=created, known_at=created,
         ))
 
     for k, nm in enumerate(["EAC Electricity", "CYTA Telecom", "Water Board Nicosia"]):
@@ -262,9 +262,12 @@ def build_entities() -> tuple[dict[str, pd.DataFrame], dict[str, str], dict[str,
         add_payee(f"pay_maria_ph{k}", MARIA.customer_id, cy_iban(110 + k), nm, paid=3, total=3 * 45.0)
     add_payee("pay_maria_own", MARIA.customer_id, acc_iban[MARIA_SAVINGS_ACCOUNT_ID], "Maria savings", own=True,
               name_type="PERSON", paid=1, total=500.0)
+    # Поставщики Андреаса: у Olive — TIN, у Limassol — VAT (с пробелами: ключ нормализуется),
+    # у Nicosia реквизитов нет — ключ по имени.
     for k, nm in enumerate(["Olive Supplies Ltd", "Limassol Packaging", "Nicosia Logistics"]):
         add_payee(f"pay_andreas_sup{k}", ANDREAS.customer_id, cy_iban(120 + k, bank="005"), nm, paid=6,
-                  total=6 * 20000.0)
+                  total=6 * 20000.0, tin=SUPPLIER_TIN["Olive Supplies Ltd"] if k == 0 else None,
+                  vat="CY 1004 7733 K" if k == 1 else None)
     for i in range(1, 22):
         cid = f"cust_r{i:02d}"
         if i % 4 == 0:
@@ -338,7 +341,8 @@ def build_entities() -> tuple[dict[str, pd.DataFrame], dict[str, str], dict[str,
     def add_payment(pid: str, cid: str, aid: str, amount: float, iban: str, name: str, when: datetime,
                     vop: str = "MATCH", vop_over: bool = False, ptype: str = "SEPA_INSTANT", device: str | None = None,
                     remit: str | None = None, call: bool | None = None, added: bool = False,
-                    label: tuple[str, str | None] | None = None, outcome: str = "EXECUTED") -> None:
+                    label: tuple[str, str | None] | None = None, outcome: str = "EXECUTED",
+                    tin: str | None = None) -> None:
         sid = f"ses_{pid[4:]}"
         dev = device or f"dev_{cid[5:]}"
         login = when - timedelta(minutes=int(rng.integers(1, 20)))
@@ -353,7 +357,8 @@ def build_entities() -> tuple[dict[str, pd.DataFrame], dict[str, str], dict[str,
             creditor_iban=iban, creditor_name=name, creditor_bic=None, remittance_info=remit, payment_type=ptype,
             vop_result=vop, vop_overridden=vop_over, channel="MOBILE", device_id=dev, session_id=sid,
             requested_at=when, mode="LIVE", bank_fraud_score=float(round(rng.uniform(0, 0.1), 3)), outcome=outcome,
-            transaction_id=None, event_time=when, known_at=when,
+            transaction_id=None, supplier_tin=tin, supplier_vat=None, supplier_reg_no=None,
+            event_time=when, known_at=when,
         ))
         if label:
             fraud_plan[pid] = label
@@ -381,11 +386,17 @@ def build_entities() -> tuple[dict[str, pd.DataFrame], dict[str, str], dict[str,
                     vop_over=j % 3 == 0, remit=remit, call=True if j % 2 == 0 else None, added=True,
                     label=("FRAUD", st))
     # Привычные платежи Андреаса и Марии
-    for j in range(3):
+    for j in range(2):
         k += 1
         add_payment(f"pmt_{k:04d}", ANDREAS.customer_id, ANDREAS.account_id, float(9000 + 1500 * j),
-                    payee_iban[f"pay_andreas_sup{j}"], ["Olive Supplies Ltd", "Limassol Packaging", "Nicosia Logistics"][j],
+                    payee_iban[f"pay_andreas_sup{j}"], ["Olive Supplies Ltd", "Limassol Packaging"][j],
                     ts(70 + j, 9), ptype="SEPA_CT")
+    # Андреас платит привычному поставщику (Olive Supplies, TIN из счёта) на новый IBAN: получателя
+    # в справочнике нет, IBAN вставлен. Исход ещё неизвестен — метки нет (платёж моложе окна созревания).
+    k += 1
+    add_payment(f"pmt_{k:04d}", ANDREAS.customer_id, ANDREAS.account_id, 12000.0, ANDREAS_NEW_IBAN_DATA,
+                "Olive Supplies Ltd", ts(72, 9), vop="CLOSE_MATCH", vop_over=True, ptype="SEPA_CT",
+                added=True, tin=SUPPLIER_TIN["Olive Supplies Ltd"])
     for j in range(2):
         k += 1
         add_payment(f"pmt_{k:04d}", MARIA.customer_id, MARIA.account_id, 52.0 + j, payee_iban[f"pay_maria_ph{j}"],
@@ -441,9 +452,20 @@ def build_entities() -> tuple[dict[str, pd.DataFrame], dict[str, str], dict[str,
 
 def to_stored(entity: str, d: pd.DataFrame) -> pd.DataFrame:
     """upload → stored: IBAN → hash + производные (то, что делает datasets.commit)."""
-    from ti.contracts import IBAN_COLUMNS, stored_spec
+    from ti.contracts import IBAN_COLUMNS, SUPPLIER_COLUMNS, stored_spec, supplier_hashes
 
     d = d.copy()
+    sup = SUPPLIER_COLUMNS.get(entity)
+    if sup is not None:
+        def ids(r: pd.Series) -> list:
+            vals = [None if pd.isna(r.get(c)) else r.get(c) for c in sup.id_columns]
+            return vals + [None] * (3 - len(vals))
+
+        hashes = [supplier_hashes(*ids(r), r[sup.name_column], IBAN_KEY) for _, r in d.iterrows()]
+        if sup.id_hash:
+            d[sup.id_hash] = [h[0] for h in hashes]
+        d[sup.name_hash] = [h[1] for h in hashes]
+        d = d.drop(columns=[c for c in sup.id_columns if c in d.columns])
     for raw, (h, country, bank) in IBAN_COLUMNS.get(entity, {}).items():
         d[h] = d[raw].map(lambda v: hash_iban(v, IBAN_KEY))
         if country:
@@ -557,6 +579,11 @@ def payment_table(ent: dict[str, pd.DataFrame]) -> pd.DataFrame:
         row.update(payment_facts_to_row(facts))
         for spec in F.PAYMENT_FEATURES:
             row[spec.name] = _fake_value(spec, risky)
+        if p.payment_id == ANDREAS_NEW_IBAN_PAYMENT:
+            # Подмена IBAN у привычного поставщика (значения как у настоящего расчёта признаков)
+            row.update(supplier_known=1.0, supplier_prior_payments_count=5.0, iban_new_for_known_supplier=1.0,
+                       supplier_distinct_ibans_count=1.0, supplier_iban_changed_days_ago=math.nan,
+                       payee_is_new=1.0)
         row["amount_eur_log"] = math.log1p(p.amount_eur)
         row["payment_type"] = p.payment_type
         row["vop_result"] = p.vop_result
@@ -645,15 +672,6 @@ def _model_input(df: pd.DataFrame, subject: SubjectType) -> pd.DataFrame:
     return x
 
 
-def _iso_curve(raw: np.ndarray, y: np.ndarray) -> IsotonicCurve:
-    iso = IsotonicRegression(out_of_bounds="clip", y_min=0.0, y_max=1.0).fit(raw, y)
-    xs = [float(v) for v in iso.X_thresholds_]
-    ys = [float(v) for v in iso.y_thresholds_]
-    if len(xs) < 2:
-        xs, ys = [0.0, 1.0], [0.0, 1.0]
-    return IsotonicCurve(x=xs, y=ys)
-
-
 def build_package(name: ModelName, version: str, df: pd.DataFrame, target: pd.Series, subject: SubjectType,
                   table: FeatureTableManifest) -> None:
     pkg = P.model_package_dir(version, DATA)
@@ -674,30 +692,26 @@ def build_package(name: ModelName, version: str, df: pd.DataFrame, target: pd.Se
     proba = model.predict_proba(x)
     if multiclass:
         classes = [str(c) for c in model.classes_]
-        curves = {c: IsotonicCurve(x=[0.0, 1.0], y=[0.0, 1.0]) for c in classes}
-        cal = Calibrator(method=CalibrationMethod.ISOTONIC, isotonic=curves)
         metrics = {"accuracy": float((np.array(classes)[proba.argmax(1)] == target.astype(str).values).mean())}
-        cal_bins: list[CalibrationBin] = []
+        rel_bins: list[ReliabilityBin] = []
     else:
         classes = ["0", "1"]
         raw = proba[:, 1]
-        cal = Calibrator(method=CalibrationMethod.ISOTONIC, isotonic={"1": _iso_curve(raw, target.values)})
         yv = target.values.astype(float)
         p = np.clip(raw, 1e-6, 1 - 1e-6)
         metrics = {"log_loss": float(-(yv * np.log(p) + (1 - yv) * np.log(1 - p)).mean()),
                    "brier": float(((p - yv) ** 2).mean()), "pr_auc": 1.0}
-        cal_bins = [CalibrationBin(bin_lo=0.0, bin_hi=0.5, mean_predicted=float(p[p < .5].mean() if (p < .5).any() else 0),
+        rel_bins = [ReliabilityBin(bin_lo=0.0, bin_hi=0.5, mean_predicted=float(p[p < .5].mean() if (p < .5).any() else 0),
                                    fraction_positive=float(yv[p < .5].mean() if (p < .5).any() else 0),
                                    count=int((p < .5).sum())),
-                    CalibrationBin(bin_lo=0.5, bin_hi=1.0, mean_predicted=float(p[p >= .5].mean() if (p >= .5).any() else 0),
+                    ReliabilityBin(bin_lo=0.5, bin_hi=1.0, mean_predicted=float(p[p >= .5].mean() if (p >= .5).any() else 0),
                                    fraction_positive=float(yv[p >= .5].mean() if (p >= .5).any() else 0),
                                    count=int((p >= .5).sum()))]
-    write_calibrator(pkg, cal)
     imp = model.get_feature_importance()
     manifest = ModelPackageManifest(
         name=name, version=version, task=ModelTask.MULTICLASS if multiclass else ModelTask.BINARY,
         feature_set_version=FEATURE_SET_VERSION, features=feature_names(subject),
-        categorical_features=categorical_feature_names(subject), classes=classes, calibration=CalibrationMethod.ISOTONIC,
+        categorical_features=categorical_feature_names(subject), classes=classes,
         metrics=metrics, dataset_id=DATASET_ID, feature_table_id=table.feature_table_id, training_run_id=RUN_ID,
         trained_at=CREATED, train_period=Period(**{"from": table.as_of_from, "to": table.as_of_to}),
         params={k: v for k, v in params.items() if k != "class_names"}, cat_missing_token=CAT_MISSING,
@@ -706,11 +720,10 @@ def build_package(name: ModelName, version: str, df: pd.DataFrame, target: pd.Se
     report = TrainingReport(
         model_version=version, name=name, dataset_id=DATASET_ID, feature_table_id=table.feature_table_id,
         splits={"train": SplitInfo(rows=len(df), positives=None if multiclass else int(target.sum()))},
-        metrics={"train": Metrics(**{k: v for k, v in metrics.items()})}, calibration_curve=cal_bins,
+        metrics={"train": Metrics(**{k: v for k, v in metrics.items()})}, reliability_curve=rel_bins,
         feature_importance=sorted([FeatureImportance(feature=f, importance=float(v))
                                    for f, v in zip(feature_names(subject), imp)], key=lambda t: -t.importance)[:10],
         checks=[CheckResult(check_id="future_feature", passed=True, blocking=True, value=0, threshold=0),
-                CheckResult(check_id="calibration", passed=True, blocking=True, value=0.01, threshold=0.05),
                 CheckResult(check_id="dominant_feature", passed=True, blocking=False, value=float(imp.max() / 100),
                             threshold=0.5)],
         control_cases=[

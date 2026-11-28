@@ -22,9 +22,14 @@ log = logging.getLogger("ti.api.settings")
 router = APIRouter(tags=["settings"])
 
 
+DEFAULTS_VERSION = "defaults"
+"""Версия шаблона умолчаний каталога: не конфигурация решений (на диск не пишется, решений по ней нет)."""
+
+
 def default_config() -> DecisionConfig:
-    none = ModelVersions(fraud=pipeline.NO_MODEL, scam_type=pipeline.NO_MODEL, mule=pipeline.NO_MODEL)
-    return decision.default_config(none, version=pipeline.RULES_ONLY_CONFIG_VERSION)
+    """Стартовая конфигурация ``decision.default_config`` — только как источник умолчаний каталога."""
+    placeholder = ModelVersions(fraud="-", scam_type="-", mule="-")
+    return decision.default_config(placeholder, version=DEFAULTS_VERSION)
 
 
 def _retrain(svc: Service) -> tuple[type[BaseModel], BaseModel | None] | None:
@@ -56,7 +61,7 @@ def get_settings(svc: ReadSvc) -> dict[str, Any]:
 
 @router.get("/v1/settings/help")
 def get_help(_: ReadSvc) -> dict[str, Any]:
-    """Порядок слоя решений, что работает без моделей, типовые сценарии со ссылками на настройки."""
+    """Порядок слоя решений, что работает без моделей (всё, кроме решений), типовые сценарии."""
     return settings.help_text()
 
 

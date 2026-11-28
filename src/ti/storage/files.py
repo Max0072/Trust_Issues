@@ -327,6 +327,13 @@ class FileTrainingRuns:
     def save(self, run: TrainingRun) -> None:
         write_json(paths.training_run_path(run.run_id, self.root), run)
 
+    def create(self, run: TrainingRun) -> None:
+        target = paths.training_run_path(run.run_id, self.root)
+        with file_lock(self.dir / ".lock"):
+            if target.exists():
+                raise StorageConflict(f"запуск обучения {run.run_id} уже есть")
+            write_json(target, run)
+
     def get(self, run_id: str) -> TrainingRun:
         p = paths.training_run_path(run_id, self.root)
         if not p.exists():
@@ -407,12 +414,29 @@ class FileWatchlist:
 # ---------------------------------------------------------------------------
 
 
-def _last_line(path: Path) -> str | None:
-    if not path.exists():
-        return None
+def _complete_end(path: Path) -> int:
+    """Длина файла без оборванной последней строки (запись прервана сбоем: нет перевода строки в конце)."""
     with path.open("rb") as fh:
         fh.seek(0, 2)
         end = fh.tell()
+        pos = end
+        while pos > 0:
+            step = min(4096, pos)
+            fh.seek(pos - step)
+            chunk = fh.read(step)
+            i = chunk.rfind(b"\n")
+            if i >= 0:
+                return pos - step + i + 1
+            pos -= step
+        return 0
+
+
+def _last_line(path: Path) -> str | None:
+    """Последняя целая строка (оборванный хвост без перевода строки не считается)."""
+    if not path.exists():
+        return None
+    end = _complete_end(path)
+    with path.open("rb") as fh:
         block, data = 4096, b""
         pos = end
         while pos > 0:
@@ -438,12 +462,19 @@ class FileAudit:
         return AuditEvent.model_validate_json(line) if line is not None else None
 
     def append(self, event: AuditEvent) -> None:
+        """Под блокировкой: оборванный хвост (сбой прошлой записи, её никто не подтвердил) отрезается —
+        иначе каждое следующее действие упиралось бы в нечитаемую последнюю строку."""
         with file_lock(self._lock_path):
             last = self.last()
             expected = last.hash if last is not None else None
             if event.prev_hash != expected:
                 raise StorageConflict(f"prev_hash {event.prev_hash!r} ≠ hash последней записи {expected!r}")
             self.path.parent.mkdir(parents=True, exist_ok=True)
+            if self.path.exists():
+                end = _complete_end(self.path)
+                if end != self.path.stat().st_size:
+                    with self.path.open("r+b") as fh:
+                        fh.truncate(end)
             with self.path.open("a", encoding="utf-8") as fh:
                 fh.write(event.model_dump_json() + "\n")
 
@@ -461,7 +492,10 @@ class FileAudit:
             return Page[AuditEvent](items=[])
         start = _offset(cursor)
         out: list[AuditEvent] = []
-        lines = [ln for ln in self.path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+        text = self.path.read_text(encoding="utf-8")
+        if text and not text.endswith("\n"):
+            text = text[: text.rfind("\n") + 1]  # оборванная последняя строка — не запись
+        lines = [ln for ln in text.splitlines() if ln.strip()]
         for i in range(start, len(lines)):
             e = AuditEvent.model_validate_json(lines[i])
             if (since is not None and e.at < since) or (until is not None and e.at >= until):

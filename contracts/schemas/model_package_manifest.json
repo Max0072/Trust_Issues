@@ -1,14 +1,5 @@
 {
   "$defs": {
-    "CalibrationMethod": {
-      "enum": [
-        "ISOTONIC",
-        "PLATT",
-        "NONE"
-      ],
-      "title": "CalibrationMethod",
-      "type": "string"
-    },
     "ModelName": {
       "enum": [
         "fraud",
@@ -71,7 +62,7 @@
   "description": "manifest.json пакета модели. Пакет неизменяем (кроме report.json, см. TrainingReport).",
   "properties": {
     "schema_version": {
-      "default": "1.1",
+      "default": "2.0",
       "title": "Schema Version",
       "type": "string"
     },
@@ -109,9 +100,6 @@
       },
       "title": "Classes",
       "type": "array"
-    },
-    "calibration": {
-      "$ref": "#/$defs/CalibrationMethod"
     },
     "metrics": {
       "additionalProperties": {
@@ -166,7 +154,6 @@
     "features",
     "categorical_features",
     "classes",
-    "calibration",
     "dataset_id",
     "feature_table_id",
     "trained_at",

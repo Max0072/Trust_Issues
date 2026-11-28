@@ -28,7 +28,7 @@ class ModelRunner(Protocol):
     classes: list[str]
 
     def predict(self, x: FeatureVector) -> Prediction:
-        """Калиброванная вероятность и три главные причины (TreeSHAP → коды причин)."""
+        """Вероятность модели (сырой выход CatBoost) и три главные причины (TreeSHAP → коды причин)."""
         ...
 
     def predict_frame(self, df: pd.DataFrame) -> pd.DataFrame:
@@ -41,7 +41,7 @@ class ModelRunner(Protocol):
 
 @runtime_checkable
 class OnlineStore(Protocol):
-    """Онлайн-признаки для /v1/decision. В v1 — в памяти процесса; позже Redis за тем же интерфейсом."""
+    """Онлайн-признаки для /v1/decisions. В v1 — в памяти процесса; позже Redis за тем же интерфейсом."""
 
     feature_set_version: str
 

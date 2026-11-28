@@ -1,4 +1,4 @@
-"""Маршруты чтения (ключ чтения), новые поля ответа /v1/decision и алерты по дропам с меткой NOT_MULE."""
+"""Маршруты чтения (ключ чтения), новые поля ответа /v1/decisions и алерты по дропам с меткой NOT_MULE."""
 
 from __future__ import annotations
 
@@ -48,10 +48,10 @@ def req(case: str = "maria_safe_account", **upd: object) -> dict:
 
 def _force(c: TestClient, action: str) -> None:
     """Активная конфигурация, в которой любой платёж выше порога существенности получает ``action``."""
-    cfg = c.get("/v1/decision-config", headers=ADMIN).json()
+    cfg = c.get("/v1/settings/decision-config", headers=ADMIN).json()
     for seg in cfg["segments"]:
         seg["thresholds"] = [{"min": 0, "action": action}]
-    assert c.put("/v1/decision-config", json=cfg, headers=ADMIN).status_code == 200
+    assert c.put("/v1/settings/decision-config", json=cfg, headers=ADMIN).status_code == 200
 
 
 # --- контракт решения -------------------------------------------------------------------
@@ -60,7 +60,7 @@ def _force(c: TestClient, action: str) -> None:
 def test_challenge_response_has_questions_and_deadline(c: TestClient) -> None:
     _force(c, "CHALLENGE")
     before = datetime.now(timezone.utc)
-    d = c.post("/v1/decision", json=req(), headers=DATA).json()
+    d = c.post("/v1/decisions", json=req(), headers=DATA).json()
     assert d["decision"] == "CHALLENGE" and d["action"]["flow_id"]
     assert d["expires_after_minutes"] == 30 and d["can_confirm_from"] is None
     exp = datetime.fromisoformat(d["expires_at"])
@@ -73,10 +73,10 @@ def test_challenge_response_has_questions_and_deadline(c: TestClient) -> None:
 
     # ответ без тревоги — решение прежнее; тревожный — HOLD, вопросы и срок больше не действуют
     calm = next(q for q in qs if "no" in q["options"])
-    a1 = c.post(f"/v1/decision/{d['decision_id']}/answers", headers=DATA, json={"answers": [
+    a1 = c.post(f"/v1/decisions/{d['decision_id']}/answers", headers=DATA, json={"answers": [
         {"question_id": calm["question_id"], "value": "no", "answered_at": "2026-11-28T10:00:00Z"}]}).json()
     assert a1["decision"] == "CHALLENGE" and a1["expires_at"] == d["expires_at"]
-    a2 = c.post(f"/v1/decision/{d['decision_id']}/answers", headers=DATA, json={"answers": [
+    a2 = c.post(f"/v1/decisions/{d['decision_id']}/answers", headers=DATA, json={"answers": [
         {"question_id": calm["question_id"], "value": "remote_access", "answered_at": "2026-11-28T10:01:00Z"}]}).json()
     assert a2["decision"] == "HOLD" and a2["questions"] is None and a2["expires_at"] is None
     assert a2["can_confirm_from"] is None
@@ -87,7 +87,7 @@ def test_challenge_response_has_questions_and_deadline(c: TestClient) -> None:
 
 def test_cooling_off_has_can_confirm_from(c: TestClient) -> None:
     _force(c, "COOLING_OFF")
-    d = c.post("/v1/decision", json=req(), headers=DATA).json()
+    d = c.post("/v1/decisions", json=req(), headers=DATA).json()
     assert d["decision"] == "COOLING_OFF" and d["questions"] is None and d["expires_at"] is None
     hours = d["action"]["cooling_off_hours"]
     rec = c.get(f"/v1/decisions/{d['decision_id']}", headers=READ).json()
@@ -106,7 +106,7 @@ def test_old_decision_without_new_fields_still_reads() -> None:
 
 def test_decisions_list_filters_paging_and_no_open_iban(c: TestClient) -> None:
     iban = req()["creditor_iban"]
-    c.post("/v1/decision", json=req(), headers=DATA)
+    c.post("/v1/decisions", json=req(), headers=DATA)
     assert c.get("/v1/decisions").status_code == 401
     r = c.get("/v1/decisions", headers=READ, params={"limit": 3})
     assert r.status_code == 200
@@ -131,17 +131,17 @@ def test_decisions_list_filters_paging_and_no_open_iban(c: TestClient) -> None:
 
 
 def test_timeseries(c: TestClient) -> None:
-    c.post("/v1/decision", json=req(), headers=DATA)
-    r = c.get("/v1/stats/timeseries", headers=READ, params={"since": "2026-11-01T00:00:00Z"})
+    c.post("/v1/decisions", json=req(), headers=DATA)
+    r = c.get("/v1/monitoring/timeseries", headers=READ, params={"since": "2026-11-01T00:00:00Z"})
     assert r.status_code == 200
     pts = r.json()["points"]
     assert sum(p["total"] for p in pts) == 7
     fixture_day = next(p for p in pts if p["t"].startswith("2026-11-26"))
     assert fixture_day["total"] == 6 and fixture_day["stopped"] == 2 and fixture_day["saved_eur"] > 0
-    hourly = c.get("/v1/stats/timeseries", headers=READ, params={"since": "2026-11-26T00:00:00Z",
+    hourly = c.get("/v1/monitoring/timeseries", headers=READ, params={"since": "2026-11-26T00:00:00Z",
                                                                   "until": "2026-11-27T00:00:00Z", "bucket": "hour"})
     assert sum(p["total"] for p in hourly.json()["points"]) == 6
-    assert c.get("/v1/stats/timeseries", headers=READ, params={"since": "2026-11-27T00:00:00Z",
+    assert c.get("/v1/monitoring/timeseries", headers=READ, params={"since": "2026-11-27T00:00:00Z",
                                                                "until": "2026-11-26T00:00:00Z"}).status_code == 400
 
 

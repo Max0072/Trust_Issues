@@ -1,9 +1,9 @@
 {
-  "schema_version": "1.1",
+  "schema_version": "2.0",
   "name": "mule",
   "version": "mule-0001",
   "task": "BINARY",
-  "feature_set_version": "fs-1.0",
+  "feature_set_version": "fs-1.1",
   "features": [
     "new_senders_48h",
     "passthrough_ratio_24h",
@@ -25,8 +25,7 @@
     "age",
     "employment_status",
     "income_band",
-    "customer_type",
-    "analyst_dismissed_days"
+    "customer_type"
   ],
   "categorical_features": [
     "employment_status",
@@ -36,10 +35,9 @@
     "0",
     "1"
   ],
-  "calibration": "ISOTONIC",
   "metrics": {
-    "log_loss": 0.020210794391343042,
-    "brier": 0.00040742236609176595,
+    "log_loss": 0.019054697302397172,
+    "brier": 0.0003654117051488954,
     "pr_auc": 1.0
   },
   "dataset_id": "ds_0001",

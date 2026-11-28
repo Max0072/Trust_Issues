@@ -3,7 +3,7 @@
 Same routes and JSON shapes as guard (guard/src/guard/api/app.py, guard/README.md). The decision
 is picked by amount (see ``pick``) or by the ``X-Demo-Scenario`` header (ALLOW, WARN, CHALLENGE,
 COOLING_OFF, HOLD). Client reasons are ``{code, text}``, case reasons ``{code, weight, text}``,
-questions carry ``question_id`` and option codes; the UI translates by code. ``GET /cases/{id}``
+questions carry ``question_id`` and option codes; the UI translates by code. ``GET /v1/cases/{id}``
 returns ``{case, payment, card}`` with structured fields and the payment history.
 
 ``mode="SHADOW"`` acts like the core in shadow mode: the decision is computed and returned, but the
@@ -131,10 +131,14 @@ class FakeGuard:
 
     def _route(self, method: str, parts: list[str], q: dict[str, str], data: Any, operator: str | None,
                scenario: str | None) -> tuple[int, Any]:
-        head = parts[0]
-        if head == "healthz":
+        if parts == ["healthz"]:
             return 200, {"status": "ok", "fake": True, "core_mode": self.last_mode,
                          "core_mode_at": _iso(self.last_mode_at)}
+        # все маршруты guard, кроме /healthz, живут под /v1
+        if len(parts) < 2 or parts[0] != "v1":
+            raise _Err(404, "http", "Not Found")
+        parts = parts[1:]
+        head = parts[0]
         if head == "payments":
             if len(parts) == 1 and method == "POST":
                 return 200, self.create_payment(data, scenario)
@@ -302,6 +306,9 @@ class FakeGuard:
     def _find_case(self, kind: str, pid: str) -> dict[str, Any] | None:
         return next((c for c in self.cases.values()
                      if c["kind"] == kind and c["payment_id"] == pid and c["status"] != "RESOLVED"), None)
+
+    def _open_cases(self, pid: str) -> list[dict[str, Any]]:
+        return [c for c in self.cases.values() if c["payment_id"] == pid and c["status"] != "RESOLVED"]
 
     def _seed(self) -> None:
         now = self.now()
@@ -471,11 +478,8 @@ class FakeGuard:
                     p["confirm_from"], p["released_by_operator"] = now, True
                     self._event(p, "operator_release", "operator", who)
                 elif decision == "hold":
-                    was_hold = p["action"] == "HOLD"
                     p["action"], p["confirm_from"], p["expires_at"] = "HOLD", None, None
                     self._event(p, "operator_hold", "operator", who)
-                    if not was_hold and self._find_case("PAYMENT_HOLD", p["payment_id"]) is None:
-                        self._new_case("PAYMENT_HOLD", p)
                 elif decision == "fraud_confirmed":
                     self._finish(p, "REJECTED")
                     self._event(p, "operator_reject", "operator", who)
@@ -487,5 +491,8 @@ class FakeGuard:
                  sent={"decision": decision if label or watchlist else None, "label": label,
                        "label_at": _iso(now) if label else None, "watchlist_at": _iso(now) if watchlist else None})
         self._log(who, cid, "resolve", decision, comment)
+        if p is not None and p["final"] is None and p["action"] == "HOLD" and not self._open_cases(p["payment_id"]):
+            # HOLD has no deadline: after hold/keep the payment must stay in the queue with a new case
+            self._new_case("PAYMENT_HOLD", p)
         return {"case": c, "payment": self.view(p) if p else None,
                 "sent": {"label": label, "watchlist": watchlist}}

@@ -14,18 +14,15 @@ from ti import models
 from ti.contracts import (
     CAT_MISSING,
     REASON_CATALOG,
-    CalibrationMethod,
-    Calibrator,
+    FEATURE_SET_VERSION,
+    MODEL_PACKAGE_SCHEMA_VERSION,
     ContractMismatch,
     ModelName,
     ModelRunner,
     ModelTask,
-    PlattParams,
     ReasonCode,
     SubjectType,
-    read_calibrator,
     read_feature_table,
-    write_calibrator,
 )
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "data"
@@ -72,7 +69,7 @@ def test_load_fixture_packages(name: str, task: ModelTask, n_classes: int) -> No
     r = models.load_model(PKG / name)
     assert isinstance(r, ModelRunner) and isinstance(r, models.CatBoostModelRunner)
     assert r.version == name and r.task == task and len(r.classes) == n_classes
-    assert r.feature_set_version == "fs-1.0" and r.features
+    assert r.feature_set_version == FEATURE_SET_VERSION and r.features
 
 
 def test_feature_set_version_mismatch() -> None:
@@ -86,9 +83,23 @@ def test_missing_file_and_schema(tmp_path: Path) -> None:
     with pytest.raises(ContractMismatch, match="report.json"):
         models.load_model(pkg)
     pkg2 = _copy_pkg("mule-0001", tmp_path)
-    _edit_json(pkg2 / "manifest.json", schema_version="2.0")
+    _edit_json(pkg2 / "manifest.json", schema_version="3.0")
     with pytest.raises(ContractMismatch):
         models.load_model(pkg2)
+
+
+def test_old_package_version_is_incompatible(tmp_path: Path) -> None:
+    """Пакет 1.x (с отдельной пост-обработкой оценок) не читается тихо: понятная ошибка версии."""
+    assert MODEL_PACKAGE_SCHEMA_VERSION.split(".")[0] == "2"
+    pkg = _copy_pkg("fraud-0001", tmp_path)
+    _edit_json(pkg / "manifest.json", schema_version="1.1")
+    with pytest.raises(ContractMismatch, match="MAJOR"):
+        models.load_model(pkg)
+
+
+def test_package_needs_no_extra_files() -> None:
+    for name in ("fraud-0001", "scam_type-0001", "mule-0001"):
+        assert sorted(f.name for f in (PKG / name).iterdir()) == ["manifest.json", "model.cbm", "report.json"]
 
 
 def test_manifest_features_must_match_model(tmp_path: Path) -> None:
@@ -114,7 +125,7 @@ def test_multiclass_classes_must_match(tmp_path: Path) -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_predict_binary_with_calibration_and_reasons() -> None:
+def test_predict_binary_raw_probability_and_reasons() -> None:
     r = models.load_model(PKG / "fraud-0001")
     _, df = read_feature_table(FT_PAYMENTS)
     row = df.iloc[25]
@@ -123,16 +134,15 @@ def test_predict_binary_with_calibration_and_reasons() -> None:
     assert pred.model_name == ModelName.FRAUD and pred.model_version == "fraud-0001"
     assert 0.0 <= pred.probability <= 1.0 and pred.class_probabilities is None and pred.top_class is None
 
-    # калибровка = np.interp по кривой от сырого выхода CatBoost
+    # оценка = сырая P(1) CatBoost (сигмоида логита), без пост-обработки
     cb = CatBoostClassifier()
     cb.load_model(str(PKG / "fraud-0001" / "model.cbm"))
     frame = pd.DataFrame([{f: (CAT_MISSING if x[f] is None else x[f]) if f in r.manifest.categorical_features
                            else x[f] for f in r.features}])
     cat_idx = [i for i, f in enumerate(r.features) if f in r.manifest.categorical_features]
     raw = cb.predict_proba(Pool(frame, cat_features=cat_idx))[0, 1]
-    curve = read_calibrator(PKG / "fraud-0001").isotonic["1"]
-    # калиброванная P(1) ограничена сверху 1 − 1e-6 (оценка ровно 1.0 не отсекается порогом)
-    assert pred.probability == pytest.approx(min(float(np.interp(raw, curve.x, curve.y)), 1 - 1e-6), abs=1e-9)
+    # P(1) ограничена сверху 1 − 1e-6 (оценка ровно 1.0 не отсекается порогом)
+    assert pred.probability == pytest.approx(min(float(raw), 1 - 1e-6), abs=1e-9)
 
     # причины: не больше трёх, коды из справочника, по убыванию веса, веса положительные
     assert 0 < len(pred.reasons) <= 3
@@ -204,31 +214,19 @@ def test_predict_mule_reasons_are_account_codes() -> None:
         assert {rs.code for rs in pred.reasons} <= account_codes
 
 
-def test_platt_calibration_applied(tmp_path: Path) -> None:
-    pkg = _copy_pkg("mule-0001", tmp_path)
-    write_calibrator(pkg, Calibrator(method=CalibrationMethod.PLATT, platt={"1": PlattParams(a=-4.0, b=2.0)}))
-    _edit_json(pkg / "manifest.json", calibration="PLATT")
-    r = models.load_model(pkg)
-    raw_runner = models.load_model(PKG / "mule-0001")
-    _, df = read_feature_table(FT_ACCOUNTS)
-    cb = CatBoostClassifier()
-    cb.load_model(str(pkg / "model.cbm"))
-    got = r.predict_frame(df)["probability"].to_numpy()
-    x = raw_runner._frame(df)  # тот же вход CatBoost
-    raw = cb.predict_proba(Pool(x, cat_features=raw_runner._cat_idx))[:, 1]
-    np.testing.assert_allclose(got, 1 / (1 + np.exp(-4.0 * raw + 2.0)))
-
-
-def test_multiclass_missing_class_curve_gives_zero(tmp_path: Path) -> None:
-    pkg = _copy_pkg("scam_type-0001", tmp_path)
-    cal = read_calibrator(pkg)
-    cal.isotonic["OTHER"] = cal.isotonic["OTHER"].model_copy(update={"x": [0.0, 1.0], "y": [0.0, 0.0]})
-    write_calibrator(pkg, cal)
-    r = models.load_model(pkg)
-    _, df = read_feature_table(FT_PAYMENTS)
-    out = r.predict_frame(df)
-    assert (out["proba_OTHER"] == 0).all()
-    np.testing.assert_allclose(out[[f"proba_{c}" for c in r.classes]].sum(axis=1), 1.0)
+def test_predict_frame_is_raw_proba() -> None:
+    """Бинарная — P(1) из predict_proba; многоклассовая — softmax по классам как есть."""
+    for name, ft in (("mule-0001", FT_ACCOUNTS), ("scam_type-0001", FT_PAYMENTS)):
+        r = models.load_model(PKG / name)
+        _, df = read_feature_table(ft)
+        cb = CatBoostClassifier()
+        cb.load_model(str(PKG / name / "model.cbm"))
+        raw = cb.predict_proba(Pool(r._frame(df), cat_features=r._cat_idx))  # тот же вход CatBoost
+        out = r.predict_frame(df)
+        if r.task == ModelTask.MULTICLASS:
+            np.testing.assert_allclose(out[[f"proba_{c}" for c in r.classes]].to_numpy(), raw)
+        else:
+            np.testing.assert_allclose(out["probability"].to_numpy(), np.clip(raw[:, 1], 0, 1 - 1e-6))
 
 
 # ---------------------------------------------------------------------------
@@ -323,10 +321,12 @@ def test_amount_ratio_below_one_is_not_a_reason() -> None:
     assert all("0 раз" not in r.text for r in reasons)
 
 
-def test_calibrated_probability_below_one() -> None:
-    """Ревью decision №2: isotonic с y_max=1.0 давал оценку ровно 1.0 (8 из 37 строк ft_0004),
-    которую порог (score >= min, min <= 1.0) не может отсечь."""
+def test_probability_below_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Ревью decision №2: оценка ровно 1.0 не отсекается порогом (score >= min, min <= 1.0) —
+    бинарная P(1) ограничена сверху 1 − 1e-6."""
     r = models.load_model(PKG / "fraud-0001")
     scored = models.score_feature_table(r, FT_PAYMENTS)
     assert scored["probability"].max() < 1.0
-    assert (scored["probability"] >= 0.999).any()  # верх калибровки сохранён, только не ровно 1
+    n = len(scored)
+    monkeypatch.setattr(r.model, "predict_proba", lambda pool: np.tile([0.0, 1.0], (n, 1)))
+    assert (r.predict_frame(read_feature_table(FT_PAYMENTS)[1])["probability"] == 1 - 1e-6).all()

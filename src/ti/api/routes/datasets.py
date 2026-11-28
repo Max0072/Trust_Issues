@@ -87,5 +87,5 @@ def commit(upload_id: str, svc: DataSvc) -> dict[str, Any]:
 @router.post("/v1/labels", status_code=201)
 def post_labels(batch: LabelBatch, svc: DataSvc) -> dict[str, Any]:
     stored = pipeline.run_append_labels(batch.labels, svc.settings)
-    svc.engine.add_labels(batch.labels)
+    svc.add_labels(batch.labels)  # модели не загружены — метки всё равно в хранилище меток
     return {"file": stored.name, "rows": len(batch.labels)}

@@ -131,6 +131,7 @@ details.signals summary { cursor: pointer; color: var(--ink-2); font-weight: 600
 .countdown { font-size: 34px; font-weight: 700; letter-spacing: 1px; font-variant-numeric: tabular-nums; margin: 6px 0 2px; }
 .note { background: var(--blue-soft); color: #20376e; border-radius: 10px; padding: 10px 12px; font-size: 13.5px; text-align: left; }
 .note-green { background: var(--green-soft); color: #144d2d; }
+.note-red { background: var(--red-soft); color: #7a1717; }
 
 .question { text-align: left; margin-top: 14px; }
 .question .q { font-weight: 600; margin-bottom: 6px; }

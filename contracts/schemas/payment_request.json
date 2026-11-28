@@ -184,7 +184,7 @@
       "type": "string"
     }
   },
-  "description": "Тело POST /v1/decision. Лишние поля игнорируются (банк может слать больше).",
+  "description": "Тело POST /v1/decisions. Лишние поля игнорируются (банк может слать больше).",
   "properties": {
     "payment_id": {
       "title": "Payment Id",
@@ -290,6 +290,42 @@
       ],
       "default": null,
       "title": "Bank Fraud Score"
+    },
+    "supplier_tin": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Supplier Tin"
+    },
+    "supplier_vat": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Supplier Vat"
+    },
+    "supplier_reg_no": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Supplier Reg No"
     }
   },
   "required": [

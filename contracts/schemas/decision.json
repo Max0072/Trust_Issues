@@ -51,7 +51,7 @@
     },
     "ClientQuestion": {
       "additionalProperties": false,
-      "description": "Вопрос сценария для клиента в ответе /v1/decision: текст и коды вариантов ответа.\nПометки «тревожный ответ» здесь нет: её знает только ядро (DecisionConfig.challenge).",
+      "description": "Вопрос сценария для клиента в ответе /v1/decisions: текст и коды вариантов ответа.\nПометки «тревожный ответ» здесь нет: её знает только ядро (DecisionConfig.challenge).",
       "properties": {
         "question_id": {
           "title": "Question Id",
@@ -173,6 +173,7 @@
         "LIMIT_RAISED",
         "BANK_FRAUD_SCORE",
         "SENDER_MULE_SCORE",
+        "SUPPLIER_IBAN_CHANGED",
         "MANY_NEW_SENDERS_48H",
         "PASSTHROUGH_FLOW",
         "VICTIM_INFLOWS",
@@ -204,7 +205,7 @@
     }
   },
   "additionalProperties": false,
-  "description": "Ответ POST /v1/decision (data-spec.md, «Выходные данные»).\n\nПоля ``questions``, ``expires_after_minutes``, ``expires_at``, ``can_confirm_from`` —\nнеобязательные (журнал 1.3 читается, старые клиенты их игнорируют).",
+  "description": "Ответ POST /v1/decisions (data-spec.md, «Выходные данные»).\n\nПоля ``questions``, ``expires_after_minutes``, ``expires_at``, ``can_confirm_from`` —\nнеобязательные (журнал 1.3 читается, старые клиенты их игнорируют).",
   "properties": {
     "decision_id": {
       "title": "Decision Id",
@@ -272,11 +273,6 @@
       "default": 0,
       "title": "Latency Ms",
       "type": "integer"
-    },
-    "degraded": {
-      "default": false,
-      "title": "Degraded",
-      "type": "boolean"
     },
     "applied_action": {
       "$ref": "#/$defs/PaymentAction"

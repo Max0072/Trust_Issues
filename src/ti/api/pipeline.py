@@ -6,7 +6,9 @@
 
 from __future__ import annotations
 
+import dataclasses
 import io
+import json
 import logging
 import os
 import tempfile
@@ -26,6 +28,7 @@ from pydantic import BaseModel, Field
 
 from ti import datasets, decision, features, models, monitoring, mule, registry, storage as storage_pkg, training
 from ti import watchlist as watchlist_pkg
+from ti import audit as audit_pkg
 from ti.contracts import (
     CONTROL_CASES_FILE,
     ActiveRelease,
@@ -54,6 +57,7 @@ from ti.contracts import (
     TrainingRun,
     TrainingRunStatus,
     ValidationReport,
+    StorageConflict,
     arrow_schema,
     check_config_models,
     iban_key_fingerprint,
@@ -79,9 +83,6 @@ from ti.storage import Storage
 
 log = logging.getLogger("ti")
 
-RULES_ONLY_CONFIG_VERSION = "dc-0000"
-"""Встроенная конфигурация режима деградации (decision.default_config, на диск не пишется)."""
-NO_MODEL = "none"
 _ID_LOCK = threading.Lock()
 ALLOW_EMPTY_IBAN_KEY_ENV = "TI_ALLOW_EMPTY_IBAN_KEY"
 MAX_UPLOAD_MB_ENV = "TI_MAX_UPLOAD_MB"
@@ -144,21 +145,79 @@ _STORAGES_LOCK = threading.Lock()
 def storage(s: Settings) -> Storage:
     """Хранилища процесса для настроек ``s`` (одни на (data_root, database_url)):
     TI_DATABASE_URL задан → Postgres (миграции при первом открытии), иначе файлы."""
-    key = (str(Path(s.data_root).absolute()), s.database_url)
+    key = _storage_key(s)
     with _STORAGES_LOCK:
         st = _STORAGES.get(key)
         if st is None:
-            st = _STORAGES[key] = storage_pkg.open_storage(s.data_root, s.database_url)
+            st = _STORAGES[key] = _with_audit(storage_pkg.open_storage(s.data_root, s.database_url), key)
             log.info("хранилище: %s", st.kind)
         return st
 
 
 def close_storage(s: Settings) -> None:
-    key = (str(Path(s.data_root).absolute()), s.database_url)
+    key = _storage_key(s)
     with _STORAGES_LOCK:
         st = _STORAGES.pop(key, None)
+        _AUDITS.pop(key, None)
     if st is not None:
         st.close()
+
+
+def _storage_key(s: Settings) -> tuple[str, str | None]:
+    return (str(Path(s.data_root).absolute()), s.database_url)
+
+
+# ---------------------------------------------------------------------------
+# Аудит (ti.audit): одна функция записи для всего слоя сборки
+# ---------------------------------------------------------------------------
+
+_AUDITS: dict[tuple[str, str | None], audit_pkg.AuditLog] = {}
+
+AUDITED_STATE_KEYS: dict[str, str] = {monitoring.POLICY_KEY: "retraining_policy"}
+"""Ключи состояния сервиса, запись которых — событие аудита (до записи)."""
+
+
+def _emit(audit_log_: audit_pkg.AuditLog, action: str, *, actor: str | None = None, subject: str | None = None,
+          detail: dict[str, Any] | None = None, strict: bool = True, role: str | None = None) -> Any:
+    try:
+        return audit_log_.record(action, actor=audit_pkg.actor_string(action, actor, role), subject=subject,
+                                 detail=detail)
+    except audit_pkg.AuditUnavailable as exc:
+        if strict:
+            log.error("аудит: %s не записано, действие отклонено: %s", action, exc)
+            raise
+        log.error("аудит: %s %s не записано (действие выполнено): %s", action, subject or "", exc)
+        return None
+
+
+def _with_audit(st: Storage, key: tuple[str, str | None]) -> Storage:
+    """Хранилища, изменения которых пишутся в аудит: реестр (в той же транзакции), watchlist,
+    политика переобучения в состоянии сервиса, журнал решений. Сам аудит — исходный ``st.audit``."""
+    audit_log_ = _AUDITS[key] = audit_pkg.AuditLog(st.audit)
+
+    def emit(action: str, **kw: Any) -> Any:
+        return _emit(audit_log_, action, **kw)
+
+    return dataclasses.replace(
+        st,
+        registry=audit_pkg.AuditedRegistryStore(st.registry, emit),
+        decisions=audit_pkg.AuditedDecisionLog(st.decisions, emit),
+        watchlist=audit_pkg.AuditedWatchlistStore(st.watchlist, emit),
+        state=audit_pkg.AuditedStateStore(st.state, emit, AUDITED_STATE_KEYS),
+    )
+
+
+def audit_log(s: Settings) -> audit_pkg.AuditLog:
+    """Журнал аудита процесса (поверх ``storage(s).audit``)."""
+    storage(s)
+    return _AUDITS[_storage_key(s)]
+
+
+def audit_event(s: Settings, action: str, *, actor: str | None = None, subject: str | None = None,
+                detail: dict[str, Any] | None = None, strict: bool = True, role: str | None = None) -> Any:
+    """Записать событие аудита. ``strict`` (административные действия): сбой → AuditUnavailable
+    (HTTP 503), действие отклоняется; иначе сбой только в журнале процесса (решение по платежу)."""
+    return _emit(audit_log(s), action, actor=actor, subject=subject, detail=detail, strict=strict, role=role)
 
 
 def _reg(s: Settings):  # type: ignore[no-untyped-def]
@@ -181,18 +240,37 @@ def _timed(timings: dict[str, float], step: str) -> Iterator[None]:
 
 def run_commit(src_dir: Path, s: Settings, *, source: str | None = None) -> ValidationReport:
     """`ti datasets commit <dir>`: файлы каталога → загрузка → проверка → версия датасета."""
-    return datasets.commit_directory(
+    return _audited_commit(s, None, lambda: datasets.commit_directory(
         src_dir,
         paths.uploads_root(s.data_root),
         paths.datasets_root(s.data_root),
         iban_hash_key=s.iban_hash_key,
         labels_store_dir=paths.labels_dir(s.data_root),
         source=source,
-    )
+    ))
+
+
+def _audited_commit(s: Settings, upload_id: str | None, commit: Callable[[], ValidationReport]) -> ValidationReport:
+    """Commit с аудитом: аудит недоступен → commit не выполняется; итог (версия или отказ) — в аудит."""
+    audit_log(s).ready()
+    try:
+        with _ERASE_LOCK:  # во время удаления субъекта версия датасета не создаётся
+            report = commit()
+    except datasets.DatasetRejected as exc:
+        audit_event(s, "commit", subject=upload_id, strict=False,
+                    detail={"upload_id": upload_id, "status": "REJECTED",
+                            "errors": sum(len(e.errors) for e in exc.report.entities.values())})
+        raise
+    audit_event(s, "commit", subject=report.dataset_id, detail={
+        "upload_id": report.upload_id or upload_id, "status": str(getattr(report.status, "value", report.status)),
+        "rows": {e: r.rows for e, r in report.entities.items()}})
+    return report
 
 
 def upload_create(s: Settings) -> str:
-    return datasets.create_upload(paths.uploads_root(s.data_root))
+    upload_id = datasets.create_upload(paths.uploads_root(s.data_root))
+    audit_event(s, "upload", subject=upload_id, detail={"op": "create"})
+    return upload_id
 
 
 def _existing_upload(upload_id: str, s: Settings) -> Path:
@@ -206,23 +284,32 @@ def upload_put(
     upload_id: str, entity: str, data: bytes | Path, s: Settings, *, fmt: Literal["parquet", "csv"] | None = None
 ) -> Path:
     d = _existing_upload(upload_id, s)
+    size = len(data) if isinstance(data, (bytes, bytearray)) else (Path(data).stat().st_size if Path(data).exists() else None)
+    audit_event(s, "upload", subject=upload_id, detail={"op": "put", "entity": entity, "bytes": size, "format": fmt})
     if entity in ("control_cases", CONTROL_CASES_FILE):
         return datasets.put_control_cases(d, data)
     return datasets.put_entity_file(d, entity, data, fmt=fmt)
 
 
 def upload_commit(upload_id: str, s: Settings, *, source: str | None = None) -> ValidationReport:
-    return datasets.commit_upload(
-        _existing_upload(upload_id, s),
+    d = _existing_upload(upload_id, s)
+    return _audited_commit(s, upload_id, lambda: datasets.commit_upload(
+        d,
         paths.datasets_root(s.data_root),
         iban_hash_key=s.iban_hash_key,
         labels_store_dir=paths.labels_dir(s.data_root),
         source=source,
-    )
+    ))
 
 
 def run_append_labels(rows: Sequence[LabelRow], s: Settings) -> Path:
-    return datasets.append_labels(paths.labels_dir(s.data_root), rows)
+    counts: dict[str, int] = {}
+    for r in rows:
+        k = f"{getattr(r.subject_type, 'value', r.subject_type)}:{getattr(r.label, 'value', r.label)}"
+        counts[k] = counts.get(k, 0) + 1
+    audit_event(s, "labels", detail={"rows": len(rows), "by_label": counts})
+    with _ERASE_LOCK:  # во время удаления субъекта метки не дописываются
+        return datasets.append_labels(paths.labels_dir(s.data_root), rows)
 
 
 def current_dataset_id(s: Settings) -> str | None:
@@ -254,16 +341,35 @@ def _champion_dir(s: Settings, name: ModelName) -> Path | None:
     return paths.model_package_dir(entry.version, s.data_root) if entry is not None else None
 
 
-def new_training_run(dataset_id: str, s: Settings) -> TrainingRun:
-    """Выдать run_id и записать запуск со статусом QUEUED (для фонового обучения)."""
+def new_training_run(dataset_id: str, s: Settings, *, trigger: str | None = None) -> TrainingRun:
+    """Выдать run_id и записать запуск со статусом QUEUED (для фонового обучения).
+
+    Номер занимается условной записью (``TrainingRunStore.create``): если другой процесс (CLI, вторая
+    реплика) взял тот же номер, берётся следующий — чужой запуск не затирается. ``trigger`` — кто
+    запустил (``monitoring`` — автозапуск по политике), пишется в аудит."""
     if not (paths.dataset_dir(dataset_id, s.data_root) / "manifest.json").exists():
         raise FileNotFoundError(f"версии датасета {dataset_id} нет")
     runs = storage(s).training_runs
+    detail: dict[str, Any] = {"dataset_id": dataset_id}
+    if trigger:
+        detail["trigger"] = trigger
     with _ID_LOCK:
-        run_id = runs.next_id()
-        run = TrainingRun(run_id=run_id, status=TrainingRunStatus.QUEUED, dataset_id=dataset_id, created_at=_now())
-        runs.save(run)
-    return run
+        for _ in range(20):
+            run_id = runs.next_id()
+            run = TrainingRun(run_id=run_id, status=TrainingRunStatus.QUEUED, dataset_id=dataset_id, created_at=_now())
+            try:
+                runs.get(run_id)
+            except FileNotFoundError:
+                pass
+            else:
+                continue
+            audit_event(s, "training_run", subject=run_id, detail=detail)  # сбой — запуска нет
+            try:
+                runs.create(run)
+            except StorageConflict:  # номер занял другой процесс между проверкой и записью
+                continue
+            return run
+    raise StorageConflict("не удалось занять номер запуска обучения: идут параллельные запуски")
 
 
 def read_training_run(run_id: str, s: Settings) -> TrainingRun:
@@ -460,7 +566,7 @@ def run_approve(version: str, s: Settings, *, actor: str, force: bool = False, r
 
 
 class ReleaseNotLoadable(registry.RegistryError):
-    """Новый выпуск не загружается в полном режиме: реестр не изменён, работающий движок не подменён."""
+    """Новый выпуск не загружается (модели не собираются в движок): реестр не изменён, работающий движок не подменён."""
 
 
 @dataclass
@@ -481,7 +587,7 @@ def _full_mode_check(s: Settings, memory: "DecisionMemory | None", out: list["De
         except Exception as exc:  # noqa: BLE001 - любая причина отменяет выпуск
             what = (f"{format_release(rel)}" if rel.models is not None else "выпуск")
             raise ReleaseNotLoadable(
-                f"{what} не загружается в полном режиме ({type(exc).__name__}: {exc}); реестр не изменён"
+                f"{what} не загружается ({type(exc).__name__}: {exc}); реестр не изменён"
             ) from exc
         out.append(engine)
 
@@ -495,7 +601,7 @@ def format_release(rel: ActiveRelease) -> str:
 
 def run_promote(version: str, s: Settings, *, actor: str, memory: "DecisionMemory | None" = None) -> ReleaseChange:
     """Выпуск ``version`` целиком (три модели запуска + конфигурация) → CHAMPION одной транзакцией.
-    Перед записью реестра движок нового выпуска собирается в полном режиме; не собрался →
+    Перед записью реестра движок нового выпуска собирается; не собрался →
     ReleaseNotLoadable (HTTP 409, CLI код 1), реестр не меняется."""
     built: list[DecisionEngine] = []
     current_service_mode(s, persist=True)  # до первого выпуска: новая установка остаётся в SHADOW
@@ -517,29 +623,50 @@ def active_decision_config(s: Settings) -> DecisionConfig | None:
     return storage(s).decision_configs.get(rel.decision_config_version)
 
 
-def run_put_decision_config(cfg: DecisionConfig, s: Settings, *, actor: str) -> DecisionConfig:
-    """PUT /v1/decision-config: новая версия конфигурации для текущих CHAMPION, сразу активна.
+class ConfigVersionConflict(StorageConflict):
+    """Активная конфигурация уже не та, от которой считалась правка (HTTP 409 ``version_conflict``)."""
+
+    def __init__(self, expected: str | None, active: str | None) -> None:
+        super().__init__(f"правка считалась от {expected}, активна {active}")
+        self.expected, self.active = expected, active
+
+
+def run_put_decision_config(
+    cfg: DecisionConfig, s: Settings, *, actor: str, base_version: str | None = None
+) -> DecisionConfig:
+    """PUT/PATCH /v1/settings/decision-config: новая версия конфигурации для текущих CHAMPION, сразу активна.
 
     Версию выдаёт сервис (следующий dc-NNNN), based_on = прежняя активная. Модели
     конфигурации должны совпасть с CHAMPION (иначе ContractMismatch).
+
+    ``base_version`` — условная запись: активной должна быть эта версия. Сверка и смена активной
+    версии — одна транзакция реестра (файлы: flock, Postgres: ``SELECT … FOR UPDATE``), поэтому и на
+    нескольких процессах одна из одновременных правок получает :class:`ConfigVersionConflict` (409),
+    а не теряется молча. Новая версия при конфликте остаётся в списке версий неактивной.
     """
     rel = registry.active_release(_reg(s))
     if rel.models is None:
         raise registry.RegistryError("нет CHAMPION всех трёх моделей: конфигурацию не к чему привязать")
     check_config_models(cfg, rel.models)
+    if base_version is not None and rel.decision_config_version != base_version:
+        raise ConfigVersionConflict(base_version, rel.decision_config_version)
     configs = storage(s).decision_configs
     with _ID_LOCK:
         version = configs.next_version()
         new = cfg.model_copy(
             update={"version": version, "created_at": _now(), "based_on": rel.decision_config_version or cfg.based_on}
         )
-        configs.add(new)
-    registry.set_active_decision_config(_reg(s), version, actor=actor)
+        configs.add(new)  # версия уже занята другим процессом → StorageConflict (409)
+    reg = _reg(s)
+    with reg.transaction() as state:
+        if base_version is not None and state.active_decision_config != base_version:
+            raise ConfigVersionConflict(base_version, state.active_decision_config)
+        registry.set_active_decision_config(reg, version, actor=actor)  # та же транзакция
     return new
 
 
 def run_simulate(config: DecisionConfig | None, s: Settings) -> ThresholdFitReport:
-    """POST /v1/decision-config/simulate: конфигурация (по умолчанию активная) на истории модели fraud."""
+    """POST /v1/settings/decision-config/simulate: конфигурация (по умолчанию активная) на истории модели fraud."""
     rel = registry.active_release(_reg(s))
     if rel.models is None:
         raise registry.RegistryError("нет CHAMPION: симулировать не на чем")
@@ -680,11 +807,25 @@ def _check_fingerprint(dataset_id: str, s: Settings) -> None:
         raise ContractMismatch(f"{dataset_id}: IBAN захеширован другим ключом ({paths.IBAN_KEY_ENV})")
 
 
-class EngineStatus(BaseModel):
-    """Что сейчас принимает решения (для /healthz и журнала процесса)."""
+class NotReady(Exception):
+    """Решения не принимаются (HTTP 503 ``not_ready``): выпущенные модели не загружены — нет CHAMPION,
+    пакет не загрузился, несовместимая версия — или модель упала на этом запросе. Ничего не пишется
+    в журнал решений. ``reason`` — короткая причина без подробностей (её видно и без ключа),
+    ``detail`` — текст ошибки (только с ключом)."""
 
-    mode: Literal["full", "degraded"]
-    degraded_reason: str | None = None
+    NO_RELEASE = "нет выпущенных моделей (CHAMPION)"
+    LOAD_FAILED = "выпущенные модели не загрузились"
+    MODEL_FAILED = "модель не ответила на этом запросе"
+
+    def __init__(self, reason: str, detail: str | None = None) -> None:
+        super().__init__(f"{reason}: {detail}" if detail else reason)
+        self.reason = reason
+        self.detail = detail
+
+
+class EngineStatus(BaseModel):
+    """Что сейчас принимает решения (для /healthz и журнала процесса). Движок без моделей не бывает."""
+
     models: ModelVersions | None = None
     decision_config_version: str | None = None
     dataset_id: str | None = None
@@ -697,7 +838,7 @@ class EngineStatus(BaseModel):
 class DecisionMemory:
     """Решения процесса по decision_id и payment_id. Одна на Service: переживает перезагрузку
     движка (promote, rollback, PUT конфигурации). Чего нет в памяти, ищется в журнале решений
-    (``journal``, DecisionLogStore), так что ответы на вопросы и повтор /v1/decision работают и
+    (``journal``, DecisionLogStore), так что ответы на вопросы и повтор /v1/decisions работают и
     после рестарта процесса. В памяти — последние ``limit`` записей.
     """
 
@@ -735,13 +876,18 @@ class DecisionMemory:
             while len(self._records) > self.limit:
                 self._records.popitem(last=False)
 
+    def forget_all(self) -> None:
+        """После удаления субъекта: записи в памяти устарели (журнал обезличен), читать заново из журнала."""
+        with self.lock:
+            self._records.clear()
+            self._by_payment.clear()
+
 
 class DecisionEngine:
     """Онлайн-признаки → predict → слой решений → журнал. Один на процесс; вызовы сериализуются.
 
-    Без ``runners`` — режим деградации: модели не вызываются, действуют только жёсткие
-    правила (свой счёт, watchlist, существенность); Decision.degraded=True и в журнале.
-    """
+    Всегда с моделями выпуска: режима «решения без моделей» нет. Не собрался — :class:`NotReady`
+    (сервис отвечает 503 на решения, остальное работает)."""
 
     RECENT_LIMIT = 10_000
     MULE_RETRY_SECONDS = 600
@@ -750,36 +896,32 @@ class DecisionEngine:
     def __init__(
         self,
         store: OnlineStore,
-        runners: dict[ModelName, ModelRunner] | None,
+        runners: dict[ModelName, ModelRunner],
         config: DecisionConfig,
         journal: DecisionLogStore | None,
         *,
         dataset_id: str | None = None,
-        degraded_reason: str | None = None,
         memory: DecisionMemory | None = None,
         iban_hash_key: bytes = b"",
     ) -> None:
-        if runners is not None:
-            loaded = ModelVersions(
-                fraud=runners[ModelName.FRAUD].version,
-                scam_type=runners[ModelName.SCAM_TYPE].version,
-                mule=runners[ModelName.MULE].version,
-            )
-            check_config_models(config, loaded)
-            for r in runners.values():
-                if r.feature_set_version != store.feature_set_version:
-                    raise ContractMismatch(
-                        f"{r.version}: feature_set_version {r.feature_set_version} ≠ онлайн {store.feature_set_version}"
-                    )
+        loaded = ModelVersions(
+            fraud=runners[ModelName.FRAUD].version,
+            scam_type=runners[ModelName.SCAM_TYPE].version,
+            mule=runners[ModelName.MULE].version,
+        )
+        check_config_models(config, loaded)
+        for r in runners.values():
+            if r.feature_set_version != store.feature_set_version:
+                raise ContractMismatch(
+                    f"{r.version}: feature_set_version {r.feature_set_version} ≠ онлайн {store.feature_set_version}"
+                )
         self.store = store
         self.runners = runners
         self.config = config
         self.journal = journal
         """Журнал решений; None — решения не пишутся (контрольные случаи)."""
         self.status = EngineStatus(
-            mode="full" if runners is not None else "degraded",
-            degraded_reason=None if runners is not None else (degraded_reason or "нет выпущенных моделей"),
-            models=config.models if runners is not None else None,
+            models=config.models,
             decision_config_version=config.version,
             dataset_id=dataset_id,
             loaded_at=_now(),
@@ -800,10 +942,6 @@ class DecisionEngine:
         """Живой движок: после оценки счетов строятся алерты по дропам (run_mule_alerts)."""
         self.watchlist: Callable[[], watchlist_pkg.WatchlistIndex] | None = None
         """Действующие записи watchlist (хранилище); None — только метки MULE онлайн-хранилища."""
-
-    @property
-    def degraded(self) -> bool:
-        return self.runners is None
 
     @classmethod
     def build(
@@ -846,7 +984,7 @@ class DecisionEngine:
 
     @classmethod
     def from_release(cls, s: Settings, rel: ActiveRelease, *, memory: DecisionMemory | None = None) -> "DecisionEngine":
-        """Движок выпуска ``rel`` в полном режиме (не читает реестр: так promote проверяет выпуск
+        """Движок выпуска ``rel`` (не читает реестр: так promote проверяет выпуск
         до записи). Не собирается → исключение."""
         if rel.models is None or rel.decision_config_version is None:
             raise RuntimeError("нет выпущенной модели: выполните `ti bootstrap <каталог>` или approve/promote")
@@ -865,64 +1003,29 @@ class DecisionEngine:
         return cls.build(s, models_versions=rel.models, config=cfg, dataset_id=dataset_id, memory=memory)
 
     @classmethod
-    def rules_only(
-        cls, s: Settings, *, reason: str, log: bool = True, memory: DecisionMemory | None = None
-    ) -> "DecisionEngine":
-        """Режим деградации: онлайн-хранилище из актуального датасета (если он есть и ключ IBAN
-        тот же; иначе пустое), активная конфигурация или встроенная dc-0000."""
-        store: OnlineStore = features.InMemoryOnlineStore()
-        dataset_id = None
-        try:
-            dataset_id = current_dataset_id(s)
-            if dataset_id is not None:
-                _check_fingerprint(dataset_id, s)
-                store = features.build_online_store(
-                    paths.dataset_dir(dataset_id, s.data_root), iban_hash_key=s.iban_hash_key
-                )
-        except Exception as exc:  # noqa: BLE001 - без данных работаем на пустом хранилище
-            log.warning("режим деградации без данных о клиентах: %s: %s", type(exc).__name__, exc)
-            store, dataset_id = features.InMemoryOnlineStore(), None
-        cfg = None
-        try:
-            cfg = active_decision_config(s)
-        except Exception as exc:  # noqa: BLE001
-            log.warning("активная конфигурация не читается (%s); беру встроенную", exc)
-        if cfg is None:
-            none = ModelVersions(fraud=NO_MODEL, scam_type=NO_MODEL, mule=NO_MODEL)
-            cfg = decision.default_config(none, version=RULES_ONLY_CONFIG_VERSION)
-        return cls(
-            store, None, cfg, storage(s).decisions if log else None,
-            dataset_id=dataset_id, degraded_reason=reason, memory=memory, iban_hash_key=s.iban_hash_key,
-        )
-
-    @classmethod
     def load(
         cls, s: Settings, *, log_decisions: bool = True, memory: DecisionMemory | None = None
     ) -> "DecisionEngine":
-        """Текущий выпуск, а если его нет или он не загружается — режим деградации. Не бросает."""
+        """Текущий выпуск. Нет CHAMPION или выпуск не собрался → :class:`NotReady` (решения не
+        принимаются; сервис отвечает 503, остальное работает)."""
         t0 = time.perf_counter()
+        rel = registry.active_release(_reg(s))
+        if rel.models is None or rel.decision_config_version is None:
+            raise NotReady(NotReady.NO_RELEASE, "выполните `ti bootstrap <каталог>` или approve/promote")
         try:
-            rel = registry.active_release(_reg(s))
-            if rel.models is None or rel.decision_config_version is None:
-                engine = cls.rules_only(s, reason="нет выпущенных моделей (CHAMPION)", log=log_decisions,
-                                        memory=memory)
-            else:
-                engine = cls.from_registry(s, memory=memory)
-                if not log_decisions:  # без журнала — и без алертов по дропам
-                    engine.journal = None
-                    engine._on_scored = None
-        except Exception as exc:  # noqa: BLE001 - сервис должен отвечать и без моделей
-            log.exception("выпуск не загрузился, режим деградации")
-            engine = cls.rules_only(s, reason=f"выпуск не загрузился: {type(exc).__name__}: {exc}", log=log_decisions,
-                                    memory=memory)
+            engine = cls.from_registry(s, memory=memory)
+        except Exception as exc:  # noqa: BLE001 - любая причина: решения не принимаются
+            log.exception("выпуск %s не загрузился: решения не принимаются", format_release(rel))
+            raise NotReady(NotReady.LOAD_FAILED, f"{format_release(rel)}: {type(exc).__name__}: {exc}") from exc
+        if not log_decisions:  # без журнала — и без алертов по дропам
+            engine.journal = None
+            engine._on_scored = None
         engine.status.load_seconds = round(time.perf_counter() - t0, 3)
         mode = current_service_mode(s).mode  # CLI: режим на момент запуска; Service подставляет свой
         engine.service_mode = lambda: mode
-        engine.watchlist = watchlist_pkg.WatchlistCache(storage(s).watchlist).index  # Service подставляет общий
-        if engine.degraded:
-            log.warning("решения в режиме деградации (только жёсткие правила): %s", engine.status.degraded_reason)
-        else:
-            log.info("выпуск загружен: %s @ %s", engine.status.models, engine.status.decision_config_version)
+        engine.watchlist = watchlist_pkg.WatchlistCache(  # Service подставляет общий
+            storage(s).watchlist, alias=audit_pkg.Pseudonymizer(s.iban_hash_key)).index
+        log.info("выпуск загружен: %s @ %s", engine.status.models, engine.status.decision_config_version)
         return engine
 
     # ------------------------------------------------------------------ оценки модели 3
@@ -993,18 +1096,15 @@ class DecisionEngine:
             snap = self.store.snapshot(request)
             snap = self._with_watchlist(snap, request)
             fraud = scam = None
-            if self.runners is None:
-                snap = snap.model_copy(update={"degraded": True, "missing": [*snap.missing, "models"]})
-            elif not snap.facts.is_own_account:
-                fraud = self.runners[ModelName.FRAUD].predict(snap.features)
-                scam = self.runners[ModelName.SCAM_TYPE].predict(snap.features)
+            if not snap.facts.is_own_account:
+                try:
+                    fraud = self.runners[ModelName.FRAUD].predict(snap.features)
+                    scam = self.runners[ModelName.SCAM_TYPE].predict(snap.features)
+                except Exception as exc:  # noqa: BLE001 - не тихий ALLOW: решение не принято, журнал не пишется
+                    log.exception("модель не ответила на платёж %s", request.payment_id)
+                    raise NotReady(NotReady.MODEL_FAILED, f"{type(exc).__name__}: {exc}") from exc
             record = decision.decide(request, snap, fraud, scam, self.config)
             record.decision.latency_ms = int((time.perf_counter() - t0) * 1000)
-            if self.runners is None:
-                record.decision.model_version = f"rules-only@{self.config.version}"
-                record.models = None
-                log.info("решение %s в режиме деградации (%s): %s", record.decision_id,
-                         ", ".join(snap.missing), record.decision.decision)
             final = record.decision.mode
             if self.service_mode is not None and self.service_mode() == DecisionMode.SHADOW:
                 final = DecisionMode.SHADOW  # SHADOW, если он в режиме сервиса, конфигурации или запросе
@@ -1012,7 +1112,9 @@ class DecisionEngine:
             record = redact_decision_record(record, self.iban_hash_key)
             if self.journal is not None:
                 self.journal.append([record])
-            self.store.record_decision(request, record.decision)
+            # история клиента и получателя следует тому, что банк применил: в SHADOW (applied_action =
+            # ALLOW) платёж исполняется сразу и входит в историю как ALLOW; в журнале — оба поля
+            self.store.record_decision(request, applied_decision(record.decision))
             self.memory.remember(record)
             return record
 
@@ -1049,47 +1151,70 @@ class DecisionEngine:
     def record_outcome(
         self, payment_id: str, outcome: "OutcomeKind", occurred_at: datetime, *, events_dir: Path, outcomes: "OutcomeLog"
     ) -> "OutcomeResult":
-        """Исход поручения, по которому движок принимал решение (POST /v1/payments/{id}/outcome).
+        """Исход поручения, по которому движок принимал решение (см. :func:`record_outcome`)."""
+        with self.memory.lock, self._lock:  # тот же порядок блокировок, что в decide_record
+            return record_outcome(payment_id, outcome, occurred_at, memory=self.memory, store=self.store,
+                                  iban_hash_key=self.iban_hash_key, events_dir=events_dir, outcomes=outcomes)
 
-        Строка поручения с исходом (и его сессия) дописывается в хранилище событий — так её видит
-        актуальный датасет и офлайн-расчёт признаков. known_at строки — когда платёж вошёл в историю
-        онлайн: для ALLOW / WARN — requested_at (вошёл сразу), для остановленных — ``occurred_at``.
-        Затем онлайн-хранилище: EXECUTED → confirm_execution(known_at); CANCELLED / REJECTED →
-        cancel_payment (офлайн такие исходы исключены, EXCLUDED_OUTCOMES). Повтор того же исхода
-        ничего не пишет; другой исход для того же платежа → OutcomeConflict.
-        """
-        stored_outcome = OUTCOME_TO_PAYMENT[outcome]
-        with self.memory.lock, self._lock:
-            rec = self.memory.by_payment(payment_id)
-            if rec is None:
-                raise FileNotFoundError(f"решения по платежу {payment_id} нет ни в памяти процесса, ни в журнале")
-            request = redact_payment_request(rec.request, self.iban_hash_key)
-            requested_at = to_aware(request.requested_at)
-            occurred_at = to_aware(occurred_at)
-            if occurred_at < requested_at:
-                raise ValueError(f"occurred_at {occurred_at.isoformat()} раньше requested_at {requested_at.isoformat()}")
-            action = PaymentAction(rec.decision.decision)
-            stopped = action not in features.RECORD_IMMEDIATELY
-            prev = outcomes.get(payment_id)
-            if prev is not None:
-                if prev != stored_outcome.value:
-                    raise OutcomeConflict(f"для платежа {payment_id} уже записан исход {prev}")
-                return OutcomeResult(payment_id=payment_id, decision_id=rec.decision_id, decision=action,
-                                     outcome=outcome, occurred_at=occurred_at, history="unchanged", repeated=True)
-            known_at = occurred_at if stopped else requested_at
-            facts_eur = rec.facts.amount_eur if rec.facts is not None else None
-            write_outcome_events(events_dir, request, stored_outcome, known_at=known_at,
-                                 amount_eur=facts_eur, iban_hash_key=self.iban_hash_key)
-            outcomes.remember(payment_id, stored_outcome.value)
-            if outcome == "EXECUTED":
-                added = self.store.confirm_execution(payment_id, executed_at=known_at, request=request)
-                history = "added" if added else "unchanged"
-            else:  # остановленный платёж в истории не был — снимается только ожидание
-                removed = self.store.cancel_payment(payment_id)
-                history = "removed" if removed and not stopped else "unchanged"
-            log.info("исход %s платежа %s (решение %s): история %s", outcome, payment_id, action.value, history)
-            return OutcomeResult(payment_id=payment_id, decision_id=rec.decision_id, decision=action, outcome=outcome,
-                                 occurred_at=occurred_at, history=history, repeated=False)
+
+def applied_decision(d: Decision) -> Decision:
+    """Decision для онлайн-хранилища: ``decision`` = ``applied_action`` (что банк применил на деле).
+    В SHADOW остановленный сервисом платёж исполняется сразу — в истории он как ALLOW."""
+    if d.decision == d.applied_action:
+        return d
+    return d.model_copy(update={"decision": d.applied_action})
+
+
+def record_outcome(
+    payment_id: str, outcome: "OutcomeKind", occurred_at: datetime, *, memory: DecisionMemory,
+    store: OnlineStore | None, iban_hash_key: bytes, events_dir: Path, outcomes: "OutcomeLog",
+) -> "OutcomeResult":
+    """Исход поручения (POST /v1/payments/{id}/outcome).
+
+    Строка поручения с исходом (и его сессия) дописывается в хранилище событий — так её видит
+    актуальный датасет и офлайн-расчёт признаков. known_at строки — когда платёж вошёл в историю
+    онлайн. Это определяет ``applied_action`` (что банк применил), а не ``decision``: ALLOW / WARN, а в
+    SHADOW — любое решение, — requested_at (вошёл сразу); остановленные — ``occurred_at``.
+    Затем онлайн-хранилище (``store``; None — модели не загружены, пишутся только события):
+    EXECUTED → confirm_execution(known_at); CANCELLED / REJECTED → cancel_payment (офлайн такие
+    исходы исключены, EXCLUDED_OUTCOMES). Повтор того же исхода ничего не пишет; другой исход для
+    того же платежа → OutcomeConflict.
+    """
+    stored_outcome = OUTCOME_TO_PAYMENT[outcome]
+    with memory.lock:
+        rec = memory.by_payment(payment_id)
+        if rec is None:
+            raise FileNotFoundError(f"решения по платежу {payment_id} нет ни в памяти процесса, ни в журнале")
+        request = redact_payment_request(rec.request, iban_hash_key)
+        requested_at = to_aware(request.requested_at)
+        occurred_at = to_aware(occurred_at)
+        if occurred_at < requested_at:
+            raise ValueError(f"occurred_at {occurred_at.isoformat()} раньше requested_at {requested_at.isoformat()}")
+        action = PaymentAction(rec.decision.decision)
+        stopped = PaymentAction(rec.decision.applied_action) not in features.RECORD_IMMEDIATELY
+        prev = outcomes.get(payment_id)
+        if prev is not None:
+            if prev != stored_outcome.value:
+                raise OutcomeConflict(f"для платежа {payment_id} уже записан исход {prev}")
+            return OutcomeResult(payment_id=payment_id, decision_id=rec.decision_id, decision=action,
+                                 outcome=outcome, occurred_at=occurred_at, history="unchanged", repeated=True)
+        known_at = occurred_at if stopped else requested_at
+        facts_eur = rec.facts.amount_eur if rec.facts is not None else None
+        write_outcome_events(events_dir, request, stored_outcome, known_at=known_at,
+                             amount_eur=facts_eur, iban_hash_key=iban_hash_key)
+        outcomes.remember(payment_id, stored_outcome.value)
+        history: Literal["added", "removed", "unchanged"] = "unchanged"
+        if store is None:
+            log.warning("исход %s платежа %s: модели не загружены, записан только в события", outcome, payment_id)
+        elif outcome == "EXECUTED":
+            history = "added" if store.confirm_execution(payment_id, executed_at=known_at, request=request) \
+                else "unchanged"
+        else:  # остановленный платёж в истории не был — снимается только ожидание
+            removed = store.cancel_payment(payment_id)
+            history = "removed" if removed and not stopped else "unchanged"
+        log.info("исход %s платежа %s (решение %s): история %s", outcome, payment_id, action.value, history)
+        return OutcomeResult(payment_id=payment_id, decision_id=rec.decision_id, decision=action, outcome=outcome,
+                             occurred_at=occurred_at, history=history, repeated=False)
 
 
 # ---------------------------------------------------------------------------
@@ -1155,6 +1280,11 @@ class OutcomeLog:
         with self.lock:
             self._load()[payment_id] = outcome
 
+    def reset(self) -> None:
+        """После удаления субъекта: восстановить из хранилища событий заново."""
+        with self.lock:
+            self._map = None
+
 
 def _parquet_bytes(table: pa.Table) -> bytes:
     buf = io.BytesIO()
@@ -1201,6 +1331,9 @@ def write_outcome_events(
         "vop_overridden": req.vop_overridden, "channel": req.channel.value, "device_id": req.device_id,
         "session_id": sess.session_id, "requested_at": t, "mode": req.mode.value if req.mode else None,
         "bank_fraud_score": req.bank_fraud_score, "outcome": outcome.value, "transaction_id": None,
+        # реквизиты поставщика — только хеши (как в журнале решений): офлайн-признаки supplier_* видят
+        # того же поставщика, что онлайн
+        "supplier_id_hash": req.supplier_id_hash, "supplier_name_hash": req.supplier_name_hash,
         "event_time": t, "known_at": max(to_aware(known_at), t),
     }
     for entity, row in (("sessions", session_row), ("payments", payment_row)):
@@ -1211,61 +1344,105 @@ def write_outcome_events(
 
 
 # ---------------------------------------------------------------------------
-# Режим сервиса SHADOW / LIVE (GET/PUT /v1/mode)
+# Режим сервиса SHADOW / LIVE (GET/PUT /v1/settings/mode)
 # ---------------------------------------------------------------------------
 
 
 class ModeConflict(Exception):
-    """Перейти в LIVE нельзя (HTTP 409): нет выпущенных моделей или движок в режиме деградации."""
+    """Перейти в LIVE нельзя (HTTP 409): нет выпущенных моделей или они не загружены."""
 
 
-def _initial_mode(s: Settings) -> ServiceModeState:
+def _initial_mode(s: Settings, ready: bool) -> ServiceModeState:
     """Режима в хранилище ещё нет. Новая установка (нет CHAMPION) — SHADOW. Установка, где выпуск
-    уже действовал до появления режима сервиса, сохраняет прежнее поведение — LIVE."""
+    уже действовал до появления режима сервиса и загружается (``ready``), сохраняет прежнее
+    поведение — LIVE; выпуск есть, но не загрузился (например, реестр перенесён в Postgres, а пакетов
+    моделей в TI_DATA_DIR нет) — SHADOW."""
     rel = registry.active_release(_reg(s))
-    if rel.models is not None:
+    if rel.models is not None and ready:
         return ServiceModeState(mode=DecisionMode.LIVE, changed_at=_now(), changed_by="system",
                                 reason="существующая установка с выпуском: прежнее поведение (LIVE)")
+    if rel.models is not None:
+        return ServiceModeState(mode=DecisionMode.SHADOW, changed_at=_now(), changed_by="system",
+                                reason="выпуск есть, но модели не загрузились: SHADOW до проверки")
     return ServiceModeState(mode=DecisionMode.SHADOW, changed_at=_now(), changed_by="system",
                             reason="новая установка")
 
 
-def current_service_mode(s: Settings, *, persist: bool = False) -> ServiceModeState:
-    """Режим из хранилища состояния; нет — начальный (:func:`_initial_mode`), с ``persist`` он записывается."""
+def current_service_mode(s: Settings, *, persist: bool = False, ready: bool = True) -> ServiceModeState:
+    """Режим из хранилища состояния; нет — начальный (:func:`_initial_mode`; ``ready`` — загружены ли
+    модели выпуска), с ``persist`` он записывается."""
     st = storage(s).state
     raw = st.get(SERVICE_MODE_KEY)
     if raw is not None:
         return ServiceModeState.model_validate(raw)
-    mode = _initial_mode(s)
+    mode = _initial_mode(s, ready)
     if persist:
         st.set(SERVICE_MODE_KEY, mode.model_dump(mode="json"))
         log.info("режим сервиса: %s (%s)", mode.mode.value, mode.reason)
     return mode
 
 
-def live_blockers(s: Settings, engine: "DecisionEngine | None") -> list[str]:
-    """Почему нельзя в LIVE (пусто — можно)."""
+def live_blockers(s: Settings, not_ready: "NotReady | None" = None) -> list[str]:
+    """Почему нельзя в LIVE (пусто — можно). ``not_ready`` — почему модели процесса не загружены."""
     out: list[str] = []
     if registry.active_release(_reg(s)).models is None:
         out.append("нет выпущенных моделей (CHAMPION): выполните approve/promote или `ti bootstrap`")
-    if engine is not None and engine.degraded:
-        out.append(f"движок решений в режиме деградации: {engine.status.degraded_reason}")
+    elif not_ready is not None:
+        out.append(f"модели не загружены: {not_ready}")
     return out
 
 
 def set_service_mode(
-    s: Settings, mode: DecisionMode, *, actor: str, reason: str = "", engine: "DecisionEngine | None" = None
+    s: Settings, mode: DecisionMode, *, actor: str, reason: str = "", not_ready: "NotReady | None" = None
 ) -> ServiceModeState:
     """Записать режим сервиса. LIVE при :func:`live_blockers` → ModeConflict, режим не меняется."""
     if mode == DecisionMode.LIVE:
-        blockers = live_blockers(s, engine)
+        blockers = live_blockers(s, not_ready)
         if blockers:
             raise ModeConflict("; ".join(blockers))
     new = ServiceModeState(mode=mode, changed_at=_now(), changed_by=actor[:100], reason=reason[:500])
+    before = current_service_mode(s).mode
+    # аудит до записи: сбой аудита → AuditUnavailable, режим не меняется
+    audit_event(s, "mode", actor=actor, subject=mode.value, detail={"from": before.value, "to": mode.value,
+                                                                     "reason": new.reason})
     storage(s).state.set(SERVICE_MODE_KEY, new.model_dump(mode="json"))
-    # аудит смены режима — через AuditStore, когда появится модуль ti.audit (шаг 1)
     log.info("режим сервиса → %s (%s)%s", mode.value, new.changed_by, f": {new.reason}" if new.reason else "")
     return new
+
+
+READINESS_KEY = "service.readiness"
+"""Состояние сервиса: принимаются ли решения ({ready, reason, detail, mode, at, since}). Пишет
+:func:`record_readiness` при смене; читает GET /v1/monitoring."""
+
+
+def record_readiness(s: Settings, not_ready: "NotReady | None") -> dict[str, Any]:
+    """Готовность процесса после загрузки движка → состояние сервиса и аудит (событие ``readiness``,
+    роль ``system``), только при смене. Сервис в LIVE, а модели не загрузились (после перезапуска,
+    битый пакет) — режим остаётся записанным, решения отвечают 503, здесь — след этого."""
+    st = storage(s).state
+    prev = st.get(READINESS_KEY) or {}
+    mode = current_service_mode(s).mode.value
+    now = _now().isoformat()
+    cur = {"ready": not_ready is None, "reason": None if not_ready is None else not_ready.reason,
+           "detail": None if not_ready is None else (not_ready.detail or "")[:500], "mode": mode}
+    if all(prev.get(k) == v for k, v in cur.items()):
+        return dict(prev)
+    if prev.get("ready") != cur["ready"] or prev.get("reason") != cur["reason"]:
+        cur["since"] = now
+    else:
+        cur["since"] = prev.get("since") or now
+    cur["at"] = now
+    if prev or not_ready is not None:  # первая запись «готов» без прежней истории — не событие
+        audit_event(s, "readiness", role="system", strict=False,
+                    detail={"ready": cur["ready"], "reason": cur["reason"], "mode": mode,
+                            "live_without_models": mode == DecisionMode.LIVE.value and not_ready is not None})
+    if not_ready is not None and mode == DecisionMode.LIVE.value:
+        log.error("сервис в LIVE, но модели не загружены (%s): решения отвечают 503", not_ready)
+    try:
+        st.set(READINESS_KEY, cur)
+    except Exception:  # noqa: BLE001 - след готовности не мешает старту
+        log.exception("готовность не записана в состояние сервиса")
+    return cur
 
 
 # ---------------------------------------------------------------------------
@@ -1378,6 +1555,613 @@ def run_bootstrap(
     res.release = registry.active_release(_reg(s))
     t["total"] = round(time.perf_counter() - t_all, 3)
     return res
+
+
+# ---------------------------------------------------------------------------
+# Удаление по запросу субъекта (POST /v1/subjects/{customer_id}/erase)
+# ---------------------------------------------------------------------------
+
+ERASURES_KEY = "audit.erasures"
+"""Состояние сервиса: псевдоним субъекта → [{erasure_id, at}] (повторное удаление идемпотентно)."""
+DATASET_ERASURES_KEY = "audit.dataset_erasures"
+"""Состояние сервиса: dataset_id → [erasure_id] (отметка есть и в manifest.json: report, check=subject_erased)."""
+RETRAIN_REQUIRED_KEY = "audit.retrain_required"
+"""Состояние сервиса: версия модели → {erasures, datasets, feature_tables, at} — «требует переобучения»
+(в ModelEntry такого поля нет)."""
+ERASE_PENDING_KEY = "audit.erase_pending"
+"""Состояние сервиса: псевдоним субъекта → {erasure_id, started_at, ids} — начатое и не законченное
+удаление. Идентификаторы открытым текстом нужны для повтора; запись снимается по завершении и самим
+удалением не обезличивается."""
+ERASED_CHECK = "subject_erased"
+
+_DISCOVER_COLUMNS = ("customer_id", "account_id", "debtor_account_id", "payment_id", "session_id", "payee_id",
+                     "transaction_id", "device_id", "iban_hash")
+_COLLECT = {"account_id": "accounts", "debtor_account_id": "accounts", "payment_id": "payments",
+            "session_id": "sessions", "payee_id": "payees", "transaction_id": "transactions"}
+_ERASE_LOCK = threading.RLock()
+"""Удаление субъекта и запись данных (commit, метки) в одном процессе не идут одновременно."""
+
+
+def _files_under(root: Path, suffixes: tuple[str, ...]) -> list[Path]:
+    if not root.is_dir():
+        return []
+    return sorted(p for p in root.rglob("*") if p.is_file() and p.suffix in suffixes and not p.name.startswith("."))
+
+
+def _write_parquet_atomic(path: Path, table: pa.Table) -> None:
+    fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+    os.close(fd)
+    try:
+        pq.write_table(table, tmp)
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+
+
+def _atomic_text(path: Path, text: str) -> None:
+    from ti.storage._common import atomic_write_text
+
+    atomic_write_text(path, text)
+
+
+def _read_table(path: Path) -> pa.Table:
+    if path.suffix == ".csv":
+        df = pd.read_csv(path, dtype=str, keep_default_na=False)
+        return pa.Table.from_pandas(df, preserve_index=False)
+    return pq.read_table(path)
+
+
+def _write_table(path: Path, table: pa.Table) -> None:
+    if path.suffix == ".csv":
+        _atomic_text(path, table.to_pandas().to_csv(index=False))
+    else:
+        _write_parquet_atomic(path, table)
+
+
+def _scrub_table_file(path: Path, ctx: "audit_pkg.ErasureContext", res: "audit_pkg.OwnerResult", *,
+                      drop_owned: bool = True) -> tuple[int, int, int | None]:
+    """Файл таблицы владельца: удалить строки субъекта, заменить его идентификаторы. → (удалено, заменено, строк после)."""
+    table = _read_table(path)
+    new, deleted, replaced = ctx.scrub.table(table, drop_owned=drop_owned)
+    if deleted or replaced:
+        res.files += 1
+        res.rows_deleted += deleted
+        res.values_pseudonymized += replaced
+        if not ctx.dry_run:
+            _write_table(path, new)
+    return deleted, replaced, new.num_rows
+
+
+def _scrub_json_file(path: Path, ctx: "audit_pkg.ErasureContext", res: "audit_pkg.OwnerResult", *,
+                     drop_owned: bool = False) -> bool:
+    """JSON / JSONL: элементы субъекта (drop_owned) удаляются, идентификаторы заменяются псевдонимами."""
+    text = path.read_text(encoding="utf-8")
+    if not ctx.scrub.mentions(text):
+        return False
+    deleted = replaced = 0
+    if path.suffix == ".jsonl":
+        out = []
+        for line in text.splitlines():
+            if not line.strip():
+                continue
+            obj = json.loads(line)
+            if drop_owned and ctx.scrub.belongs(obj):
+                deleted += 1
+                continue
+            new, d, r = ctx.scrub.json(obj, drop_owned=drop_owned)
+            deleted, replaced = deleted + d, replaced + r
+            out.append(json.dumps(new, ensure_ascii=False, separators=(",", ":")))
+        new_text = "".join(line + "\n" for line in out)
+    else:
+        obj, deleted, replaced = ctx.scrub.json(json.loads(text), drop_owned=drop_owned)
+        new_text = json.dumps(obj, ensure_ascii=False, indent=2) + "\n"
+    if not (deleted or replaced):
+        return False
+    res.files += 1
+    res.rows_deleted += deleted
+    res.values_pseudonymized += replaced
+    if not ctx.dry_run:
+        _atomic_text(path, new_text)
+    return True
+
+
+def _raw_roots(s: Settings) -> list[Path]:
+    root = s.data_root
+    return [paths.uploads_root(root), paths.datasets_root(root), paths.labels_dir(root), paths.events_dir(root)]
+
+
+def _discover_in_tables(files: Sequence[Path], ids: "audit_pkg.SubjectIds") -> dict[str, set[str]]:
+    """Строки субъекта (customer_id или его счёт) → его счета, платежи, сессии, получатели, проводки,
+    хеши IBAN его счетов; устройства — только те, что не встречаются у других клиентов."""
+    found: dict[str, set[str]] = {}
+    mine_devices: set[str] = set()
+    other_devices: set[str] = set()
+    cid, accounts = ids.customer_id, ids.get("accounts")
+    for f in files:
+        try:
+            names = pq.read_schema(f).names if f.suffix == ".parquet" else list(pd.read_csv(f, nrows=0).columns)
+        except Exception:  # noqa: BLE001 - не таблица
+            continue
+        cols = [c for c in _DISCOVER_COLUMNS if c in names]
+        if not cols or not ({"customer_id", "account_id", "debtor_account_id"} & set(cols)):
+            continue
+        rows = (pq.read_table(f, columns=cols) if f.suffix == ".parquet"
+                else pa.Table.from_pandas(pd.read_csv(f, dtype=str, usecols=cols), preserve_index=False)).to_pylist()
+        for row in rows:
+            by_customer = row.get("customer_id") == cid
+            mine = by_customer or row.get("account_id") in accounts or row.get("debtor_account_id") in accounts
+            if not mine:
+                if row.get("customer_id") is not None and row.get("device_id"):
+                    other_devices.add(row["device_id"])
+                continue
+            for col, cat in _COLLECT.items():
+                v = row.get(col)
+                if isinstance(v, str) and v:
+                    if col == "account_id" and not by_customer:
+                        continue  # проводка по счёту: счёт уже известен
+                    found.setdefault(cat, set()).add(v)
+            if by_customer and "account_id" in row and isinstance(row.get("iban_hash"), str):
+                found.setdefault("iban_hashes", set()).add(row["iban_hash"])
+            if isinstance(row.get("device_id"), str) and row["device_id"]:
+                mine_devices.add(row["device_id"])
+    if mine_devices - other_devices:
+        found["devices"] = mine_devices - other_devices
+    return found
+
+
+def _eraser_datasets(s: Settings) -> "audit_pkg.Eraser":
+    """Сырое хранилище (загрузки, метки, события) и версии датасета: строки субъекта удаляются,
+    в manifest.json затронутой версии — число строк и отметка ``subject_erased``."""
+
+    def tables() -> list[Path]:
+        return [f for r in _raw_roots(s) for f in _files_under(r, (".parquet", ".csv"))]
+
+    def discover(ids: "audit_pkg.SubjectIds") -> dict[str, set[str]]:
+        return _discover_in_tables(tables(), ids)
+
+    def erase(ctx: "audit_pkg.ErasureContext") -> "audit_pkg.OwnerResult":
+        res = audit_pkg.OwnerResult(owner="datasets")
+        ds_root, up_root = paths.datasets_root(s.data_root), paths.uploads_root(s.data_root)
+        per_dataset: dict[str, dict[str, tuple[int, int]]] = {}
+        for f in tables():
+            deleted, replaced, rows = _scrub_table_file(f, ctx, res)
+            if not (deleted or replaced):
+                continue
+            if f.parent.parent == ds_root:
+                per_dataset.setdefault(f.parent.name, {})[f.name] = (deleted, rows or 0)
+            elif up_root in f.parents:
+                res.affected.setdefault("uploads", []).append(f.relative_to(up_root).parts[0])
+        for root in _raw_roots(s):
+            for f in _files_under(root, (".json", ".jsonl")):
+                if f.name == "manifest.json" and f.parent.parent == ds_root:
+                    continue  # ниже, вместе с отметкой
+                # контрольные случаи субъекта удаляются целиком, прочее — замена идентификаторов
+                if _scrub_json_file(f, ctx, res, drop_owned=f.name == CONTROL_CASES_FILE) and f.parent.parent == ds_root:
+                    per_dataset.setdefault(f.parent.name, {})
+        for ds_id, changed in sorted(per_dataset.items()):
+            res.affected.setdefault("datasets", []).append(ds_id)
+            if not ctx.dry_run:
+                _mark_dataset(ds_root / ds_id, changed, ctx)
+        res.affected = {k: sorted(set(v)) for k, v in res.affected.items()}
+        if not ctx.dry_run and per_dataset:
+            st = storage(s).state
+            marks = dict(st.get(DATASET_ERASURES_KEY) or {})
+            for ds_id in per_dataset:
+                marks[ds_id] = [*marks.get(ds_id, []), ctx.erasure_id]
+            st.set(DATASET_ERASURES_KEY, marks)
+        return res
+
+    return audit_pkg.Eraser(owner="datasets", erase=erase, discover=discover)
+
+
+def _mark_dataset(ds_dir: Path, changed: dict[str, tuple[int, int]], ctx: "audit_pkg.ErasureContext") -> None:
+    """manifest.json: строки сущностей после удаления, отметка ``subject_erased`` (count, expected=erasure_id)."""
+    from ti.contracts import CheckIssue, write_dataset_manifest
+
+    m = read_dataset_manifest(ds_dir)
+    raw, _, _ = ctx.scrub.json(m.model_dump(mode="json", by_alias=True))
+    m = type(m).model_validate(raw)
+    marked = False
+    for entity, ef in m.entities.items():
+        if ef.file not in changed:
+            continue
+        deleted, rows = changed[ef.file]
+        ef.rows = rows
+        rep = m.report.entities.get(entity)
+        if rep is not None:
+            rep.rows = rows
+            if deleted:
+                rep.warnings.append(CheckIssue(check=ERASED_CHECK, count=deleted, expected=ctx.erasure_id))
+                marked = True
+    if not marked:  # затронуты только контрольные случаи или замены — отметка на первой сущности
+        first = next(iter(m.report.entities.values()), None)
+        if first is not None:
+            first.warnings.append(CheckIssue(check=ERASED_CHECK, count=0, expected=ctx.erasure_id))
+    write_dataset_manifest(ds_dir, m)
+
+
+def _eraser_features(s: Settings) -> "audit_pkg.Eraser":
+    def erase(ctx: "audit_pkg.ErasureContext") -> "audit_pkg.OwnerResult":
+        res = audit_pkg.OwnerResult(owner="features")
+        root = paths.feature_tables_root(s.data_root)
+        for f in _files_under(root, (".parquet",)):
+            deleted, replaced, _ = _scrub_table_file(f, ctx, res)
+            if deleted or replaced:
+                res.affected.setdefault("feature_tables", []).append(f.relative_to(root).parts[0])
+        for f in _files_under(root, (".json", ".jsonl")):
+            if _scrub_json_file(f, ctx, res):
+                res.affected.setdefault("feature_tables", []).append(f.relative_to(root).parts[0])
+        res.affected = {k: sorted(set(v)) for k, v in res.affected.items()}
+        return res
+
+    return audit_pkg.Eraser(owner="features", erase=erase)
+
+
+def _pseudonymize_decision(raw: dict[str, Any], ctx: "audit_pkg.ErasureContext") -> dict[str, Any]:
+    """Запись журнала решений субъекта: идентификаторы → псевдонимы, поля с личными данными очищены."""
+    req = raw.get("request")
+    if isinstance(req, dict):
+        for k in ("customer_id", "debtor_account_id", "device_id"):
+            if isinstance(req.get(k), str):
+                req[k] = ctx.pseudonymize(req[k])
+        req["creditor_name"] = ""
+        for k in ("remittance_info", "creditor_bic", "creditor_iban", "creditor_iban_hash"):
+            if k in req:
+                req[k] = None
+        sess = req.get("session")
+        if isinstance(sess, dict):
+            if isinstance(sess.get("session_id"), str):
+                sess["session_id"] = ctx.pseudonymize(sess["session_id"])
+            if "ip_country" in sess:
+                sess["ip_country"] = None
+    if isinstance(raw.get("payment_id"), str):
+        raw["payment_id"] = ctx.pseudonymize(raw["payment_id"])
+    if isinstance(req, dict) and isinstance(req.get("payment_id"), str):
+        req["payment_id"] = ctx.pseudonymize(req["payment_id"])
+    new, _, _ = ctx.scrub.json(raw)
+    return new
+
+
+def _is_subject_record(raw: dict[str, Any], ids: "audit_pkg.SubjectIds") -> bool:
+    req = raw.get("request") if isinstance(raw.get("request"), dict) else {}
+    return (req.get("customer_id") == ids.customer_id or raw.get("payment_id") in ids.get("payments")
+            or req.get("debtor_account_id") in ids.get("accounts"))
+
+
+def _eraser_decisions(s: Settings) -> "audit_pkg.Eraser":
+    """Журнал решений: записи субъекта обезличиваются (не удаляются: журнал — основа мониторинга и
+    отчётности), в чужих записях его идентификаторы заменяются псевдонимами."""
+    from ti.storage._common import parse_decision_line
+
+    def store() -> Any:
+        st = storage(s).decisions
+        return getattr(st, "inner", st)
+
+    def discover(ids: "audit_pkg.SubjectIds") -> dict[str, set[str]]:
+        found: dict[str, set[str]] = {}
+        for raw in _journal_docs(store(), ids):
+            if _is_subject_record(raw, ids):
+                req = raw.get("request") or {}
+                found.setdefault("payments", set()).add(raw.get("payment_id"))
+                found.setdefault("accounts", set()).add(req.get("debtor_account_id"))
+                found.setdefault("sessions", set()).add((req.get("session") or {}).get("session_id"))
+        return {k: {v for v in vals if isinstance(v, str) and v} for k, vals in found.items()}
+
+    def rewrite(raw: dict[str, Any], ctx: "audit_pkg.ErasureContext") -> tuple[dict[str, Any], bool, int]:
+        if _is_subject_record(raw, ctx.ids):
+            return _pseudonymize_decision(raw, ctx), True, 0
+        new, _, n = ctx.scrub.json(raw)
+        return new, False, n
+
+    def erase(ctx: "audit_pkg.ErasureContext") -> "audit_pkg.OwnerResult":
+        res = audit_pkg.OwnerResult(owner="decisions")
+        st = store()
+        if hasattr(st, "db"):
+            _erase_decisions_pg(st, ctx, res, rewrite)
+            return res
+        log_dir = getattr(st, "dir", paths.decision_log_dir(s.data_root))
+        from ti.storage._common import file_lock
+
+        with file_lock(Path(log_dir) / ".lock"):
+            for f in _files_under(Path(log_dir), (".jsonl",)):
+                text = f.read_text(encoding="utf-8")
+                if not ctx.scrub.mentions(text):
+                    continue
+                out, changed = [], False
+                for line in text.splitlines():
+                    if not line.strip() or not ctx.scrub.mentions(line):
+                        out.append(line)
+                        continue
+                    new, mine, n = rewrite(json.loads(line), ctx)
+                    new_line = json.dumps(new, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+                    parse_decision_line(new_line, f.name)  # запись остаётся читаемой
+                    res.records_pseudonymized += int(mine)
+                    res.values_pseudonymized += n
+                    changed = changed or new_line != line
+                    out.append(new_line)
+                if changed:
+                    res.files += 1
+                    if not ctx.dry_run:
+                        _atomic_text(f, "".join(x + "\n" for x in out if x.strip()))
+            if not ctx.dry_run and res.files and hasattr(st, "_by_payment"):
+                st._by_payment = None  # индекс payment_id → decision_id строится заново
+        return res
+
+    return audit_pkg.Eraser(owner="decisions", erase=erase, discover=discover)
+
+
+def _journal_docs(st: Any, ids: "audit_pkg.SubjectIds") -> Iterator[dict[str, Any]]:
+    """Записи журнала, где упоминается customer_id субъекта (для поиска его платежей)."""
+    cid = ids.customer_id
+    if hasattr(st, "db"):
+        with st.db.tx() as c:
+            for (doc,) in c.execute("SELECT doc FROM ti_decisions WHERE customer_id = %s", (cid,)).fetchall():
+                yield json.loads(doc)
+        return
+    log_dir = Path(getattr(st, "dir", ""))
+    for f in _files_under(log_dir, (".jsonl",)):
+        for line in f.read_text(encoding="utf-8").splitlines():
+            if cid in line:
+                yield json.loads(line)
+
+
+def _erase_decisions_pg(st: Any, ctx: "audit_pkg.ErasureContext", res: "audit_pkg.OwnerResult", rewrite: Any) -> None:
+    import hashlib
+
+    ids = sorted(ctx.ids.all)
+    with st.db.tx() as c:
+        rows = c.execute(
+            "SELECT seq, doc FROM ti_decisions WHERE customer_id = %s OR payment_id = ANY(%s) OR doc LIKE ANY(%s)",
+            (ctx.ids.customer_id, sorted(ctx.ids.get("payments")), [f"%{i}%" for i in ids]),
+        ).fetchall()
+        for seq, doc in rows:
+            if not ctx.scrub.mentions(doc):
+                continue
+            new, mine, n = rewrite(json.loads(doc), ctx)
+            new_doc = json.dumps(new, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+            if new_doc == doc:
+                continue
+            res.files += 1
+            res.records_pseudonymized += int(mine)
+            res.values_pseudonymized += n
+            if not ctx.dry_run:
+                req = new.get("request") or {}
+                c.execute(
+                    "UPDATE ti_decisions SET payment_id = %s, customer_id = %s, doc = %s, doc_hash = %s WHERE seq = %s",
+                    (new.get("payment_id"), req.get("customer_id"), new_doc,
+                     hashlib.sha256(new_doc.encode()).hexdigest(), seq),
+                )
+
+
+def _eraser_mule(s: Settings) -> "audit_pkg.Eraser":
+    def erase(ctx: "audit_pkg.ErasureContext") -> "audit_pkg.OwnerResult":
+        res = audit_pkg.OwnerResult(owner="mule_alerts")
+        root = paths.mule_alerts_path(s.data_root).parent
+        with _ALERTS_LOCK:
+            for f in _files_under(root, (".jsonl", ".json")):
+                _scrub_json_file(f, ctx, res)
+            for f in _files_under(root, (".parquet",)):
+                _scrub_table_file(f, ctx, res, drop_owned=False)
+        return res
+
+    return audit_pkg.Eraser(owner="mule_alerts", erase=erase)
+
+
+def _eraser_watchlist(s: Settings) -> "audit_pkg.Eraser":
+    """Записи watchlist остаются (защита от мошенничества), идентификатор субъекта → псевдоним.
+    Срабатывать они продолжают: индекс watchlist ищет платёж и по псевдониму счёта / хеша IBAN
+    (``WatchlistCache(alias=Pseudonymizer(ключ))``), повторное внесение находит ту же запись."""
+
+    def erase(ctx: "audit_pkg.ErasureContext") -> "audit_pkg.OwnerResult":
+        res = audit_pkg.OwnerResult(owner="watchlist")
+        st = storage(s).watchlist
+        inner = getattr(st, "inner", st)
+        if hasattr(inner, "db"):
+            from psycopg.types.json import Jsonb
+
+            with inner.db.tx() as c:
+                for seq, doc in c.execute("SELECT seq, doc FROM ti_watchlist").fetchall():
+                    new, _, n = ctx.scrub.json(doc)
+                    if n:
+                        res.files += 1
+                        res.values_pseudonymized += n
+                        if not ctx.dry_run:
+                            c.execute("UPDATE ti_watchlist SET doc = %s WHERE seq = %s", (Jsonb(new), seq))
+        elif isinstance(getattr(inner, "path", None), Path) and inner.path.exists():
+            from ti.storage._common import file_lock
+
+            with file_lock(getattr(inner, "_lock_path", inner.path.with_name(inner.path.name + ".lock"))):
+                _scrub_json_file(inner.path, ctx, res)
+        return res
+
+    return audit_pkg.Eraser(owner="watchlist", erase=erase)
+
+
+def _eraser_models(s: Settings) -> "audit_pkg.Eraser":
+    """Пакеты моделей: идентификаторы в отчётах (контрольные случаи) → псевдонимы. Модели, обученные на
+    затронутых версиях датасета или таблицах признаков, — «требует переобучения» (состояние сервиса)."""
+
+    def erase(ctx: "audit_pkg.ErasureContext") -> "audit_pkg.OwnerResult":
+        res = audit_pkg.OwnerResult(owner="models")
+        root = paths.models_root(s.data_root)
+        for f in _files_under(root, (".json", ".jsonl")):
+            _scrub_json_file(f, ctx, res)
+        datasets_hit = ctx.affected.get("datasets", set())
+        tables_hit = ctx.affected.get("feature_tables", set())
+        marked: dict[str, dict[str, Any]] = {}
+        if root.is_dir():
+            for pkg in sorted(p for p in root.iterdir() if p.is_dir()):
+                try:
+                    m = read_model_manifest(pkg)
+                except Exception:  # noqa: BLE001 - не пакет модели
+                    continue
+                ds_hit = m.dataset_id in datasets_hit
+                ft_hit = getattr(m, "feature_table_id", None) in tables_hit
+                if ds_hit or ft_hit:
+                    marked[m.version] = {"datasets": [m.dataset_id] if ds_hit else [],
+                                         "feature_tables": [m.feature_table_id] if ft_hit else []}
+        if marked:
+            res.affected["models_retrain_required"] = sorted(marked)
+        if marked and not ctx.dry_run:
+            st = storage(s).state
+            cur = dict(st.get(RETRAIN_REQUIRED_KEY) or {})
+            for v, why in marked.items():
+                prev = cur.get(v) or {"erasures": [], "datasets": [], "feature_tables": []}
+                cur[v] = {
+                    "erasures": [*prev.get("erasures", []), ctx.erasure_id],
+                    "datasets": sorted(set(prev.get("datasets", [])) | set(why["datasets"])),
+                    "feature_tables": sorted(set(prev.get("feature_tables", [])) | set(why["feature_tables"])),
+                    "at": _now().isoformat(),
+                }
+            st.set(RETRAIN_REQUIRED_KEY, cur)
+        return res
+
+    return audit_pkg.Eraser(owner="models", erase=erase)
+
+
+def _eraser_service_state(s: Settings) -> "audit_pkg.Eraser":
+    """Состояние сервиса и запуски обучения (через протоколы хранилищ: файлы и Postgres одинаково)."""
+
+    def erase(ctx: "audit_pkg.ErasureContext") -> "audit_pkg.OwnerResult":
+        res = audit_pkg.OwnerResult(owner="service_state")
+        st = storage(s)
+        state = getattr(st.state, "inner", st.state)
+        for key, value in state.items().items():
+            if key == ERASE_PENDING_KEY:  # список идентификаторов для повтора; снимается по завершении
+                continue
+            new, _, n = ctx.scrub.json(value)
+            if n:
+                res.files += 1
+                res.values_pseudonymized += n
+                if not ctx.dry_run:
+                    state.set(key, new)
+        for run in st.training_runs.list():
+            new, _, n = ctx.scrub.json(run.model_dump(mode="json"))
+            if n:
+                res.files += 1
+                res.values_pseudonymized += n
+                if not ctx.dry_run:
+                    st.training_runs.save(TrainingRun.model_validate(new))
+        return res
+
+    return audit_pkg.Eraser(owner="service_state", erase=erase)
+
+
+def _eraser_other_files(s: Settings) -> "audit_pkg.Eraser":
+    """Прочие файлы TI_DATA_DIR вне папок владельцев выше (кроме аудита): замена идентификаторов."""
+
+    def erase(ctx: "audit_pkg.ErasureContext") -> "audit_pkg.OwnerResult":
+        res = audit_pkg.OwnerResult(owner="other_files")
+        root = Path(s.data_root)
+        owned = [*_raw_roots(s), paths.feature_tables_root(root), paths.models_root(root),
+                 paths.decision_log_dir(root), paths.mule_alerts_path(root).parent, root / "audit",
+                 root / "state", root / "watchlist", paths.training_run_path("tr_0001", root).parent]
+        for f in _files_under(root, (".json", ".jsonl", ".parquet", ".csv")):
+            if any(o == f or o in f.parents for o in owned):
+                continue
+            if f.suffix in (".json", ".jsonl"):
+                _scrub_json_file(f, ctx, res)
+            else:
+                _scrub_table_file(f, ctx, res)
+        return res
+
+    return audit_pkg.Eraser(owner="other_files", erase=erase)
+
+
+def subject_erasers(s: Settings) -> list["audit_pkg.Eraser"]:
+    """«Удалить субъекта» каждого владельца данных; порядок важен: датасеты и признаки — до реестра моделей."""
+    return [_eraser_datasets(s), _eraser_features(s), _eraser_decisions(s), _eraser_mule(s),
+            _eraser_watchlist(s), _eraser_models(s), _eraser_service_state(s), _eraser_other_files(s)]
+
+
+EraseFinalize = Callable[[Callable[[], "audit_pkg.OwnerResult"]], None]
+"""Последний шаг удаления от Service: получает «дочистить журнал решений» и вызывает его под короткой
+блокировкой решений вместе со сбросом памяти и подменой движка."""
+
+
+def _pending_ids(customer_id: str, raw: dict[str, Any]) -> "audit_pkg.SubjectIds":
+    ids = audit_pkg.SubjectIds(customer_id=customer_id)
+    for cat, values in (raw.get("ids") or {}).items():
+        if cat in audit_pkg.CATEGORIES:
+            ids.add(cat, values)
+    return ids
+
+
+def run_erase(
+    s: Settings, customer_id: str, *, actor: str, dry_run: bool = False, finalize: EraseFinalize | None = None
+) -> "audit_pkg.ErasureReport":
+    """Удалить субъекта у всех владельцев данных (``ti.audit.erase_subject``).
+
+    - Список идентификаторов субъекта сохраняется в состоянии сервиса (:data:`ERASE_PENDING_KEY`) до
+      первого изменения; повтор после сбоя посередине берёт сохранённый список и прежний erasure_id
+      (``resumed``), иначе часть идентификаторов уже не найти. По завершении запись снимается.
+    - Аудит: план — до изменений (сбой → AuditUnavailable, ничего не меняется), итог — после (``phase``).
+    - Загрузка данных (commit, метки) ждёт конца удаления (:data:`_ERASE_LOCK`): новая версия датасета
+      не появится с ещё не удалёнными строками. Решения по платежам не ждут: журнал решений
+      дочищается в ``finalize`` (Service: короткая блокировка решений, сброс памяти, подмена движка).
+    """
+    pseudo = audit_pkg.Pseudonymizer(s.iban_hash_key)
+    st = storage(s).state
+    subject = pseudo(customer_id)
+    erasers = subject_erasers(s)
+    journal_eraser = next(e for e in erasers if e.owner == "decisions")
+
+    def previous(subj: str) -> list[str]:
+        return [e["erasure_id"] for e in (st.get(ERASURES_KEY) or {}).get(subj, [])]
+
+    def persist(erasure_id: str, ids: "audit_pkg.SubjectIds") -> None:
+        pending = dict(st.get(ERASE_PENDING_KEY) or {})
+        pending[subject] = {"erasure_id": erasure_id, "started_at": _now().isoformat(),
+                            "ids": {k: sorted(v) for k, v in ids.ids.items() if v}}
+        st.set(ERASE_PENDING_KEY, pending)
+
+    def record(plan: "audit_pkg.ErasureReport") -> None:
+        audit_event(s, "erase", actor=actor, subject=plan.subject, role="admin",
+                    detail={**plan.summary(), "phase": "plan", "resumed": plan.resumed})
+
+    def record_done(rep: "audit_pkg.ErasureReport") -> None:
+        audit_event(s, "erase", actor=actor, subject=rep.subject, role="admin", strict=False,
+                    detail={**rep.summary(), "phase": "done", "resumed": rep.resumed})
+
+    def fin(ctx: "audit_pkg.ErasureContext") -> list["audit_pkg.OwnerResult"]:
+        extra: list[audit_pkg.OwnerResult] = []
+
+        def rerun_journal() -> "audit_pkg.OwnerResult":
+            r = journal_eraser.erase(ctx)  # записи, добавленные за время удаления
+            extra.append(r)
+            return r
+
+        if finalize is not None:
+            finalize(rerun_journal)
+        return extra
+
+    with _ERASE_LOCK:
+        pending = (st.get(ERASE_PENDING_KEY) or {}).get(subject)
+        report = audit_pkg.erase_subject(
+            customer_id, erasers, pseudonymize=pseudo, dry_run=dry_run, record=record, previous=previous,
+            ids=_pending_ids(customer_id, pending) if pending else None,
+            erasure_id=pending.get("erasure_id") if pending else None,
+            persist=persist, finalize=fin, record_done=record_done,
+        )
+        if not dry_run and not report.already_erased:
+            hist = dict(st.get(ERASURES_KEY) or {})
+            done = hist.get(report.subject, [])
+            if all(e.get("erasure_id") != report.erasure_id for e in done):
+                hist[report.subject] = [*done, {"erasure_id": report.erasure_id, "at": report.at.isoformat()}]
+                st.set(ERASURES_KEY, hist)
+            pending_all = dict(st.get(ERASE_PENDING_KEY) or {})
+            if pending_all.pop(report.subject, None) is not None:
+                st.set(ERASE_PENDING_KEY, pending_all)
+            log.info("удаление субъекта %s (%s%s): %s", report.subject, report.erasure_id,
+                     ", продолжение" if report.resumed else "",
+                     {o.owner: o.rows_deleted + o.records_pseudonymized + o.values_pseudonymized for o in report.owners})
+    return report
+
+
+def retrain_required(s: Settings) -> dict[str, Any]:
+    """Модели с отметкой «требует переобучения» после удаления данных (версия → причина)."""
+    return dict(storage(s).state.get(RETRAIN_REQUIRED_KEY) or {})
 
 
 def dump(obj: Any) -> Any:

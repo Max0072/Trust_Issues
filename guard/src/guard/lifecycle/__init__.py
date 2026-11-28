@@ -2,7 +2,8 @@
 
 Чистые функции от (запись, текущее время): записаны «можно подтвердить с» (confirm_from) и
 «действует до» (expires_at), состояние вычисляется при запросе. Фоновых процессов нет:
-истечение фиксируется лениво (``expire_if_due``) при следующем обращении.
+истечение фиксируется лениво (``expire_if_due``) при следующем обращении или маршрутом
+оператора ``POST /v1/payments/expire-due``.
 """
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ from guard.contracts import (
     CoreDecision,
     FinalState,
     LifecyclePolicy,
+    OutcomeRejection,
     PaymentAction,
     PaymentEvent,
     PaymentOp,
@@ -50,7 +52,8 @@ def _timing(p: StoppedPayment, action: PaymentAction, now: datetime, policy: Lif
             ttl_min: int) -> dict[str, object]:
     """confirm_from / expires_at для действия ``action`` начиная с ``now``."""
     if action == PA.WARN:
-        return {"confirm_from": now, "expires_at": None}
+        # Предупреждение тоже не бессрочно: без подтверждения платёж истекает и исход уходит в ядро
+        return {"confirm_from": now, "expires_at": now + timedelta(hours=policy.confirm_window_hours)}
     if action == PA.CHALLENGE:
         return {"confirm_from": None, "expires_at": now + timedelta(minutes=ttl_min)}
     if action == PA.COOLING_OFF:
@@ -78,10 +81,11 @@ def _with_core_timing(timing: dict[str, object], action: PaymentAction, core: Co
     return out
 
 
-def _record(p: StoppedPayment, at: datetime, event: str, actor: str, operator: str | None = None) -> StoppedPayment:
+def _record(p: StoppedPayment, at: datetime, event: str, actor: str, operator: str | None = None,
+            case_id: str | None = None) -> StoppedPayment:
     """Добавить событие в историю; состояние — как оно вычисляется в момент события."""
     ev = PaymentEvent(at=at, event=event, actor=actor, status=status(p, at), action=p.action,  # type: ignore[arg-type]
-                      operator=operator)
+                      operator=operator, case_id=case_id)
     return p.model_copy(update={"history": [*p.history, ev]})
 
 
@@ -210,10 +214,15 @@ def apply_core_update(p: StoppedPayment, core: CoreDecision, answers: list, poli
     return _record(q, now, "raised_by_answers" if raised else "answered", "client"), raised
 
 
+def applied_by_case(p: StoppedPayment, case_id: str) -> bool:
+    """Решение кейса ``case_id`` уже применено к платежу (повтор resolve после сбоя)."""
+    return any(e.case_id == case_id for e in p.history)
+
+
 def apply_operator(p: StoppedPayment, op: PaymentOp, policy: LifecyclePolicy, now: datetime,
-                   operator: str | None = None) -> StoppedPayment:
+                   operator: str | None = None, case_id: str | None = None) -> StoppedPayment:
     """Решение оператора: release — подтвердить можно сразу; keep — без изменений;
-    hold — платёж переходит в HOLD; reject — отклонён."""
+    hold — платёж переходит в HOLD; reject — отклонён. ``case_id`` пишется в событие истории."""
     if op == PaymentOp.KEEP:
         return p
     p, _ = expire_if_due(p, now)
@@ -226,18 +235,27 @@ def apply_operator(p: StoppedPayment, op: PaymentOp, policy: LifecyclePolicy, no
         action = p.action if p.action != PA.HOLD else PA.COOLING_OFF
         q = p.model_copy(update={"confirm_from": now, "expires_at": expires, "action": action,
                                  "released_by_operator": True, "updated_at": now})
-        return _record(q, now, "operator_release", "operator", operator)
+        return _record(q, now, "operator_release", "operator", operator, case_id)
     if op == PaymentOp.HOLD:
         q = p.model_copy(update={"action": PA.HOLD, "confirm_from": None, "expires_at": None, "updated_at": now})
-        return _record(q, now, "operator_hold", "operator", operator)
+        return _record(q, now, "operator_hold", "operator", operator, case_id)
     if op == PaymentOp.REJECT:
-        return _record(_finish(p, FinalState.REJECTED, now, now), now, "operator_reject", "operator", operator)
+        return _record(_finish(p, FinalState.REJECTED, now, now), now, "operator_reject", "operator", operator,
+                       case_id)
     raise ValueError(op)
 
 
 def mark_reported(p: StoppedPayment) -> StoppedPayment:
-    return p.model_copy(update={"outcome_reported": True})
+    return p.model_copy(update={"outcome_reported": True, "outcome_rejected": None})
+
+
+def mark_outcome_rejected(p: StoppedPayment, core_status: int, message: str, now: datetime) -> StoppedPayment:
+    """Ядро отклонило исход (4xx): не доставлен, повтора нет; причина видна в карточке."""
+    return p.model_copy(update={"outcome_reported": False, "updated_at": now,
+                                "outcome_rejected": OutcomeRejection(core_status=core_status, message=message[:500],
+                                                                     at=now)})
 
 
 def needs_outcome(p: StoppedPayment) -> bool:
-    return p.final is not None and not p.outcome_reported
+    """Исход ещё нужно отправить: итог есть, не доставлен и ядро его не отклоняло."""
+    return p.final is not None and not p.outcome_reported and p.outcome_rejected is None

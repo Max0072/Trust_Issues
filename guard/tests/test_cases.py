@@ -91,3 +91,25 @@ def test_effects_account() -> None:
     assert fx.watchlist.account_id == "acc_mule" and fx.watchlist.payment_id is None and fx.payment_op is None
     fx = cases.effects(m, D.NOT_MULE, T0)
     assert fx.label.label == "NOT_MULE" and fx.watchlist is None
+
+
+def test_check_operator_and_takeover() -> None:
+    from guard.contracts import Forbidden
+
+    c = cases.payment_case("case_1", CaseKind.PAYMENT_HOLD, payment(), T0)
+    assert cases.check_operator(c, "olga", False) is None  # без исполнителя — любой
+    c = cases.assign(c, "ivan", T0)
+    assert cases.check_operator(c, "ivan", False) is None
+    with pytest.raises(Forbidden):
+        cases.check_operator(c, "olga", False)
+    assert cases.check_operator(c, "olga", True) == "ivan"
+    r = cases.resolve(c, D.KEEP, "olga", "", T0, takeover_from="ivan")
+    assert r.assignee == "olga" and r.resolution.takeover_from == "ivan"
+
+
+def test_case_remembers_payment_action_and_auto_close() -> None:
+    c = cases.payment_case("case_1", CaseKind.PAYMENT_HOLD, payment(), T0)
+    assert c.payment_action == PA.HOLD
+    closed = cases.auto_close(c, "платёж отменён клиентом", T0)
+    assert closed.status == CaseStatus.RESOLVED and closed.resolution.auto and closed.resolution.decision is None
+    assert cases.auto_close(closed, "другое", T0) is closed

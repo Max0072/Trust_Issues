@@ -1,0 +1,410 @@
+"""Сквозные сценарии Trust Issues через HTTP демо-банка (как браузер) + проверки в ядре.
+
+Запускается из e2e/run.sh, который поднимает ядро, guard и demo-bank и передаёт адреса и ключи
+через окружение. Только стандартная библиотека (urllib), без pytest.
+
+Окружение:
+  E2E_CORE_URL, E2E_GUARD_URL, E2E_DEMO_URL — адреса сервисов;
+  E2E_READ_KEY, E2E_DATA_KEY, E2E_ADMIN_KEY — ключи ядра;
+  E2E_CORE_PGID — группа процессов ядра (сценарий «ядро остановлено» её гасит);
+  E2E_FIXTURE — путь к control_cases.json образца;
+  E2E_RESULTS — куда записать результаты JSON (необязательно).
+
+Код выхода: 0 — все сценарии PASS, 1 — есть FAIL.
+"""
+
+from __future__ import annotations
+
+import copy
+import json
+import os
+import signal
+import sys
+import time
+import traceback
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+from datetime import datetime, timedelta, timezone
+from typing import Any, Callable
+
+CORE = os.environ["E2E_CORE_URL"].rstrip("/")
+GUARD = os.environ["E2E_GUARD_URL"].rstrip("/")
+DEMO = os.environ["E2E_DEMO_URL"].rstrip("/")
+READ_KEY = os.environ["E2E_READ_KEY"]
+DATA_KEY = os.environ["E2E_DATA_KEY"]
+ADMIN_KEY = os.environ["E2E_ADMIN_KEY"]
+CORE_PGID = int(os.environ.get("E2E_CORE_PGID", "0") or 0)
+FIXTURE = os.environ["E2E_FIXTURE"]
+RUN = uuid.uuid4().hex[:6]
+TIMEOUT_S = 60.0
+
+STOPPING = ("CHALLENGE", "COOLING_OFF", "HOLD")
+RANK = {"ALLOW": 0, "WARN": 1, "CHALLENGE": 2, "COOLING_OFF": 3, "HOLD": 4}
+
+
+class Fail(Exception):
+    """Проверка не прошла: сообщение идёт в таблицу."""
+
+
+# ---------------------------------------------------------------------------
+# HTTP
+# ---------------------------------------------------------------------------
+
+
+class Resp:
+    def __init__(self, status: int, body: bytes) -> None:
+        self.status = status
+        self.raw = body
+        try:
+            self.json: Any = json.loads(body) if body else None
+        except ValueError:
+            self.json = None
+
+    def brief(self, n: int = 300) -> str:
+        text = self.raw.decode("utf-8", "replace")
+        return f"HTTP {self.status}: {text[:n]}"
+
+
+def http(method: str, url: str, body: Any = None, headers: dict[str, str] | None = None,
+         timeout: float = TIMEOUT_S) -> Resp:
+    data = None
+    hdrs = {"Accept": "application/json"}
+    if body is not None:
+        data = json.dumps(body).encode()
+        hdrs["Content-Type"] = "application/json"
+    hdrs.update(headers or {})
+    req = urllib.request.Request(url, data=data, method=method, headers=hdrs)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return Resp(r.status, r.read())
+    except urllib.error.HTTPError as e:
+        return Resp(e.code, e.read())
+
+
+def demo(method: str, path: str, body: Any = None) -> Resp:
+    """Как браузер: только /api/... демо-банка, без ключей."""
+    return http(method, DEMO + path, body)
+
+
+def core(method: str, path: str, key: str, body: Any = None, params: dict[str, Any] | None = None) -> Resp:
+    url = CORE + path
+    if params:
+        url += "?" + urllib.parse.urlencode({k: v for k, v in params.items() if v is not None})
+    return http(method, url, body, {"X-API-Key": key, "X-Actor": "e2e"})
+
+
+def ok(r: Resp, what: str, *codes: int) -> Any:
+    codes = codes or (200,)
+    if r.status not in codes:
+        raise Fail(f"{what}: ожидался {'/'.join(map(str, codes))}, получен {r.brief()}")
+    if r.json is None and r.raw:
+        raise Fail(f"{what}: ответ не JSON: {r.brief()}")
+    return r.json
+
+
+def expect(cond: bool, msg: str) -> None:
+    if not cond:
+        raise Fail(msg)
+
+
+# ---------------------------------------------------------------------------
+# Запросы платежей
+# ---------------------------------------------------------------------------
+
+
+def _iso(t: datetime) -> str:
+    return t.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def maria_template() -> dict[str, Any]:
+    with open(FIXTURE, encoding="utf-8") as f:
+        cases = json.load(f)["cases"]
+    for c in cases:
+        if c["request"].get("customer_id") == "cust_maria" and c["request"]["payment_id"] == "cc_maria":
+            return c["request"]
+    raise Fail("в control_cases.json нет контрольного случая Марии (payment_id cc_maria)")
+
+
+def request(base: dict[str, Any], payment_id: str, **over: Any) -> dict[str, Any]:
+    """Копия запроса с новым payment_id и временем «сейчас» (паузы guard считаются от текущего времени,
+    иначе пауза по запросу из образца могла бы уже истечь). Сессия — с тем же сдвигом входа."""
+    req = copy.deepcopy(base)
+    session_over = over.pop("session", {})
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    req.update(over)
+    req["payment_id"] = payment_id
+    req["requested_at"] = _iso(now)
+    req["mode"] = "LIVE"
+    s = dict(req.get("session") or {})
+    s["session_id"] = f"ses_{payment_id}"
+    s["login_at"] = _iso(now - timedelta(minutes=3))
+    s.update(session_over)
+    req["session"] = s
+    return req
+
+
+def pid(name: str) -> str:
+    return f"e2e_{name}_{RUN}"
+
+
+def pay(req: dict[str, Any]) -> Resp:
+    return demo("POST", "/api/bank/v1/payments", req)
+
+
+def view_of(data: Any) -> dict[str, Any]:
+    if isinstance(data, dict) and isinstance(data.get("payment"), dict):
+        return data["payment"]
+    if not isinstance(data, dict):
+        raise Fail(f"ответ по платежу не объект: {data!r}"[:300])
+    return data
+
+
+def short(v: dict[str, Any]) -> str:
+    codes = ",".join(str(r.get("code")) for r in (v.get("show") or {}).get("reasons") or [])
+    return (f"decision={v.get('decision')} applied={v.get('applied_action')} status={v.get('status')} "
+            f"mode={v.get('mode')} passes={v.get('passes')}" + (f" reasons=[{codes}]" if codes else ""))
+
+
+def cases_for(payment_id: str, status: str | None = None) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    offset = 0
+    while True:
+        q = {"offset": offset, "limit": 200}
+        if status:
+            q["status"] = status
+        page = ok(demo("GET", "/api/operator/v1/cases?" + urllib.parse.urlencode(q)), "GET cases")
+        items = page.get("items") or []
+        out += [c for c in items if c.get("payment_id") == payment_id]
+        offset += len(items)
+        total = page.get("total")
+        if not items or (isinstance(total, int) and offset >= total) or len(items) < 200:
+            return out
+
+
+def open_cases(payment_id: str) -> list[dict[str, Any]]:
+    return [c for c in cases_for(payment_id) if c.get("status") != "RESOLVED"]
+
+
+def resolve(case_id: str, decision: str, comment: str) -> dict[str, Any]:
+    ok(demo("POST", f"/api/operator/v1/cases/{case_id}/assign", {}), f"assign {case_id}")
+    return ok(demo("POST", f"/api/operator/v1/cases/{case_id}/resolve",
+                   {"decision": decision, "comment": comment}), f"resolve {case_id} {decision}")
+
+
+# ---------------------------------------------------------------------------
+# Сценарии
+# ---------------------------------------------------------------------------
+
+STATE: dict[str, Any] = {}
+
+
+def s_honest() -> str:
+    """Честный платёж привычному получателю: Мария, 55 EUR аптеке из своей истории, своё устройство."""
+    req = request(maria_template(), pid("honest"), amount=55.0,
+                  creditor_iban="CY31002001280000000000000110", creditor_name="Pharmacy Kyriakou",
+                  payment_type="SEPA_CT", device_id="dev_maria",
+                  session={"payee_added_in_session": False, "iban_pasted": False, "on_active_call": None})
+    v = view_of(ok(pay(req), "POST payments (честный)"))
+    note = short(v)
+    if v.get("applied_action") == "WARN" and not v.get("passes"):
+        v = view_of(ok(demo("POST", f"/api/bank/v1/payments/{req['payment_id']}/confirm"), "confirm WARN"))
+        note += f" → confirm → status={v.get('status')}"
+    expect(v.get("applied_action") in ("ALLOW", "WARN"), f"платёж остановлен: {note}")
+    expect(v.get("passes") is True, f"платёж не проходит: {note}")
+    ex = v.get("execution") or {}
+    expect(ex.get("status") == "SIMULATED", f"исполнение банка не SIMULATED: {ex!r} ({note})")
+    return f"{note} execution={ex.get('status')}"
+
+
+def s_maria() -> str:
+    """Контрольный случай Марии → остановлен → «ускорить» → оператор hold → fraud_confirmed."""
+    req = request(maria_template(), pid("maria"))
+    STATE["maria_req"] = req
+    p = req["payment_id"]
+    v = view_of(ok(pay(req), "POST payments (Мария)"))
+    notes = [short(v)]
+    expect(v.get("applied_action") in ("COOLING_OFF", "HOLD"),
+           f"ожидалась пауза или задержка: {notes[0]}")
+    expect(v.get("passes") is False, f"остановленный платёж проходит: {notes[0]}")
+    expect("execution" not in v, f"банк начал исполнение остановленного платежа: {v.get('execution')!r}")
+
+    # «Ускорить»: в паузе — кейс REVIEW_REQUEST; в HOLD guard отказывает (409), кейс PAYMENT_HOLD уже в очереди.
+    rr = demo("POST", f"/api/bank/v1/payments/{p}/review-request")
+    if v["applied_action"] == "COOLING_OFF":
+        data = ok(rr, "review-request")
+        review_id = data.get("case_id")
+        expect(bool(review_id), f"review-request без case_id: {data!r}")
+        kinds = {c["case_id"]: c.get("kind") for c in open_cases(p)}
+        expect(kinds.get(review_id) == "REVIEW_REQUEST", f"кейс {review_id} не REVIEW_REQUEST в очереди: {kinds}")
+        notes.append(f"ускорить → кейс {review_id} REVIEW_REQUEST")
+        hold_case = review_id
+    else:
+        expect(rr.status == 409, f"review-request в HOLD: ожидался 409, {rr.brief(200)}")
+        held = [c for c in open_cases(p) if c.get("kind") == "PAYMENT_HOLD"]
+        expect(bool(held), "платёж в HOLD, но кейса PAYMENT_HOLD в очереди нет")
+        hold_case = held[0]["case_id"]
+        notes.append(f"ускорить → 409 (в HOLD только оператор), кейс {hold_case} PAYMENT_HOLD")
+
+    r1 = resolve(hold_case, "hold", "e2e: задержать до проверки")
+    v = view_of(ok(demo("GET", f"/api/bank/v1/payments/{p}"), "GET payment после hold"))
+    expect(v.get("applied_action") == "HOLD" and v.get("passes") is False, f"после hold: {short(v)}")
+    expect((r1.get("case") or {}).get("status") == "RESOLVED", f"кейс hold не решён: {r1.get('case')!r}"[:300])
+    notes.append(f"hold → {v.get('status')}")
+
+    queue = [c for c in open_cases(p) if c.get("kind") in ("PAYMENT_HOLD", "ALARMING_ANSWER")]
+    expect(bool(queue), "после hold у платежа нет открытого кейса PAYMENT_HOLD")
+    fraud_case = queue[0]["case_id"]
+    r2 = resolve(fraud_case, "fraud_confirmed", "e2e: мошенничество подтверждено")
+    sent = r2.get("sent") or {}
+    expect(sent.get("label") == "FRAUD", f"метка FRAUD не ушла в ядро: sent={sent!r} undelivered={r2.get('undelivered')!r}")
+    expect(sent.get("watchlist") is True, f"watchlist не ушёл в ядро: sent={sent!r} undelivered={r2.get('undelivered')!r}")
+    v = view_of(ok(demo("GET", f"/api/bank/v1/payments/{p}"), "GET payment после fraud_confirmed"))
+    expect(v.get("status") == "REJECTED" and v.get("passes") is False, f"после fraud_confirmed: {short(v)}")
+    notes.append(f"fraud_confirmed ({fraud_case}) → {v.get('status')}, label=FRAUD")
+    STATE["fraud_case"] = fraud_case
+
+    # Ядро: запись watchlist по этому кейсу
+    wl = ok(core("GET", "/v1/watchlist", READ_KEY), "GET /v1/watchlist")
+    entries = [e for e in wl.get("items") or [] if e.get("case_id") == fraud_case and e.get("active", True)]
+    expect(bool(entries), f"в watchlist нет активной записи по кейсу {fraud_case}: "
+                          f"{[(e.get('case_id'), e.get('subject_type')) for e in wl.get('items') or []]}")
+    notes.append(f"watchlist {entries[0].get('entry_id')} ({entries[0].get('subject_type')})")
+
+    # Ядро: аудит и цепочка
+    actions: dict[str, int] = {}
+    cursor = None
+    for _ in range(100):
+        page = ok(core("GET", "/v1/audit", ADMIN_KEY, params={"cursor": cursor}), "GET /v1/audit")
+        for e in page.get("items") or []:
+            actions[e.get("action")] = actions.get(e.get("action"), 0) + 1
+        cursor = page.get("next_cursor")
+        if not cursor:
+            break
+    missing = [a for a in ("decision", "mode", "watchlist") if a not in actions]
+    expect(not missing, f"в аудите нет событий {missing}; есть {actions}")
+    ver = ok(core("GET", "/v1/audit/verify", ADMIN_KEY), "GET /v1/audit/verify")
+    expect(ver.get("ok") is True, f"цепочка аудита повреждена: {ver!r}"[:300])
+    notes.append(f"audit {sum(actions.values())} событий ({', '.join(f'{k}:{n}' for k, n in sorted(actions.items()))}), "
+                 f"verify ok checked={ver.get('checked')}")
+    return "; ".join(notes)
+
+
+def s_watchlist_repeat() -> str:
+    """Тот же получатель, другой клиент (Андреас, своё устройство, без сигналов сессии) → HOLD по watchlist."""
+    base = STATE.get("maria_req") or request(maria_template(), "x")
+    req = request(base, pid("wl_repeat"), customer_id="cust_andreas", debtor_account_id="acc_andreas_biz",
+                  amount=2000.0, payment_type="SEPA_CT", device_id="dev_andreas",
+                  session={"payee_added_in_session": True, "iban_pasted": False, "on_active_call": None})
+    v = view_of(ok(pay(req), "POST payments (повтор на получателя из watchlist)"))
+    note = short(v)
+    expect(v.get("applied_action") == "HOLD", f"ожидался HOLD по watchlist: {note}")
+    expect(v.get("passes") is False, f"платёж проходит: {note}")
+    codes = [str(r.get("code")) for r in (v.get("show") or {}).get("reasons") or []]
+    hint = "" if any("WATCHLIST" in c.upper() for c in codes) else " (кода WATCHLIST среди причин нет)"
+    return note + hint
+
+
+def s_shadow() -> str:
+    """SHADOW: тот же рискованный платёж → decision высокий, applied_action ALLOW, проходит, без состояния."""
+    r = core("PUT", "/v1/settings/mode", ADMIN_KEY, {"mode": "SHADOW", "reason": "e2e: тень"})
+    ok(r, "PUT /v1/settings/mode SHADOW")
+    m = ok(core("GET", "/v1/settings/mode", READ_KEY), "GET /v1/settings/mode")
+    expect(m.get("mode") == "SHADOW", f"режим не SHADOW: {m!r}"[:300])
+    req = request(STATE.get("maria_req") or maria_template(), pid("shadow"))
+    v = view_of(ok(pay(req), "POST payments (SHADOW)"))
+    note = short(v)
+    expect(v.get("decision") in STOPPING, f"решение ядра не высокое: {note}")
+    expect(v.get("applied_action") == "ALLOW", f"applied_action не ALLOW: {note}")
+    expect(v.get("mode") == "SHADOW", f"mode не SHADOW: {note}")
+    expect(v.get("passes") is True, f"платёж не проходит: {note}")
+    expect(v.get("status") == "ALLOWED", f"guard завёл состояние остановки: {note}")
+    expect(not cases_for(req["payment_id"]), "в SHADOW у платежа появился кейс")
+    g = demo("GET", f"/api/bank/v1/payments/{req['payment_id']}")
+    expect(g.status == 404, f"guard хранит состояние ALLOW-платежа: {g.brief(200)}")
+    rec = ok(core("GET", "/v1/decisions", READ_KEY, params={"payment_id": req["payment_id"]}), "GET /v1/decisions")
+    items = rec.get("items") or []
+    expect(bool(items), "в журнале ядра нет решения SHADOW-платежа")
+    expect(items[0].get("mode") == "SHADOW" and items[0].get("applied_action") == "ALLOW",
+           f"журнал ядра: mode={items[0].get('mode')} applied={items[0].get('applied_action')}")
+    ex = (v.get("execution") or {}).get("status")
+    return f"{note} execution={ex}; журнал: mode=SHADOW applied=ALLOW"
+
+
+def s_reads() -> str:
+    """Маршруты чтения ядра ключом чтения."""
+    out = []
+    d = ok(core("GET", "/v1/decisions", READ_KEY, params={"limit": 50}), "GET /v1/decisions")
+    expect(len(d.get("items") or []) > 0, "GET /v1/decisions: пусто")
+    out.append(f"decisions={len(d['items'])}")
+    ts = ok(core("GET", "/v1/monitoring/timeseries", READ_KEY), "GET /v1/monitoring/timeseries")
+    out.append(f"timeseries: {sorted(ts)[:6] if isinstance(ts, dict) else type(ts).__name__}")
+    st = ok(core("GET", "/v1/settings", READ_KEY), "GET /v1/settings")
+    expect(bool(st), "GET /v1/settings: пустой ответ")
+    out.append(f"settings: {sorted(st)[:6] if isinstance(st, dict) else type(st).__name__}")
+    return "; ".join(out)
+
+
+def s_core_down() -> str:
+    """Ядро остановлено → demo-bank/guard отвечают ошибкой, платёж не проходит молча."""
+    expect(CORE_PGID > 0, "E2E_CORE_PGID не задан: нечем остановить ядро")
+    try:
+        os.killpg(CORE_PGID, signal.SIGTERM)
+    except ProcessLookupError:
+        pass
+    deadline = time.time() + 20
+    while time.time() < deadline:
+        try:
+            urllib.request.urlopen(CORE + "/healthz", timeout=1)
+        except Exception:  # noqa: BLE001 — любое отсутствие ответа = ядро лежит
+            break
+        time.sleep(0.3)
+    else:
+        raise Fail("ядро не остановилось за 20 с")
+    req = request(maria_template(), pid("core_down"), amount=55.0,
+                  creditor_iban="CY31002001280000000000000110", creditor_name="Pharmacy Kyriakou",
+                  payment_type="SEPA_CT", device_id="dev_maria",
+                  session={"payee_added_in_session": False, "iban_pasted": False, "on_active_call": None})
+    r = pay(req)
+    body = r.json if isinstance(r.json, dict) else {}
+    expect(r.status >= 500, f"ожидалась ошибка 5xx, получен {r.brief(200)}")
+    expect(body.get("passes") is not True, f"платёж прошёл без ядра: {r.brief(200)}")
+    ex = http("GET", f"{DEMO}/bank/payments/{req['payment_id']}/execution")
+    expect(ex.status == 404, f"банк начал исполнение без решения: {ex.brief(200)}")
+    return f"POST payments → HTTP {r.status} {body.get('error')}; исполнения нет"
+
+
+SCENARIOS: list[tuple[str, Callable[[], str]]] = [
+    ("честный платёж привычному получателю", s_honest),
+    ("Мария: остановка → ускорить → hold → fraud_confirmed", s_maria),
+    ("другой клиент → тот же получатель (watchlist)", s_watchlist_repeat),
+    ("SHADOW: рискованный платёж проходит", s_shadow),
+    ("чтение: decisions, timeseries, settings", s_reads),
+    ("ядро остановлено", s_core_down),  # последним: дальше ядра нет
+]
+
+
+def main() -> int:
+    results: list[dict[str, str]] = []
+    for name, fn in SCENARIOS:
+        t0 = time.time()
+        try:
+            detail, status = fn(), "PASS"
+        except Fail as e:
+            detail, status = str(e), "FAIL"
+        except Exception as e:  # noqa: BLE001 — неожиданная ошибка сценария тоже FAIL
+            detail, status = f"{type(e).__name__}: {e}", "FAIL"
+            traceback.print_exc(file=sys.stderr)
+        results.append({"scenario": name, "status": status, "detail": detail, "seconds": f"{time.time() - t0:.1f}"})
+        print(f"[{status}] {name}: {detail}", file=sys.stderr, flush=True)
+
+    out = os.environ.get("E2E_RESULTS")
+    if out:
+        with open(out, "w", encoding="utf-8") as f:
+            json.dump(results, f, ensure_ascii=False, indent=2)
+    return 0 if all(r["status"] == "PASS" for r in results) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

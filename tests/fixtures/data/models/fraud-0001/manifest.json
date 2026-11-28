@@ -1,9 +1,9 @@
 {
-  "schema_version": "1.1",
+  "schema_version": "2.0",
   "name": "fraud",
   "version": "fraud-0001",
   "task": "BINARY",
-  "feature_set_version": "fs-1.0",
+  "feature_set_version": "fs-1.1",
   "features": [
     "amount_eur_log",
     "amount_x_p95",
@@ -36,6 +36,12 @@
     "payee_boc_senders_30d",
     "payee_new_senders_48h",
     "payee_mule_score",
+    "supplier_known",
+    "supplier_prior_payments_count",
+    "supplier_days_since_first_payment",
+    "supplier_distinct_ibans_count",
+    "iban_new_for_known_supplier",
+    "supplier_iban_changed_days_ago",
     "age",
     "protection_mode",
     "self_declared_vulnerability",
@@ -97,10 +103,9 @@
     "0",
     "1"
   ],
-  "calibration": "ISOTONIC",
   "metrics": {
-    "log_loss": 0.012544853138501197,
-    "brier": 0.0001868462240292202,
+    "log_loss": 0.011028457386616052,
+    "brier": 0.0001420861153147613,
     "pr_auc": 1.0
   },
   "dataset_id": "ds_0001",

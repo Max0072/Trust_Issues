@@ -148,12 +148,6 @@ class ModelTask(StrEnum):
     MULTICLASS = "MULTICLASS"
 
 
-class CalibrationMethod(StrEnum):
-    ISOTONIC = "ISOTONIC"
-    PLATT = "PLATT"
-    NONE = "NONE"
-
-
 class DecisionMode(StrEnum):
     LIVE = "LIVE"
     SHADOW = "SHADOW"

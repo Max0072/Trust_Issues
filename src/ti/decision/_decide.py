@@ -114,11 +114,9 @@ def decide(
     if snapshot.payment_id != request.payment_id:
         raise ValueError(f"снимок {snapshot.payment_id} не относится к платежу {request.payment_id}")
     own = facts.is_own_account
-    if fraud is None and not own and not snapshot.degraded:
-        raise ValueError(
-            f"{request.payment_id}: нет оценки модели 1; допустимо только для своего счёта "
-            "или при деградации (snapshot.degraded)"
-        )
+    if fraud is None and not own:
+        raise ValueError(f"{request.payment_id}: нет оценки модели 1; без неё решение принимается только "
+                         "для перевода на свой счёт")
     _check_prediction(fraud, ModelName.FRAUD, config.models.fraud)
     _check_prediction(scam_type, ModelName.SCAM_TYPE, config.models.scam_type)
 
@@ -129,7 +127,8 @@ def decide(
     if out.watchlist_hit:
         reasons = [_rule_reason(ReasonCode.PAYEE_ON_WATCHLIST), *reasons]
 
-    degraded = bool(snapshot.degraded or (fraud is None and not own))
+    # DecisionRecord.degraded: часть данных о клиенте не нашлась (snapshot.missing); модели вызывались
+    degraded = bool(snapshot.missing)
     shadow = config.mode == DecisionMode.SHADOW or request.mode == DecisionMode.SHADOW
     did = decision_id or f"dec_{uuid.uuid4().hex[:16]}"
     flow = choose_flow(config, scam_type)
@@ -147,7 +146,6 @@ def decide(
         model_version=format_model_version(config.models, config.version),
         mode=DecisionMode.SHADOW if shadow else DecisionMode.LIVE,
         latency_ms=0,
-        degraded=degraded,
         **intervention_fields(action, config, created_at),
     )
     return DecisionRecord(
@@ -275,7 +273,7 @@ def check_control_case(
         f"risk_score={record.decision.risk_score:.4f}{thr_text}, по порогам {record.threshold_action}, "
         f"сегмент {record.segment}, правила {rules}"
         + (", holdout" if record.holdout else "")
-        + (", degraded" if record.degraded else "")
+        + (", нет части данных о клиенте" if record.degraded else "")
     )
     return ControlCaseResult(
         case_id=case.case_id,

@@ -1,10 +1,11 @@
 [project]
 name = "demo-bank"
 version = "0.1.0"
-description = "Trust Issues demo bank UI: static client and operator screens, proxy to guard"
+description = "Trust Issues demo bank: client and operator screens, proxy to guard, payment execution in the BoC sandbox"
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
 dependencies = [
+    "ti",
     "fastapi>=0.111",
     "httpx>=0.27",
     "uvicorn>=0.30",
@@ -12,6 +13,10 @@ dependencies = [
 
 [project.scripts]
 demo-bank = "demo_bank.server:main"
+
+[tool.uv.sources]
+# Из ядра используется только адаптер ti.sources.boc (исполнение платежа банком); сервис ядра не вызывается.
+ti = { path = "../..", editable = true }
 
 [dependency-groups]
 dev = [

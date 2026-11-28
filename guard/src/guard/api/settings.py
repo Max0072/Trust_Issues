@@ -59,3 +59,6 @@ class GuardSettings:
                                "стартует только с GUARD_ALLOW_NO_AUTH=1")
         if self.auth_enabled and not (self.bank_key and self.operator_key):
             raise RuntimeError("нужны оба ключа: GUARD_BANK_KEY и GUARD_OPERATOR_KEY")
+        if self.bank_key and self.operator_key and self.bank_key == self.operator_key:
+            raise RuntimeError("GUARD_BANK_KEY и GUARD_OPERATOR_KEY совпадают: ключ банка открыл бы маршруты "
+                               "оператора; задайте разные ключи")

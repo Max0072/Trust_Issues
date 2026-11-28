@@ -18,6 +18,7 @@ from typing import Annotated, Any, Callable
 
 from fastapi import Depends, Header, Request
 
+from ti import audit
 from ti.api.service import Scope, Service
 
 
@@ -42,21 +43,29 @@ _FORBIDDEN = {
 }
 
 
-def require(scope: Scope) -> Callable[..., Service]:
-    """Зависимость: заголовок X-API-Key с правами не ниже ``scope`` (read < data < admin)."""
+def require(scope: Scope) -> Callable[..., Any]:
+    """Зависимость: заголовок X-API-Key с правами не ниже ``scope`` (read < data < admin).
 
-    def dep(
+    Заодно — кто действует, для аудита (``ti.audit.CALLER``): роль ключа (read | data | admin; без
+    авторизации — уровень маршрута) и заголовок ``X-Actor``. Зависимость асинхронная: значение ставится
+    в контексте запроса, а синхронный маршрут выполняется в пуле потоков с копией этого контекста —
+    все записи аудита маршрута (реестр, watchlist, режим, конфигурация …) берут роль и имя отсюда."""
+
+    async def dep(
         request: Request,
         x_api_key: Annotated[str | None, Header(alias="X-API-Key")] = None,
+        x_actor: Annotated[str | None, Header(alias="X-Actor")] = None,
     ) -> Service:
         svc = get_service(request)
-        if not svc.auth.enabled:
-            return svc
-        ok = svc.auth.allows(x_api_key, scope)
-        if ok is None:
-            raise ApiError(401, "unauthorized", "нужен верный заголовок X-API-Key")
-        if not ok:
-            raise ApiError(403, "forbidden", _FORBIDDEN[scope])
+        role: str = scope
+        if svc.auth.enabled:
+            ok = svc.auth.allows(x_api_key, scope)
+            if ok is None:
+                raise ApiError(401, "unauthorized", "нужен верный заголовок X-API-Key")
+            if not ok:
+                raise ApiError(403, "forbidden", _FORBIDDEN[scope])
+            role = svc.auth.scope_of(x_api_key) or scope
+        audit.CALLER.set(audit.Caller(role=role, name=(x_actor or None) and x_actor[:100]))
         return svc
 
     dep.__name__ = f"require_{scope}"
@@ -66,7 +75,7 @@ def require(scope: Scope) -> Callable[..., Service]:
 require_read = require("read")
 """Маршруты чтения (GET, кроме отдающих секреты и требующих администратора): любой из трёх ключей."""
 require_data = require("data")
-"""Загрузка данных, /v1/decision, ответы, исходы: ключ данных или администратора."""
+"""Загрузка данных, /v1/decisions, ответы, исходы: ключ данных или администратора."""
 require_admin = require("admin")
 """Одобрение моделей, конфигурация, режим, обучение: только ключ администратора."""
 

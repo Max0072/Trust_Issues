@@ -15,14 +15,13 @@ from ti.contracts.features import ACCOUNT_FEATURES, FEATURE_SET_VERSION, PAYMENT
 from ti.contracts.reasons import REASON_CATALOG
 from ti.contracts.versions import ARTIFACT_SCHEMA_VERSIONS
 
-# Файл → модель. Шесть артефактов + вход/выход /v1/decision + служебные.
+# Файл → модель. Шесть артефактов + вход/выход /v1/decisions + служебные.
 SCHEMA_MODELS: dict[str, type[BaseModel]] = {
     "dataset_manifest.json": A.DatasetManifest,
     "validation_report.json": A.ValidationReport,
     "control_cases.json": A.ControlCaseSet,
     "feature_table_manifest.json": A.FeatureTableManifest,
     "model_package_manifest.json": A.ModelPackageManifest,
-    "model_calibrator.json": A.Calibrator,
     "model_report.json": A.TrainingReport,
     "decision_config.json": A.DecisionConfig,
     "decision_record.json": A.DecisionRecord,

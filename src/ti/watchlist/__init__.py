@@ -19,7 +19,7 @@ import threading
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Iterable, Literal
+from typing import Callable, Iterable, Literal
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
@@ -149,7 +149,9 @@ def add(
     now: datetime | None = None,
 ) -> AddResult:
     """Внести запись. Та же (субъект, reference), уже действующая, → прежняя запись, created=False.
-    Снятую запись можно внести снова: это новая запись с новым entry_id."""
+    Снятую запись можно внести снова: это новая запись с новым entry_id. ``entry_id`` выводится из
+    исходного значения, поэтому повтор после удаления субъекта находит его обезличенную запись
+    (она действует: :class:`WatchlistIndex` ищет и по псевдониму)."""
     subject_type, subject_id = resolve_subject(body, iban_hash_key=iban_hash_key, journal=journal)
     ref = body.reference
     for n in range(1, 1000):
@@ -193,10 +195,19 @@ def iter_entries(store: WatchlistStore, *, include_removed: bool = False) -> Ite
         cursor = page.next_cursor
 
 
-class WatchlistIndex:
-    """Действующие записи для проверки платежа: по счёту BoC и по хешу IBAN (с reference или без)."""
+Alias = Callable[[str], str]
+"""Псевдоним идентификатора (тот же, которым удаление субъекта заменяет его в записях watchlist)."""
 
-    def __init__(self, entries: Iterable[WatchlistEntry]) -> None:
+
+class WatchlistIndex:
+    """Действующие записи для проверки платежа: по счёту BoC и по хешу IBAN (с reference или без).
+
+    ``alias`` — псевдоним идентификатора: после удаления субъекта (``ti.audit``) его записи watchlist
+    остаются, а ``subject_id`` в них заменён псевдонимом. Платёж проверяется и по самому значению,
+    и по его псевдониму, поэтому такие записи продолжают срабатывать."""
+
+    def __init__(self, entries: Iterable[WatchlistEntry], *, alias: Alias | None = None) -> None:
+        self.alias = alias
         self.accounts: dict[str, WatchlistEntry] = {}
         self.ibans: dict[str, WatchlistEntry] = {}
         self.iban_refs: dict[str, list[WatchlistEntry]] = {}
@@ -217,7 +228,15 @@ class WatchlistIndex:
         self, *, iban_hash: str | None, account_id: str | None, remittance_info: str | None = None
     ) -> WatchlistEntry | None:
         """Запись, под которую попадает платёж; None — нет. Запись «IBAN + reference» срабатывает,
-        только если reference есть в назначении платежа (без учёта регистра и лишних пробелов)."""
+        только если reference есть в назначении платежа (без учёта регистра и лишних пробелов).
+        Каждое значение ищется как есть, затем по псевдониму (``alias``)."""
+        hit = self._match(iban_hash, account_id, remittance_info)
+        if hit is None and self.alias is not None and (iban_hash or account_id):
+            hit = self._match(self.alias(iban_hash) if iban_hash else None,
+                              self.alias(account_id) if account_id else None, remittance_info)
+        return hit
+
+    def _match(self, iban_hash: str | None, account_id: str | None, remittance_info: str | None) -> WatchlistEntry | None:
         if account_id and account_id in self.accounts:
             return self.accounts[account_id]
         if not iban_hash:
@@ -235,9 +254,10 @@ class WatchlistCache:
     """Индекс в памяти процесса: перечитывается после записи через этот процесс (``invalidate``)
     и не реже чем раз в ``ttl_s`` секунд (запись другим процессом в то же хранилище)."""
 
-    def __init__(self, store: WatchlistStore, *, ttl_s: float = 15.0) -> None:
+    def __init__(self, store: WatchlistStore, *, ttl_s: float = 15.0, alias: Alias | None = None) -> None:
         self.store = store
         self.ttl_s = ttl_s
+        self.alias = alias
         self._lock = threading.Lock()
         self._index: WatchlistIndex | None = None
         self._loaded = 0.0
@@ -249,13 +269,14 @@ class WatchlistCache:
     def index(self) -> WatchlistIndex:
         with self._lock:
             if self._index is None or time.monotonic() - self._loaded > self.ttl_s:
-                self._index = WatchlistIndex(iter_entries(self.store))
+                self._index = WatchlistIndex(iter_entries(self.store), alias=self.alias)
                 self._loaded = time.monotonic()
             return self._index
 
 
 __all__ = [
     "AddResult",
+    "Alias",
     "WatchlistAdd",
     "WatchlistCache",
     "WatchlistError",

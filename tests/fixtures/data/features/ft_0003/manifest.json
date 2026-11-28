@@ -2,7 +2,7 @@
   "schema_version": "1.0",
   "feature_table_id": "ft_0003",
   "subject": "ACCOUNT",
-  "feature_set_version": "fs-1.0",
+  "feature_set_version": "fs-1.1",
   "dataset_id": "ds_0001",
   "created_at": "2026-11-27T06:00:00Z",
   "key_columns": [
@@ -32,8 +32,7 @@
     "age",
     "employment_status",
     "income_band",
-    "customer_type",
-    "analyst_dismissed_days"
+    "customer_type"
   ],
   "categorical_features": [
     "employment_status",

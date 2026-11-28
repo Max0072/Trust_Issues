@@ -1,6 +1,6 @@
 """guard.cases — одна очередь оператора.
 
-Источники: платёж в HOLD, тревожный ответ клиента, алерт ядра по дропу (POST /cases),
+Источники: платёж в HOLD, тревожный ответ клиента, алерт ядра по дропу (POST /v1/cases),
 запрос клиента «ускорить паузу» (кейс строит guard.support). Чистые функции: создать, назначить,
 решить кейс и вывести из решения действие с платежом, метку и запись watchlist для ядра.
 """
@@ -17,6 +17,7 @@ from guard.contracts import (
     CaseKind,
     CaseStatus,
     Conflict,
+    Forbidden,
     GuardError,
     LabelRow,
     MuleAlert,
@@ -54,7 +55,7 @@ def payment_case(case_id: str, kind: CaseKind, payment: StoppedPayment, now: dat
         decision_id=payment.decision_id, priority=BASE_PRIORITY[kind], created_at=now, updated_at=now,
         event_time=payment.requested_at, risk_score=payment.risk_score, reasons=list(payment.reasons),
         scam_type_guess=payment.scam_type_guess, amount=payment.amount, currency=payment.currency,
-        core_decision=payment.core_decision,
+        core_decision=payment.core_decision, payment_action=payment.action,
         summary=f"{payment.amount:.2f} {payment.currency}, решение ядра {payment.core_decision.value}",
     )
 
@@ -86,11 +87,32 @@ def check_decision(case: Case, decision: OperatorDecision) -> None:
         raise GuardError(f"решение {decision.value} недопустимо для кейса {case.kind.value}; допустимо: {allowed}")
 
 
-def resolve(case: Case, decision: OperatorDecision, operator: str, comment: str, now: datetime) -> Case:
+def check_operator(case: Case, operator: str, takeover: bool) -> str | None:
+    """Решить кейс может его исполнитель; кейс без исполнителя — любой оператор. Чужой кейс —
+    только с ``takeover=True`` (Forbidden, 403, иначе). Возвращает, у кого кейс перехвачен."""
+    if case.assignee is None or case.assignee == operator:
+        return None
+    if not takeover:
+        raise Forbidden(f"кейс {case.case_id} назначен на {case.assignee}; решить может он, "
+                        "либо передайте takeover=true (будет записано в журнал)")
+    return case.assignee
+
+
+def resolve(case: Case, decision: OperatorDecision, operator: str, comment: str, now: datetime,
+            takeover_from: str | None = None) -> Case:
     check_decision(case, decision)
-    res = Resolution(decision=decision, operator=operator, comment=comment, at=now)
+    res = Resolution(decision=decision, operator=operator, comment=comment, at=now, takeover_from=takeover_from)
+    assignee = operator if takeover_from is not None else (case.assignee or operator)
     return case.model_copy(update={"status": CaseStatus.RESOLVED, "resolution": res, "updated_at": now,
-                                   "assignee": case.assignee or operator})
+                                   "assignee": assignee})
+
+
+def auto_close(case: Case, reason: str, now: datetime) -> Case:
+    """Закрыть кейс без решения оператора: платёж отменён клиентом или истёк."""
+    if case.status == CaseStatus.RESOLVED:
+        return case
+    res = Resolution(operator="guard", comment=reason, at=now, auto=True)
+    return case.model_copy(update={"status": CaseStatus.RESOLVED, "resolution": res, "updated_at": now})
 
 
 _PAYMENT_OP = {

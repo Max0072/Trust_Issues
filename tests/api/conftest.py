@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 from pathlib import Path
 from typing import Iterator
 
@@ -36,6 +37,23 @@ def settings(tmp_path: Path) -> Settings:
 
 @pytest.fixture
 def client(settings: Settings) -> Iterator[TestClient]:
+    """Сервис без моделей: решения → 503 not_ready, остальное работает."""
     app = create_app(settings, AuthConfig(data_key=DATA_KEY, admin_key=ADMIN_KEY))
+    with TestClient(app) as c:
+        yield c
+
+
+@pytest.fixture
+def released(tmp_path: Path) -> Settings:
+    """Существующая установка: данные образца, выпуск 0001 действует, режима в состоянии ещё нет."""
+    root = tmp_path / "data"
+    shutil.copytree(FIX / "data", root)
+    return Settings(data_root=root, iban_hash_key=IBAN_KEY)
+
+
+@pytest.fixture
+def ready_client(released: Settings) -> Iterator[TestClient]:
+    """Сервис с выпущенными моделями образца: решения принимаются."""
+    app = create_app(released, AuthConfig(data_key=DATA_KEY, admin_key=ADMIN_KEY))
     with TestClient(app) as c:
         yield c

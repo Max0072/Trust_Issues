@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import re
 from dataclasses import asdict, dataclass, field, replace
 from enum import StrEnum
 from pathlib import Path
@@ -108,6 +109,14 @@ S, I, F, B, DT, D, J = (
 _SERVICE = (
     _c("event_time", DT, description="Когда событие случилось (UTC)"),
     _c("known_at", DT, description="Когда банк узнал и мог использовать (UTC), >= event_time"),
+)
+
+# Реквизиты поставщика (payees, payments). При commit → supplier_id_hash (см. SUPPLIER_COLUMNS).
+_SUPPLIER_IDS = (
+    _c("supplier_tin", S, required=False, description="ИНН поставщика (TIN); при commit → supplier_id_hash"),
+    _c("supplier_vat", S, required=False, description="VAT-номер поставщика; при commit → supplier_id_hash"),
+    _c("supplier_reg_no", S, required=False,
+       description="Регистрационный номер компании; при commit → supplier_id_hash"),
 )
 
 # ---------------------------------------------------------------------------
@@ -214,7 +223,7 @@ PAYEES = EntitySpec(
         _c("customer_id", S),
         _c("iban", S, description="Открытый IBAN; при commit → iban_hash"),
         _c("name", S),
-        _c("bank_bic", S),
+        _c("bank_bic", S, required=False, description="Необязательно (B2B-выгрузки часто без BIC)"),
         _c("bank_country", S, description="ISO 3166, из IBAN"),
         _c("institution_type", S, enum=E.InstitutionType),
         _c("first_paid_at", DT, required=True, nullable=True, description="null = новый получатель"),
@@ -223,6 +232,7 @@ PAYEES = EntitySpec(
         _c("is_own_account", B),
         _c("created_at", DT, required=False, description="Когда получатель добавлен"),
         _c("name_type", S, required=False, enum=E.PayeeNameType),
+        *_SUPPLIER_IDS,
         *_SERVICE,
     ),
 )
@@ -280,13 +290,14 @@ PAYMENTS = EntitySpec(
         _c("vop_result", S, enum=E.VopResult),
         _c("vop_overridden", B),
         _c("channel", S, enum=E.Channel),
-        _c("device_id", S),
-        _c("session_id", S),
+        _c("device_id", S, required=False, description="Необязательно (B2B): пропуск → признаки устройства NaN"),
+        _c("session_id", S, required=False, description="Необязательно (B2B): пропуск → признаки сессии NaN"),
         _c("requested_at", DT),
         _c("mode", S, required=False, enum=E.DecisionMode),
         _c("bank_fraud_score", F, required=False),
         _c("outcome", S, required=False, enum=E.PaymentOutcome),
         _c("transaction_id", S, required=False, description="Проводка, если платёж исполнен"),
+        *_SUPPLIER_IDS,
         *_SERVICE,
     ),
 )
@@ -392,14 +403,106 @@ def iban_bank_code(iban: str) -> str:
     return f"{country}:{n[4 : 4 + length]}"
 
 
+# ---------------------------------------------------------------------------
+# Поставщик: ключ для признаков модели 1 (supplier_*)
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class SupplierColumns:
+    """Откуда в сущности берутся реквизиты поставщика и куда пишутся их хеши (stored-форма)."""
+
+    id_columns: tuple[str, ...]
+    """Колонки реквизитов в порядке приоритета (первый непустой — ключ)."""
+    name_column: str
+    """Имя получателя: запасной ключ, если реквизитов нет."""
+    id_hash: str | None
+    name_hash: str
+
+
+SUPPLIER_ID_FIELDS: tuple[str, ...] = ("supplier_tin", "supplier_vat", "supplier_reg_no")
+SUPPLIER_ID_HASH = "supplier_id_hash"
+SUPPLIER_NAME_HASH = "supplier_name_hash"
+
+SUPPLIER_COLUMNS: dict[str, SupplierColumns] = {
+    "payees": SupplierColumns(SUPPLIER_ID_FIELDS, "name", SUPPLIER_ID_HASH, SUPPLIER_NAME_HASH),
+    "payments": SupplierColumns(SUPPLIER_ID_FIELDS, "creditor_name", SUPPLIER_ID_HASH, SUPPLIER_NAME_HASH),
+    "transactions": SupplierColumns((), "counterparty_name", None, SUPPLIER_NAME_HASH),
+}
+
+# Правовая форма в имени поставщика: не часть ключа («Olive Supplies Ltd» = «OLIVE SUPPLIES»).
+_LEGAL_FORMS: frozenset[str] = frozenset({
+    "ltd", "limited", "llc", "plc", "inc", "co", "company", "corp", "corporation", "sa", "ag", "gmbh",
+    "bv", "srl", "llp", "lp", "oy", "ab", "as", "nv", "spa", "sarl", "λτδ", "εταιρεια", "εταιρία", "ооо",
+})
+
+
+def normalize_supplier_id(value: object) -> str | None:
+    """Реквизит без пробелов, пунктуации и регистра (``CY 1234-5678 X`` → ``CY12345678X``)."""
+    if value is None:
+        return None
+    s = re.sub(r"[\W_]", "", str(value)).upper()
+    return s or None
+
+
+def normalize_supplier_name(name: object) -> str | None:
+    """Имя без правовой формы, регистра, пунктуации и пробелов (``Olive Supplies Ltd.`` → ``olivesupplies``)."""
+    if name is None:
+        return None
+    words = re.findall(r"\w+", str(name).lower())
+    s = "".join(w for w in words if w not in _LEGAL_FORMS)
+    return s or None
+
+
+def supplier_id(*values: object) -> str | None:
+    """Первый непустой нормализованный реквизит (TIN, VAT, рег. номер — в этом порядке)."""
+    for v in values:
+        n = normalize_supplier_id(v)
+        if n:
+            return n
+    return None
+
+
+def hash_supplier_key(kind: str, value: str, key: bytes) -> str:
+    """HMAC-SHA256 ключом банка, как :func:`hash_iban`. ``kind`` — ``id`` или ``name``.
+    Формат: ``sk_`` + 32 hex."""
+    digest = hmac.new(key, f"supplier-{kind}:{value}".encode(), hashlib.sha256).hexdigest()
+    return "sk_" + digest[:32]
+
+
+def supplier_hashes(
+    tin: object, vat: object, reg_no: object, name: object, key: bytes
+) -> tuple[str | None, str | None]:
+    """(supplier_id_hash, supplier_name_hash) по реквизитам и имени; None — нет данных.
+
+    Ключ поставщика для признаков — ``supplier_id_hash``, если он есть, иначе ``supplier_name_hash``
+    (см. ti.features: при сравнении двух событий реквизиты сравниваются, когда они есть у обоих)."""
+    sid = supplier_id(tin, vat, reg_no)
+    sname = normalize_supplier_name(name)
+    return (
+        hash_supplier_key("id", sid, key) if sid else None,
+        hash_supplier_key("name", sname, key) if sname else None,
+    )
+
+
 def stored_spec(entity: str) -> EntitySpec:
-    """Схема сущности в версии датасета: IBAN-колонки заменены хешем и производными."""
+    """Схема сущности в версии датасета: IBAN-колонки заменены хешем и производными,
+    реквизиты поставщика — хешами ``supplier_id_hash`` / ``supplier_name_hash`` (необязательные)."""
     spec = ENTITY_SPECS[entity]
-    mapping = IBAN_COLUMNS.get(entity)
-    if not mapping:
+    mapping = IBAN_COLUMNS.get(entity, {})
+    sup = SUPPLIER_COLUMNS.get(entity)
+    if not mapping and sup is None:
         return spec
     cols: list[ColumnSpec] = []
     for c in spec.columns:
+        if sup is not None and c.name in sup.id_columns:
+            continue
+        if sup is not None and c.name == "event_time":
+            if sup.id_hash:
+                cols.append(_c(sup.id_hash, S, required=False,
+                               description="HMAC первого непустого реквизита поставщика (TIN, VAT, рег. номер)"))
+            cols.append(_c(sup.name_hash, S, required=False,
+                           description=f"HMAC нормализованного {sup.name_column} (без правовой формы)"))
         if c.name not in mapping:
             cols.append(c)
             continue

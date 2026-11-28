@@ -87,7 +87,8 @@ def decide(
 ) -> DecisionRecord:
     """Решение по платежу и запись для журнала.
 
-    ``fraud`` может быть None только при snapshot.facts.is_own_account (иначе ValueError).
+    ``fraud`` может быть None только при snapshot.facts.is_own_account (иначе ValueError): решений
+    без модели 1 («только жёсткие правила») нет. ``DecisionRecord.degraded`` = непустой ``snapshot.missing``.
     Версии ``fraud.model_version``/``scam_type.model_version`` должны совпасть с config.models
     (иначе ContractMismatch). risk_score = fraud.probability (0.0 без модели).
     reasons = fraud.reasons; при watchlist первой идёт Reason(PAYEE_ON_WATCHLIST, 1.0).
@@ -139,7 +140,7 @@ def fit_thresholds(
 
 
 def simulate(payment_table_dir: Path, fraud_scores: pd.DataFrame, config: DecisionConfig) -> ThresholdFitReport:
-    """POST /v1/decision-config/simulate: прогнать конфигурацию на истории без подбора —
+    """POST /v1/settings/decision-config/simulate: прогнать конфигурацию на истории без подбора —
     доли вмешательств по сегментам, HOLD в день, спасённые EUR; превышенные бюджеты —
     в unreachable_budgets и warnings."""
     return _fit.simulate(payment_table_dir, fraud_scores, config)

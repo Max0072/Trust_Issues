@@ -60,7 +60,7 @@
     },
     "ClientQuestion": {
       "additionalProperties": false,
-      "description": "Вопрос сценария для клиента в ответе /v1/decision: текст и коды вариантов ответа.\nПометки «тревожный ответ» здесь нет: её знает только ядро (DecisionConfig.challenge).",
+      "description": "Вопрос сценария для клиента в ответе /v1/decisions: текст и коды вариантов ответа.\nПометки «тревожный ответ» здесь нет: её знает только ядро (DecisionConfig.challenge).",
       "properties": {
         "question_id": {
           "title": "Question Id",
@@ -102,7 +102,7 @@
     },
     "Decision": {
       "additionalProperties": false,
-      "description": "Ответ POST /v1/decision (data-spec.md, «Выходные данные»).\n\nПоля ``questions``, ``expires_after_minutes``, ``expires_at``, ``can_confirm_from`` —\nнеобязательные (журнал 1.3 читается, старые клиенты их игнорируют).",
+      "description": "Ответ POST /v1/decisions (data-spec.md, «Выходные данные»).\n\nПоля ``questions``, ``expires_after_minutes``, ``expires_at``, ``can_confirm_from`` —\nнеобязательные (журнал 1.3 читается, старые клиенты их игнорируют).",
       "properties": {
         "decision_id": {
           "title": "Decision Id",
@@ -170,11 +170,6 @@
           "default": 0,
           "title": "Latency Ms",
           "type": "integer"
-        },
-        "degraded": {
-          "default": false,
-          "title": "Degraded",
-          "type": "boolean"
         },
         "applied_action": {
           "$ref": "#/$defs/PaymentAction"
@@ -400,6 +395,42 @@
           "default": null,
           "title": "Bank Fraud Score"
         },
+        "supplier_tin": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Supplier Tin"
+        },
+        "supplier_vat": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Supplier Vat"
+        },
+        "supplier_reg_no": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Supplier Reg No"
+        },
         "creditor_iban_hash": {
           "anyOf": [
             {
@@ -435,6 +466,30 @@
           ],
           "default": null,
           "title": "Creditor Bank Code"
+        },
+        "supplier_id_hash": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Supplier Id Hash"
+        },
+        "supplier_name_hash": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Supplier Name Hash"
         }
       },
       "required": [
@@ -729,6 +784,7 @@
         "LIMIT_RAISED",
         "BANK_FRAUD_SCORE",
         "SENDER_MULE_SCORE",
+        "SUPPLIER_IBAN_CHANGED",
         "MANY_NEW_SENDERS_48H",
         "PASSTHROUGH_FLOW",
         "VICTIM_INFLOWS",
@@ -918,7 +974,7 @@
   "description": "Одна запись журнала решений (append-only). Снимок всего, что нужно для повтора решения.",
   "properties": {
     "schema_version": {
-      "default": "1.3",
+      "default": "1.5",
       "title": "Schema Version",
       "type": "string"
     },

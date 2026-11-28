@@ -578,10 +578,10 @@
         {
           "name": "bank_bic",
           "type": "string",
-          "required": true,
-          "nullable": false,
+          "required": false,
+          "nullable": true,
           "enum": null,
-          "description": ""
+          "description": "Необязательно (B2B-выгрузки часто без BIC)"
         },
         {
           "name": "bank_country",
@@ -656,6 +656,22 @@
             "UNKNOWN"
           ],
           "description": ""
+        },
+        {
+          "name": "supplier_id_hash",
+          "type": "string",
+          "required": false,
+          "nullable": true,
+          "enum": null,
+          "description": "HMAC первого непустого реквизита поставщика (TIN, VAT, рег. номер)"
+        },
+        {
+          "name": "supplier_name_hash",
+          "type": "string",
+          "required": false,
+          "nullable": true,
+          "enum": null,
+          "description": "HMAC нормализованного name (без правовой формы)"
         },
         {
           "name": "event_time",
@@ -866,6 +882,14 @@
           "description": ""
         },
         {
+          "name": "supplier_name_hash",
+          "type": "string",
+          "required": false,
+          "nullable": true,
+          "enum": null,
+          "description": "HMAC нормализованного counterparty_name (без правовой формы)"
+        },
+        {
           "name": "event_time",
           "type": "datetime",
           "required": true,
@@ -1043,18 +1067,18 @@
         {
           "name": "device_id",
           "type": "string",
-          "required": true,
-          "nullable": false,
+          "required": false,
+          "nullable": true,
           "enum": null,
-          "description": ""
+          "description": "Необязательно (B2B): пропуск → признаки устройства NaN"
         },
         {
           "name": "session_id",
           "type": "string",
-          "required": true,
-          "nullable": false,
+          "required": false,
+          "nullable": true,
           "enum": null,
-          "description": ""
+          "description": "Необязательно (B2B): пропуск → признаки сессии NaN"
         },
         {
           "name": "requested_at",
@@ -1103,6 +1127,22 @@
           "nullable": true,
           "enum": null,
           "description": "Проводка, если платёж исполнен"
+        },
+        {
+          "name": "supplier_id_hash",
+          "type": "string",
+          "required": false,
+          "nullable": true,
+          "enum": null,
+          "description": "HMAC первого непустого реквизита поставщика (TIN, VAT, рег. номер)"
+        },
+        {
+          "name": "supplier_name_hash",
+          "type": "string",
+          "required": false,
+          "nullable": true,
+          "enum": null,
+          "description": "HMAC нормализованного creditor_name (без правовой формы)"
         },
         {
           "name": "event_time",

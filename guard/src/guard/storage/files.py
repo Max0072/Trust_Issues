@@ -6,7 +6,10 @@
   operator_log.jsonl           журнал действий оператора
   counters.json                счётчики идентификаторов
 
-Запись атомарная (временный файл + os.replace), блокировка — в процессе (RLock).
+Запись атомарная (временный файл + os.replace), блокировка — в процессе (RLock). Хранилище
+рассчитано на ОДИН процесс guard: ``transaction()`` — только блокировка, отката нет; несколько
+экземпляров над одной папкой дадут гонки и одинаковые case_id. Postgres — отдельная реализация
+GuardStore с настоящей транзакцией и блокировкой строк.
 """
 
 from __future__ import annotations
@@ -33,12 +36,12 @@ from guard.contracts import (
     queue_order,
 )
 
-_SAFE_ID = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
+_SAFE_ID = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
 M = TypeVar("M", bound=BaseModel)
 
 
 def _safe(value: str) -> str:
-    if not _SAFE_ID.match(value) or value.startswith("."):
+    if not _SAFE_ID.fullmatch(value) or value.startswith("."):
         raise ValueError(f"недопустимый идентификатор: {value!r}")
     return value
 
@@ -89,6 +92,15 @@ class FileStore:
     def put_payment(self, payment: StoppedPayment) -> None:
         self._write(self.root / "payments" / f"{_safe(payment.payment_id)}.json", payment)
 
+    def unsettled_payments(self) -> list[StoppedPayment]:
+        with self._lock:
+            out = []
+            for f in sorted((self.root / "payments").glob("*.json")):
+                p = StoppedPayment.model_validate_json(f.read_text(encoding="utf-8"))
+                if p.final is None or (not p.outcome_reported and p.outcome_rejected is None):
+                    out.append(p)
+            return out
+
     # --- кейсы ---------------------------------------------------------------
     def next_case_id(self) -> str:
         with self._lock:
@@ -123,6 +135,11 @@ class FileStore:
                     continue
                 return c
         return None
+
+    def payment_cases(self, payment_id: str, open_only: bool = True) -> list[Case]:
+        with self._lock:
+            return sorted((c for c in self._all_cases() if c.payment_id == payment_id
+                           and not (open_only and c.status == CaseStatus.RESOLVED)), key=lambda c: c.created_at)
 
     def list_cases(self, flt: CaseFilter, offset: int, limit: int) -> Page[Case]:
         with self._lock:

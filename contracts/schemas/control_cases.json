@@ -178,6 +178,42 @@
           "default": null,
           "title": "Bank Fraud Score"
         },
+        "supplier_tin": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Supplier Tin"
+        },
+        "supplier_vat": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Supplier Vat"
+        },
+        "supplier_reg_no": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Supplier Reg No"
+        },
         "creditor_iban_hash": {
           "anyOf": [
             {
@@ -213,6 +249,30 @@
           ],
           "default": null,
           "title": "Creditor Bank Code"
+        },
+        "supplier_id_hash": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Supplier Id Hash"
+        },
+        "supplier_name_hash": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Supplier Name Hash"
         }
       },
       "required": [
@@ -415,7 +475,7 @@
   "additionalProperties": false,
   "properties": {
     "schema_version": {
-      "default": "1.1",
+      "default": "1.2",
       "title": "Schema Version",
       "type": "string"
     },
