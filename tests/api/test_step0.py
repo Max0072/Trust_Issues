@@ -299,7 +299,7 @@ def test_service_on_postgres_after_migrate(released: Settings, pg_url: str, monk
     sizes = {p: p.stat().st_size for p in log_files}
     with _client(s) as c:
         h = c.get("/healthz", headers=READ).json()
-        assert h["storage"] == "postgres" and h["models_loaded"] is True
+        assert h["storage"] == "postgres" and h["ready"] is True
         c.put("/v1/settings/mode", json={"mode": "SHADOW"}, headers=ADMIN)
         d = c.post("/v1/decisions", json=req(payment_id="pmt_pg_1"), headers=DATA).json()
         assert d["applied_action"] == "ALLOW"

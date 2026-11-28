@@ -218,44 +218,72 @@ def s_honest() -> str:
     return f"{note} execution={ex.get('status')}"
 
 
+def alarming_answers(v: dict[str, Any]) -> list[dict[str, Any]]:
+    """Ответы на вопросы платежа: тревожный вариант, где он есть (по конфигурации решений ядра —
+    клиенту пометка не видна), иначе первый. Ответы только повышают решение."""
+    cfg = ok(core("GET", "/v1/settings/decision-config", READ_KEY), "GET /v1/settings/decision-config")
+    ch = cfg.get("challenge") or {}
+    show = v.get("show") or {}
+    flow = show.get("flow_id") or ch.get("default_flow")
+    alarm = {q.get("question_id"): [o.get("code") for o in q.get("answers") or [] if o.get("alarming")]
+             for q in (ch.get("flows") or {}).get(flow) or []}
+    questions = show.get("questions") or []
+    expect(bool(questions), f"CHALLENGE без вопросов: {short(v)}")
+    now = _iso(datetime.now(timezone.utc))
+    return [{"question_id": q["question_id"], "value": (alarm.get(q["question_id"]) or q["options"])[0],
+             "answered_at": now} for q in questions]
+
+
 def s_maria() -> str:
-    """Контрольный случай Марии → остановлен → «ускорить» → оператор hold → fraud_confirmed."""
+    """Контрольный случай Марии → остановлен (любое останавливающее действие) → по фактическому
+    состоянию до HOLD → оператор fraud_confirmed → метка и watchlist в ядре.
+
+    CHALLENGE — тревожные ответы (повышают до HOLD, кейс ALARMING_ANSWER); COOLING_OFF — «ускорить»
+    (кейс REVIEW_REQUEST) → оператор hold; HOLD — «ускорить» отклоняется (409), кейс уже в очереди."""
     req = request(maria_template(), pid("maria"))
     STATE["maria_req"] = req
     p = req["payment_id"]
     v = view_of(ok(pay(req), "POST payments (Мария)"))
     notes = [short(v)]
-    expect(v.get("applied_action") in ("COOLING_OFF", "HOLD"),
-           f"ожидалась пауза или задержка: {notes[0]}")
-    expect(v.get("passes") is False, f"остановленный платёж проходит: {notes[0]}")
-    expect("execution" not in v, f"банк начал исполнение остановленного платежа: {v.get('execution')!r}")
+    expect(v.get("applied_action") in STOPPING, f"ожидалось останавливающее действие: {notes[0]}")
 
-    # «Ускорить»: в паузе — кейс REVIEW_REQUEST; в HOLD guard отказывает (409), кейс PAYMENT_HOLD уже в очереди.
+    def stopped(v: dict[str, Any], when: str) -> None:
+        expect(v.get("passes") is False, f"{when}: остановленный платёж проходит: {short(v)}")
+        expect("execution" not in v, f"{when}: банк начал исполнение: {v.get('execution')!r}")
+
+    stopped(v, "после решения")
+    for _ in range(4):  # CHALLENGE → HOLD или COOLING_OFF → HOLD; больше шагов не бывает
+        act = v.get("applied_action")
+        if act == "HOLD":
+            break
+        if act == "CHALLENGE":
+            expect(v.get("can_answer") is True, f"CHALLENGE, но ответы не принимаются: {short(v)}")
+            answers = alarming_answers(v)
+            v = view_of(ok(demo("POST", f"/api/bank/v1/payments/{p}/answers", {"answers": answers}), "answers"))
+            stopped(v, "после ответов")
+            expect(RANK.get(v.get("applied_action"), -1) >= RANK["CHALLENGE"], f"ответы понизили решение: {short(v)}")
+            notes.append(f"тревожные ответы ({','.join(a['value'] for a in answers)}) → {v.get('applied_action')}")
+        elif act == "COOLING_OFF":
+            data = ok(demo("POST", f"/api/bank/v1/payments/{p}/review-request"), "review-request")
+            review_id = data.get("case_id")
+            expect(bool(review_id), f"review-request без case_id: {data!r}")
+            kinds = {c["case_id"]: c.get("kind") for c in open_cases(p)}
+            expect(kinds.get(review_id) == "REVIEW_REQUEST", f"кейс {review_id} не REVIEW_REQUEST в очереди: {kinds}")
+            r1 = resolve(review_id, "hold", "e2e: задержать до проверки")
+            expect((r1.get("case") or {}).get("status") == "RESOLVED", f"кейс hold не решён: {r1.get('case')!r}"[:300])
+            v = view_of(ok(demo("GET", f"/api/bank/v1/payments/{p}"), "GET payment после hold"))
+            stopped(v, "после hold")
+            notes.append(f"ускорить → кейс {review_id} REVIEW_REQUEST → hold → {v.get('applied_action')}")
+        else:
+            raise Fail(f"неожиданное состояние: {short(v)}")
+    expect(v.get("applied_action") == "HOLD", f"платёж не дошёл до HOLD: {short(v)}")
+
     rr = demo("POST", f"/api/bank/v1/payments/{p}/review-request")
-    if v["applied_action"] == "COOLING_OFF":
-        data = ok(rr, "review-request")
-        review_id = data.get("case_id")
-        expect(bool(review_id), f"review-request без case_id: {data!r}")
-        kinds = {c["case_id"]: c.get("kind") for c in open_cases(p)}
-        expect(kinds.get(review_id) == "REVIEW_REQUEST", f"кейс {review_id} не REVIEW_REQUEST в очереди: {kinds}")
-        notes.append(f"ускорить → кейс {review_id} REVIEW_REQUEST")
-        hold_case = review_id
-    else:
-        expect(rr.status == 409, f"review-request в HOLD: ожидался 409, {rr.brief(200)}")
-        held = [c for c in open_cases(p) if c.get("kind") == "PAYMENT_HOLD"]
-        expect(bool(held), "платёж в HOLD, но кейса PAYMENT_HOLD в очереди нет")
-        hold_case = held[0]["case_id"]
-        notes.append(f"ускорить → 409 (в HOLD только оператор), кейс {hold_case} PAYMENT_HOLD")
-
-    r1 = resolve(hold_case, "hold", "e2e: задержать до проверки")
-    v = view_of(ok(demo("GET", f"/api/bank/v1/payments/{p}"), "GET payment после hold"))
-    expect(v.get("applied_action") == "HOLD" and v.get("passes") is False, f"после hold: {short(v)}")
-    expect((r1.get("case") or {}).get("status") == "RESOLVED", f"кейс hold не решён: {r1.get('case')!r}"[:300])
-    notes.append(f"hold → {v.get('status')}")
-
+    expect(rr.status == 409, f"review-request в HOLD: ожидался 409, {rr.brief(200)}")
     queue = [c for c in open_cases(p) if c.get("kind") in ("PAYMENT_HOLD", "ALARMING_ANSWER")]
-    expect(bool(queue), "после hold у платежа нет открытого кейса PAYMENT_HOLD")
+    expect(bool(queue), f"платёж в HOLD, но кейса оператора в очереди нет: {[c.get('kind') for c in cases_for(p)]}")
     fraud_case = queue[0]["case_id"]
+    notes.append(f"HOLD: ускорить → 409, кейс {fraud_case} {queue[0].get('kind')}")
     r2 = resolve(fraud_case, "fraud_confirmed", "e2e: мошенничество подтверждено")
     sent = r2.get("sent") or {}
     expect(sent.get("label") == "FRAUD", f"метка FRAUD не ушла в ядро: sent={sent!r} undelivered={r2.get('undelivered')!r}")
@@ -326,8 +354,9 @@ def s_shadow() -> str:
     rec = ok(core("GET", "/v1/decisions", READ_KEY, params={"payment_id": req["payment_id"]}), "GET /v1/decisions")
     items = rec.get("items") or []
     expect(bool(items), "в журнале ядра нет решения SHADOW-платежа")
-    expect(items[0].get("mode") == "SHADOW" and items[0].get("applied_action") == "ALLOW",
-           f"журнал ядра: mode={items[0].get('mode')} applied={items[0].get('applied_action')}")
+    d = items[0].get("decision") or {}  # запись журнала: решение — во вложенном decision
+    expect(d.get("mode") == "SHADOW" and d.get("applied_action") == "ALLOW",
+           f"журнал ядра: mode={d.get('mode')} applied={d.get('applied_action')}")
     ex = (v.get("execution") or {}).get("status")
     return f"{note} execution={ex}; журнал: mode=SHADOW applied=ALLOW"
 
@@ -377,7 +406,7 @@ def s_core_down() -> str:
 
 SCENARIOS: list[tuple[str, Callable[[], str]]] = [
     ("честный платёж привычному получателю", s_honest),
-    ("Мария: остановка → ускорить → hold → fraud_confirmed", s_maria),
+    ("Мария: остановка → до HOLD → fraud_confirmed", s_maria),
     ("другой клиент → тот же получатель (watchlist)", s_watchlist_repeat),
     ("SHADOW: рискованный платёж проходит", s_shadow),
     ("чтение: decisions, timeseries, settings", s_reads),
