@@ -1,0 +1,430 @@
+"""DEMO_FAKE=1: an in-memory stand-in for guard, so the UI can be shown without guard and core.
+
+Same routes and JSON shapes as guard (guard/src/guard/api/app.py). The decision is picked by
+amount (see ``pick``) or by the ``X-Demo-Scenario`` header (ALLOW, WARN, CHALLENGE,
+COOLING_OFF, HOLD). Reasons in the client view are texts, as guard sends them; case reasons
+are objects with codes, as in guard. The pause is short (``cooling_off_s``) so the
+countdown finishes during a demo. Not thread-safe beyond a single lock; state is lost on restart.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import threading
+import uuid
+from datetime import datetime, timedelta, timezone
+from typing import Any, Callable
+
+ACTIONS = ("ALLOW", "WARN", "CHALLENGE", "COOLING_OFF", "HOLD")
+FINAL = ("CONFIRMED", "CANCELLED", "EXPIRED", "REJECTED")
+
+# Texts as the core renders them (ti.contracts.reasons): guard passes them to the client as is.
+REASON_TEXT = {
+    "NEW_PAYEE": "Новый получатель",
+    "INSTANT_PAYMENT": "Мгновенный перевод: деньги уйдут за секунды",
+    "ON_ACTIVE_CALL": "Перевод во время телефонного звонка",
+    "AMOUNT_X_P95": "Сумма в 12 раз больше обычной",
+    "SAVINGS_DRAINED": "За 7 дней со сбережений переведено 30,000 EUR",
+    "SUSPICIOUS_REFERENCE": "Назначение платежа типично для мошеннических схем",
+    "CRYPTO_OR_EMI_PAYEE": "Получатель — криптобиржа или платёжное учреждение",
+    "PAYEE_MULE_SCORE": "Счёт получателя похож на счёт-дроп",
+    "REMOTE_ACCESS": "Активен удалённый доступ или демонстрация экрана",
+    "CUSTOMER_ANSWER": "Тревожный ответ клиента на вопросы",
+    "PASSTHROUGH_FLOW": "Деньги быстро уходят со счёта дальше",
+    "MANY_NEW_SENDERS_48H": "9 новых отправителей за 48 часов",
+    "VICTIM_INFLOWS": "Входящие похожи на переводы жертв",
+}
+
+SCENARIOS: dict[str, dict[str, Any]] = {
+    "ALLOW": {"risk": 0.04, "reasons": [], "scam": "UNKNOWN", "flow": None},
+    "WARN": {"risk": 0.31, "reasons": [("NEW_PAYEE", 0.21), ("INSTANT_PAYMENT", 0.1)], "scam": "PURCHASE",
+             "flow": None},
+    "CHALLENGE": {"risk": 0.58, "reasons": [("NEW_PAYEE", 0.3), ("AMOUNT_X_P95", 0.25), ("ON_ACTIVE_CALL", 0.2)],
+                  "scam": "SAFE_ACCOUNT", "flow": "safe_account_scam"},
+    "COOLING_OFF": {"risk": 0.77, "reasons": [("SAVINGS_DRAINED", 0.34), ("CRYPTO_OR_EMI_PAYEE", 0.28),
+                                              ("NEW_PAYEE", 0.12)], "scam": "INVESTMENT", "flow": "investment_scam"},
+    "HOLD": {"risk": 0.94, "reasons": [("PAYEE_MULE_SCORE", 0.41), ("ON_ACTIVE_CALL", 0.3),
+                                       ("REMOTE_ACCESS", 0.2)], "scam": "SAFE_ACCOUNT", "flow": "safe_account_scam"},
+}
+
+# Core challenge flows (ti.decision._defaults): question texts in Russian, answer codes; "!" = alarming.
+_CALLED_BY = ("called_by", "Вам звонили и просили перевести деньги?", ["no", "!bank_police_support", "other_person"])
+_HELPER = ("helper", "Вам кто-то помогает с этим переводом?", ["no", "relative", "!remote_access"])
+FLOWS: dict[str, list[tuple[str, str, list[str]]]] = {
+    "safe_account_scam": [_CALLED_BY, ("purpose", "Зачем этот перевод?",
+                                       ["purchase", "family", "!safe_or_new_account", "other"]), _HELPER],
+    "investment_scam": [("purpose", "Зачем этот перевод?",
+                         ["own_account", "purchase", "!promised_income_or_recovery", "other"]), _HELPER],
+}
+
+PRIORITY = {"PAYMENT_HOLD": 50, "ALARMING_ANSWER": 70, "REVIEW_REQUEST": 60, "MULE_ALERT": 40}
+DECISIONS = {
+    "PAYMENT_HOLD": {"release", "keep", "hold", "fraud_confirmed", "honest_confirmed"},
+    "ALARMING_ANSWER": {"release", "keep", "hold", "fraud_confirmed", "honest_confirmed"},
+    "REVIEW_REQUEST": {"release", "keep", "hold"},
+    "MULE_ALERT": {"mule_confirmed", "not_mule"},
+}
+_ID = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
+
+
+def _iso(t: datetime | None) -> str | None:
+    return t.isoformat().replace("+00:00", "Z") if t is not None else None
+
+
+def pick(amount: float) -> str:
+    """Default scenario by amount (EUR): <500 ALLOW, <2000 WARN, <10000 CHALLENGE, <30000 COOLING_OFF, else HOLD."""
+    if amount < 500:
+        return "ALLOW"
+    if amount < 2000:
+        return "WARN"
+    if amount < 10000:
+        return "CHALLENGE"
+    if amount < 30000:
+        return "COOLING_OFF"
+    return "HOLD"
+
+
+class _Err(Exception):
+    def __init__(self, status: int, error: str, message: str) -> None:
+        super().__init__(message)
+        self.status, self.error, self.message = status, error, message
+
+
+class FakeGuard:
+    def __init__(self, cooling_off_s: int = 90, challenge_ttl_s: int = 600, confirm_window_s: int = 48 * 3600,
+                 clock: Callable[[], datetime] | None = None, seed: bool = True) -> None:
+        self.cooling_off_s = cooling_off_s
+        self.challenge_ttl_s = challenge_ttl_s
+        self.confirm_window_s = confirm_window_s
+        self.clock = clock or (lambda: datetime.now(timezone.utc))
+        self.payments: dict[str, dict[str, Any]] = {}
+        self.cases: dict[str, dict[str, Any]] = {}
+        self.log: list[dict[str, Any]] = []
+        self._n = 0
+        self._lock = threading.Lock()
+        if seed:
+            self._seed()
+
+    # ------------------------------------------------------------------ entry
+    def handle(self, method: str, path: str, query: dict[str, str], body: bytes, *, operator: str | None = None,
+               scenario: str | None = None) -> tuple[int, Any]:
+        with self._lock:
+            try:
+                data = json.loads(body) if body else None
+                return self._route(method, path.strip("/").split("/"), query, data, operator, scenario)
+            except _Err as e:
+                return e.status, {"error": e.error, "message": e.message}
+            except (ValueError, TypeError, KeyError) as e:
+                return 422, {"error": "validation", "message": f"bad body: {type(e).__name__}"}
+
+    def _route(self, method: str, parts: list[str], q: dict[str, str], data: Any, operator: str | None,
+               scenario: str | None) -> tuple[int, Any]:
+        head = parts[0]
+        if head == "healthz":
+            return 200, {"status": "ok", "fake": True}
+        if head == "payments":
+            if len(parts) == 1 and method == "POST":
+                return 200, self.create_payment(data, scenario)
+            pid = self._id(parts[1])
+            if len(parts) == 2 and method == "GET":
+                return 200, self.view(self._load(pid))
+            if len(parts) == 3 and method == "POST":
+                op = parts[2]
+                if op == "answers":
+                    return 200, self.answers(pid, data)
+                if op == "confirm":
+                    return 200, self.confirm(pid)
+                if op == "cancel":
+                    return 200, self.cancel(pid)
+                if op == "review-request":
+                    return 200, self.review_request(pid)
+        if head == "operator-log" and method == "GET":
+            items = [e for e in self.log if not q.get("case_id") or e["case_id"] == q["case_id"]]
+            return 200, self._page(list(reversed(items)), q, 100)
+        if head == "cases":
+            if len(parts) == 1 and method == "GET":
+                return 200, self.list_cases(q)
+            cid = self._id(parts[1])
+            if len(parts) == 2 and method == "GET":
+                c = self._case(cid)
+                p = self.view(self._load(c["payment_id"])) if c.get("payment_id") in self.payments else None
+                return 200, {"case": c, "payment": p}
+            who = self._who(operator)
+            if len(parts) == 3 and method == "POST" and parts[2] == "assign":
+                return 200, self.assign(cid, (data or {}).get("assignee") or who, who)
+            if len(parts) == 3 and method == "POST" and parts[2] == "resolve":
+                return 200, self.resolve(cid, data or {}, who)
+        raise _Err(404, "http", "Not Found")
+
+    # -------------------------------------------------------------- helpers
+    def now(self) -> datetime:
+        return self.clock()
+
+    @staticmethod
+    def _id(v: str) -> str:
+        if not _ID.match(v):
+            raise _Err(400, "bad_request", "bad id")
+        return v
+
+    @staticmethod
+    def _who(operator: str | None) -> str:
+        if not operator or not operator.strip():
+            raise _Err(400, "bad_request", "X-Operator header required")
+        return operator.strip()[:100]
+
+    @staticmethod
+    def _page(items: list[Any], q: dict[str, str], default_limit: int) -> dict[str, Any]:
+        offset, limit = int(q.get("offset", 0)), int(q.get("limit", default_limit))
+        return {"items": items[offset:offset + limit], "total": len(items), "offset": offset, "limit": limit}
+
+    def _next_case_id(self) -> str:
+        self._n += 1
+        return f"case_{self._n:05d}"
+
+    def _case(self, cid: str) -> dict[str, Any]:
+        if cid not in self.cases:
+            raise _Err(404, "not_found", f"no case {cid}")
+        return self.cases[cid]
+
+    def _load(self, pid: str) -> dict[str, Any]:
+        p = self.payments.get(pid)
+        if p is None:
+            raise _Err(404, "not_found", f"no stopped payment {pid}")
+        now = self.now()
+        if p["final"] is None and p["expires_at"] is not None and now >= p["expires_at"]:
+            self._finish(p, "EXPIRED")
+        return p
+
+    def _finish(self, p: dict[str, Any], final: str) -> None:
+        p["final"], p["final_at"] = final, self.now()
+
+    def status(self, p: dict[str, Any]) -> str:
+        """Same order as guard.lifecycle.status."""
+        if p["final"] is not None:
+            return p["final"]
+        now = self.now()
+        if p["expires_at"] is not None and now >= p["expires_at"]:
+            return "EXPIRED"
+        if p["action"] == "HOLD":
+            return "HOLD"
+        if p["confirm_from"] is None:
+            return "AWAITING_ANSWERS"
+        if now < p["confirm_from"]:
+            return "COOLING_OFF"
+        if p["action"] == "WARN":
+            return "WARNED"
+        return "READY_TO_CONFIRM"
+
+    def view(self, p: dict[str, Any]) -> dict[str, Any]:
+        st = self.status(p)
+        can_answer = (p["flow_id"] is not None and not p["answers"]
+                      and st in ("AWAITING_ANSWERS", "COOLING_OFF", "READY_TO_CONFIRM"))
+        return {
+            "payment_id": p["payment_id"], "decision_id": p["decision_id"], "status": st,
+            "decision": p["core_decision"], "applied_action": p["action"], "mode": "LIVE",
+            "passes": st == "CONFIRMED",
+            "can_confirm": st in ("WARNED", "READY_TO_CONFIRM"),
+            "can_answer": can_answer,
+            "can_request_review": st == "COOLING_OFF",
+            "show": {
+                "warning": True, "reasons": [r["text"] for r in p["reasons"]], "flow_id": p["flow_id"],
+                "questions": p["questions"] if can_answer else [],
+                "confirm_from": _iso(p["confirm_from"]), "expires_at": _iso(p["expires_at"]),
+                "notify_trusted_contact": p["action"] in ("COOLING_OFF", "HOLD"),
+            },
+            "case_ids": list(p["case_ids"]), "review_case_id": p["review_case_id"],
+            "final_at": _iso(p["final_at"]), "outcome_reported": True if p["final"] else None,
+            # Not in guard's PaymentView: the fake shows what an operator card could use.
+            "answers": list(p["answers"]),
+        }
+
+    def _new_case(self, kind: str, p: dict[str, Any] | None = None, **extra: Any) -> dict[str, Any]:
+        now = self.now()
+        c = {
+            "case_id": self._next_case_id(), "kind": kind,
+            "subject": "ACCOUNT" if kind == "MULE_ALERT" else "PAYMENT",
+            "payment_id": p["payment_id"] if p else None, "account_id": None,
+            "decision_id": p["decision_id"] if p else None, "alert_id": None,
+            "priority": PRIORITY[kind], "status": "OPEN", "assignee": None,
+            "created_at": _iso(now), "updated_at": _iso(now),
+            "event_time": _iso(p["requested_at"]) if p else _iso(now),
+            "summary": f"{p['amount']:.2f} {p['currency']}, решение ядра {p['core_decision']}" if p else "",
+            "risk_score": p["risk_score"] if p else None, "reasons": list(p["reasons"]) if p else [],
+            "scam_type_guess": p["scam_type_guess"] if p else None, "mule_score": None,
+            "recommended_action": None, "linked_victims": [], "resolution": None,
+        }
+        c.update(extra)
+        self.cases[c["case_id"]] = c
+        if p is not None:
+            p["case_ids"].append(c["case_id"])
+        return c
+
+    def _find_case(self, kind: str, pid: str) -> dict[str, Any] | None:
+        return next((c for c in self.cases.values()
+                     if c["kind"] == kind and c["payment_id"] == pid and c["status"] != "RESOLVED"), None)
+
+    def _seed(self) -> None:
+        now = self.now()
+        reasons = [{"code": c, "weight": w, "text": REASON_TEXT[c]}
+                   for c, w in (("MANY_NEW_SENDERS_48H", 0.38), ("PASSTHROUGH_FLOW", 0.33), ("VICTIM_INFLOWS", 0.2))]
+        self._new_case("MULE_ALERT", account_id="acc_student_mule", alert_id="alert_demo_0001",
+                       mule_score=0.91, recommended_action="FREEZE_AND_REVIEW", reasons=reasons,
+                       linked_victims=["pay_victim_0007", "pay_victim_0011"],
+                       event_time=_iso(now - timedelta(hours=3)),
+                       summary="mule_score 0.91, рекомендация FREEZE_AND_REVIEW")
+        self.log.append({"entry_id": f"log_{uuid.uuid4().hex[:16]}", "at": _iso(now), "operator": "core-alerts",
+                         "case_id": "case_00001", "action": "create", "decision": None,
+                         "comment": "алерт alert_demo_0001"})
+
+    def _log(self, operator: str, case_id: str, action: str, decision: str | None = None, comment: str = "") -> None:
+        self.log.append({"entry_id": f"log_{uuid.uuid4().hex[:16]}", "at": _iso(self.now()), "operator": operator,
+                         "case_id": case_id, "action": action, "decision": decision, "comment": comment})
+
+    # ----------------------------------------------------------------- bank
+    def create_payment(self, data: Any, scenario: str | None) -> dict[str, Any]:
+        if not isinstance(data, dict):
+            raise _Err(422, "validation", "body must be a payment request")
+        pid = str(data.get("payment_id", ""))
+        self._id(pid)
+        amount = float(data["amount"])
+        if amount <= 0:
+            raise _Err(422, "validation", "amount must be > 0")
+        if pid in self.payments:
+            return self.view(self._load(pid))
+        sc = (scenario or "").upper()
+        action = sc if sc in ACTIONS else pick(amount)
+        spec = SCENARIOS[action]
+        decision_id = f"dec_{uuid.uuid4().hex[:12]}"
+        if action == "ALLOW":
+            return {"payment_id": pid, "decision_id": decision_id, "status": "ALLOWED", "decision": "ALLOW",
+                    "applied_action": "ALLOW", "mode": "LIVE", "passes": True,
+                    "show": {"warning": False, "reasons": [], "questions": []}}
+        now = self.now()
+        flow = spec["flow"] if action == "CHALLENGE" else None
+        questions = [{"question_id": qid, "text": text, "options": [o.lstrip("!") for o in opts]}
+                     for qid, text, opts in FLOWS.get(flow or "", [])]
+        confirm_from = expires_at = None
+        if action == "WARN":
+            confirm_from = now
+        elif action == "CHALLENGE":
+            expires_at = now + timedelta(seconds=self.challenge_ttl_s)
+        elif action == "COOLING_OFF":
+            confirm_from = now + timedelta(seconds=self.cooling_off_s)
+            expires_at = confirm_from + timedelta(seconds=self.confirm_window_s)
+        p = {
+            "payment_id": pid, "decision_id": decision_id, "customer_id": data.get("customer_id"),
+            "amount": amount, "currency": str(data.get("currency", "EUR")), "requested_at": now,
+            "core_decision": action, "action": action, "risk_score": spec["risk"],
+            "reasons": [{"code": c, "weight": w, "text": REASON_TEXT[c]} for c, w in spec["reasons"]],
+            "scam_type_guess": spec["scam"], "flow_id": flow, "questions": questions, "answers": [],
+            "confirm_from": confirm_from, "expires_at": expires_at, "final": None, "final_at": None,
+            "case_ids": [], "review_case_id": None,
+        }
+        self.payments[pid] = p
+        if action == "HOLD":
+            self._new_case("PAYMENT_HOLD", p)
+        return self.view(p)
+
+    def answers(self, pid: str, data: Any) -> dict[str, Any]:
+        p = self._load(pid)
+        if not self.view(p)["can_answer"]:
+            raise _Err(409, "conflict", f"answers not accepted: {self.status(p)}")
+        answers = (data or {}).get("answers")
+        if not isinstance(answers, list) or not answers:
+            raise _Err(422, "validation", "answers required")
+        alarming = {qid: {o.lstrip("!") for o in opts if o.startswith("!")}
+                    for qid, _, opts in FLOWS.get(p["flow_id"] or "", [])}
+        p["answers"] = [{"question_id": str(a["question_id"]), "value": str(a["value"]),
+                         "answered_at": a.get("answered_at") or _iso(self.now())} for a in answers]
+        if any(a["value"] in alarming.get(a["question_id"], set()) for a in p["answers"]):
+            p["core_decision"] = p["action"] = "HOLD"
+            p["confirm_from"] = p["expires_at"] = None
+            p["reasons"] = [{"code": "CUSTOMER_ANSWER", "weight": 1.0, "text": REASON_TEXT["CUSTOMER_ANSWER"]},
+                            *p["reasons"]][:3]
+            self._new_case("ALARMING_ANSWER", p)
+        elif p["confirm_from"] is None:
+            p["confirm_from"] = self.now()
+        return self.view(p)
+
+    def confirm(self, pid: str) -> dict[str, Any]:
+        p = self._load(pid)
+        st = self.status(p)
+        if st not in ("WARNED", "READY_TO_CONFIRM"):
+            raise _Err(409, "conflict", f"cannot confirm: {st}")
+        self._finish(p, "CONFIRMED")
+        return self.view(p)
+
+    def cancel(self, pid: str) -> dict[str, Any]:
+        p = self._load(pid)
+        if p["final"] == "CANCELLED":
+            return self.view(p)
+        if p["final"] is not None:
+            raise _Err(409, "conflict", f"already final: {p['final']}")
+        self._finish(p, "CANCELLED")
+        return self.view(p)
+
+    def review_request(self, pid: str) -> dict[str, Any]:
+        p = self._load(pid)
+        existing = self._find_case("REVIEW_REQUEST", pid)
+        if existing is not None:
+            return {"case_id": existing["case_id"], "created": False, "payment": self.view(p)}
+        if self.status(p) != "COOLING_OFF":
+            raise _Err(409, "conflict", "review is only for a payment on pause")
+        c = self._new_case("REVIEW_REQUEST", p, summary=(
+            f"клиент просит ускорить паузу: {p['amount']:.2f} {p['currency']}, пауза до {_iso(p['confirm_from'])}"))
+        p["review_case_id"] = c["case_id"]
+        return {"case_id": c["case_id"], "created": True, "payment": self.view(p)}
+
+    # ------------------------------------------------------------- operator
+    def list_cases(self, q: dict[str, str]) -> dict[str, Any]:
+        items = [c for c in self.cases.values()
+                 if (not q.get("status") or c["status"] == q["status"])
+                 and (not q.get("kind") or c["kind"] == q["kind"])
+                 and (not q.get("assignee") or c["assignee"] == q["assignee"])]
+        items.sort(key=lambda c: (1 if c["status"] == "RESOLVED" else 0, -c["priority"], c["created_at"]))
+        return self._page(items, q, 50)
+
+    def assign(self, cid: str, assignee: str, who: str) -> dict[str, Any]:
+        c = self._case(cid)
+        if c["status"] == "RESOLVED":
+            raise _Err(409, "conflict", "case already resolved")
+        c.update(assignee=str(assignee)[:100], status="IN_PROGRESS", updated_at=_iso(self.now()))
+        self._log(who, cid, "assign", comment=f"исполнитель {c['assignee']}")
+        return c
+
+    def resolve(self, cid: str, data: dict[str, Any], who: str) -> dict[str, Any]:
+        c = self._case(cid)
+        decision = data.get("decision")
+        comment = str(data.get("comment", ""))[:2000]
+        if c["status"] == "RESOLVED":
+            raise _Err(409, "conflict", "case already resolved")
+        if decision not in DECISIONS[c["kind"]]:
+            raise _Err(400, "bad_request", f"decision {decision!r} not allowed for {c['kind']}")
+        p = self.payments.get(c["payment_id"]) if c.get("payment_id") else None
+        now = self.now()
+        if p is not None:
+            self._load(p["payment_id"])
+            if p["final"] is not None and decision in ("release", "hold"):
+                raise _Err(409, "conflict", f"payment already final: {p['final']}")
+            if p["final"] is None:
+                if decision in ("release", "honest_confirmed"):
+                    if p["action"] == "HOLD" or p["expires_at"] is None:
+                        p["expires_at"] = now + timedelta(seconds=self.confirm_window_s)
+                    if p["action"] == "HOLD":
+                        p["action"] = "COOLING_OFF"
+                    p["confirm_from"] = now
+                elif decision == "hold":
+                    was_hold = p["action"] == "HOLD"
+                    p["action"], p["confirm_from"], p["expires_at"] = "HOLD", None, None
+                    if not was_hold and self._find_case("PAYMENT_HOLD", p["payment_id"]) is None:
+                        self._new_case("PAYMENT_HOLD", p)
+                elif decision == "fraud_confirmed":
+                    self._finish(p, "REJECTED")
+        label = {"fraud_confirmed": "FRAUD", "honest_confirmed": "HONEST", "mule_confirmed": "MULE",
+                 "not_mule": "NOT_MULE"}.get(decision)
+        c.update(status="RESOLVED", updated_at=_iso(now),
+                 resolution={"decision": decision, "operator": who, "comment": comment, "at": _iso(now)})
+        self._log(who, cid, "resolve", decision, comment)
+        return {"case": c, "payment": self.view(p) if p else None,
+                "sent": {"label": label, "watchlist": decision == "mule_confirmed"}}
