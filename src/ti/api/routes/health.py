@@ -3,6 +3,9 @@
 Решения принимаются, только когда загружены выпущенные модели (CHAMPION). Нет их — сервис жив и
 работает (загрузка данных, метки, обучение, одобрение, выпуск, настройки, чтение, аудит), но
 ``POST /v1/serving/decisions`` и ``/answers`` отвечают 503 ``not_ready`` с причиной.
+
+Пока при старте идёт инициализация истории клиентов из базы банка (``sources_bank``), ``/readyz`` — 503
+с причиной «история клиентов ещё не загружена»; ``history_init`` в обоих ответах — её ход и итог.
 """
 
 from __future__ import annotations
@@ -24,6 +27,12 @@ def _readiness(svc: Service) -> tuple[bool, NotReady | None]:
     return nr is None and svc.ready, nr
 
 
+def _history_init(request: Request) -> dict[str, Any] | None:
+    """Ход инициализации истории клиентов из базы банка в этом процессе (None — не запускалась)."""
+    st = getattr(request.app.state, "bank_init", None)
+    return {"status": st.status, "error": st.error} if st is not None and st.status else None
+
+
 @router.get("/healthz")
 def healthz(request: Request, x_api_key: Annotated[str | None, Header(alias="X-API-Key")] = None) -> dict[str, Any]:
     """Проверка живости (Railway): всегда 200. ``ready`` — принимаются ли решения, ``reason`` — почему нет
@@ -34,6 +43,8 @@ def healthz(request: Request, x_api_key: Annotated[str | None, Header(alias="X-A
         return {"status": "starting", "ready": False, "reason": "сервис запускается"}
     ready, nr = _readiness(svc)
     out: dict[str, Any] = {"status": "ok", "ready": ready, "reason": None if ready else (nr.reason if nr else None)}
+    if (hist := _history_init(request)) is not None:
+        out["history_init"] = hist
     if svc.auth.enabled and svc.auth.scope_of(x_api_key) is None:
         return out
     engine = svc._engine if ready else None
@@ -61,9 +72,15 @@ def readyz(request: Request) -> JSONResponse:
     if svc is None:
         return JSONResponse(status_code=503, content={"ready": False, "error": "not_ready",
                                                       "reason": "сервис запускается"})
+    hist = _history_init(request)
+    if hist is not None and hist["status"] == "RUNNING":
+        from ti.api.routes.sources_bank import NOT_LOADED
+
+        return JSONResponse(status_code=503, content={"ready": False, "error": "not_ready", "reason": NOT_LOADED,
+                                                      "history_init": hist})
     ready, nr = _readiness(svc)
     if ready:
-        return JSONResponse(status_code=200, content={"ready": True})
+        return JSONResponse(status_code=200, content={"ready": True, **({"history_init": hist} if hist else {})})
     return JSONResponse(status_code=503, content={"ready": False, "error": "not_ready",
                                                   "reason": nr.reason if nr else NotReady.NO_RELEASE})
 

@@ -4,6 +4,78 @@
 который исполняет платёж в песочнице Bank of Cyprus после того, как guard его пропустил.
 Решения берутся только из HTTP API `guard` (`guard/README.md`); сервис ядра demo-bank не вызывает.
 
+## База банка
+
+Банк — владелец данных клиентов. У демо-банка своя база: папка датасета в формате загрузки ядра
+(`customers`, `accounts`, `payees`, `payments`, `transactions`, `devices`, `sessions`, `labels` в Parquet и
+`control_cases.json`). Путь — `DEMO_BANK_DATA`; по умолчанию — небольшая база внутри пакета
+`src/demo_bank/bankdata/` (копия `datalab/data/upload/demo-clients-53`: 53 клиента — три персоны
+`demo_maria`/`demo_andreas`/`demo_alex` и 50 клиентов из синтетического мира; попадает в Docker-образ). Читается
+pandas/pyarrow, которые и так ставятся с ядром. Другие люди — другая папка, без правок кода.
+
+В коде демо-банка нет ни клиентов, ни получателей, ни готовых платежей — всё выводится из базы
+(`demo_bank.bankdb`):
+
+| Маршрут | Что отдаёт |
+| --- | --- |
+| `GET /demo/customers?q=&offset=&limit=` | клиенты постранично (до 100), закреплённые (`DEMO_PINNED_CUSTOMERS`) первыми; поиск по имени, id, занятости, `retail`/`sme`: `customer_id`, имя, возраст, занятость, сегмент (`customer_type`), баланс основного счёта, число получателей (без своих счетов), `pinned` |
+| `GET /demo/customers/{customer_id}` | клиент как его знает банк: основной счёт (тот, с которого он платит чаще всего), баланс, устройство, `payer` (медиана и p95 его платежей другим, платежей в месяц, основной канал, платформа доверенного устройства), `quick_amounts`, получатели (IBAN, страна, BIC, сколько раз платил, когда и сколько в последний раз, обычная сумма), шаблоны сценариев |
+| `GET /demo/new-payee?country=&kind=person\|company\|crypto` | новый случайный получатель: правдоподобное имя и валидный IBAN страны (длина, контрольные цифры mod 97), которого нет в базе банка и который ещё не выдавался; 422 с причиной, если не из чего сделать |
+| `GET /demo/sync` | когда сервис последний раз забрал выгрузку: `loaded_at`, `customers`, `fingerprint` (в fake — `skipped`) |
+| `GET /bank/export/manifest`, `GET /bank/export/files/{name}` | выгрузка базы для сервиса: файлы как есть, sha256 каждого и отпечаток всей выгрузки; только чтение, `X-API-Key: $DEMO_EXPORT_KEY` (не задан — 503, выгрузка выключена) |
+
+Баланс — последний `balance_after` по счёту в `transactions`, иначе поле `balance` счёта; нет ни того,
+ни другого — экран показывает «—» и проверку «не хватает денег» не делает.
+
+**Инициализация сервиса из базы банка.** Сервис забирает, банк не толкает: ядро с `TI_BANK_URL` (адрес
+demo-bank) и `TI_BANK_KEY` (= `DEMO_EXPORT_KEY`) при старте с пустой историей клиентов само скачивает
+выгрузку и фиксирует её как SERVING-версию (`/v1/serving/sources/bank`, `ti sources bank init`). Когда
+сервис забрал все файлы выгрузки, банк это запоминает, и в Demo controls видно «Service loaded N customers ·
+HH:MM» (иначе — «Service has not connected yet»). Демо-банк к ядру сам не ходит; guard в передаче данных
+не участвует. Повторная инициализация другим набором **заменяет** историю из банка: в истории клиентов участвует
+только последняя версия с `source` `bank:…` (`pipeline.serving_bases`), прежние не удаляются, но не складываются
+с новой (id персон не задваиваются); SERVING-версии других источников (BoC, загрузки через API) остаются.
+
+**Шаблоны сценариев** применяются к выбранному клиенту и заполняются из его данных (суммы — не больше
+баланса; шаблон, который нечем заполнить, серый, с причиной):
+
+| Шаблон | Получатель | Сумма | Сигналы |
+| --- | --- | --- | --- |
+| Usual payment | самый частый получатель клиента | медиана его платежей этому получателю | — |
+| Same payee, new bank details | имя самого частого получателя, другой (валидный) IBAN той же страны | та же | IBAN pasted, VoP close match |
+| New payee, purchase | получатель, которому клиент не платил (сохранённый в банке, иначе любой из базы банка) | медиана его обычных платежей | — |
+| Investment | криптоплощадка (`institution_type` CRYPTO_VASP) среди получателей банка, которой он не платил | доля баланса: 30 %, но не меньше трёх обычных сумм и не больше 60 % | — |
+| “Safe account” call | самый новый счёт другого клиента банка, которому он не платил (внутренний перевод) | ~90 % баланса, округлённо вниз | on a phone call, IBAN pasted |
+
+«Known payee · paid N times» / «New payee» считается по получателям выбранного клиента для IBAN, который
+сейчас в форме (и при ручном вводе, и при смене клиента). «Payee added just now» по умолчанию включён для
+получателя, которому клиент не платил, и выключен для известного; ведущий может переключить его вручную.
+Поле «To» подсказывает реальных получателей клиента; выбор имени подставляет IBAN. Всё остаётся
+редактируемым после шаблона.
+
+**Меню клиентов и свободные платежи.** В Demo controls (пульт ведущего, справа от телефона; в узком окне
+сворачивается) — все клиенты банка с поиском, три персоны закреплены сверху; выбор сразу переключает телефон.
+Под списком — карточка «кто это» из `payer`: обычная сумма (медиана, p95), платежей в месяц (число платежей
+другим / месяцы между первым и последним `requested_at`), канал (`payments.channel`, самый частый) и платформа
+устройства (`devices.platform` доверенного устройства). Пустые значения не показываются.
+
+В телефоне под «To» — **Recent**: три последних получателя (по `last_paid_at`; страна из IBAN, BIC из
+`payees.bank_bic` или `payments.creditor_bic`, последняя сумма и когда); тап подставляет имя и IBAN. **All payees** —
+полный список с поиском. Ручной ввод остаётся. Под суммой — быстрые кнопки из `quick_amounts`: **Usual** (медиана),
+**Large** (p95 × 3, округлено вниз), **Almost all** (90 % баланса, округлено вниз); проверка баланса остаётся.
+
+**New payee** (пульт): страна (CY, LT, GR, DE, GB, MT, EE, BG) и тип. Person/company — раскладка IBAN (код банка
+и длина) копируется с IBAN обычного банка этой страны из базы банка, цифры счёта случайные, контрольные
+пересчитываются; если в базе нет банка страны (сейчас LT, MT, EE) — распространённый код банка страны
+(`BANK_FALLBACK`). Crypto / payment app — код банка (`ti.contracts.entities.iban_bank_code`) берётся с IBAN
+получателя, которого база банка относит к `CRYPTO_INSTITUTIONS` ядра (CRYPTO_VASP, EMI): сейчас есть для LT, MT, EE;
+для CY, GR, DE, GB, BG такого кода нет — кнопка неактивна с причиной. Ядро определяет `institution_type` по самому
+IBAN в истории (таблица payees), а не по коду банка, поэтому для нового, никому не известного IBAN оно увидит
+UNKNOWN; fake ведёт себя так же. Генерация включает «Payee added just now».
+
+**Лента сеанса** (пульт, «This session»): каждая попытка — клиент → получатель, сумма, решение ядра и статус;
+обновляется по опросу, хранится в `sessionStorage` вкладки.
+
 Разделение ответственности: ядро только решает, guard применяет решение (паузы, вопросы, кейсы),
 деньги двигает банк — здесь это `demo_bank.bank` с адаптером `ti.sources.boc` из ядра (зависимость
 по пути `../..`, как guard подключает ядро ради `ti.contracts`).
@@ -67,7 +139,7 @@ EXECUTED при CONFIRMED, а по ALLOW состояния не хранит.
 (`http://localhost:8000/bank/boc/callback` при локальном запуске). Счёт плательщика —
 `BOC_DEBTOR_ACCOUNT_ID` (счёт песочницы; у персонажей демо счета выдуманные). Получатель — IBAN из
 формы, банк получателя — `BOC_CREDITOR_BANK_ID` (по умолчанию BIC BoC), так что в песочнице
-надёжнее всего пресет **Usual supplier** (кипрский IBAN).
+надёжнее всего шаблон **Usual payment** (кипрский IBAN получателя).
 
 ## Запуск
 
@@ -99,6 +171,9 @@ Docker (контекст — корень репозитория, в образ 
 | `DEMO_FAKE_COOLING_OFF_S` | `90` | длина паузы в fake-режиме (секунды, чтобы отсчёт доходил до конца на демо) |
 | `DEMO_FAKE_MODE` | `LIVE` | `SHADOW` — fake ведёт себя как ядро в теневом режиме: решение считается, платёж проходит |
 | `DEMO_OPERATOR_NAME` | `demo.operator` | имя оператора для guard (`X-Operator`); из браузера не берётся |
+| `DEMO_BANK_DATA` | `src/demo_bank/bankdata` | папка базы банка (формат загрузки ядра) |
+| `DEMO_PINNED_CUSTOMERS` | `demo_maria,demo_andreas,demo_alex` | клиенты, закреплённые сверху в меню (id через запятую; отсутствующие в базе пропускаются) |
+| `DEMO_EXPORT_KEY` | — | ключ выгрузки базы для сервиса (ядру — `TI_BANK_KEY`); не задан — выгрузка выключена |
 | `BOC_CLIENT_ID`, `BOC_CLIENT_SECRET`, `BOC_SUBSCRIPTION_ID` | — | приложение и подписка песочницы BoC |
 | `BOC_REDIRECT_URI` | — | адрес возврата после согласия: `<адрес demo-bank>/bank/boc/callback` |
 | `BOC_DEBTOR_ACCOUNT_ID` | — | счёт песочницы, с которого исполняются платежи |
@@ -110,46 +185,47 @@ Docker (контекст — корень репозитория, в образ 
 
 ## Fake-режим
 
-`DEMO_FAKE=1`: сервер сам отвечает теми же маршрутами и формами, что guard. Решение — по сумме
-(< 500 ALLOW, < 2 000 WARN, < 10 000 CHALLENGE, < 30 000 COOLING_OFF, иначе HOLD) или по выбору
-«Fake guard decision» в «Demo: session signals» (заголовок `X-Demo-Scenario`, в настоящий guard
-не уходит). Сценарий из «Demo controls» сам выставляет ожидаемый исход ядра (Rent и Usual supplier — ALLOW,
-Supplier invoice — CHALLENGE, Concert tickets — WARN, Investment — COOLING_OFF, “Safe account” — HOLD); «Core down» — ядро не отвечает, платёж проходит без проверки (`PASSED_UNSCREENED`),
-счётчик и `core_link` в `/healthz`, список `GET /v1/payments/unscreened`. После `hold`/`keep` по платежу в HOLD, если других открытых кейсов по нему нет,
-заводится новый `PAYMENT_HOLD` — платёж не выпадает из очереди. Кейсы: HOLD → `PAYMENT_HOLD`, тревожный ответ → `ALARMING_ANSWER`, «ускорить паузу»
-→ `REVIEW_REQUEST`; при старте в очереди один `MULE_ALERT`. Формы ответов — как у guard
-(`show.reasons` с кодами, `GET /v1/cases/{id}` с `card`). Fake играет и ядро, поэтому в карточке есть
-страна и `•••• 1234` получателя — guard покажет их, только если их вернёт ядро.
-Состояние в памяти, теряется при перезапуске.
+`DEMO_FAKE=1`: сервер сам отвечает теми же маршрутами и формами, что guard, на той же базе банка;
+синхронизации с сервисом нет (в Demo controls — «sync skipped»). Решение — по правилам над тем, что банк знает
+о платеже (`fake.by_rules`): звонок или удалённый доступ → HOLD; криптоплощадка или назначение про инвестиции
+→ COOLING_OFF; имя получателя, которому клиент платил, но новый IBAN → CHALLENGE; получатель, которому он не
+платил → WARN; известный получатель → ALLOW. Так шаблоны дают ожидаемый исход без поля «ожидание» в самих
+шаблонах. Клиент не из базы банка — по сумме (< 500 ALLOW, < 2 000 WARN, < 10 000 CHALLENGE, < 30 000
+COOLING_OFF, иначе HOLD). «Force the decision (fake guard)» в «Advanced» (заголовок `X-Demo-Scenario`, в
+настоящий guard не уходит) перекрывает правила; «Core down» — ядро не отвечает, платёж проходит без проверки
+(`PASSED_UNSCREENED`), счётчик и `core_link` в `/healthz`, список `GET /v1/payments/unscreened`. После
+`hold`/`keep` по платежу в HOLD, если других открытых кейсов по нему нет, заводится новый `PAYMENT_HOLD`.
+Кейсы: HOLD → `PAYMENT_HOLD`, тревожный ответ → `ALARMING_ANSWER`, «ускорить паузу» → `REVIEW_REQUEST`; при
+старте в очереди один `MULE_ALERT` по самому новому счёту базы банка. Формы ответов — как у guard
+(`show.reasons` с кодами, `GET /v1/cases/{id}` с `card`). Fake играет и ядро, поэтому в карточке есть страна и
+`•••• 1234` получателя. Состояние в памяти, теряется при перезапуске.
 
 ## Сценарий демо
 
 Откройте `http://localhost:8000/#both` — клиент слева, оператор справа (или две вкладки `#client` и `#operator`).
+В Demo controls выберите клиента (все клиенты базы банка, поиск, персоны сверху), затем шаблон — или
+заполните форму сами: получатель из Recent / All payees / New payee, сумма вручную или быстрой кнопкой. Например:
+Maria → 100 € аптеке из Recent (ALLOW), затем New payee · LT · Person и 15 000 € (fake: WARN).
+Для базы по умолчанию (Maria, Andreas, Alex):
 
-Персоны и получатели — из отдельного демо-датасета `datalab/data/upload/demo-personas` (Maria
-`demo_maria`, Andreas `demo_andreas`, Alex `demo_alex`; в ядро он загружается как SERVING-история, его
-`control_cases.json` — те же сценарии). Порядок карточек в «Demo controls»:
+1. **Usual payment** у Andreas (его поставщик Kition Olive Supplies Ltd, ~12 000 €) → «Transfer approved» и
+   исполнение в банке. У Alex тот же шаблон — его собственный частый получатель; Kition для Alex — «New payee».
+2. **Same payee, new bank details** → вопросы. Честные ответы → «You can send it now»; «Yes — the bank, police
+   or support» → удержание, у оператора кейс «Alarming answer».
+3. **New payee, purchase** → предупреждение с причинами → «Send anyway» или «Cancel».
+4. **Investment** (Maria: ~16 000 € криптоплощадке) → пауза с обратным отсчётом; «Contact support to speed this
+   up» → кейс «Speed-up request»; оператор «Release» → «You can send it now».
+5. **“Safe account” call** (Maria: 48 000 € на свежий счёт Alex, звонок) → «On hold until the bank checks it».
+   Оператор «Fraud — reject payment, payee to watchlist» → «Transfer stopped»; метка FRAUD и запись watchlist
+   уходят в ядро через guard.
+6. Внизу экрана оператора — журнал действий; в карточке — ответы клиента, история платежа и журнал по кейсу.
+7. «Force the decision» → «Core down» (или настоящий guard при остановленном ядре) → у клиента обычный
+   «Transfer approved»; у оператора плашка «Fraud checks unavailable — payments pass unscreened».
+8. `DEMO_FAKE=1 DEMO_FAKE_MODE=SHADOW` → «Core: SHADOW» и плашка «Shadow mode: decisions are logged, payments
+   pass».
 
-1. **Rent** (Andreas, 450 € Elena Georgiou, которой он платил 8 раз) → «Transfer approved».
-2. **Usual supplier** (Andreas, 12 000 € привычному поставщику) → «Transfer approved» и статус исполнения в банке: ссылка «Approve in the
-   bank» (BoC настроен) или «Executed (simulated — bank sandbox not configured)». Ядро пропустило, guard
-   ничего не хранит, платёж исполняет банк.
-3. **Supplier invoice** (тот же поставщик, 12 000 €, новый IBAN, VoP «close match») → вопросы. Честные ответы → «You can send it now». Ответ
-   «Yes — the bank, police or support» → платёж на удержании, у оператора кейс «Alarming answer».
-4. **Concert tickets** (Alex, 850 €) → предупреждение с причинами → «Send anyway» или «Cancel».
-5. **Investment** (Maria, 15 000 €) → пауза с обратным отсчётом. «Contact support to speed this up»
-   → у оператора кейс «Speed-up request» с приоритетом. Оператор: «Take case» → «Release» с
-   комментарием → у клиента «You can send it now». Пауза сама не снимается: без оператора — только по таймеру.
-6. **“Safe account” call** (Maria, 48 000 € со своего текущего счёта на счёт Alex Ioannou, внутренний перевод, звонок) → «On hold until the bank checks it».
-   Оператор: «Fraud — reject payment, payee to watchlist» → у клиента «Transfer stopped»; метка FRAUD и
-   запись watchlist по `payment_id` уходят в ядро (через guard), что ушло — в уведомлении оператору.
-7. Внизу экрана оператора — журнал действий; в карточке — ответы клиента, история платежа и журнал по кейсу.
-8. «Fake guard decision» → «Core down» (или настоящий guard при остановленном ядре) → у клиента обычный
-   «Transfer approved» и исполнение; в «Demo controls» в «Last transfer» — «passed without screening»;
-   у оператора красная плашка «Fraud checks unavailable — payments pass unscreened» со счётчиком и внизу
-   список «Passed without screening» (кейсов нет).
-9. `DEMO_FAKE=1 DEMO_FAKE_MODE=SHADOW` → в шапке «Core: SHADOW» и плашка «Shadow mode: decisions are
-   logged, payments pass»; рискованные платежи проходят, у клиента видно, что решило бы ядро.
+Что решит настоящее ядро, зависит от моделей и истории клиента; выше — ожидаемое на базе по умолчанию.
+`?demo_customer=<customer_id>` в адресе выбирает клиента.
 
 ## Что показывается и откуда
 

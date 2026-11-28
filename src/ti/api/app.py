@@ -100,6 +100,11 @@ def create_app(settings: Settings | None = None, auth: AuthConfig | None = None)
         svc = Service(settings or Settings.from_env(), auth_cfg)
         svc.start()  # без ключей и без TI_ALLOW_NO_AUTH=1 — RuntimeError, процесс не стартует
         app.state.service = svc
+        for hook in startup:
+            try:
+                hook(app, svc)
+            except Exception:  # noqa: BLE001 - сбой дополнительного шага старта не роняет сервис
+                log.exception("шаг старта %s не выполнен", getattr(hook, "__module__", hook))
         try:
             yield
         finally:
@@ -110,9 +115,12 @@ def create_app(settings: Settings | None = None, auth: AuthConfig | None = None)
     docs = {} if not auth_cfg.enabled else {"docs_url": None, "redoc_url": None, "openapi_url": None}
     app = FastAPI(title="Trust Issues", version="0.1.0", lifespan=lifespan, **docs)
     _install_error_handlers(app)
+    startup: list = []
     for name in ROUTE_MODULES:
         mod = importlib.import_module(f"ti.api.routes.{name}")
         app.include_router(mod.router)
         for exc_type, handler in getattr(mod, "EXCEPTION_HANDLERS", {}).items():
             app.add_exception_handler(exc_type, handler)
+        if getattr(mod, "STARTUP", None) is not None:
+            startup.append(mod.STARTUP)
     return app

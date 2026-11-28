@@ -7,12 +7,15 @@ e2e/run.sh            # из любого каталога; нужны uv, pytho
 Что делает:
 
 1. Временный каталог данных (`mktemp -d`), ключи генерируются на месте, порты — свободные.
-2. **Ядро**: `ti bootstrap tests/fixtures/upload --force` (`TI_IBAN_HASH_KEY=ti-fixture-iban-key`),
-   `ti serve` с `TI_READ_KEY`/`TI_DATA_KEY`/`TI_ADMIN_KEY`, ожидание `GET /readyz` = 200 (пока маршрута
-   нет — `/healthz` с `"mode": "full"`), `PUT /v1/settings/mode` → `LIVE`.
-3. **guard** (`guard serve`) — на это ядро, ключ ядра = ключ данных, свои ключи банка и оператора,
-   `GUARD_FAIL_MODE=open`.
-4. **demo-bank** — на этот guard; `BOC_*` сброшены, исполнение имитируется (`bank_sandbox: false`).
+2. **demo-bank** — первым: его база — каталог образца (`DEMO_BANK_DATA=tests/fixtures/upload`), выгрузка для
+   ядра с ключом `DEMO_EXPORT_KEY`; `BOC_*` сброшены, исполнение имитируется (`bank_sandbox: false`). Готовность —
+   `GET /demo/config` (guard ещё нет).
+3. **Ядро**: `ti bootstrap tests/fixtures/upload --force --no-serving` (только обучение,
+   `TI_IBAN_HASH_KEY=ti-fixture-iban-key`), `ti serve` с ключами и `TI_BANK_URL`/`TI_BANK_KEY` на demo-bank:
+   история клиентов пуста → ядро само забирает базу банка; ожидание `GET /readyz` = 200 (до конца
+   инициализации — 503), `PUT /v1/settings/mode` → `LIVE`.
+4. **guard** (`guard serve`) — на это ядро, ключ ядра = ключ данных, свои ключи банка и оператора,
+   `GUARD_FAIL_MODE=open`; demo-bank уже смотрит на его адрес.
 5. Сценарии `e2e/scenarios.py` (stdlib `urllib`, без pytest) — через `/api/bank/…` и `/api/operator/…`
    демо-банка, как браузер; проверки в ядре — прямыми запросами к его API.
 6. Таблица «сценарий | итог | что получено», код выхода 1 при любом FAIL. Процессы гасятся по группам
@@ -20,6 +23,7 @@ e2e/run.sh            # из любого каталога; нужны uv, pytho
 
 | Сценарий | Что проверяется |
 | --- | --- |
+| инициализация из базы банка | первым: `GET /v1/serving/sources/bank` — `init` `COMMITTED` при старте, `history_loaded`; в `/v1/status` одна SERVING-версия, история не пуста; `GET /demo/sync` банка — `loaded_at`, число клиентов и отпечаток те же; повтор `POST /v1/serving/sources/bank/datasets` → `UNCHANGED`, версий не прибавилось; платёж по шаблону «Usual payment» клиента банка проходит |
 | честный платёж | Мария, 55 EUR аптеке из своей истории, своё устройство → `passes: true` (WARN — после `confirm`), `execution.status = SIMULATED` |
 | Мария | контрольный случай `cc_maria` (новый `payment_id`, время — сейчас) → любое останавливающее действие (зависит от модели), исполнения нет; дальше по фактическому состоянию до HOLD: `CHALLENGE` — тревожные ответы (варианты из `GET /v1/settings/decision-config`, только повышают) → HOLD, кейс `ALARMING_ANSWER`; `COOLING_OFF` — «ускорить» → кейс `REVIEW_REQUEST` → оператор `hold`; в HOLD «ускорить» → 409, кейс оператора в очереди; `fraud_confirmed` → `sent.label = FRAUD`, `sent.watchlist = true`, платёж `REJECTED`; `GET /v1/serving/watchlist` — активная запись с `case_id` кейса; `GET /v1/audit` — события `decision`, `mode`, `watchlist`; `GET /v1/audit/verify` → `ok: true` |
 | watchlist | Андреас, 2 000 EUR тому же получателю → `applied_action = HOLD` |

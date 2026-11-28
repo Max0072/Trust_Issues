@@ -27,11 +27,14 @@ models_app = typer.Typer(help="Реестр моделей.", no_args_is_help=Tr
 thresholds_app = typer.Typer(help="Пороги слоя решений.", no_args_is_help=True)
 contracts_app = typer.Typer(help="Контракты и JSON Schema.", no_args_is_help=True)
 storage_app = typer.Typer(help="Хранилища сервиса (файлы или Postgres).", no_args_is_help=True)
-sources_app = typer.Typer(help="Внешние источники: Bank of Cyprus, Jinius.", no_args_is_help=True)
+sources_app = typer.Typer(help="Внешние источники: Bank of Cyprus, Jinius, база банка.", no_args_is_help=True)
 boc_app = typer.Typer(help="Песочница Bank of Cyprus (BOC_*).", no_args_is_help=True)
 jinius_app = typer.Typer(help="Jinius, B2B-платежи поставщикам (JINIUS_*).", no_args_is_help=True)
 sources_app.add_typer(boc_app, name="boc")
 sources_app.add_typer(jinius_app, name="jinius")
+bank_app = typer.Typer(help="База банка: история клиентов контура работы (TI_BANK_URL, TI_BANK_KEY).",
+                       no_args_is_help=True)
+sources_app.add_typer(bank_app, name="bank")
 for sub, name in (
     (sources_app, "sources"),
     (storage_app, "storage"),
@@ -305,15 +308,23 @@ def bootstrap(
     src_dir: Path = typer.Argument(..., exists=True, file_okay=False, help="Каталог с файлами загрузки"),
     force: bool = typer.Option(False, "--force", help="Одобрить вопреки блокирующим провалам (пишется в реестр)"),
     actor: str | None = typer.Option(None, "--actor"),
+    serving: bool = typer.Option(True, "--serving/--no-serving",
+                                 help="Загрузить каталог и в контур работы (историю клиентов). --no-serving — "
+                                      "только обучение: история придёт из базы банка (`ti sources bank init`)"),
 ) -> None:
     """commit каталога дважды (TRAINING и SERVING) → признаки → обучение 3 → 1 → 2 → пороги →
     контрольные случаи → approve → promote."""
     from ti.api.pipeline import run_bootstrap
 
-    res = run_bootstrap(src_dir, _settings(), actor=_actor(actor), force=force)
+    res = run_bootstrap(src_dir, _settings(), actor=_actor(actor), force=force, serving=serving)
     _print(res)
-    typer.echo(f"Каталог загружен в оба контура: {res.dataset_id} — TRAINING (обучение, пороги, мониторинг), "
-               f"{res.serving_dataset_id} — SERVING (история движка решений).", err=True)
+    if serving:
+        typer.echo(f"Каталог загружен в оба контура: {res.dataset_id} — TRAINING (обучение, пороги, мониторинг), "
+                   f"{res.serving_dataset_id} — SERVING (история движка решений).", err=True)
+    else:
+        typer.echo(f"Каталог загружен только в контур обучения: {res.dataset_id}. История клиентов пуста — "
+                   "загрузите её из базы банка (`ti sources bank init`) или `ti datasets commit --purpose serving`.",
+                   err=True)
     if res.stopped:
         typer.echo(f"Остановлено: {res.stopped}", err=True)
         raise typer.Exit(code=2)
@@ -359,11 +370,12 @@ def _source_errors(fn: F) -> F:
 
     @functools.wraps(fn)
     def wrapper(*args, **kwargs):
+        from ti.sources.bank import BankError
         from ti.sources.boc import BocError
 
         try:
             return fn(*args, **kwargs)
-        except BocError as exc:
+        except (BocError, BankError) as exc:
             typer.echo(f"Ошибка: {type(exc).__name__}: {exc}", err=True)
             raise typer.Exit(code=1)
 
@@ -440,6 +452,19 @@ def sources_jinius_export(
             "rows": {"payees": len(export.payees), "payments": len(export.payments)},
             "skipped": {"pending": export.skipped_pending, "non_eur": export.skipped_non_eur,
                         "no_time": export.skipped_no_time}})
+
+
+@bank_app.command("init")
+@_errors
+@_source_errors
+def sources_bank_init() -> None:
+    """Забрать базу банка (TI_BANK_URL, ключ TI_BANK_KEY) → загрузка SERVING → commit. Та же выгрузка уже
+    загружена — UNCHANGED, новой версии нет. Работающий сервис подхватит новую версию сам (сверка выпуска)."""
+    from ti.api.routes.sources_bank import _settings as bank_settings
+    from ti.api.routes.sources_bank import init_from_bank
+    from ti.sources import bank
+
+    _print(init_from_bank(_settings(), bank.BankClient(bank_settings())))
 
 
 @contracts_app.command("export")

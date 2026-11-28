@@ -697,6 +697,17 @@ def _is_merge(m: DatasetManifest) -> bool:
     return bool(m.source and m.source.startswith(MERGE_SOURCE_PREFIX))
 
 
+def latest_per_source(bases: Sequence[DatasetManifest], replacing: Sequence[str] = ()) -> list[DatasetManifest]:
+    """Версии, которые участвуют в объединении: для каждого префикса ``source`` из ``replacing`` — только самая
+    поздняя версия с этим префиксом (каждая следующая полностью заменяет прежнюю: например, база банка
+    ``bank:``), остальные версии — все. Порядок сохраняется."""
+    drop: set[str] = set()
+    for prefix in replacing:
+        same = [m for m in bases if (m.source or "").startswith(prefix)]
+        drop |= {m.dataset_id for m in same[:-1]}
+    return [m for m in bases if m.dataset_id not in drop]
+
+
 def _unify(tables: list[pa.Table], entity: str) -> pa.Table:
     """Склеить таблицы stored-формы с разным набором необязательных колонок."""
     present = set().union(*(t.column_names for t in tables))
@@ -761,6 +772,7 @@ def current_dataset(
     now: datetime | None = None,
     iban_hash_key: bytes | None = None,
     purposes: Sequence[DatasetPurpose | str] = (DatasetPurpose.TRAINING,),
+    replacing_sources: Sequence[str] = (),
 ) -> DatasetManifest | None:
     """«Актуальный датасет» для расчёта признаков.
 
@@ -781,12 +793,14 @@ def current_dataset(
     на конец объединённого периода. Возвращает None, если версий нет.
     ``iban_hash_key`` (если его отпечаток совпадает с версиями) — хешировать открытые IBAN
     в контрольных случаях старых версий (схема 1.0).
+    ``replacing_sources`` — префиксы ``source``, у которых действует только последняя версия
+    (:func:`latest_per_source`): новая выгрузка того же источника заменяет прежнюю, а не дописывается к ней.
     """
     datasets_root = Path(datasets_root)
     now_ = _now(now)
     all_versions = list_datasets(datasets_root)
     want = {DatasetPurpose(p) for p in purposes}
-    bases = [m for m in all_versions if not _is_merge(m) and m.purpose in want]
+    bases = latest_per_source([m for m in all_versions if not _is_merge(m) and m.purpose in want], replacing_sources)
     if not bases:
         return None
     purpose = (DatasetPurpose.SERVING if any(m.purpose == DatasetPurpose.SERVING for m in bases)

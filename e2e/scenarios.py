@@ -201,6 +201,63 @@ def resolve(case_id: str, decision: str, comment: str) -> dict[str, Any]:
 STATE: dict[str, Any] = {}
 
 
+def s_bank_init() -> str:
+    """Пустой сервис → инициализация из базы банка → платежи. Ядро стартовало с пустой историей клиентов
+    (bootstrap --no-serving) и само забрало выгрузку demo-bank (TI_BANK_URL); банк видит, когда её забрали.
+    Повтор с теми же данными — UNCHANGED, без новой версии. Затем платёж по шаблону «Usual payment» из данных
+    клиента банка проходит."""
+    notes: list[str] = []
+    src = ok(core("GET", "/v1/serving/sources/bank", READ_KEY), "GET /v1/serving/sources/bank")
+    init = src.get("init") or {}
+    expect(src.get("configured") is True, f"источник банка не настроен: {src!r}"[:300])
+    expect(init.get("trigger") == "startup" and init.get("status") == "COMMITTED",
+           f"инициализация при старте: {init!r}"[:300])
+    expect(src.get("history_loaded") is True, "история клиентов не загружена")
+    dataset_id, fp = init.get("dataset_id"), init.get("fingerprint")
+    notes.append(f"при старте: {init['status']} {dataset_id}, клиентов {(init.get('rows') or {}).get('customers')}")
+
+    st = ok(core("GET", "/v1/status", READ_KEY), "GET /v1/status")
+    serving = (st.get("datasets") or {}).get("SERVING") or []
+    expect(serving == [dataset_id], f"SERVING-версии: {serving}, ожидалась одна {dataset_id}")
+    expect((st.get("history") or {}).get("customers", 0) > 0, f"история движка пуста: {st.get('history')!r}")
+
+    sync = ok(demo("GET", "/demo/sync"), "GET /demo/sync")
+    total = ok(demo("GET", "/demo/config"), "GET /demo/config").get("customers_total")
+    expect(sync.get("loaded_at") and sync.get("fingerprint") == fp and sync.get("customers") == total,
+           f"банк не видит, что сервис забрал выгрузку: {sync!r} (клиентов {total})"[:300])
+    notes.append(f"банк: Service loaded {sync['customers']} customers")
+
+    again = ok(core("POST", "/v1/serving/sources/bank/datasets", DATA_KEY), "POST /v1/serving/sources/bank/datasets")
+    expect(again.get("status") == "UNCHANGED" and again.get("dataset_id") == dataset_id, f"повтор: {again!r}"[:300])
+    st2 = ok(core("GET", "/v1/status", READ_KEY), "GET /v1/status")
+    expect((st2.get("datasets") or {}).get("SERVING") == serving, "повтор с теми же данными создал версию")
+    notes.append("повтор → UNCHANGED, версий не прибавилось")
+
+    # платёж по шаблону из данных клиента банка
+    cid = ok(demo("GET", "/demo/config"), "GET /demo/config").get("default_customer")
+    prof = ok(demo("GET", f"/demo/customers/{cid}"), f"GET /demo/customers/{cid}")
+    tpl = next((x for x in prof.get("templates") or [] if x.get("key") == "usual"), None)
+    expect(bool(tpl and tpl.get("available")), f"шаблон usual недоступен у {cid}: {tpl!r}"[:300])
+    f = tpl["form"]
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    p = pid("bank_usual")
+    req = {"payment_id": p, "customer_id": cid, "debtor_account_id": prof["account"]["account_id"],
+           "amount": f["amount"], "currency": "EUR", "creditor_iban": f["iban"], "creditor_name": f["name"],
+           "remittance_info": f["ref"] or None, "payment_type": f["type"], "vop_result": f["vop"],
+           "vop_overridden": False, "channel": "MOBILE", "device_id": prof["device_id"],
+           "session": {"session_id": f"ses_{p}", "login_at": _iso(now - timedelta(minutes=3)),
+                       "payee_added_in_session": False, "iban_pasted": False, "on_active_call": False},
+           "requested_at": _iso(now), "mode": "LIVE"}
+    v = view_of(ok(pay(req), "POST payments (usual из данных банка)"))
+    note = short(v)
+    if v.get("applied_action") == "WARN" and not v.get("passes"):
+        v = view_of(ok(demo("POST", f"/api/bank/v1/payments/{p}/confirm"), "confirm WARN"))
+        note += f" → confirm → status={v.get('status')}"
+    expect(v.get("passes") is True, f"обычный платёж клиента банка не проходит: {note}")
+    notes.append(f"{cid} → {f['name']} {f['amount']}: {note}")
+    return "; ".join(notes)
+
+
 def s_honest() -> str:
     """Честный платёж привычному получателю: Мария, 55 EUR аптеке из своей истории, своё устройство."""
     req = request(maria_template(), pid("honest"), amount=55.0,
@@ -464,6 +521,7 @@ def s_core_down() -> str:
 
 
 SCENARIOS: list[tuple[str, Callable[[], str]]] = [
+    ("пустой сервис → инициализация из базы банка → платёж", s_bank_init),  # первым: сервис стартовал пустым
     ("честный платёж привычному получателю", s_honest),
     ("Мария: остановка → до HOLD → fraud_confirmed", s_maria),
     ("другой клиент → тот же получатель (watchlist)", s_watchlist_repeat),

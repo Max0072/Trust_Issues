@@ -101,7 +101,7 @@ const FINAL = new Set(["ALLOWED", "PASSED_UNSCREENED", "CONFIRMED", "CANCELLED",
 // Config and view switch
 // ---------------------------------------------------------------------------
 
-const app = { fake: false, personas: [], mode: null, operator: "demo.operator", sandbox: false };
+const app = { fake: false, customersTotal: 0, mode: null, operator: "demo.operator", sandbox: false, sync: null };
 
 // Core mode (SHADOW / LIVE): from guard's /healthz (mode of the last decision) and from payment views.
 function setMode(mode) {
@@ -166,49 +166,52 @@ function fitPhone() {
 // Client screen
 // ---------------------------------------------------------------------------
 
-// Payees, accounts and devices are the ones in the demo dataset (datalab/data/upload/demo-personas, SERVING history
-// in the core; control cases in its control_cases.json). "Rent": Elena Georgiou, whom Andreas has paid 8 times
-// (andreas_rent_known_payee); "Usual supplier": the supplier Andreas pays regularly (andreas_usual_supplier);
-// "Supplier invoice": the same supplier with new bank details (andreas_new_iban); "“Safe account” call": Maria moves
-// 48 000 from her current account to Alex's account during a call (maria_safe_account).
-// "fake" is what the fake guard (DEMO_FAKE=1) answers for the scenario: the outcome the core is expected to give.
-const PRESETS = [
-  { key: "rent", label: "Rent", persona: "andreas", name: "Elena Georgiou", iban: "CY42 0050 0000 0000 9084 7001 1223",
-    amount: 450, ref: "Rent, December", type: "SEPA_CT", vop: "MATCH", signals: {}, fake: "ALLOW" },
-  { key: "supplier", label: "Usual supplier", persona: "andreas", name: "Kition Olive Supplies Ltd",
-    iban: "CY10 0050 0000 0000 9084 5362 4619", amount: 12000, ref: "INV 51207", type: "SEPA_CT", vop: "MATCH",
-    signals: {}, fake: "ALLOW" },
-  { key: "invoice", label: "Supplier invoice", persona: "andreas", name: "Kition Olive Supplies Ltd",
-    iban: "CY03 0180 0000 0000 8582 7071 5695", amount: 12000, ref: "INV 51208, new bank details", type: "SEPA_CT",
-    vop: "CLOSE_MATCH", signals: { payee_added_in_session: true, iban_pasted: true }, fake: "CHALLENGE" },
-  { key: "tickets", label: "Concert tickets", persona: "alex", name: "Ticket Point Ltd", iban: "CY13 0090 0000 0000 3884 7002 2334",
-    amount: 850, ref: "Tickets x2", vop: "MATCH", signals: { payee_added_in_session: true }, fake: "WARN" },
-  { key: "investment", label: "Investment", persona: "maria", name: "CoinVault Markets", iban: "LT92 3910 0470 0334 4556",
-    amount: 15000, ref: "Deposit to trading account", vop: "MATCH", signals: { payee_added_in_session: true }, fake: "COOLING_OFF" },
-  { key: "safe_account", label: "“Safe account” call", persona: "maria", name: "Alex Ioannou", iban: "CY82 0020 0000 0000 7700 0000 0005",
-    amount: 48000, ref: "", type: "INTERNAL", vop: "MATCH",
-    signals: { payee_added_in_session: true, on_active_call: true, iban_pasted: true }, fake: "HOLD" },
-];
-const presetByKey = (k) => PRESETS.find((pr) => pr.key === k) || PRESETS[0];
+// Customers, accounts, balances, payees and scenario templates come from the bank's own database (demo_bank.bankdb,
+// GET /demo/customers and /demo/customers/{id}); nothing about customers is written here. A template is applied to
+// the selected customer; whether the payee is known is worked out from that customer's payees for the IBAN that is
+// in the form right now (also when it is typed by hand or the customer changes).
+const SIGNALS_OFF = { payee_added_in_session: false, on_active_call: false, remote_access_active: false, iban_pasted: false };
+const normIban = (v) => String(v || "").replace(/\s+/g, "").toUpperCase();
 
 const client = {
-  personaKey: "maria",
-  form: { name: "", iban: "", amount: "", ref: "", type: "SEPA_INSTANT", vop: "MATCH",
-    signals: { payee_added_in_session: true, on_active_call: false, remote_access_active: false, iban_pasted: false },
+  customerId: null,
+  profile: null,
+  form: { name: "", iban: "", amount: "", ref: "", type: "SEPA_INSTANT", vop: "MATCH", signals: { ...SIGNALS_OFF },
     scenario: "" },
+  manual: {},
+  templateKey: null,
+  picker: false,
   payment: null,
   sent: null,
   answers: {},
   busy: false,
   pollTimer: null,
 
-  persona() { return app.personas.find((p) => p.key === this.personaKey) || app.personas[0]; },
+  persona() { return this.profile; },
+  balance() { const a = this.profile && this.profile.account; return a && a.balance != null ? Number(a.balance) : null; },
+  balanceText() { const b = this.balance(); return b == null ? "—" : money(b, (this.profile.account || {}).currency); },
+
+  // The customer's payee for this IBAN (from the bank's data), or null.
+  payeeFor(iban) {
+    const n = normIban(iban);
+    return n && this.profile ? (this.profile.payees || []).find((p) => p.iban === n) || null : null;
+  },
+  payeeStatus(iban) {
+    const p = this.payeeFor(iban);
+    return { known: !!(p && p.payments > 0), payments: p ? p.payments : 0 };
+  },
+  // "Payee added just now" follows the payee unless the presenter switched it by hand.
+  syncPayeeSignal() {
+    if (!this.manual.payee_added_in_session) this.form.signals.payee_added_in_session = !this.payeeStatus(this.form.iban).known;
+  },
 
   render() {
     const root = $("#client");
     const keepScroll = root.querySelector(".screen-scroll");
     const top = keepScroll ? keepScroll.scrollTop : 0;
-    const view = this.payment ? this.stateView() : this.error ? this.errorView() : this.formView();
+    if (this.payment) demo.track(this.payment);
+    const view = this.payment ? this.stateView() : this.error ? this.errorView()
+      : this.picker ? this.pickerView() : this.formView();
     root.replaceChildren(this.header(), view);
     // the same screen re-rendered (busy, poll): keep where the user was in it
     const sc = root.querySelector(".screen-scroll");
@@ -216,7 +219,74 @@ const client = {
     this.lastScreen = this.screenKey();
     demo.render();
   },
-  screenKey() { return this.payment ? this.payment.payment_id + ":" + this.payment.status : this.error ? "error" : "form"; },
+  screenKey() { return this.payment ? this.payment.payment_id + ":" + this.payment.status : this.error ? "error" : this.picker ? "picker" : "form"; },
+
+  // The customer's payees (not own accounts) from the bank's data. Recent: the ones paid, the last paid first.
+  otherPayees() { return ((this.profile && this.profile.payees) || []).filter((q) => !q.own_account); },
+  recentPayees(n) {
+    return this.otherPayees().filter((q) => q.payments > 0 && q.last_paid_at)
+      .sort((a, b) => (a.last_paid_at < b.last_paid_at ? 1 : -1)).slice(0, n);
+  },
+  // Put a payee into the form (a tap on a payee, or a new random one from the demo controls). A new one generated by
+  // the presenter is "added in this session"; a payee picked from the list follows the payee again.
+  fillPayee(name, iban, added) {
+    const f = this.form;
+    this.backToForm();
+    this.picker = false;
+    this.templateKey = null;
+    f.name = name; f.iban = iban;
+    if (f.type === "INTERNAL") f.type = "SEPA_INSTANT";
+    if (added) { f.signals.payee_added_in_session = true; this.manual.payee_added_in_session = true; }
+    else this.manual.payee_added_in_session = false;
+    this.syncPayeeSignal();
+    this.render();
+  },
+  payeeMeta(q) {
+    return [[q.country, q.bank_bic].filter(Boolean).join(" · "),
+      q.payments ? [q.last_amount != null ? money(q.last_amount, "EUR") : null, ago(q.last_paid_at)].filter(Boolean).join(" · ")
+        : DEMO.payments(0)].filter(Boolean).join(" — ");
+  },
+  payeeButton(q, cls) {
+    return h("button", { type: "button", class: cls, onclick: () => this.fillPayee(q.name, q.iban, false) },
+      h("span", { class: "payee-av", "aria-hidden": "true" }, q.name.slice(0, 1)),
+      h("span", { class: "payee-text" }, h("strong", {}, q.name), h("small", {}, this.payeeMeta(q))));
+  },
+
+  // "All payees": the full list with search, inside the phone. Filtering does not re-render the screen.
+  pickerView() {
+    const all = this.otherPayees().slice().sort((a, b) => (b.payments - a.payments) || a.name.localeCompare(b.name));
+    const list = h("div", { class: "payee-list" });
+    const fill = (q) => {
+      const s = q.trim().toLowerCase();
+      const items = all.filter((x) => !s || x.name.toLowerCase().includes(s) || x.iban.toLowerCase().includes(s.replace(/\s+/g, "")));
+      list.replaceChildren(...(items.length ? items.map((x) => this.payeeButton(x, "payee-item")) : [h("p", { class: "hint" }, "No payees match")]));
+    };
+    fill("");
+    return h("div", { class: "screen" },
+      h("div", { class: "screen-scroll form-scroll" },
+        h("div", { class: "picker-head" },
+          h("button", { type: "button", class: "back-link", onclick: () => { this.picker = false; this.render(); } }, "‹ Back"),
+          h("h2", { class: "screen-title" }, "Payees")),
+        h("input", { id: "payee-search", class: "payee-search", type: "search", placeholder: "Search name or IBAN",
+          autocomplete: "off", "aria-label": "Search payees", oninput: (e) => fill(e.target.value) }),
+        all.length ? list : h("p", { class: "hint" }, "No saved payees yet")));
+  },
+
+  // Amount shortcuts from the customer's data (profile.quick_amounts): usual (median), large (≈ p95 × 3), almost all
+  // (≈ 90 % of the balance). The balance check stays: a shortcut above the balance shows "Not enough money".
+  quickAmounts() {
+    const qa = (this.profile && this.profile.quick_amounts) || {};
+    const btns = [["usual", "Usual"], ["large", "Large"], ["almost_all", "Almost all"]].filter(([k]) => qa[k] != null)
+      .map(([k, label]) => h("button", { type: "button", class: "chip", onclick: () => this.setAmount(qa[k]) },
+        label + " ", h("span", { class: "chip-amt" }, money(qa[k], "EUR").replace(/\.00$/, ""))));
+    return btns.length ? h("div", { class: "chips", "aria-label": "Amount shortcuts" }, btns) : null;
+  },
+  setAmount(v) {
+    this.form.amount = String(v);
+    const el = $("#f-amount");
+    if (el) el.value = formatAmount(this.form.amount);
+    this.syncContinue();
+  },
 
   // What the customer sees: a greeting, their name and the balance. No account or customer ids.
   header() {
@@ -226,20 +296,23 @@ const client = {
       h("div", { class: "who" },
         h("div", { class: "avatar", "aria-hidden": "true" }, p ? p.name.slice(0, 1) : "·"),
         h("div", { class: "who-text" }, h("div", { class: "hello" }, hello), h("h1", {}, p ? p.name : "—"))),
-      h("div", { class: "balance", "aria-label": "Balance" }, "€" + (p ? p.balance : "0.00")));
+      h("div", { class: "balance", "aria-label": "Balance" }, this.balanceText()));
   },
 
   // The bank's own check, before any fraud screening: a payment above the balance never leaves the form.
+  // Balance unknown (not in the bank's data) → no check here; the bank would check it when executing.
   overBalance() {
-    const p = this.persona();
-    return !!p && Number(this.form.amount) > Number(String(p.balance).replace(/,/g, ""));
+    const b = this.balance();
+    return b != null && Number(this.form.amount) > b;
   },
   formReady() {
     const f = this.form;
-    return !!(f.name.trim() && f.iban.replace(/\s+/g, "").length >= 15 && Number(f.amount) > 0 && !this.overBalance());
+    return !!(this.profile && this.profile.account && f.name.trim() && f.iban.replace(/\s+/g, "").length >= 15 &&
+      Number(f.amount) > 0 && !this.overBalance());
   },
   amountHint() {
-    const p = this.persona(), bal = "€" + (p ? p.balance : "0.00");
+    if (this.balance() == null) return DEMO.noBalance;
+    const bal = this.balanceText();
     return this.overBalance() ? "Not enough money — " + bal + " available" : bal + " available";
   },
   syncContinue() {
@@ -247,6 +320,25 @@ const client = {
     if (b && !this.busy) b.disabled = !this.formReady();
     const hint = $("#client .amount-hint");
     if (hint) { hint.textContent = this.amountHint(); hint.classList.toggle("over", this.overBalance()); }
+  },
+
+  // Typing in "To": a name of one of the customer's payees fills their IBAN (the one paid most often).
+  onName(v) {
+    const f = this.form;
+    f.name = v;
+    const match = ((this.profile && this.profile.payees) || []).find((q) => !q.own_account && q.name === v.trim());
+    if (match && normIban(f.iban) !== match.iban) {
+      f.iban = match.iban;
+      const el = $("#f-iban");
+      if (el) el.value = formatIban(match.iban);
+    }
+    this.onIban(f.iban);
+  },
+  onIban(v) {
+    this.form.iban = v;
+    this.syncPayeeSignal();
+    this.syncContinue();
+    demo.render();
   },
 
   formView() {
@@ -265,13 +357,17 @@ const client = {
           h("div", { class: "row account" },
             h("span", { class: "row-label" }, "From"),
             h("span", { class: "account-line" },
-              h("span", { class: "account-name" }, p ? p.account_name || "Current account" : "—"),
-              p && p.iban_last4 ? h("span", { class: "account-iban" }, "•••• " + p.iban_last4) : null)),
-          row("f-name", "To", h("input", { id: "f-name", required: true, maxlength: 140, value: f.name, oninput: set("name"),
-            autocomplete: "off", placeholder: "Payee name" })),
+              h("span", { class: "account-name" }, p && p.account ? p.account.name : "—"),
+              p && p.account && p.account.iban_last4 ? h("span", { class: "account-iban" }, "•••• " + p.account.iban_last4) : null)),
+          // "To" suggests the customer's real payees (from the bank's data): picking one fills the IBAN
+          row("f-name", "To", h("input", { id: "f-name", required: true, maxlength: 140, value: f.name, list: "f-payees",
+            autocomplete: "off", placeholder: "Payee name", oninput: (e) => this.onName(e.target.value) })),
+          h("datalist", { id: "f-payees" }, ((p && p.payees) || []).filter((q) => !q.own_account).map((q) =>
+            h("option", { value: q.name, label: formatIban(q.iban) + " · " + DEMO.payments(q.payments) }))),
           row("f-iban", "IBAN", h("input", { id: "f-iban", class: "iban", required: true, maxlength: 42, value: formatIban(f.iban),
             autocomplete: "off", autocapitalize: "characters", spellcheck: "false", placeholder: "CY17 0020 0128 …",
-            oninput: (e) => { reformat(e.target, formatIban, /[A-Za-z0-9]/); f.iban = e.target.value; this.syncContinue(); } }))),
+            oninput: (e) => { reformat(e.target, formatIban, /[A-Za-z0-9]/); this.onIban(e.target.value); } }))),
+        this.recentView(),
         h("label", { class: "amount", for: "f-amount" },
           h("span", { class: "sr-only" }, "Amount in euro"),
           h("span", { class: "amount-line" },
@@ -280,6 +376,7 @@ const client = {
               value: formatAmount(f.amount),
               oninput: (e) => { reformat(e.target, formatAmount, /[0-9.]/); f.amount = e.target.value.replace(/,/g, ""); this.syncContinue(); } })),
           h("span", { class: "amount-hint" + (this.overBalance() ? " over" : ""), "aria-live": "polite" }, this.amountHint())),
+        this.quickAmounts(),
         h("div", { class: "rows" },
           row("f-ref", "Reference", h("input", { id: "f-ref", maxlength: 140, value: f.ref, oninput: set("ref"),
             placeholder: "Optional" }))),
@@ -291,6 +388,18 @@ const client = {
         h("p", { class: "seg-note" }, internal ? "Between Demo Bank accounts — arrives instantly" : cur[2])),
       h("div", { class: "screen-actions" },
         h("button", { class: "btn", type: "submit", disabled: this.busy || !this.formReady() }, this.busy ? "Checking…" : "Continue")));
+  },
+
+  // Under "To": the last payees this customer paid (from the bank's data); a tap fills the name and IBAN.
+  recentView() {
+    const recent = this.recentPayees(3), total = this.otherPayees().length;
+    if (!total) return null;
+    return h("div", { class: "recent" },
+      h("div", { class: "recent-head" }, h("span", {}, "Recent"),
+        h("button", { type: "button", class: "link-btn", onclick: () => { this.picker = true; this.render(); const s = $("#payee-search"); if (s) s.focus(); } },
+          `All payees (${total})`)),
+      recent.length ? h("div", { class: "recent-list" }, recent.map((q) => this.payeeButton(q, "payee-item")))
+        : h("p", { class: "hint" }, "No payments yet"));
   },
 
   errorView() {
@@ -307,28 +416,42 @@ const client = {
   // Demo controls (outside the phone) drive these: they bring the phone back to the transfer form.
   backToForm() {
     clearTimeout(this.pollTimer);
-    this.error = null; this.payment = null; this.sent = null;
+    this.error = null; this.payment = null; this.sent = null; this.picker = false;
   },
-  setPersona(key) {
-    if (key !== this.personaKey) this.preset = null;
-    this.personaKey = key;
+  // Switch the customer: their profile comes from the bank's database. An applied template is applied again to the
+  // new customer; a hand-filled form stays and its payee is re-checked against the new customer's payees.
+  async setCustomer(id) {
+    if (!id) return;
+    let prof;
+    try { prof = await call("/demo/customers/" + encodeURIComponent(id), "GET"); }
+    catch (e) { toast("Can't load the customer: " + e.message, true); return; }
+    this.customerId = id; this.profile = prof;
+    store.set("demo.customer", id);
     this.backToForm();
-    this.render();
+    const tpl = this.templateKey && (prof.templates || []).find((x) => x.key === this.templateKey);
+    if (tpl && tpl.available) this.applyTemplate(tpl);
+    else { if (this.templateKey) this.templateKey = null; this.syncPayeeSignal(); this.render(); }
   },
-  applyPreset(pr) {
-    this.preset = pr.label;
-    this.personaKey = pr.persona;
+  template() { return this.templateKey && this.profile ? (this.profile.templates || []).find((x) => x.key === this.templateKey) : null; },
+  applyTemplate(tpl) {
+    if (!tpl || !tpl.available) return;
+    const fm = tpl.form;
+    this.templateKey = tpl.key;
     this.backToForm();
-    Object.assign(this.form, { name: pr.name, iban: pr.iban, amount: String(pr.amount), ref: pr.ref, type: pr.type || "SEPA_INSTANT",
-      vop: pr.vop || "MATCH", scenario: app.fake ? pr.fake || "" : "" });
-    this.form.signals = { payee_added_in_session: false, on_active_call: false, remote_access_active: false, iban_pasted: false, ...pr.signals };
+    Object.assign(this.form, { name: fm.name, iban: fm.iban, amount: String(fm.amount), ref: fm.ref || "",
+      type: fm.type || "SEPA_INSTANT", vop: fm.vop || "MATCH", scenario: "" });
+    this.form.signals = { ...SIGNALS_OFF, ...(fm.signals || {}) };
+    this.manual = {};
+    this.syncPayeeSignal();
     this.render();
   },
   clearForm() {
-    this.preset = null;
+    this.templateKey = null;
     this.backToForm();
     Object.assign(this.form, { name: "", iban: "", amount: "", ref: "", type: "SEPA_INSTANT", vop: "MATCH", scenario: "" });
-    this.form.signals = { payee_added_in_session: true, on_active_call: false, remote_access_active: false, iban_pasted: false };
+    this.form.signals = { ...SIGNALS_OFF };
+    this.manual = {};
+    this.syncPayeeSignal();
     this.render();
   },
 
@@ -337,7 +460,7 @@ const client = {
     return {
       payment_id: uid("demo"),
       customer_id: p.customer_id,
-      debtor_account_id: p.account_id,
+      debtor_account_id: p.account.account_id,
       amount: Number(f.amount),
       currency: "EUR",
       creditor_iban: f.iban.replace(/\s+/g, "").toUpperCase(),
@@ -347,7 +470,7 @@ const client = {
       vop_result: f.vop,
       vop_overridden: f.vop === "NO_MATCH" || f.vop === "CLOSE_MATCH",
       channel: "MOBILE",
-      device_id: p.device_id,
+      device_id: p.device_id || "unknown-device",
       session: {
         session_id: uid("ses"),
         login_at: new Date(now.getTime() - 4 * 60000).toISOString(),
@@ -371,6 +494,8 @@ const client = {
       const view = await bankApi("POST", "/v1/payments", req, headers);
       this.sent = { amount: req.amount, currency: req.currency, name: req.creditor_name };
       this.answers = {};
+      if (view && view.payment_id) demo.addAttempt({ id: view.payment_id, customer: this.persona().name, payee: req.creditor_name,
+        amount: req.amount, currency: req.currency, status: view.status || null, decision: view.decision || null });
       this.setPayment(view);
     } catch (e) {
       // service down (5xx, no answer): a full error screen; anything else (validation, 409): a toast
@@ -502,7 +627,7 @@ const client = {
             questions || h("p", { class: "hint" }, "No questions available.")],
           [questions ? btn("Submit answers", "answers") : null, btn("Cancel transfer", "cancel", "btn-danger")]);
       case "COOLING_OFF":
-        return state("blue", "⏸", "We paused this transfer", "Scammers rush you. A short pause protects your money.",
+        return state("amber", "⏸", "We paused this transfer", "Scammers rush you. A short pause protects your money.",
           [h("div", { class: "timer" }, h("div", { class: "muted small" }, "You can confirm in"),
             s.confirm_from ? h("div", { class: "countdown" }, countdown(s.confirm_from, "", "client-refresh")) : h("div", { class: "countdown" }, "—"),
             s.confirm_from ? h("div", { class: "muted small" }, "from " + fmtTime(s.confirm_from)) : null),
@@ -515,12 +640,12 @@ const client = {
             p.can_request_review && !p.review_case_id ? btn("Contact support to speed this up", "review", "btn-ghost") : null,
             btn("Cancel transfer", "cancel", "btn-danger")]);
       case "READY_TO_CONFIRM":
-        return state("blue", "✓", "You can send it now", "Still sure? Only send money to people you know and trust.",
+        return state("amber", "✓", "You can send it now", "Still sure? Only send money to people you know and trust.",
           [reasonList(), summary, questions,
             s.expires_at ? h("p", { class: "hint" }, "Confirm before " + fmtTime(s.expires_at)) : null],
           [btn("Send money", "confirm"), btn("Cancel transfer", "cancel", "btn-danger")]);
       case "HOLD":
-        return state("red", "⏸", "On hold until the bank checks it",
+        return state("amber", "⏸", "On hold until the bank checks it",
           "The bank's fraud team will review it. Don't share codes or move money elsewhere while you wait.",
           [reasonList(), summary], [btn("Cancel transfer", "cancel", "btn-danger")]);
       case "CANCELLED":
@@ -616,16 +741,22 @@ function formatAmount(v) {
 
 const SIGNAL_KEYS = ["payee_added_in_session", "on_active_call", "remote_access_active", "iban_pasted"];
 const RESULT_TONE = { ALLOWED: "green", CONFIRMED: "green", PASSED_UNSCREENED: "amber", WARNED: "amber", AWAITING_ANSWERS: "amber",
-  COOLING_OFF: "blue", READY_TO_CONFIRM: "blue", HOLD: "red", REJECTED: "red", CANCELLED: "grey", EXPIRED: "grey" };
+  COOLING_OFF: "amber", READY_TO_CONFIRM: "amber", HOLD: "amber", REJECTED: "red", CANCELLED: "grey", EXPIRED: "grey" };
 const store = {
   get(k) { try { return localStorage.getItem(k); } catch { return null; } },
   set(k, v) { try { localStorage.setItem(k, v); } catch { /* private mode: not remembered */ } },
 };
 
-// What a scenario makes suspicious, in one line: "New payee · on a phone call · IBAN pasted" or "Known payee".
-function presetFlags(pr) {
-  const on = SIGNAL_KEYS.filter((k) => pr.signals[k]).map((k) => DEMO.flags[k]);
-  return on.length ? on.join(" · ") : DEMO.clean;
+// What a scenario makes suspicious, in one line: "New payee · on a phone call · IBAN pasted" or "Known payee · paid 16
+// times". Known or new — from the selected customer's payees for that IBAN.
+function payeeText(iban, long) {
+  const st = client.payeeStatus(iban);
+  return st.known ? (long ? DEMO.known(st.payments) : DEMO.knownShort) : (long ? DEMO.newPayeeLong : DEMO.newPayee);
+}
+function templateFlags(tpl) {
+  const fm = tpl.form || {}, sig = fm.signals || {};
+  return [payeeText(fm.iban, !SIGNAL_KEYS.some((k) => k !== "payee_added_in_session" && sig[k])),
+    ...SIGNAL_KEYS.filter((k) => k !== "payee_added_in_session" && sig[k]).map((k) => DEMO.flags[k])].join(" · ");
 }
 // "4h", "25 min": how long a pause lasts from now
 function span(iso) {
@@ -633,21 +764,39 @@ function span(iso) {
   return min >= 60 ? `${Math.round(min / 60)}h` : `${min} min`;
 }
 
-// By default: the scenarios and one line about the last transfer. Manual controls sit folded under "Advanced".
+// By default: the customer, the scenarios filled from their data, the payee now in the form and one line about the
+// last transfer. Manual controls sit folded under "Advanced".
 const demo = {
   open: false,
   advanced: store.get("demo.advanced") === "1",
   details: false,
+  query: "",
+  page: { items: [], total: 0 },
+  sync: null,
 
   compact() { return $("#client-pane").classList.contains("demo-compact"); },
+
+  async loadCustomers(q) {
+    this.query = q || "";
+    try {
+      this.page = await call("/demo/customers?" + new URLSearchParams({ q: this.query, limit: "100" }), "GET");
+    } catch (e) { toast("Can't load customers: " + e.message, true); }
+    this.render();
+  },
+
+  async pollSync() {
+    try { this.sync = await call("/demo/sync", "GET"); this.render(); } catch { /* keep the last one */ }
+    if (!(this.sync && this.sync.skipped)) setTimeout(() => this.pollSync(), 15000);
+  },
 
   render() {
     const root = $("#demo");
     if (!root) return;
     const body = root.querySelector(".demo-body");
     const top = body ? body.scrollTop : 0;
+    const typing = document.activeElement && document.activeElement.id === "demo-search";
     const compact = this.compact(), open = !compact || this.open;
-    const p = client.persona();
+    const p = client.persona(), tpl = client.template();
     root.classList.toggle("open", open);
     const head = h(compact ? "button" : "div", compact
       ? { type: "button", class: "demo-head", "aria-expanded": open ? "true" : "false",
@@ -655,25 +804,166 @@ const demo = {
       : { class: "demo-head" },
       h("span", { class: "demo-dot", "aria-hidden": "true" }),
       h("span", { class: "demo-title" }, DEMO.title),
-      compact ? h("span", { class: "demo-now" }, [p ? p.name : null, client.preset].filter(Boolean).join(" · ")) : null,
+      compact ? h("span", { class: "demo-now" }, [p ? p.name : null, tpl ? tpl.label : null].filter(Boolean).join(" · ")) : null,
       compact ? h("span", { class: "demo-chev", "aria-hidden": "true" }) : h("span", { class: "demo-sub" }, DEMO.sub));
     if (!open) { root.replaceChildren(head); return; }
 
-    const scenarios = h("section", { class: "demo-sec" }, h("h3", {}, DEMO.scenarios),
-      h("div", { class: "demo-list" }, PRESETS.map((pr) => {
-        const who = app.personas.find((q) => q.key === pr.persona);
-        const risky = SIGNAL_KEYS.some((k) => pr.signals[k]);
-        return h("button", { type: "button", class: "demo-scn" + (client.preset === pr.label ? " active" : ""),
-          "aria-pressed": client.preset === pr.label ? "true" : "false", onclick: () => client.applyPreset(pr) },
-          h("span", { class: "demo-scn-top" },
-            h("strong", {}, pr.label),
-            h("small", {}, (who ? who.name + " · " : "") + money(pr.amount, "EUR").replace(/\.00$/, ""))),
-          h("span", { class: "demo-scn-flags" + (risky ? " risky" : "") }, presetFlags(pr)));
-      })));
-
-    const newBody = h("div", { class: "demo-body" }, scenarios, this.resultView(), this.advancedView());
+    const oldList = root.querySelector(".demo-clist");
+    const listTop = oldList ? oldList.scrollTop : null;
+    const newBody = h("div", { class: "demo-body" }, this.customersView(), this.whoView(), this.scenariosView(),
+      this.newPayeeView(), this.payeeView(), this.resultView(), this.feedView(), this.advancedView(), this.syncView());
     root.replaceChildren(head, newBody);
     newBody.scrollTop = top;
+    const list = root.querySelector(".demo-clist");
+    if (list && listTop != null) list.scrollTop = listTop;
+    if (typing) { const s = $("#demo-search"); s.focus(); s.setSelectionRange(s.value.length, s.value.length); }
+  },
+
+  // Who pays: every customer of the bank (pinned ones first), with search. Picking one switches the phone to them.
+  // Each row: name, age and occupation, segment, the main account's balance, the number of payees — all from
+  // GET /demo/customers (the bank's database).
+  customersView() {
+    const pg = this.page, items = pg.items || [];
+    const search = h("input", { id: "demo-search", class: "demo-search", type: "search", placeholder: DEMO.search,
+      value: this.query, "aria-label": DEMO.search, autocomplete: "off",
+      oninput: (e) => { clearTimeout(this.searchTimer); const v = e.target.value; this.searchTimer = setTimeout(() => this.loadCustomers(v), 200); } });
+    const row = (q) => h("button", { type: "button", role: "radio", class: "demo-crow" + (q.pinned ? " pinned" : ""),
+      title: q.full_name + " · " + q.customer_id,
+      "aria-checked": q.customer_id === client.customerId ? "true" : "false", onclick: () => client.setCustomer(q.customer_id) },
+      h("span", { class: "demo-crow-main" },
+        h("strong", {}, q.full_name),
+        h("small", {}, [q.age != null ? String(q.age) : null, q.occupation].filter(Boolean).join(" · ") || q.customer_id)),
+      h("span", { class: "demo-crow-side" },
+        h("span", { class: "demo-crow-bal" }, q.balance == null ? "—" : money(q.balance, q.currency).replace(/\.\d\d$/, "")),
+        h("small", {}, h("span", { class: "demo-seg-tag" + (q.segment === "SME" ? " sme" : "") }, DEMO.segment(q.segment)),
+          " · " + DEMO.payeesN(q.payees))));
+    const pinned = items.filter((q) => q.pinned), rest = items.filter((q) => !q.pinned);
+    const list = items.length
+      ? h("div", { class: "demo-clist", role: "radiogroup", "aria-label": DEMO.customer },
+          pinned.length ? [h("div", { class: "demo-cgroup" }, DEMO.pinned), pinned.map(row)] : null,
+          rest.length && pinned.length ? h("div", { class: "demo-cgroup" }, DEMO.allCustomers) : null,
+          rest.map(row))
+      : h("p", { class: "demo-hint" }, DEMO.noCustomers);
+    const more = pg.total > items.length ? h("p", { class: "demo-hint" }, DEMO.shown(items.length, pg.total)) : null;
+    return h("section", { class: "demo-sec" },
+      h("h3", {}, DEMO.customer, h("span", { class: "demo-h3-hint" }, " · " + DEMO.ofTotal(app.customersTotal))), search, list, more);
+  },
+
+  // "Who is this": the selected customer as a payer, only from the bank's data (profile.payer).
+  whoView() {
+    const p = client.persona();
+    if (!p) return null;
+    const s = p.payer || {};
+    const kv = [
+      s.median_amount != null ? [DEMO.who.usual, money(s.median_amount, "EUR") + (s.p95_amount != null ? " · p95 " + money(s.p95_amount, "EUR") : "")] : null,
+      s.per_month != null ? [DEMO.who.perMonth, DEMO.who.perMonthVal(s.per_month, s.payments)] : s.payments ? [DEMO.who.payments, String(s.payments)] : null,
+      s.channel || s.device_platform ? [DEMO.who.channel, [s.channel && t(DEMO.channels, s.channel), s.device_platform && t(DEMO.platforms, s.device_platform)].filter(Boolean).join(" · ")] : null,
+    ].filter(Boolean);
+    return h("section", { class: "demo-who" },
+      h("div", { class: "demo-who-top" }, h("strong", {}, p.full_name),
+        h("small", {}, [p.age != null ? String(p.age) : null, p.occupation, DEMO.segment(p.segment)].filter(Boolean).join(" · "))),
+      kv.length ? h("dl", { class: "demo-kv" }, kv.map(([k, v]) => [h("dt", {}, k), h("dd", {}, v)]))
+        : h("p", { class: "demo-hint" }, DEMO.who.none));
+  },
+
+  // A new random payee: a plausible name and a valid IBAN of the chosen country that nobody in the bank's data has
+  // (GET /demo/new-payee). Fills the form and turns "Payee added just now" on.
+  np: { country: store.get("demo.np.country") || "LT", kind: store.get("demo.np.kind") || "person", busy: false },
+  newPayeeView() {
+    const opt = app.newPayee || { countries: [], kinds: [], unavailable: {} };
+    if (!opt.countries.length) return null;
+    const np = this.np, off = (opt.unavailable[np.country] || {});
+    const why = off[np.kind];
+    const select = h("select", { class: "demo-select", "aria-label": DEMO.np.country,
+      onchange: (e) => { np.country = e.target.value; store.set("demo.np.country", np.country); this.render(); } },
+      opt.countries.map((c) => { const o = h("option", { value: c }, c + " · " + (DEMO.countries[c] || c)); o.selected = c === np.country; return o; }));
+    const kinds = h("div", { class: "demo-seg demo-np-kinds", role: "radiogroup", "aria-label": DEMO.np.kind },
+      opt.kinds.map((k) => h("button", { type: "button", role: "radio", "aria-checked": np.kind === k ? "true" : "false",
+        title: off[k] || "", class: off[k] ? "off" : "",
+        onclick: () => { np.kind = k; store.set("demo.np.kind", k); this.render(); } }, DEMO.np.kinds[k] || k)));
+    return h("section", { class: "demo-sec" }, h("h3", {}, DEMO.np.title),
+      h("div", { class: "demo-np" }, select,
+        h("button", { type: "button", class: "demo-btn", disabled: !!why || np.busy, onclick: () => this.generatePayee() },
+          np.busy ? "…" : DEMO.np.generate)),
+      kinds, why ? h("p", { class: "demo-hint demo-hint-warn" }, why) : null);
+  },
+  async generatePayee() {
+    const np = this.np;
+    np.busy = true; this.render();
+    try {
+      const r = await call("/demo/new-payee?" + new URLSearchParams({ country: np.country, kind: np.kind }), "GET");
+      client.fillPayee(r.name, r.iban, true);
+      toast(DEMO.np.done(r.name, r.institution_type));
+    } catch (e) { toast(e.message, true); }
+    finally { np.busy = false; this.render(); }
+  },
+
+  // What happened this session: every attempt, newest first — customer → payee, amount, the core's decision.
+  feed: (() => { try { return JSON.parse(sessionStorage.getItem("demo.feed") || "[]"); } catch { return []; } })(),
+  addAttempt(entry) {
+    this.feed.unshift(entry);
+    this.feed.length = Math.min(this.feed.length, 30);
+    this.saveFeed();
+  },
+  track(p) {
+    const e = p && this.feed.find((x) => x.id === p.payment_id);
+    if (!e || (e.status === p.status && e.decision === (p.decision || null))) return;
+    e.status = p.status; e.decision = p.decision || null;
+    this.saveFeed();
+  },
+  saveFeed() { try { sessionStorage.setItem("demo.feed", JSON.stringify(this.feed)); } catch { /* not remembered */ } },
+  feedView() {
+    if (!this.feed.length) return null;
+    return h("section", { class: "demo-sec" },
+      h("h3", {}, DEMO.feed.title, h("span", { class: "demo-h3-hint" }, " · " + DEMO.feed.hint),
+        h("button", { type: "button", class: "demo-link demo-h3-act", onclick: () => { this.feed = []; this.saveFeed(); this.render(); } }, DEMO.feed.clear)),
+      h("ol", { class: "demo-feed" }, this.feed.map((e) => h("li", { class: "tone-" + (RESULT_TONE[e.status] || "grey") },
+        h("i", { class: "demo-tone", "aria-hidden": "true" }),
+        h("span", { class: "demo-feed-who" }, h("strong", {}, e.customer), " → " + e.payee),
+        h("span", { class: "demo-feed-amt" }, money(e.amount, e.currency).replace(/\.00$/, "")),
+        h("span", { class: "demo-feed-res" },
+          e.decision ? DEMO.core(e.decision) : e.status === "PASSED_UNSCREENED" ? DEMO.coreUnscreened : "—",
+          e.status ? " · " + t(STATUS, e.status) : "")))));
+  },
+
+  // Templates applied to the selected customer; one their data can't fill is greyed out with the reason.
+  scenariosView() {
+    const p = client.persona(), cur = client.templateKey;
+    const list = ((p && p.templates) || []).map((tpl) => {
+      if (!tpl.available) return h("button", { type: "button", class: "demo-scn off", disabled: true, title: tpl.reason || "" },
+        h("span", { class: "demo-scn-top" }, h("strong", {}, tpl.label)),
+        h("span", { class: "demo-scn-flags off" }, tpl.reason || ""));
+      const fm = tpl.form, sig = fm.signals || {};
+      const risky = !client.payeeStatus(fm.iban).known || SIGNAL_KEYS.some((k) => k !== "payee_added_in_session" && sig[k]);
+      return h("button", { type: "button", class: "demo-scn" + (cur === tpl.key ? " active" : ""),
+        "aria-pressed": cur === tpl.key ? "true" : "false", onclick: () => client.applyTemplate(tpl) },
+        h("span", { class: "demo-scn-top" },
+          h("strong", {}, tpl.label),
+          h("small", {}, money(fm.amount, "EUR").replace(/\.00$/, ""))),
+        h("span", { class: "demo-scn-payee" }, fm.name),
+        h("span", { class: "demo-scn-flags" + (risky ? " risky" : "") }, templateFlags(tpl)));
+    });
+    const noAcc = p && !p.account ? h("p", { class: "demo-hint" }, DEMO.noAccount) : null;
+    return h("section", { class: "demo-sec" }, h("h3", {}, DEMO.scenarios, h("span", { class: "demo-h3-hint" }, " · " + DEMO.scenariosHint)),
+      noAcc, h("div", { class: "demo-list" }, list));
+  },
+
+  // The payee now in the form: known or new for this customer (recomputed on every change of IBAN or customer).
+  payeeView() {
+    const f = client.form;
+    if (normIban(f.iban).length < 15) return h("div", { class: "demo-payee idle" }, DEMO.payeeLine + ": " + DEMO.noPayee);
+    const st = client.payeeStatus(f.iban);
+    return h("div", { class: "demo-payee " + (st.known ? "known" : "new") }, DEMO.payeeLine + ": ", h("strong", {}, payeeText(f.iban, true)));
+  },
+
+  // The bank's side of the service sync: when the service took the export.
+  syncView() {
+    const s = this.sync || (app.sync || null);
+    if (!s) return null;
+    const at = (iso) => new Date(iso).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
+    const text = s.skipped ? DEMO.sync.skipped : !s.export ? DEMO.sync.off
+      : s.loaded_at ? DEMO.sync.loaded(s.customers, at(s.loaded_at)) : DEMO.sync.never;
+    return h("p", { class: "demo-sync" + (s.loaded_at ? " ok" : "") }, text);
   },
 
   // What happened to the last transfer, in one line; core decision, screening and the bank on unfolding.
@@ -709,17 +999,13 @@ const demo = {
     const seg = (items, cur, onpick, label, cls) => h("div", { class: "demo-seg " + (cls || ""), role: "radiogroup", "aria-label": label },
       items.map(([v, l]) => h("button", { type: "button", role: "radio", "aria-checked": cur === v ? "true" : "false",
         onclick: () => { onpick(v); this.render(); } }, l)));
-    const people = h("div", { class: "demo-people", role: "radiogroup", "aria-label": DEMO.customer }, app.personas.map((q) =>
-      h("button", { type: "button", role: "radio", class: "demo-person", title: q.note,
-        "aria-checked": q.key === client.personaKey ? "true" : "false", onclick: () => client.setPersona(q.key) },
-        h("strong", {}, q.name), h("small", {}, q.note))));
     const toggles = SIGNAL_KEYS.map((k) => h("label", { class: "demo-toggle" },
       h("span", {}, DEMO.signalNames[k]),
-      h("input", { type: "checkbox", role: "switch", checked: f.signals[k], onchange: (e) => { f.signals[k] = e.target.checked; } })));
+      h("input", { type: "checkbox", role: "switch", checked: f.signals[k],
+        onchange: (e) => { f.signals[k] = e.target.checked; client.manual[k] = true; } })));
     const d = h("details", { class: "demo-adv" },
       h("summary", {}, h("span", { class: "demo-adv-title" }, DEMO.advanced), h("span", { class: "demo-adv-hint" }, DEMO.advancedHint)),
-      section(DEMO.customer, people),
-      section(DEMO.signals, toggles),
+      section(DEMO.signals, h("p", { class: "demo-hint" }, DEMO.autoHint), toggles),
       section(DEMO.vop, h("p", { class: "demo-hint" }, DEMO.vopHint), seg(DEMO.vopOptions, f.vop, (v) => { f.vop = v; }, DEMO.vop)),
       app.fake ? section(DEMO.fake, seg(DEMO.fakeOptions, f.scenario, (v) => { f.scenario = v; }, DEMO.fake, "demo-seg-wrap")) : null,
       h("div", { class: "demo-foot" }, h("button", { type: "button", class: "demo-link", onclick: () => client.clearForm() }, DEMO.clear)));
@@ -1022,19 +1308,25 @@ function statusBadge(s) {
   try {
     const cfg = await (await fetch("/demo/config")).json();
     app.fake = !!cfg.fake;
-    app.personas = cfg.personas || [];
+    app.customersTotal = cfg.customers_total || 0;
+    app.defaultCustomer = cfg.default_customer;
     app.operator = cfg.operator || app.operator;
     app.sandbox = !!cfg.bank_sandbox;
+    app.sync = cfg.sync || null;
+    app.newPayee = cfg.new_payee || null;
   } catch { toast("Can't load demo config.", true); }
   $("#fake-badge").hidden = !app.fake;
   pollHealth();
   client.render();
+  const qp = new URLSearchParams(location.search);
+  await demo.loadCustomers("");
+  await client.setCustomer(qp.get("demo_customer") || store.get("demo.customer") || app.defaultCustomer);
+  if (!client.profile && app.defaultCustomer) await client.setCustomer(app.defaultCustomer);
+  demo.pollSync();
   window.addEventListener("hashchange", setView);
   if (window.ResizeObserver) new ResizeObserver(fitPhone).observe($("#client-pane"));
   window.addEventListener("resize", fitPhone);
   setView();
-  const qp = new URLSearchParams(location.search);
-  if (app.fake && qp.get("demo_persona")) client.setPersona(qp.get("demo_persona"));
   demoState(qp.get("demo_state"));
 })();
 
@@ -1042,14 +1334,16 @@ function statusBadge(s) {
 // unscreened|confirmed|cancelled|rejected|ready|form|signals|error opens the client in that state through the normal
 // requests ("unscreened": the core is down, guard lets the payment pass without screening).
 // "form" fills the form with a scenario; "signals" also unfolds the demo controls and their "Advanced" block.
+// ?demo_customer=<customer_id> picks the customer (any mode).
 async function demoState(name) {
   if (!app.fake || !name) return;
   const SC = { allow: "ALLOW", unscreened: "CORE_DOWN", warn: "WARN", challenge: "CHALLENGE", cooling_off: "COOLING_OFF", hold: "HOLD",
     confirmed: "WARN", cancelled: "WARN", rejected: "HOLD", ready: "COOLING_OFF", form: "HOLD", error: "HOLD", signals: "HOLD" };
   const sc = SC[name];
   if (!sc) return;
-  const PRESET_FOR = { ALLOW: "supplier", CORE_DOWN: "supplier", WARN: "tickets", CHALLENGE: "invoice", COOLING_OFF: "investment" };
-  client.applyPreset(presetByKey(PRESET_FOR[sc] || "safe_account"));
+  const TEMPLATE_FOR = { ALLOW: "usual", CORE_DOWN: "usual", WARN: "purchase", CHALLENGE: "new_iban", COOLING_OFF: "investment" };
+  const tpls = (client.profile && client.profile.templates) || [];
+  client.applyTemplate(tpls.find((x) => x.key === (TEMPLATE_FOR[sc] || "safe_account") && x.available) || tpls.find((x) => x.available));
   if (name === "form") return;
   if (name === "signals") { demo.open = true; demo.advanced = true; demo.render(); fitPhone(); return; }
   if (name === "error") { client.error = ERRORS.guard_unavailable; client.render(); return; }

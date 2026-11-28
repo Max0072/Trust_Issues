@@ -468,6 +468,7 @@ Model Registry: CANDIDATE → CHALLENGER → CHAMPION, откат         │
 | `POST /v1/{training\|serving}/datasets`, `PUT …/datasets/{upload_id}/files/{entity}`, `POST …/datasets/{upload_id}/commit` (данные), `GET …/datasets`, `GET …/datasets/{upload_id}` (чтение) | Банк, генератор | Загрузка истории файлами в контур обучения или работы; commit проверяет данные и создаёт неизменяемую версию датасета контура с отчётом |
 | `POST /v1/serving/labels` (данные) | Банк, guard | Метки по платежам и счетам с временем known\_at |
 | `POST /v1/serving/sources/boc/datasets` (данные) | Фрод-команда | Счета и выписки песочницы BoC → новая загрузка контура работы (SERVING) |
+| `POST /v1/serving/sources/bank/datasets` (данные), `GET /v1/serving/sources/bank` (чтение) | Ядро при старте, фрод-команда | История клиентов из базы банка: ядро забирает выгрузку банка (`TI_BANK_URL`, `TI_BANK_KEY`) → загрузка SERVING → commit; та же выгрузка — `UNCHANGED`, без новой версии. При старте с пустой историей — само, в фоне (`/readyz` до конца — 503) |
 | `POST /v1/serving/sources/jinius/remittances/screen`, `POST /v1/serving/sources/jinius/datasets` (данные) | Приложение банка для SME | Проверка строк файла оплаты поставщиков до отправки; история платежей Jinius → новая загрузка контура работы (SERVING) |
 | `POST /v1/training/runs` (администратор), `GET /v1/training/runs`, `GET /v1/training/runs/{run_id}` (чтение) | Фрод-команда, мониторинг | Запуск обучения на версии датасета; статус, проверки и отчёт |
 | `GET /v1/training/models` (чтение), `GET /v1/training/models/{version}/report` (чтение), `POST /v1/training/models/{version}/approve` \| `promote`, `POST /v1/training/models/{version}/rollback` (администратор) | Старший фрод-аналитик | Реестр моделей: одобрение (модель становится CHALLENGER), выпуск целиком, откат |
@@ -489,6 +490,8 @@ guard (ключ банка или ключ оператора):
 | `GET /v1/cases`, `GET /v1/cases/{id}`, `POST /v1/cases`, `POST /v1/cases/{id}/assign` \| `resolve` | Оператор | Очередь кейсов, карточка, алерт по дропу, назначение, решение |
 | `GET /v1/operator-log` | Оператор, комплаенс | Журнал действий оператора |
 | `GET /healthz` | Мониторинг | Состояние и режим ядра, который видел guard |
+
+Демо-банк (`apps/demo-bank`) — владелец данных клиентов: экраны строятся из его базы (`GET /demo/customers` постранично с поиском, `GET /demo/customers/{id}` — счёт, баланс, получатели, шаблоны сценариев из истории клиента), ядро забирает её копию (`GET /bank/export/manifest`, `GET /bank/export/files/{name}`, свой ключ только на чтение). Банк к ядру не ходит; guard в передаче данных не участвует.
 
 Целевые интерфейсы (не в текущей версии): `PUT /v1/customers/{id}/trusted-contact` (назначить доверенное лицо, режим `ENHANCED`), `POST /v1/trusted-contacts/responses` (ответ доверенного лица из бота или SMS-шлюза), HTTP-вход в шину событий для адаптеров и банка без Kafka, выгрузка журнала для регулятора за период.
 

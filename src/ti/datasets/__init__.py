@@ -24,7 +24,7 @@ from ti.contracts import (
     ValidationReport,
 )
 from ti.datasets import _store
-from ti.datasets._store import DatasetRejected, append_events, current_dataset
+from ti.datasets._store import DatasetRejected, append_events, current_dataset, latest_per_source
 
 
 def create_upload(uploads_root: Path, purpose: DatasetPurpose | str = DatasetPurpose.TRAINING) -> str:
@@ -195,6 +195,7 @@ __all__ = [
     "commit_upload",
     "create_upload",
     "current_dataset",
+    "latest_per_source",
     "dataset_files",
     "latest_dataset",
     "list_datasets",

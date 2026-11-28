@@ -1,7 +1,9 @@
 """DEMO_FAKE=1: an in-memory stand-in for guard, so the UI can be shown without guard and core.
 
 Same routes and JSON shapes as guard (guard/src/guard/api/app.py, guard/README.md). The decision
-is picked by amount (see ``pick``) or by the ``X-Demo-Scenario`` header (ALLOW, WARN, CHALLENGE,
+comes from simple rules over what the bank knows about the payment (``by_rules``: the session signals and
+whether this customer has paid this payee before, from the bank's database), by amount for a customer the bank
+does not know (``pick``), or from the ``X-Demo-Scenario`` header (ALLOW, WARN, CHALLENGE,
 COOLING_OFF, HOLD, or CORE_DOWN: the core does not answer and guard, fail-open, lets the payment pass
 unscreened — ``PASSED_UNSCREENED``, listed by ``GET /v1/payments/unscreened``, counted in ``/healthz``). Client reasons are ``{code, text}``, case reasons ``{code, weight, text}``,
 questions carry ``question_id`` and option codes; the UI translates by code. ``GET /v1/cases/{id}``
@@ -94,6 +96,27 @@ def pick(amount: float) -> str:
     return "HOLD"
 
 
+INVESTMENT_WORDS = ("invest", "trading", "crypto", "deposit to")
+
+
+def by_rules(data: dict[str, Any], ctx: dict[str, Any] | None) -> str | None:
+    """What the fake expects the core to say, from the request and the bank's ``ctx`` (``BankDB.payee_context``):
+    a call or remote access → HOLD; a crypto platform or an investment reference → COOLING_OFF; a name the
+    customer has paid, new bank details → CHALLENGE; a payee they never paid → WARN; a payee they have paid → ALLOW.
+    ``ctx`` None (not the bank's customer) → None: decided by amount."""
+    if ctx is None:
+        return None
+    s = data.get("session") or {}
+    if s.get("on_active_call") or s.get("remote_access_active") or s.get("screen_sharing_active"):
+        return "HOLD"
+    ref = str(data.get("remittance_info") or "").lower()
+    if ctx.get("crypto") or any(w in ref for w in INVESTMENT_WORDS):
+        return "COOLING_OFF"
+    if not ctx.get("payee_payments"):
+        return "CHALLENGE" if ctx.get("name_known") else "WARN"
+    return "ALLOW"
+
+
 class _Err(Exception):
     def __init__(self, status: int, error: str, message: str) -> None:
         super().__init__(message)
@@ -102,7 +125,8 @@ class _Err(Exception):
 
 class FakeGuard:
     def __init__(self, cooling_off_s: int = 90, challenge_ttl_s: int = 600, confirm_window_s: int = 48 * 3600,
-                 clock: Callable[[], datetime] | None = None, seed: bool = True, mode: str = "LIVE") -> None:
+                 clock: Callable[[], datetime] | None = None, seed: bool = True, mode: str = "LIVE",
+                 mule_account: str | None = None) -> None:
         if mode not in ("LIVE", "SHADOW"):
             raise ValueError("mode must be LIVE or SHADOW")
         self.mode = mode
@@ -120,15 +144,20 @@ class FakeGuard:
         self.core_link: dict[str, Any] = {"state": "unknown", "at": None, "since": None}
         self._n = 0
         self._lock = threading.Lock()
-        if seed:
+        self.mule_account = mule_account
+        """Account of the seeded mule alert: from the bank's database (its newest account); None — no alert."""
+        if seed and mule_account:
             self._seed()
 
     # ------------------------------------------------------------------ entry
     def handle(self, method: str, path: str, query: dict[str, str], body: bytes, *, operator: str | None = None,
-               scenario: str | None = None) -> tuple[int, Any]:
+               scenario: str | None = None, context: dict[str, Any] | None = None) -> tuple[int, Any]:
+        """``context`` — what the bank knows about a new payment (see ``by_rules``)."""
         with self._lock:
             try:
                 data = json.loads(body) if body else None
+                if not scenario and context is not None and isinstance(data, dict):
+                    scenario = by_rules(data, context)
                 return self._route(method, path.strip("/").split("/"), query, data, operator, scenario)
             except _Err as e:
                 return e.status, {"error": e.error, "message": e.message}
@@ -327,7 +356,7 @@ class FakeGuard:
         now = self.now()
         reasons = [{"code": c, "weight": w, "text": REASON_TEXT[c]}
                    for c, w in (("MANY_NEW_SENDERS_48H", 0.38), ("PASSTHROUGH_FLOW", 0.33), ("VICTIM_INFLOWS", 0.2))]
-        self._new_case("MULE_ALERT", account_id="demo_acc_alex", alert_id="alert_demo_0001",
+        self._new_case("MULE_ALERT", account_id=self.mule_account, alert_id="alert_demo_0001",
                        mule_score=0.91, recommended_action="FREEZE_AND_REVIEW", reasons=reasons,
                        linked_victims=["pay_victim_0007", "pay_victim_0011"],
                        event_time=_iso(now - timedelta(hours=3)),

@@ -9,7 +9,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
 
 from ti import datasets, registry
 from ti.api import commits, progress
@@ -59,11 +59,18 @@ def _runs(svc: ReadSvc) -> tuple[list[TrainingRun], TrainingRun | None]:
     return active, last
 
 
+def _history_init(request: Request) -> dict[str, Any] | None:
+    st = getattr(request.app.state, "bank_init", None)
+    return st.view() if st is not None and st.status else None
+
+
 @router.get("/v1/status")
-def status(svc: ReadSvc) -> dict[str, Any]:
+def status(request: Request, svc: ReadSvc) -> dict[str, Any]:
     """Что идёт сейчас (commit датасетов, обучение с шагом и ходом), режим сервиса, готовность моделей
     (ready/reason, версии CHAMPION), последний завершённый запуск обучения, последний датасет, версии по
-    контурам (``datasets``: TRAINING / SERVING) и история движка (``history``: пуста ли, клиентов и счетов)."""
+    контурам (``datasets``: TRAINING / SERVING) и история движка (``history``: пуста ли, клиентов и счетов);
+    ``history_loaded`` — есть ли SERVING-версии, ``history_init`` — инициализация из базы банка в этом процессе
+    (``RUNNING`` — история клиентов ещё не загружена)."""
     s = svc.settings
     active, last = _runs(svc)
     engine = svc.status_view()
@@ -96,6 +103,8 @@ def status(svc: ReadSvc) -> dict[str, Any]:
             p.value: [m.dataset_id for m in bases if m.purpose == p] for p in DatasetPurpose
         },
         "serving_datasets_loaded": engine.get("serving_datasets", []),
+        "history_loaded": bool(bases and any(m.purpose == DatasetPurpose.SERVING for m in bases)),
+        "history_init": _history_init(request),
         "history": None if not engine.get("ready") else {  # история движка решений (только SERVING)
             "empty": bool(engine.get("history_empty", True)),
             "dataset_id": engine.get("dataset_id"),

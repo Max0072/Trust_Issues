@@ -15,11 +15,20 @@ The bank part (demo_bank.bank): when a guard answer says the payment passes, the
 in the Bank of Cyprus sandbox (or simulates execution when BOC_* is not set) and adds ``execution``
 to the answer. ``GET /bank/boc/callback`` is where the bank returns the client after consent;
 ``GET /bank/payments/{id}/execution`` is the execution status for the client screen.
+
+Customers come from the bank's own database (demo_bank.bankdb, ``DEMO_BANK_DATA``): ``GET /demo/customers``
+(paged, with search) and ``GET /demo/customers/{id}`` (name, account, balance, payees, scenario templates filled
+from the customer's history); ``GET /demo/new-payee`` makes a new random payee (valid IBAN nobody in the bank has)
+for the presenter. The service (the core) pulls a copy of that database for its customer history:
+``GET /bank/export/manifest`` and ``GET /bank/export/files/{name}`` with ``X-API-Key: $DEMO_EXPORT_KEY``
+(read-only; without the key set the export is off). The bank does not call the core; ``GET /demo/sync`` says
+when the service last took the export.
 """
 
 from __future__ import annotations
 
 import asyncio
+import hmac
 import html
 import json
 import logging
@@ -36,27 +45,12 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from demo_bank.bank import BankExecutor, boc_env_from
+from demo_bank.bankdb import PINNED, BankDB
 from demo_bank.fake import FakeGuard
 
 log = logging.getLogger("demo_bank")
 
 STATIC = Path(__file__).parent / "static"
-
-# Demo customers: customer, account and device ids, names, ages, balances and IBAN last 4 as in the separate demo
-# dataset (datalab/data/upload/demo-personas, loaded into the core as SERVING history), so the core sees their history
-# (a device it has never seen is a "new device"). The client screen shows only name, account_name, iban_last4 and
-# balance; the ids go into the request to guard. "note" describes the persona on the presenter's demo controls.
-PERSONAS: list[dict[str, str]] = [
-    {"key": "maria", "name": "Maria", "full_name": "Maria Georgiou", "note": "78, retired",
-     "customer_id": "demo_maria", "account_id": "demo_acc_maria_cur", "device_id": "demo_dev_maria",
-     "balance": "53,946.08", "account_name": "Current account", "iban_last4": "0003"},
-    {"key": "andreas", "name": "Andreas", "full_name": "Andreas Constantinou", "note": "41, runs a small business",
-     "customer_id": "demo_andreas", "account_id": "demo_acc_andreas_biz", "device_id": "demo_dev_andreas",
-     "balance": "55,763.59", "account_name": "Business account", "iban_last4": "0002"},
-    {"key": "alex", "name": "Alex", "full_name": "Alex Ioannou", "note": "20, student",
-     "customer_id": "demo_alex", "account_id": "demo_acc_alex", "device_id": "demo_dev_alex",
-     "balance": "1,200.10", "account_name": "Current account", "iban_last4": "0005"},
-]
 
 # Screen -> which guard routes. Anything else is not forwarded.
 _BANK = re.compile(r"^v1/payments(/[A-Za-z0-9_.:-]{1,128}(/(answers|confirm|cancel|review-request))?)?$")
@@ -82,6 +76,12 @@ class Settings:
     """Sent to guard as ``X-Operator`` for every operator action (the browser cannot pick it)."""
     boc_env: dict[str, str] = field(default_factory=dict)
     """BOC_* for executing passed payments in the sandbox; empty → execution is simulated."""
+    bank_data: str | None = None
+    """The bank's database folder (DEMO_BANK_DATA); None → the small database shipped in the package."""
+    export_key: str | None = None
+    """DEMO_EXPORT_KEY: the service's read-only key for the export routes; None → export is off."""
+    pinned: tuple[str, ...] = PINNED
+    """DEMO_PINNED_CUSTOMERS: customer ids shown first in the presenter's list (comma-separated)."""
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -95,6 +95,10 @@ class Settings:
             fake_mode=(os.environ.get("DEMO_FAKE_MODE", "") or "LIVE").upper(),
             operator_name=(os.environ.get("DEMO_OPERATOR_NAME", "") or "demo.operator").strip()[:100],
             boc_env=boc_env_from(),
+            bank_data=os.environ.get("DEMO_BANK_DATA") or None,
+            export_key=os.environ.get("DEMO_EXPORT_KEY") or None,
+            pinned=tuple(x.strip() for x in os.environ["DEMO_PINNED_CUSTOMERS"].split(",") if x.strip())
+            if "DEMO_PINNED_CUSTOMERS" in os.environ else PINNED,
         )
 
 
@@ -138,10 +142,20 @@ def _page(ok: bool, text: str, status: int = 200) -> HTMLResponse:
     )
 
 
+def fake_context(db: BankDB, data: Any) -> dict[str, Any] | None:
+    """What the bank knows about this payment, for the fake guard's rules (demo_bank.fake.by_rules)."""
+    if not isinstance(data, dict):
+        return None
+    return db.payee_context(str(data.get("customer_id") or ""), str(data.get("creditor_iban") or ""),
+                            str(data.get("creditor_name") or ""))
+
+
 def create_app(settings: Settings | None = None, transport: httpx.AsyncBaseTransport | None = None,
-               boc_transport: Any = None) -> FastAPI:
+               boc_transport: Any = None, db: BankDB | None = None) -> FastAPI:
     settings = settings or Settings.from_env()
-    fake = FakeGuard(cooling_off_s=settings.fake_cooling_off_s, mode=settings.fake_mode) if settings.fake else None
+    db = db or BankDB(settings.bank_data, settings.pinned)
+    fake = FakeGuard(cooling_off_s=settings.fake_cooling_off_s, mode=settings.fake_mode,
+                     mule_account=db.seed_account()) if settings.fake else None
     client = None if fake else httpx.AsyncClient(base_url=settings.guard_url, timeout=settings.timeout_s,
                                                  transport=transport)
     bank = BankExecutor(settings.boc_env, boc_transport)
@@ -155,17 +169,83 @@ def create_app(settings: Settings | None = None, transport: httpx.AsyncBaseTrans
     app = FastAPI(title="Trust Issues demo bank", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
     app.state.fake = fake
     app.state.bank = bank
+    app.state.db = db
+
+    def sync_view() -> dict[str, Any]:
+        """The bank's side of the service sync: when the service last took the whole export."""
+        if fake is not None:
+            return {"skipped": True, "reason": "fake guard: no service"}
+        return {"skipped": False, "export": bool(settings.export_key), **db.sync_view()}
 
     @app.get("/demo/config")
     def config() -> dict[str, Any]:
-        return {"fake": fake is not None, "personas": PERSONAS, "operator": settings.operator_name,
-                "bank_sandbox": bank.configured}
+        return {"fake": fake is not None, "operator": settings.operator_name, "bank_sandbox": bank.configured,
+                "customers_total": db.total, "default_customer": db.default_customer(), "sync": sync_view(),
+                "new_payee": db.new_payee_options()}
+
+    # --- the bank's database: customers for the screens ------------------------
+    @app.get("/demo/customers")
+    def customers(q: str = Query("", max_length=100), offset: int = Query(0, ge=0),
+                  limit: int = Query(20, ge=1, le=100)) -> dict[str, Any]:
+        """The bank's customers, a page at a time, pinned first: id, name, age, occupation, segment, the main
+        account's balance, the number of payees."""
+        return db.customers(q, offset, limit)
+
+    @app.get("/demo/customers/{customer_id}")
+    def customer(customer_id: str) -> JSONResponse:
+        """One customer as the bank knows them: account, balance, payees (how often paid), scenario templates."""
+        p = db.profile(customer_id) if _ID.match(customer_id) else None
+        if p is None:
+            return JSONResponse(status_code=404, content={"error": "not_found", "message": "no such customer"})
+        return JSONResponse(content=p, headers={"cache-control": "no-store"})
+
+    @app.get("/demo/new-payee")
+    def new_payee(country: str = Query(..., min_length=2, max_length=2),
+                  kind: str = Query("person", max_length=20)) -> JSONResponse:
+        """A new random payee for the form: a plausible name and a valid IBAN of the country nobody in the bank's
+        data has (``BankDB.new_payee``). 422 with the reason when the bank's data has nothing to make it from."""
+        try:
+            return JSONResponse(content=db.new_payee(country, kind), headers={"cache-control": "no-store"})
+        except ValueError as e:
+            return JSONResponse(status_code=422, content={"error": "cannot_generate", "message": str(e)})
+
+    @app.get("/demo/sync")
+    def sync() -> dict[str, Any]:
+        return sync_view()
+
+    # --- export of the bank's database for the service (read-only, own key) -----
+    def _export_auth(request: Request) -> JSONResponse | None:
+        if not settings.export_key:
+            return JSONResponse(status_code=503, content={"error": "export_not_configured",
+                                                          "message": "DEMO_EXPORT_KEY is not set"})
+        if not hmac.compare_digest((request.headers.get("x-api-key") or "").encode(), settings.export_key.encode()):
+            return JSONResponse(status_code=401, content={"error": "unauthorized", "message": "export key required"})
+        return None
+
+    @app.get("/bank/export/manifest")
+    def export_manifest(request: Request) -> JSONResponse:
+        """Files of the bank's database in the core's upload format, their sha256 and the export fingerprint."""
+        if (denied := _export_auth(request)) is not None:
+            return denied
+        return JSONResponse(content=db.manifest(), headers={"cache-control": "no-store"})
+
+    @app.get("/bank/export/files/{name}")
+    def export_file(name: str, request: Request) -> Response:
+        if (denied := _export_auth(request)) is not None:
+            return denied
+        data = db.export_file(name)
+        if data is None:
+            return JSONResponse(status_code=404, content={"error": "not_found", "message": "no such file"})
+        ctype = "application/json" if name.endswith(".json") else "application/vnd.apache.parquet"
+        log.info("export: the service took %s", name)
+        return Response(content=data, media_type=ctype, headers={"cache-control": "no-store"})
 
     async def _guard(screen: str, method: str, path: str, request: Request, body: bytes) -> tuple[int, bytes, str]:
         if fake is not None:
+            ctx = fake_context(db, _json(body)) if method == "POST" and path == "v1/payments" else None
             status, content = fake.handle(method, path, dict(request.query_params), body,
                                           operator=settings.operator_name if screen == "operator" else None,
-                                          scenario=request.headers.get("x-demo-scenario"))
+                                          scenario=request.headers.get("x-demo-scenario"), context=ctx)
             return status, json.dumps(content).encode(), "application/json"
         assert client is not None
         headers = {h: request.headers[h] for h in _FORWARD_HEADERS if h in request.headers}
@@ -254,6 +334,8 @@ def main() -> None:
 
     logging.basicConfig(level=logging.INFO)
     s = Settings.from_env()
+    if not s.fake and not s.export_key:
+        log.warning("DEMO_EXPORT_KEY not set: the service cannot take the bank's database (export is off)")
     if not s.fake and not (s.bank_key and s.operator_key):
         log.warning("DEMO_GUARD_BANK_KEY / DEMO_GUARD_OPERATOR_KEY not set: guard must run without auth")
     missing = missing_env(s.boc_env)

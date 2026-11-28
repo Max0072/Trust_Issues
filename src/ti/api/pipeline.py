@@ -339,9 +339,22 @@ def current_dataset_id(s: Settings) -> str | None:
     return m.dataset_id if m is not None else None
 
 
+BANK_SOURCE_PREFIX = "bank:"
+"""``source`` SERVING-версии из базы банка (``ti.api.routes.sources_bank``): каждая следующая такая версия
+заменяет прежнюю (база банка — целиком, не дописка). Остальные SERVING-версии (BoC, загрузки через API)
+дописываются, как раньше."""
+REPLACING_SERVING_SOURCES = (BANK_SOURCE_PREFIX,)
+
+
+def serving_bases(s: Settings) -> list[datasets.DatasetManifest]:
+    """SERVING-версии, из которых собирается история (по возрастанию): из версий базы банка — только последняя."""
+    return datasets.latest_per_source(
+        datasets.base_datasets(paths.datasets_root(s.data_root), [DatasetPurpose.SERVING]), REPLACING_SERVING_SOURCES)
+
+
 def serving_dataset_ids(s: Settings) -> list[str]:
-    """Загруженные SERVING-версии (по возрастанию): по ним движок решает, пора ли пересобраться."""
-    return [m.dataset_id for m in datasets.base_datasets(paths.datasets_root(s.data_root), [DatasetPurpose.SERVING])]
+    """SERVING-версии истории (по возрастанию, :func:`serving_bases`): по ним движок решает, пора ли пересобраться."""
+    return [m.dataset_id for m in serving_bases(s)]
 
 
 def serving_dataset_id(s: Settings) -> str | None:
@@ -354,7 +367,7 @@ def serving_dataset_id(s: Settings) -> str | None:
     try:
         m = datasets.current_dataset(paths.datasets_root(s.data_root), labels_store_dir=paths.labels_dir(s.data_root),
                                      events_store_dir=paths.events_dir(s.data_root), iban_hash_key=s.iban_hash_key,
-                                     purposes=(DatasetPurpose.SERVING,))
+                                     purposes=(DatasetPurpose.SERVING,), replacing_sources=REPLACING_SERVING_SOURCES)
     except Exception as exc:  # noqa: BLE001 - деградация: последняя SERVING-версия
         log.warning("история решений не собрана (%s: %s); беру последнюю SERVING-версию %s",
                     type(exc).__name__, exc, ids[-1])
@@ -1708,10 +1721,13 @@ def run_bootstrap(
     actor: str,
     force: bool = False,
     params: TrainingParams | None = None,
+    serving: bool = True,
 ) -> BootstrapResult:
     """datasets commit (дважды: TRAINING и SERVING — контуры независимы, а после bootstrap сервис должен
     сразу решать по клиентам каталога на их истории) → признаки → обучение 3 → 1 → 2 (out-of-fold
     mule_score) → пороги из бюджетов → контрольные случаи (на SERVING-истории) → approve → promote.
+    ``serving=False`` — только TRAINING: история клиентов придёт отдельно (база банка, ``ti sources bank init``);
+    контрольные случаи без истории их клиентов пропускаются.
 
     Если у любой модели есть блокирующие провалы (проверки обучения, контрольные случаи),
     без ``force`` ничего не одобряется: результат с ``stopped``. С ``force`` одобрение
@@ -1725,9 +1741,10 @@ def run_bootstrap(
     res.dataset_id = report.dataset_id
     res.dataset_warnings = sum(len(e.warnings) for e in report.entities.values())
     assert report.dataset_id is not None
-    with _timed(t, "commit_serving"):
-        serving = run_commit(src_dir, s, source=f"bootstrap:{Path(src_dir).name}", purpose=DatasetPurpose.SERVING)
-    res.serving_dataset_id = serving.dataset_id
+    if serving:
+        with _timed(t, "commit_serving"):
+            sv = run_commit(src_dir, s, source=f"bootstrap:{Path(src_dir).name}", purpose=DatasetPurpose.SERVING)
+        res.serving_dataset_id = sv.dataset_id
 
     with _timed(t, "train"):
         run = run_training(report.dataset_id, s, params=params)

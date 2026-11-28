@@ -24,10 +24,11 @@ SAFE_IBAN = "CY82002000000000770000000005"
 """Alex's account: the payee of the "safe account" control case (demo dataset, maria_safe_account)."""
 
 
-def payment(pid: str = "demo_1", amount: float = 48000.0) -> dict:
-    """Maria's "safe account" transfer, ids as in the demo dataset (datalab/data/upload/demo-personas)."""
+def payment(pid: str = "demo_1", amount: float = 48000.0, customer: str = "test_outsider") -> dict:
+    """A "safe account"-like transfer. By default from a customer the bank's database does not know, so the fake
+    guard decides by amount (``fake.pick``); ``customer="demo_maria"`` — the bank's customer, decided by its rules."""
     return {
-        "payment_id": pid, "customer_id": "demo_maria", "debtor_account_id": "demo_acc_maria_cur", "amount": amount,
+        "payment_id": pid, "customer_id": customer, "debtor_account_id": "demo_acc_maria_cur", "amount": amount,
         "currency": "EUR", "creditor_iban": SAFE_IBAN, "creditor_name": "Alex Ioannou",
         "remittance_info": None, "payment_type": "INTERNAL", "vop_result": "MATCH",
         "vop_overridden": False, "channel": "MOBILE", "device_id": "demo_dev_maria",
@@ -222,19 +223,180 @@ def fake():
 OP = {"X-Operator": "anna"}
 
 
-DEMO_PERSONAS = {
-    # key: (customer_id, account_id, device_id, full name, balance, IBAN last 4) — the demo dataset
-    "maria": ("demo_maria", "demo_acc_maria_cur", "demo_dev_maria", "Maria Georgiou", "53,946.08", "0003"),
-    "andreas": ("demo_andreas", "demo_acc_andreas_biz", "demo_dev_andreas", "Andreas Constantinou", "55,763.59", "0002"),
-    "alex": ("demo_alex", "demo_acc_alex", "demo_dev_alex", "Alex Ioannou", "1,200.10", "0005"),
-}
-
-
-def test_personas_are_the_demo_dataset(fake):
+def test_customers_come_from_the_bank_database(fake):
+    """The default database is demo-clients-53: the three personas pinned first, then 50 more customers."""
     c, _ = fake
-    got = {p["key"]: (p["customer_id"], p["account_id"], p["device_id"], p["full_name"], p["balance"], p["iban_last4"])
-           for p in c.get("/demo/config").json()["personas"]}
-    assert got == DEMO_PERSONAS
+    cfg = c.get("/demo/config").json()
+    assert "personas" not in cfg and cfg["customers_total"] == 53 and cfg["default_customer"] == "demo_maria"
+    page = c.get("/demo/customers", params={"limit": 100}).json()
+    assert page["total"] == 53 and len(page["items"]) == 53
+    assert [(i["customer_id"], i["name"], i["full_name"], i["note"], i["pinned"]) for i in page["items"][:3]] == [
+        ("demo_maria", "Maria", "Maria Georgiou", "78, retired", True),
+        ("demo_andreas", "Andreas", "Andreas Constantinou", "41, self employed", True),
+        ("demo_alex", "Alex", "Alex Ioannou", "20, student", True)]
+    assert not any(i["pinned"] for i in page["items"][3:])
+    maria = page["items"][0]
+    assert (maria["age"], maria["occupation"], maria["segment"], maria["balance"], maria["payees"]) == (
+        78, "retired", "RETAIL", 53946.08, 7)
+    assert {i["segment"] for i in page["items"]} == {"RETAIL", "SME"}
+    assert c.get("/demo/customers", params={"q": "sme"}).json()["total"] == 10
+    assert c.get("/demo/customers", params={"q": "student"}).json()["total"] == 6
+    two = c.get("/demo/customers", params={"limit": 2, "offset": 2}).json()
+    assert (two["total"], two["items"][0]["customer_id"]) == (53, "demo_alex")
+    assert c.get("/demo/customers/nobody").status_code == 404
+
+
+def test_pinned_customers_setting(monkeypatch):
+    from demo_bank.bankdb import BankDB
+
+    db = BankDB(pinned=("demo_alex", "nobody"))
+    items = db.customers(limit=100)["items"]
+    assert items[0]["customer_id"] == "demo_alex" and items[0]["pinned"] and not items[1]["pinned"]
+    monkeypatch.setenv("DEMO_PINNED_CUSTOMERS", "a, b")
+    assert Settings.from_env().pinned == ("a", "b")
+
+
+def test_profile_summary_quick_amounts_and_payee_details(fake):
+    """The "who is this" card and the amount shortcuts come from the customer's payments to others."""
+    c, _ = fake
+    m = c.get("/demo/customers/demo_maria").json()
+    assert m["payer"] == {"payments": 36, "median_amount": 70.6, "p95_amount": 123.0, "per_month": 6.3,
+                            "channel": "MOBILE", "device_platform": "ANDROID"}
+    assert m["quick_amounts"] == {"usual": 70.6, "large": 360.0, "almost_all": 48000.0}
+    top = m["payees"][0]
+    assert {k: top[k] for k in ("country", "bank_bic", "last_amount", "last_paid_at")} == {
+        "country": "CY", "bank_bic": "ERBKCY2N", "last_amount": 43.21, "last_paid_at": "2026-11-19T11:52:15Z"}
+
+
+def test_profile_account_balance_payees_from_data(fake):
+    c, _ = fake
+    p = c.get("/demo/customers/demo_andreas").json()
+    assert p["account"] == {"account_id": "demo_acc_andreas_biz", "name": "Business account", "iban_last4": "0002",
+                            "currency": "EUR", "balance": 55763.59}  # last balance_after of the account
+    assert p["device_id"] == "demo_dev_andreas"
+    top = p["payees"][0]
+    assert (top["name"], top["iban"], top["payments"]) == ("Kition Olive Supplies Ltd", "CY10005000000000908453624619", 16)
+    # Alex never paid the supplier: not one of his payees at all
+    alex = c.get("/demo/customers/demo_alex").json()
+    assert all("Kition" not in q["name"] for q in alex["payees"])
+    saved = next(q for q in alex["payees"] if q["name"] == "Ticket Point Ltd")
+    assert saved["payments"] == 0  # saved in the bank, never paid
+
+
+def _tpl(p: dict, key: str) -> dict:
+    return next(t for t in p["templates"] if t["key"] == key)
+
+
+def test_templates_are_filled_from_the_customers_history(fake):
+    c, _ = fake
+    a = c.get("/demo/customers/demo_andreas").json()
+    payees = {q["iban"]: q["payments"] for q in a["payees"]}
+    usual = _tpl(a, "usual")["form"]
+    assert (usual["name"], usual["iban"], usual["amount"]) == ("Kition Olive Supplies Ltd", "CY10005000000000908453624619",
+                                                               11961.0)  # median of his 16 payments to it
+    new = _tpl(a, "new_iban")["form"]
+    assert new["name"] == usual["name"] and new["iban"] != usual["iban"] and payees.get(new["iban"], 0) == 0
+    assert new["signals"]["iban_pasted"] is True
+    buy = _tpl(a, "purchase")["form"]
+    assert payees.get(buy["iban"], 0) == 0
+    inv = _tpl(a, "investment")["form"]
+    assert inv["name"] == "CoinVault Markets" and 0 < inv["amount"] <= a["account"]["balance"]
+    safe = _tpl(a, "safe_account")["form"]
+    assert safe["signals"]["on_active_call"] is True and safe["type"] == "INTERNAL"
+    assert 0.8 * a["account"]["balance"] < safe["amount"] <= a["account"]["balance"]
+    for t in a["templates"]:
+        assert t["available"] and t["form"]["amount"] <= a["account"]["balance"]
+    m = c.get("/demo/customers/demo_maria").json()
+    assert (_tpl(m, "safe_account")["form"]["name"], _tpl(m, "safe_account")["form"]["amount"]) == ("Alex Ioannou", 48000.0)
+
+
+def test_template_without_data_is_unavailable_with_reason(tmp_path):
+    import shutil
+
+    import pandas as pd
+
+    from demo_bank.bankdb import BankDB, DEFAULT_DIR
+
+    for f in DEFAULT_DIR.iterdir():
+        shutil.copy(f, tmp_path / f.name)
+    for name in ("payments", "transactions"):
+        d = pd.read_parquet(tmp_path / f"{name}.parquet")
+        d.iloc[0:0].to_parquet(tmp_path / f"{name}.parquet")
+    p = BankDB(tmp_path).profile("demo_alex")
+    t = {x["key"]: x for x in p["templates"]}
+    assert not t["usual"]["available"] and "No past payments" in t["usual"]["reason"]
+    assert not t["new_iban"]["available"] and t["usual"]["form"] is None
+    assert p["account"]["balance"] == 1200.1  # no statement: the account's own balance
+
+
+def test_fake_decides_by_the_banks_data(fake):
+    """The fake guard's rules use what the bank knows: a paid payee passes, a new one warns, new details for a known
+    name ask, a crypto platform pauses, a call holds."""
+    c, _ = fake
+
+    def send(pid: str, tpl: dict) -> str:
+        f = tpl["form"]
+        body = {**payment(pid, f["amount"], "demo_andreas"), "creditor_iban": f["iban"], "creditor_name": f["name"],
+                "remittance_info": f["ref"] or None, "session": {"session_id": pid, "login_at": "2026-11-28T10:00:00Z",
+                                                                 "payee_added_in_session": False, **f["signals"]}}
+        return c.post("/api/bank/v1/payments", json=body).json()["applied_action"]
+
+    a = c.get("/demo/customers/demo_andreas").json()
+    got = {k: send(f"r_{k}", _tpl(a, k)) for k in ("usual", "new_iban", "purchase", "investment", "safe_account")}
+    assert got == {"usual": "ALLOW", "new_iban": "CHALLENGE", "purchase": "WARN", "investment": "COOLING_OFF",
+                   "safe_account": "HOLD"}
+    # the header still forces the decision
+    r = c.post("/api/bank/v1/payments", json=payment("forced", 10, "demo_andreas"), headers={"X-Demo-Scenario": "ALLOW"})
+    assert r.json()["applied_action"] == "ALLOW"
+
+
+EXPORT_KEY = "export-key-for-tests"
+
+
+def test_export_for_the_service():
+    from ti.sources import bank as src
+
+    app = create_app(Settings(guard_url="http://guard.test", export_key=EXPORT_KEY),
+                     transport=httpx.MockTransport(Recorder()))
+    with TestClient(app) as c:
+        assert c.get("/demo/config").json()["sync"] == {"skipped": False, "export": True, "loaded_at": None,
+                                                         "customers": None, "fingerprint": None, "manifest_at": None}
+        assert c.get("/bank/export/manifest").status_code == 401
+        assert c.get("/bank/export/manifest", headers={"X-API-Key": "wrong"}).status_code == 401
+        m = c.get("/bank/export/manifest", headers={"X-API-Key": EXPORT_KEY}).json()
+        names = [f["name"] for f in m["files"]]
+        assert "customers.parquet" in names and "control_cases.json" in names
+        assert m["fingerprint"] == src.fingerprint({f["name"]: f["sha256"] for f in m["files"]})
+        assert c.get("/bank/export/files/../server.py", headers={"X-API-Key": EXPORT_KEY}).status_code == 404
+        assert c.get("/bank/export/files/nope.parquet", headers={"X-API-Key": EXPORT_KEY}).status_code == 404
+        # the core's client against these routes: the files arrive and match the manifest
+        def transport(url: str, headers, timeout: float) -> src.Response:
+            r = c.get(url.replace("http://bank.test", ""), headers=dict(headers))
+            return src.Response(r.status_code, r.content)
+
+        client = src.BankClient(src.BankSettings(url="http://bank.test", key=EXPORT_KEY), transport)
+        assert c.get("/demo/sync").json()["loaded_at"] is None
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as d:
+            files, skipped = src.download(client, client.manifest(), Path(d))
+            assert set(files) >= {"customers", "accounts", "control_cases"} and skipped == []
+        s = c.get("/demo/sync").json()
+        assert s["customers"] == 53 and s["loaded_at"] and s["fingerprint"] == m["fingerprint"]
+
+
+def test_export_off_without_key_and_sync_skipped_in_fake(fake):
+    c, _ = fake
+    assert c.get("/demo/config").json()["sync"]["skipped"] is True
+    assert c.get("/bank/export/manifest", headers={"X-API-Key": "x"}).status_code == 503
+
+
+def test_bank_database_folder_from_env(monkeypatch):
+    monkeypatch.setenv("DEMO_BANK_DATA", "/some/where")
+    monkeypatch.setenv("DEMO_EXPORT_KEY", "k")
+    s = Settings.from_env()
+    assert (s.bank_data, s.export_key) == ("/some/where", "k")
 
 
 def test_fake_seeded_mule_alert_is_alex(fake):
@@ -793,3 +955,50 @@ def test_ui_internal_transfer_and_plain_core_words():
     assert "Between Demo Bank accounts — arrives instantly" in js
     for w in ("Pause", "Hold for review", "Questions", "Warning", "core unavailable — passed unscreened"):
         assert w in i18n
+
+
+@pytest.mark.parametrize("country", ["CY", "LT", "GR", "DE", "GB", "MT", "EE", "BG"])
+@pytest.mark.parametrize("kind", ["person", "company", "crypto"])
+def test_new_payee_valid_iban_not_in_the_bank(fake, country, kind):
+    from demo_bank.bankdb import iban_valid
+
+    c, app_fake = fake
+    db = c.app.state.db
+    taken = set(db._known_ibans)
+    off = c.get("/demo/config").json()["new_payee"]["unavailable"].get(country, {})
+    r = c.get("/demo/new-payee", params={"country": country, "kind": kind})
+    if kind in off:
+        assert r.status_code == 422 and "crypto" in r.json()["message"]
+        return
+    assert r.status_code == 200
+    p = r.json()
+    lengths = {"CY": 28, "LT": 20, "GR": 27, "DE": 22, "GB": 22, "MT": 31, "EE": 20, "BG": 22}
+    assert p["iban"][:2] == country and len(p["iban"]) == lengths[country] and iban_valid(p["iban"])
+    assert p["iban"] not in taken and p["name"]
+    again = c.get("/demo/new-payee", params={"country": country, "kind": kind}).json()
+    assert again["iban"] != p["iban"]
+    if kind == "crypto":
+        assert p["institution_type"] in ("CRYPTO_VASP", "EMI")
+
+
+def test_new_payee_crypto_uses_the_banks_crypto_codes(fake):
+    """Crypto / payment app: the bank code of an IBAN the bank's payees mark CRYPTO_VASP/EMI; countries without one
+    say so."""
+    from ti.contracts.entities import iban_bank_code
+
+    c, _ = fake
+    off = c.get("/demo/config").json()["new_payee"]["unavailable"]
+    assert set(off) == {"CY", "GR", "DE", "GB", "BG"}
+    codes = {iban_bank_code(i) for i, it in c.app.state.db._known_ibans.items() if it in ("CRYPTO_VASP", "EMI")}
+    for country in ("LT", "MT", "EE"):
+        p = c.get("/demo/new-payee", params={"country": country, "kind": "crypto"}).json()
+        assert p["bank_code"] in codes
+    assert c.get("/demo/new-payee", params={"country": "FR", "kind": "person"}).status_code == 422
+    assert c.get("/demo/new-payee", params={"country": "LT", "kind": "alien"}).status_code == 422
+
+
+def test_ui_has_customer_menu_payees_quick_amounts_and_feed(fake):
+    c, _ = fake
+    js = c.get("/static/app.js").text
+    for needle in ("/demo/new-payee", "recentView", "pickerView", "quick_amounts", "addAttempt", "whoView"):
+        assert needle in js

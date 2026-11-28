@@ -192,6 +192,31 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .seg-fixed .seg-btn { display: grid; place-items: center; cursor: default; background: var(--card); color: var(--ink);
   box-shadow: 0 1px 3px rgba(15,27,42,.12); }
 .seg-note { margin: 6px 0 0; text-align: center; font-size: 12.5px; color: var(--ink-3); }
+/* payees: recent under "To", the full list with search, amount shortcuts */
+.recent { margin-top: var(--s2); }
+.recent-head { display: flex; align-items: baseline; justify-content: space-between; padding: 0 4px 4px; font-size: 13px; color: var(--ink-3); }
+.link-btn, .back-link { border: 0; background: none; padding: 2px 0; color: var(--accent); font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; }
+.recent-list, .payee-list { background: var(--card); border-radius: var(--r-md); overflow: hidden; }
+.payee-item {
+  display: flex; align-items: center; gap: 10px; width: 100%; padding: 7px 12px; border: 0; background: none;
+  text-align: left; cursor: pointer; color: var(--ink); position: relative;
+}
+.payee-item + .payee-item::before { content: ""; position: absolute; top: 0; left: 50px; right: 0; border-top: 1px solid var(--line); }
+.payee-item:hover { background: #f8fafb; }
+.payee-av { width: 28px; height: 28px; border-radius: 50%; flex: none; display: grid; place-items: center;
+  background: var(--accent-soft); color: var(--accent); font-weight: 700; font-size: 13px; }
+.payee-text { display: flex; flex-direction: column; min-width: 0; }
+.payee-text strong { font-size: 14px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.payee-text small { font-size: 12px; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+.picker-head { display: flex; flex-direction: column; align-items: flex-start; }
+.payee-search { width: 100%; height: 38px; margin-bottom: var(--s3); padding: 0 12px; border: 1px solid var(--line-2);
+  border-radius: var(--r-md); background: var(--card); font: inherit; font-size: 15px; color: var(--ink); }
+.payee-search:focus { outline: none; border-color: var(--accent); box-shadow: var(--focus); }
+.chips { display: flex; justify-content: center; flex-wrap: wrap; gap: 6px; margin: 0 0 var(--s3); }
+.chip { border: 1px solid var(--line-2); background: var(--card); border-radius: 999px; padding: 4px 10px; font: inherit;
+  font-size: 12.5px; color: var(--ink-2); cursor: pointer; }
+.chip:hover { border-color: var(--accent); color: var(--accent); }
+.chip-amt { font-weight: 600; font-variant-numeric: tabular-nums; }
 
 /* generic fields (operator console) */
 .field { display: flex; flex-direction: column; gap: 6px; margin-bottom: var(--s3); }
@@ -247,6 +272,24 @@ button.demo-head:hover { color: var(--ink); }
 .demo-scn-flags::before { content: ""; width: 6px; height: 6px; border-radius: 50%; flex: none; background: var(--green); }
 .demo-scn-flags.risky { color: var(--amber); }
 .demo-scn-flags.risky::before { background: #d08a1e; }
+/* a template this customer's data can't fill: greyed out, with the reason */
+.demo-scn.off { cursor: not-allowed; background: none; border-style: dashed; color: var(--ink-3); }
+.demo-scn.off:hover { border-color: var(--line); }
+.demo-scn-flags.off { white-space: normal; }
+.demo-scn-flags.off::before { background: var(--ink-3); }
+.demo-scn-payee { font-size: 12.5px; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.demo-h3-hint { font-weight: 400; }
+/* customers from the bank's database */
+.demo-search { width: 100%; margin: 0 0 6px; padding: 5px 10px; border: 1px solid var(--line); border-radius: var(--r-sm);
+  font: inherit; font-size: 13px; background: var(--card); color: var(--ink); }
+.demo-sec .demo-people { max-height: 152px; overflow-y: auto; scrollbar-width: thin; }
+/* the payee now in the form; the service sync, as the bank sees it */
+.demo-payee { margin: 0 0 var(--s2); font-size: 12.5px; color: var(--ink-3); }
+.demo-payee strong { font-weight: 600; }
+.demo-payee.known strong { color: var(--green); }
+.demo-payee.new strong { color: var(--amber); }
+.demo-sync { margin: 6px 0 0; font-size: 12px; color: var(--ink-3); }
+.demo-sync.ok::before { content: "● "; color: var(--green); }
 
 /* last transfer: one line, details on unfolding */
 .demo-result { margin: 2px 0 var(--s2); border-radius: var(--r-sm); background: var(--card); border: 1px solid var(--line); font-size: 13px; }
@@ -323,6 +366,55 @@ details.demo-result[open] > summary .demo-result-line::after { transform: rotate
 .demo-link { border: 0; background: none; padding: var(--s1) 0; color: var(--accent); font-size: 13px; cursor: pointer; }
 .demo-link:hover { text-decoration: underline; }
 
+/* customers menu: every customer of the bank, pinned first */
+.demo-clist { max-height: 240px; overflow-y: auto; scrollbar-width: thin; display: flex; flex-direction: column; gap: 3px;
+  border-radius: var(--r-sm); }
+.demo-cgroup { font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--ink-3); padding: 4px 2px 1px; }
+.demo-crow {
+  display: flex; align-items: center; gap: var(--s2); width: 100%; padding: 5px 8px; text-align: left;
+  border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--card); cursor: pointer; color: var(--ink);
+}
+.demo-crow:hover { border-color: #aab5c2; }
+.demo-crow[aria-checked="true"] { border-color: var(--accent); background: var(--accent-soft); }
+.demo-crow-main, .demo-crow-side { display: flex; flex-direction: column; min-width: 0; }
+.demo-crow-main { flex: 1; }
+.demo-crow-side { flex: none; align-items: flex-end; }
+.demo-crow strong { font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.demo-crow small { font-size: 11px; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.demo-crow-bal { font-size: 12.5px; font-variant-numeric: tabular-nums; color: var(--ink-2); white-space: nowrap; }
+.demo-seg-tag { color: var(--ink-2); }
+.demo-seg-tag.sme { color: var(--blue); font-weight: 600; }
+/* who is this: the selected customer as a payer */
+.demo-who { margin: 2px 0 var(--s2); padding: 8px 10px; border-radius: var(--r-sm); background: var(--card); border: 1px solid var(--line); }
+.demo-who-top { display: flex; align-items: baseline; gap: var(--s2); margin-bottom: 4px; min-width: 0; }
+.demo-who-top strong { font-size: 13.5px; white-space: nowrap; }
+.demo-who-top small { color: var(--ink-3); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.demo-who .demo-hint { margin: 0; }
+/* new random payee */
+.demo-np { display: flex; gap: 6px; margin-bottom: 6px; }
+.demo-select { flex: 1; min-width: 0; height: 30px; padding: 0 6px; border: 1px solid var(--line); border-radius: var(--r-sm);
+  background: var(--card); font: inherit; font-size: 13px; color: var(--ink); }
+.demo-btn { flex: none; height: 30px; padding: 0 12px; border: 1px solid var(--accent); border-radius: var(--r-sm);
+  background: var(--accent); color: #fff; font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; }
+.demo-btn:hover:not(:disabled) { background: var(--accent-hover); }
+.demo-btn:disabled { opacity: .45; cursor: not-allowed; }
+.demo-seg button.off { border-style: dashed; color: var(--ink-3); }
+.demo-hint-warn { margin: 6px 0 0; color: var(--amber); }
+/* this session's attempts */
+.demo-h3-act { float: right; padding: 0; font-size: 12px; }
+.demo-feed { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 3px; max-height: 200px; overflow-y: auto; scrollbar-width: thin; }
+.demo-feed li {
+  display: grid; grid-template-columns: 8px minmax(0, 1fr) auto; column-gap: 8px; align-items: center; padding: 4px 8px;
+  border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--card); font-size: 12.5px;
+}
+.demo-feed-who { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--ink-2); }
+.demo-feed-who strong { color: var(--ink); font-weight: 600; }
+.demo-feed-amt { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.demo-feed-res { grid-column: 2 / 4; color: var(--ink-3); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.demo-feed .tone-green .demo-tone { background: var(--green); }
+.demo-feed .tone-amber .demo-tone { background: #d08a1e; }
+.demo-feed .tone-red .demo-tone { background: var(--red); }
+
 /* folded: a strip above the phone; the controls open over the page */
 .demo-compact .demo { order: 0; width: var(--phone-col, 410px); max-width: 100%; position: relative; z-index: 20; background: var(--card); }
 .demo-compact .demo .demo-body {
@@ -383,7 +475,9 @@ details.demo-result[open] > summary .demo-result-line::after { transform: rotate
 .tone-blue .reasons li::before { background: var(--blue-soft); color: var(--blue); }
 
 .timer { text-align: center; background: var(--card); border-radius: var(--r-lg); padding: var(--s3) var(--s4); margin-bottom: var(--s3); box-shadow: 0 1px 2px rgba(15,27,42,.05); }
-.countdown { font-size: 36px; font-weight: 700; letter-spacing: 1px; font-variant-numeric: tabular-nums; line-height: 1.2; color: var(--blue); }
+.countdown { font-size: 36px; font-weight: 700; letter-spacing: 1px; font-variant-numeric: tabular-nums; line-height: 1.2; color: var(--amber); }
+/* every protective screen (warning, questions, pause, hold) is one amber style: notes inside follow it */
+.tone-amber .note:not(.note-green):not(.note-red) { background: var(--amber-soft); color: #6a3a00; }
 .note { background: var(--blue-soft); color: #1d3268; border-radius: var(--r-md); padding: 10px var(--s3); font-size: 14px; text-align: left; margin-top: var(--s3); }
 .note-green { background: var(--green-soft); color: #134a2b; }
 .note-red { background: var(--red-soft); color: #741610; }
