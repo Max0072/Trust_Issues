@@ -1,0 +1,111 @@
+# Jinius: тестовая среда и API
+
+Собрано 28.11.2026 из шести гайдов организаторов, `swagger_07_10_2026.json` и коллекции
+Postman. Сами запросы к API ещё не проверяли: ждём одобрения компании.
+
+## Доступ
+
+- Портал: <https://b2b.integration.platform.cy>. API: `https://api.integration.platform.cy`.
+- Наша компания: `TRUST ISSUES HACKATHON TEST LTD`, тариф Enterprise. Статус: ждёт одобрения
+  команды Jinius (канал `#jinius` в Slack).
+- Гайд 1 прямо разрешает случайные данные при регистрации: важен только настоящий email.
+  Документы — любые файлы, IBAN — любой с верной контрольной суммой, перевод €1 не нужен.
+- Ключи: Settings → Developer → Create. В `.env`: `JINIUS_CLIENT_ID`, `JINIUS_CLIENT_SECRET`,
+  `JINIUS_BASE_URL`.
+
+## Авторизация
+
+```bash
+curl -s -X POST "$JINIUS_BASE_URL/oauth/token" \
+  --data-urlencode grant_type=client_credentials \
+  --data-urlencode "client_id=$JINIUS_CLIENT_ID" \
+  --data-urlencode "client_secret=$JINIUS_CLIENT_SECRET"
+```
+
+В ответе `access_token` (JWT) и срок жизни в секундах. Дальше во всех запросах
+`Authorization: Bearer <token>`. Ошибки приходят как `{"StatusCode", "Detail"}`.
+
+## Настройка платежей (после одобрения)
+
+Settings → Payments. Все платежи в тестовой среде — мок.
+
+- **Get Paid:** добавить счёт. IBAN определяет, чем закончится платёж на него:
+
+| IBAN получателя | Итог платежа |
+| --- | --- |
+| `CY44002000000000000000000000` | остаётся в ожидании |
+| `CY21002001950000357001234567` | отклонён |
+| `CY30002000011111111111111111` | отклонён, «Declined (by user)» |
+| `CY78002022220000002222222222` | отклонён с описанием ошибки |
+| любой другой | исполнен |
+
+- **Pay Others with 1bank:** Company UserID — любые 8 цифр, затем Authorize Connection.
+  Вход в мок 1bank: `999999` / `112233`, OTP `123456`. Это та же песочница BoC: в примерах
+  Jinius счёт плательщика `351012345671`.
+
+## Эндпоинты (все под `/v3`)
+
+| Группа | Что есть |
+| --- | --- |
+| Remittance | `POST /remittances`, `POST /remittances/filevalidation`, `GET /remittances/{processingId}`, `GET /remittances/sent/payments`, `GET /remittances/received/payments`, `GET /remittances/payments/{paymentReferenceId}`, `GET /remittances/processingIds`, `GET /remittances/invoices`, `GET /remittances/received/payments/invoices` |
+| Invoice | создать, получить, списки `payable` / `receivable`, `approve`, `reject`, `void`, вложения, оплата через 1bank (`POST /invoices/{id}/payments`), ручная оплата и её подтверждение |
+| CreditNotes | создать, одобрить, аннулировать, списки, вложения |
+| LegalEntities | `GET /legalEntities/exists`, `GET /legalEntities` (поиск по VAT, TIN, регистрационному номеру) |
+| Payments | `POST /payments/setAsPaid`, `GET /payments/{id}` |
+| Marketplace | заказы, накладные, курьер. Нам не нужно |
+
+## Ремиттанс: пакетная оплата поставщиков
+
+Покупатель загружает файл с платежами поставщикам, Jinius создаёт платежи в 1bank, покупатель
+подтверждает их в банке, поставщик получает письмо с отчётом.
+
+- `POST /v3/remittances`: `multipart/form-data`, поле `file` (JSON или XML pain.001.001.03),
+  необязательные `RemittanceExecutionMethod` (`Group` / `Mass`) и `GroupCompanyCode`.
+  Ответ: `processingStatusId`.
+- `POST /v3/remittances/filevalidation`: те же проверки без отправки на оплату. Ответ:
+  `ValidationSuccessful` или `ValidationFailed` со списком ошибок.
+- `GET /v3/remittances/{processingId}`: статус файла и общий статус платежей.
+
+Строка файла (JSON):
+
+```json
+{
+  "paymentDetails": {
+    "debtorDetails": {"accountNumber": "351012345671"},
+    "creditorDetails": {"iban": "CY17002001280000001200527600", "creditorName": "Supplier Ltd"},
+    "amount": 415.00, "currency": "EUR", "paymentReference": "C65411110"
+  },
+  "supplier": {
+    "taxIdentificationNumber": "11207060A", "vatNumber": "23807060A",
+    "companyRegistrationNumber": "A807061", "companyName": "Supplier Ltd",
+    "email": "sample@sampleemail.com"
+  },
+  "invoices": [{"buyerReferenceNumber": "A048356", "supplierInvoiceNumber": "CK342550",
+                "amount": 150.00, "currency": "EUR", "discount": 0, "issueDate": "2021-07-16"}]
+}
+```
+
+Шапка файла: `groupHeader` с `remittanceAdviceId` (уникален), `creationDateTime`,
+`executionDate` (сегодня или позже), `numberOfPayments`, `totalAmount`.
+
+Статусы:
+
+- Файл: `Processing` → `ValidationSuccessful` → `Submitted`, либо `ValidationFailed` / `Failed`.
+- Платежи в целом: `Unspecified`, `Pending`, `Failed`, `Completed`.
+- Один платёж: `PendingApproval`, `Paid`, `Failed`, `RejectedByUser`,
+  `DocumentValidationFailed`, `Expired`.
+
+Ограничения: до 2000 платежей и 20 МБ на файл. Из трёх реквизитов поставщика (TIN, VAT,
+регистрационный номер) нужны минимум два. `paymentReference` уникален во всех файлах.
+
+## Что это даёт Trust Issues
+
+- **Сценарий «подмена реквизитов в счёте» (BEC).** Файл ремиттанса содержит поставщика (TIN,
+  VAT, название) и IBAN, на который уходят деньги. Trust Issues проверяет файл до отправки:
+  новый IBAN у известного поставщика, IBAN не совпадает с прошлыми платежами, название
+  получателя не совпадает с поставщиком.
+- **Сверка с платформой.** `GET /legalEntities` говорит, зарегистрирован ли поставщик в Jinius;
+  `GET /remittances/sent/payments` даёт историю: на какие IBAN этому поставщику платили раньше.
+- **Место в потоке.** Наша проверка встаёт перед `POST /remittances`, рядом с
+  `filevalidation`: Jinius проверяет формат, мы — риск.
+- **Демо.** Мок-IBAN дают управляемый исход платежа; плательщик — тот же песочный счёт BoC.
