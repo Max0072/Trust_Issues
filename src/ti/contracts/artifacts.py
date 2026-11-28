@@ -208,7 +208,10 @@ def read_dataset_entity(dataset_dir: Path, entity: str) -> pa.Table:
 class ControlCase(_Artifact):
     case_id: str
     description: str
-    request: PaymentRequest
+    request: LoggedPaymentRequest
+    """Запрос случая. В загрузке — с открытым ``creditor_iban``; в версии датасета (схема 1.1) —
+    без него: хеш тем же ключом, что датасет, страна и код банка (:func:`redact_control_cases`).
+    Онлайн-хранилище принимает оба вида."""
     expect_at_least: PaymentAction | None = None
     expect_at_most: PaymentAction | None = None
 
@@ -218,6 +221,15 @@ class ControlCase(_Artifact):
         if self.expect_at_most is not None and action.rank > self.expect_at_most.rank:
             return False
         return True
+
+    @model_validator(mode="before")
+    @classmethod
+    def _request_as_dict(cls, data: Any) -> Any:
+        if isinstance(data, dict) and isinstance(data.get("request"), PaymentRequest):
+            req = data["request"]
+            if not isinstance(req, LoggedPaymentRequest):
+                data = {**data, "request": req.model_dump()}
+        return data
 
 
 class ControlCaseSet(_Artifact):
@@ -233,6 +245,15 @@ def write_control_cases(path: Path, cases: ControlCaseSet) -> None:
 
 def read_control_cases(path: Path) -> ControlCaseSet:
     return read_json(Path(path), ControlCaseSet, CONTROL_CASES_SCHEMA_VERSION, "control_cases")
+
+
+def redact_control_cases(cases: ControlCaseSet, iban_hash_key: bytes) -> ControlCaseSet:
+    """Контрольные случаи для версии датасета: запросы без открытого IBAN (redact_payment_request)."""
+    return cases.model_copy(update={
+        "schema_version": CONTROL_CASES_SCHEMA_VERSION,
+        "cases": [c.model_copy(update={"request": redact_payment_request(c.request, iban_hash_key)})
+                  for c in cases.cases],
+    })
 
 
 class ControlCaseResult(_Artifact):

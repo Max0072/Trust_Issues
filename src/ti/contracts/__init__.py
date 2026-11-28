@@ -66,6 +66,7 @@ from ti.contracts.artifacts import (
     read_decision_config,
     read_decision_log,
     redact_decision_record,
+    redact_control_cases,
     redact_payment_request,
     read_feature_table,
     read_feature_table_manifest,

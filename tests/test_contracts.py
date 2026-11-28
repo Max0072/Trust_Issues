@@ -242,10 +242,13 @@ def test_decision_log_roundtrip(tmp_path: Path) -> None:
 
 
 def test_decision_api_models() -> None:
-    cases = c.read_control_cases(DS / c.CONTROL_CASES_FILE)
-    req = cases.cases[0].request
+    req = c.PaymentRequest.model_validate(c.read_control_cases(UPLOAD / c.CONTROL_CASES_FILE).cases[0].request.model_dump())
     again = c.PaymentRequest.model_validate_json(req.model_dump_json())
     assert again == req
+    cases = c.read_control_cases(DS / c.CONTROL_CASES_FILE)
+    stored = cases.cases[0].request  # в версии датасета — с хешем
+    assert stored.creditor_iban is None and stored.creditor_iban_hash.startswith("ih_")
+    assert c.LoggedPaymentRequest.model_validate_json(stored.model_dump_json()) == stored
     extra = json.loads(req.model_dump_json()) | {"unknown_bank_field": 1}
     c.PaymentRequest.model_validate(extra)  # лишние поля банка игнорируются
     dec = c.read_decision_log(c.paths.decision_log_dir(DATA))[0].decision

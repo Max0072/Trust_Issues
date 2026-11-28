@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 import logging
 import os
@@ -16,11 +17,13 @@ import time
 from collections import OrderedDict
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterator, Literal, Sequence
 
 import pandas as pd
+import pyarrow as pa
+import pyarrow.parquet as pq
 from pydantic import BaseModel, Field
 
 from ti import datasets, decision, features, models, monitoring, mule, registry, training
@@ -39,6 +42,8 @@ from ti.contracts import (
     ModelVersions,
     MonitoringSummary,
     OnlineStore,
+    PaymentAction,
+    PaymentOutcome,
     PaymentRequest,
     SubjectType,
     ThresholdFitReport,
@@ -47,6 +52,7 @@ from ti.contracts import (
     TrainingRunStatus,
     ValidationReport,
     append_decision_records,
+    arrow_schema,
     check_config_models,
     iban_key_fingerprint,
     paths,
@@ -59,6 +65,7 @@ from ti.contracts import (
     read_model_manifest,
     read_training_report,
     redact_decision_record,
+    redact_payment_request,
     write_decision_config,
     write_json,
     write_training_report,
@@ -183,7 +190,8 @@ def current_dataset_id(s: Settings) -> str | None:
     Если объединение не удалось — последняя версия, с предупреждением в журнале процесса."""
     root = paths.datasets_root(s.data_root)
     try:
-        m = datasets.current_dataset(root, labels_store_dir=paths.labels_dir(s.data_root))
+        m = datasets.current_dataset(root, labels_store_dir=paths.labels_dir(s.data_root),
+                                     events_store_dir=paths.events_dir(s.data_root), iban_hash_key=s.iban_hash_key)
     except Exception as exc:  # noqa: BLE001 - деградация: берём последнюю версию
         log.warning("актуальный датасет не собран (%s: %s); беру последнюю версию", type(exc).__name__, exc)
         m = datasets.latest_dataset(root)
@@ -509,16 +517,24 @@ def run_simulate(config: DecisionConfig | None, s: Settings) -> ThresholdFitRepo
 # ---------------------------------------------------------------------------
 
 
-def _load_mule_scores(store: OnlineStore, dataset_dir: Path, mule_runner: ModelRunner, as_of: datetime | None) -> None:
-    """Снимок признаков счетов на момент сетки (полночь UTC ≤ as_of) → модель 3 → mule_score
-    в онлайн-хранилище с этим моментом (та же сетка, что у офлайн-таблицы счетов)."""
-    grid = features.mule_grid_moment(as_of or _now())
+def _compute_mule_scores(dataset_dir: Path, mule_runner: ModelRunner, grid: datetime) -> dict[str, float]:
+    """Снимок признаков счетов на момент сетки ``grid`` → модель 3 → account_id → mule_score."""
     with tempfile.TemporaryDirectory() as tmp:
         snap = features.build_feature_table(
             dataset_dir, SubjectType.ACCOUNT, Path(tmp), as_of=grid, with_labels=False
         )
         scored = mule.score_accounts(Path(tmp) / snap.feature_table_id, mule_runner, Path(tmp))
-        store.load_mule_scores(mule.latest_scores(Path(tmp) / scored.feature_table_id), as_of=grid)
+        return dict(mule.latest_scores(Path(tmp) / scored.feature_table_id))
+
+
+def _load_mule_scores(
+    store: OnlineStore, dataset_dir: Path, mule_runner: ModelRunner, as_of: datetime | None
+) -> datetime:
+    """Оценки модели 3 на момент сетки (полночь UTC ≤ as_of) → онлайн-хранилище с этим моментом
+    (та же сетка, что у офлайн-таблицы счетов). Возвращает момент сетки."""
+    grid = features.mule_grid_moment(as_of or _now())
+    store.load_mule_scores(_compute_mule_scores(dataset_dir, mule_runner, grid), as_of=grid)
+    return grid
 
 
 def _check_fingerprint(dataset_id: str, s: Settings) -> None:
@@ -538,6 +554,8 @@ class EngineStatus(BaseModel):
     dataset_id: str | None = None
     loaded_at: datetime
     load_seconds: float | None = None
+    mule_scores_as_of: datetime | None = None
+    """Момент сетки (полночь UTC), на который загружены оценки модели 3."""
 
 
 _IDS_RE = re.compile(r'"decision_id":"([^"]+)","payment_id":"([^"]+)"')
@@ -629,6 +647,8 @@ class DecisionEngine:
     """
 
     RECENT_LIMIT = 10_000
+    MULE_RETRY_SECONDS = 600
+    """Пересчёт оценок модели 3 не удался — повторная попытка для той же полуночи не раньше чем через столько."""
 
     def __init__(
         self,
@@ -669,6 +689,13 @@ class DecisionEngine:
         self._lock = threading.Lock()
         self.memory = memory if memory is not None else DecisionMemory(log_dir, limit=self.RECENT_LIMIT)
         self.iban_hash_key = iban_hash_key
+        self.clock = _now
+        """Текущее время для смены суток оценок модели 3 (в тестах подставляется)."""
+        self._mule_source: tuple[Path, ModelRunner] | None = None
+        self._mule_grid: datetime | None = None
+        self._mule_lock = threading.Lock()
+        self._mule_thread: threading.Thread | None = None
+        self._mule_failed: tuple[datetime, datetime] | None = None
 
     @property
     def degraded(self) -> bool:
@@ -691,9 +718,14 @@ class DecisionEngine:
         _check_fingerprint(dataset_id, s)
         runners = {ModelName(n): models_load(paths.model_package_dir(v, root)) for n, v in models_versions.as_dict().items()}
         store = features.build_online_store(ds_dir, iban_hash_key=s.iban_hash_key, as_of=as_of)
-        _load_mule_scores(store, ds_dir, runners[ModelName.MULE], as_of)
-        return cls(store, runners, config, paths.decision_log_dir(root) if log else None, dataset_id=dataset_id,
-                   memory=memory, iban_hash_key=s.iban_hash_key)
+        grid = _load_mule_scores(store, ds_dir, runners[ModelName.MULE], as_of)
+        engine = cls(store, runners, config, paths.decision_log_dir(root) if log else None, dataset_id=dataset_id,
+                     memory=memory, iban_hash_key=s.iban_hash_key)
+        engine._mule_grid = grid
+        engine.status.mule_scores_as_of = grid
+        if as_of is None:  # живой движок: оценки пересчитываются при смене суток
+            engine._mule_source = (ds_dir, runners[ModelName.MULE])
+        return engine
 
     @classmethod
     def from_registry(cls, s: Settings, *, memory: DecisionMemory | None = None) -> "DecisionEngine":
@@ -777,10 +809,63 @@ class DecisionEngine:
             log.info("выпуск загружен: %s @ %s", engine.status.models, engine.status.decision_config_version)
         return engine
 
+    # ------------------------------------------------------------------ оценки модели 3
+    def _maybe_refresh_mule(self) -> None:
+        """Ленивая проверка при решении: если текущая полночь сетки новее загруженной — пересчёт
+        оценок модели 3 в фоновом потоке (один одновременно). Решения не ждут: до конца пересчёта
+        действуют прежние оценки, пока они в окне 24 ч (иначе payee/sender_mule_score = NaN)."""
+        if self._mule_source is None:
+            return
+        now = self.clock()
+        grid = features.mule_grid_moment(now)
+        with self._mule_lock:
+            if self._mule_grid is not None and grid <= self._mule_grid:
+                return
+            if self._mule_thread is not None and self._mule_thread.is_alive():
+                return
+            if (self._mule_failed is not None and self._mule_failed[0] == grid
+                    and (now - self._mule_failed[1]).total_seconds() < self.MULE_RETRY_SECONDS):
+                return
+            self._mule_thread = threading.Thread(
+                target=self._refresh_mule, args=(grid,), name=f"mule-{grid.date().isoformat()}", daemon=True
+            )
+            self._mule_thread.start()
+
+    def _refresh_mule(self, grid: datetime) -> None:
+        assert self._mule_source is not None
+        dataset_dir, runner = self._mule_source
+        t0 = time.perf_counter()
+        try:
+            scores = _compute_mule_scores(dataset_dir, runner, grid)
+        except Exception:  # noqa: BLE001 - решения продолжаются на прежних оценках
+            log.exception("пересчёт оценок модели 3 на %s не удался", grid.isoformat())
+            with self._mule_lock:
+                self._mule_failed = (grid, self.clock())
+            return
+        with self._lock:  # короткая запись в хранилище между решениями
+            self.store.load_mule_scores(scores, as_of=grid)
+            drop = getattr(self.store, "drop_mule_scores_before", None)
+            if drop is not None:  # оценки старше прошлой полуночи в снимки «сейчас» уже не попадут
+                drop(grid - timedelta(days=1))
+        with self._mule_lock:
+            self._mule_grid = max(self._mule_grid, grid) if self._mule_grid is not None else grid
+            self.status.mule_scores_as_of = self._mule_grid
+            self._mule_failed = None
+        log.info("оценки модели 3 пересчитаны на %s: %d счетов за %.1f с", grid.isoformat(), len(scores),
+                 time.perf_counter() - t0)
+
+    def wait_mule_refresh(self, timeout: float | None = None) -> None:
+        """Дождаться фонового пересчёта оценок модели 3, если он идёт (тесты, остановка)."""
+        th = self._mule_thread
+        if th is not None:
+            th.join(timeout)
+
+    # ------------------------------------------------------------------ решения
     def decide_record(self, request: PaymentRequest) -> DecisionRecord:
         """Решение по запросу. Идемпотентно по payment_id: повтор (в том числе после перезагрузки
         движка или рестарта процесса) возвращает прежнюю запись и не пишет в журнал второй раз.
         В журнал и в память запрос идёт без открытого IBAN (redact_decision_record)."""
+        self._maybe_refresh_mule()
         with self.memory.lock, self._lock:
             prev = self.memory.by_payment(request.payment_id)
             if prev is not None:
@@ -826,6 +911,169 @@ class DecisionEngine:
     def add_labels(self, rows: Sequence[LabelRow]) -> None:
         with self._lock:
             self.store.add_labels(rows)
+
+    def record_outcome(
+        self, payment_id: str, outcome: "OutcomeKind", occurred_at: datetime, *, events_dir: Path, outcomes: "OutcomeLog"
+    ) -> "OutcomeResult":
+        """Исход поручения, по которому движок принимал решение (POST /v1/payments/{id}/outcome).
+
+        Строка поручения с исходом (и его сессия) дописывается в хранилище событий — так её видит
+        актуальный датасет и офлайн-расчёт признаков. known_at строки — когда платёж вошёл в историю
+        онлайн: для ALLOW / WARN — requested_at (вошёл сразу), для остановленных — ``occurred_at``.
+        Затем онлайн-хранилище: EXECUTED → confirm_execution(known_at); CANCELLED / REJECTED →
+        cancel_payment (офлайн такие исходы исключены, EXCLUDED_OUTCOMES). Повтор того же исхода
+        ничего не пишет; другой исход для того же платежа → OutcomeConflict.
+        """
+        stored_outcome = OUTCOME_TO_PAYMENT[outcome]
+        with self.memory.lock, self._lock:
+            rec = self.memory.by_payment(payment_id)
+            if rec is None:
+                raise FileNotFoundError(f"решения по платежу {payment_id} нет ни в памяти процесса, ни в журнале")
+            request = redact_payment_request(rec.request, self.iban_hash_key)
+            requested_at = to_aware(request.requested_at)
+            occurred_at = to_aware(occurred_at)
+            if occurred_at < requested_at:
+                raise ValueError(f"occurred_at {occurred_at.isoformat()} раньше requested_at {requested_at.isoformat()}")
+            action = PaymentAction(rec.decision.decision)
+            stopped = action not in features.RECORD_IMMEDIATELY
+            prev = outcomes.get(payment_id)
+            if prev is not None:
+                if prev != stored_outcome.value:
+                    raise OutcomeConflict(f"для платежа {payment_id} уже записан исход {prev}")
+                return OutcomeResult(payment_id=payment_id, decision_id=rec.decision_id, decision=action,
+                                     outcome=outcome, occurred_at=occurred_at, history="unchanged", repeated=True)
+            known_at = occurred_at if stopped else requested_at
+            facts_eur = rec.facts.amount_eur if rec.facts is not None else None
+            write_outcome_events(events_dir, request, stored_outcome, known_at=known_at,
+                                 amount_eur=facts_eur, iban_hash_key=self.iban_hash_key)
+            outcomes.remember(payment_id, stored_outcome.value)
+            if outcome == "EXECUTED":
+                added = self.store.confirm_execution(payment_id, executed_at=known_at, request=request)
+                history = "added" if added else "unchanged"
+            else:  # остановленный платёж в истории не был — снимается только ожидание
+                removed = self.store.cancel_payment(payment_id)
+                history = "removed" if removed and not stopped else "unchanged"
+            log.info("исход %s платежа %s (решение %s): история %s", outcome, payment_id, action.value, history)
+            return OutcomeResult(payment_id=payment_id, decision_id=rec.decision_id, decision=action, outcome=outcome,
+                                 occurred_at=occurred_at, history=history, repeated=False)
+
+
+# ---------------------------------------------------------------------------
+# Исход поручения (POST /v1/payments/{payment_id}/outcome)
+# ---------------------------------------------------------------------------
+
+OutcomeKind = Literal["EXECUTED", "CANCELLED", "REJECTED"]
+OUTCOME_TO_PAYMENT: dict[str, PaymentOutcome] = {
+    "EXECUTED": PaymentOutcome.EXECUTED,
+    "CANCELLED": PaymentOutcome.CANCELLED_BY_CUSTOMER,
+    "REJECTED": PaymentOutcome.REJECTED,
+}
+
+
+class OutcomeConflict(Exception):
+    """Для платежа уже записан другой исход (HTTP 409)."""
+
+
+class OutcomeResult(BaseModel):
+    payment_id: str
+    decision_id: str
+    decision: PaymentAction
+    outcome: OutcomeKind
+    occurred_at: datetime
+    history: Literal["added", "removed", "unchanged"]
+    """Что стало с историей клиента и получателя онлайн: added — платёж вошёл (подтверждено
+    исполнение остановленного), removed — исключён (неисполненный исход), unchanged — без изменений."""
+    repeated: bool = False
+    """Тот же исход уже был записан: ничего не изменилось."""
+
+
+def to_aware(t: datetime) -> datetime:
+    return t.replace(tzinfo=timezone.utc) if t.tzinfo is None else t.astimezone(timezone.utc)
+
+
+class OutcomeLog:
+    """Записанные исходы: payment_id → PaymentOutcome. При первом обращении восстанавливается из
+    хранилища событий (``events/payments/*.parquet``), так что повтор идемпотентен и после рестарта."""
+
+    def __init__(self, events_dir: Path) -> None:
+        self.events_dir = events_dir
+        self._map: dict[str, str] | None = None
+        self.lock = threading.Lock()
+
+    def _load(self) -> dict[str, str]:
+        if self._map is None:
+            out: dict[str, str] = {}
+            for f in paths.sort_numbered((self.events_dir / "payments").glob("*.parquet")):
+                t = pq.read_table(f, columns=[c for c in ("payment_id", "outcome") if c in pq.read_schema(f).names])
+                if "outcome" not in t.column_names:
+                    continue
+                for pid, oc in zip(t.column("payment_id").to_pylist(), t.column("outcome").to_pylist()):
+                    if pid and oc:
+                        out[pid] = oc
+            self._map = out
+        return self._map
+
+    def get(self, payment_id: str) -> str | None:
+        with self.lock:
+            return self._load().get(payment_id)
+
+    def remember(self, payment_id: str, outcome: str) -> None:
+        with self.lock:
+            self._load()[payment_id] = outcome
+
+
+def _parquet_bytes(table: pa.Table) -> bytes:
+    buf = io.BytesIO()
+    pq.write_table(table, buf)
+    return buf.getvalue()
+
+
+def write_outcome_events(
+    events_dir: Path,
+    request: PaymentRequest,
+    outcome: PaymentOutcome,
+    *,
+    known_at: datetime,
+    amount_eur: float | None,
+    iban_hash_key: bytes,
+) -> None:
+    """Строка поручения с исходом и строка его сессии → хранилище событий (stored-форма, без
+    открытого IBAN). Сессия нужна для ссылки payments.session_id в актуальном датасете; её
+    known_at = requested_at, как у сессии запроса онлайн."""
+    req = redact_payment_request(request, iban_hash_key)
+    t = to_aware(req.requested_at)
+    if amount_eur is None:
+        if req.currency.upper() != "EUR":
+            raise ValueError(f"{req.payment_id}: нет суммы в EUR для валюты {req.currency}")
+        amount_eur = float(req.amount)
+    sess = req.session
+    session_row = {
+        "session_id": sess.session_id, "customer_id": req.customer_id, "device_id": req.device_id,
+        "login_at": to_aware(sess.login_at), "payee_added_in_session": sess.payee_added_in_session,
+        "iban_pasted": sess.iban_pasted, "limit_changed_in_session": sess.limit_changed_in_session,
+        "password_reset_last_7d": sess.password_reset_last_7d, "on_active_call": sess.on_active_call,
+        "remote_access_active": sess.remote_access_active, "screen_sharing_active": sess.screen_sharing_active,
+        "ip_country": sess.ip_country, "vpn_or_proxy": sess.vpn_or_proxy,
+        "session_duration_s": sess.session_duration_s, "amount_pasted": sess.amount_pasted,
+        "event_time": to_aware(sess.login_at), "known_at": t,
+    }
+    payment_row = {
+        "payment_id": req.payment_id, "customer_id": req.customer_id, "debtor_account_id": req.debtor_account_id,
+        "amount": float(req.amount), "currency": req.currency, "amount_eur": float(amount_eur),
+        "creditor_iban_hash": req.creditor_iban_hash, "creditor_country": req.creditor_country,
+        "creditor_bank_code": req.creditor_bank_code, "creditor_name": req.creditor_name,
+        "creditor_bic": req.creditor_bic, "remittance_info": req.remittance_info,
+        "payment_type": req.payment_type.value, "vop_result": req.vop_result.value,
+        "vop_overridden": req.vop_overridden, "channel": req.channel.value, "device_id": req.device_id,
+        "session_id": sess.session_id, "requested_at": t, "mode": req.mode.value if req.mode else None,
+        "bank_fraud_score": req.bank_fraud_score, "outcome": outcome.value, "transaction_id": None,
+        "event_time": t, "known_at": max(to_aware(known_at), t),
+    }
+    for entity, row in (("sessions", session_row), ("payments", payment_row)):
+        schema = arrow_schema(entity, stored=True)
+        table = pa.Table.from_pylist([{f.name: row.get(f.name) for f in schema}], schema=schema)
+        datasets.append_events(events_dir, entity, _parquet_bytes(table), iban_hash_key=iban_hash_key,
+                               fmt="parquet", now=max(_now(), to_aware(known_at)))
 
 
 # ---------------------------------------------------------------------------

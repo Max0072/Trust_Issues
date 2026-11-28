@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -210,3 +211,57 @@ def test_upload_has_no_open_iban_after_commit(roots: dict[str, Path]) -> None:
     with pytest.raises(datasets.DatasetRejected):
         datasets.commit_upload(up2, roots["datasets"], iban_hash_key=KEY, now=NOW)
     assert (up2 / "customers.parquet").exists()
+
+
+# --- открытые IBAN в версии датасета и в образцах -----------------------------------
+
+IBAN_LIKE = re.compile(rb"(?<![A-Za-z0-9])[A-Z]{2}\d{2}(?: ?[A-Z0-9]){11,30}(?![A-Za-z0-9])")
+
+
+def _iban_like_strings(root: Path) -> dict[str, list[str]]:
+    """Строки, похожие на IBAN, во всех файлах каталога: Parquet — по значениям строковых
+    колонок, остальное — по байтам файла."""
+    found: dict[str, list[str]] = {}
+    for f in sorted(root.rglob("*")):
+        if not f.is_file():
+            continue
+        if f.suffix == ".parquet":
+            t = pq.read_table(f)
+            values = [str(v).encode() for name in t.column_names if pa.types.is_string(t.schema.field(name).type)
+                      for v in t.column(name).to_pylist() if v is not None]
+        else:
+            values = [f.read_bytes()]
+        hits = [m.decode("latin-1") for v in values for m in IBAN_LIKE.findall(v)]
+        if hits:
+            found[str(f.relative_to(root))] = hits[:3]
+    return found
+
+
+def test_regex_finds_open_iban() -> None:
+    """Проверка сама по себе ловит IBAN: в upload-форме образца они есть."""
+    assert "control_cases.json" in _iban_like_strings(UPLOAD)
+    assert "payments.parquet" in _iban_like_strings(UPLOAD)
+
+
+def test_fixture_data_has_no_open_iban() -> None:
+    """В образцах tests/fixtures/data (версия датасета, журнал решений, модели...) открытых IBAN нет.
+    Было: control_cases.json версии ds_0001 и журнал decisions/2026-11-26.jsonl."""
+    assert _iban_like_strings(FIXTURES / "data") == {}
+
+
+def test_fresh_dataset_version_has_no_open_iban(roots: dict[str, Path]) -> None:
+    """commit загрузки и сборка актуального датасета (merge с метками) — без открытых IBAN;
+    контрольные случаи хранятся с хешем тем же ключом и по-прежнему читаются."""
+    rep = _commit(UPLOAD, roots)
+    ds = roots["datasets"] / rep.dataset_id
+    datasets.append_labels(roots["labels"], read_labels(DS_0001 / "labels.parquet")[:1])
+    merged = datasets.current_dataset(roots["datasets"], labels_store_dir=roots["labels"], iban_hash_key=KEY)
+    assert merged is not None and merged.dataset_id != rep.dataset_id
+    assert _iban_like_strings(roots["datasets"]) == {}
+    upload_cases = {c.case_id: c.request for c in read_control_cases(UPLOAD / "control_cases.json").cases}
+    for d in (ds, roots["datasets"] / merged.dataset_id):
+        for case in read_control_cases(d / "control_cases.json").cases:
+            req = case.request
+            assert req.creditor_iban is None
+            assert req.creditor_iban_hash == hash_iban(upload_cases[case.case_id].creditor_iban, KEY)
+            assert req.creditor_country and req.creditor_bank_code

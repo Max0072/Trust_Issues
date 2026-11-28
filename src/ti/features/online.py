@@ -16,6 +16,7 @@ from typing import Iterable, Mapping, Sequence
 import numpy as np
 import pandas as pd
 import pyarrow as pa
+import pyarrow.compute as pc
 
 from ti.contracts import (
     FEATURE_SET_VERSION,
@@ -153,7 +154,8 @@ class InMemoryOnlineStore:
     с as_of в (t − 24 ч, t] — то же правило, что у attach_mule_scores офлайн.
 
     record_decision пишет в историю сразу только ALLOW / WARN; CHALLENGE, COOLING_OFF, HOLD ждут
-    confirm_execution(payment_id) (подтверждение, что платёж исполнен).
+    confirm_execution(payment_id, executed_at) (платёж исполнен; known_at = executed_at) или
+    cancel_payment(payment_id) (отменён / отклонён: снимается ожидание или платёж исключается из истории).
 
     Входящий creditor_iban хешируется тем же ключом, что и при commit
     (сверка через DatasetManifest.iban_key_fingerprint, иначе ContractMismatch).
@@ -173,6 +175,8 @@ class InMemoryOnlineStore:
         self._out_all = _IndexedTable(self._empty_out_all(), ("customer_id", "iban", "account_id"))
         self._recorded: set[str] = set()
         self._pending: dict[str, PaymentRequest] = {}
+        self._withdrawn: set[str] = set()
+        """Платежи из истории с неисполненным исходом: строки out_all с этим ref_id не видны."""
         self._mule: dict[str, list[tuple[datetime, float]]] = {}
         self._fx: dict[str, float] = {}
         self._clock: datetime | None = None
@@ -211,12 +215,15 @@ class InMemoryOnlineStore:
     def snapshot(self, request: PaymentRequest) -> OnlineSnapshot:
         t = to_utc(request.requested_at)
         self._tick(t)
-        iban = hash_iban(request.creditor_iban, self._iban_key)
+        iban, country, bank = self._payee(request)
         amount_eur, fx_missing = self._to_eur(request.amount, request.currency)
 
         tables = self._slice(request, iban)
         out_all = self._out_all.select(customer_id=[request.customer_id], iban=[iban])
-        q = self._query_row(request, iban, amount_eur, t)
+        if self._withdrawn and out_all.num_rows:
+            keep = pc.invert(pc.is_in(out_all.column("ref_id"), value_set=pa.array(sorted(self._withdrawn), pa.string())))
+            out_all = out_all.filter(keep)
+        q = self._query_row(request, iban, country, bank, amount_eur, t)
 
         con = self._con
         register_all(con, tables)
@@ -264,27 +271,51 @@ class InMemoryOnlineStore:
         self._pending.pop(request.payment_id, None)
         self._append_payment(request)
 
-    def confirm_execution(self, payment_id: str) -> bool:
-        """Платёж, остановленный решением, исполнен: он входит в историю (known_at = requested_at).
+    def confirm_execution(
+        self,
+        payment_id: str,
+        executed_at: datetime | None = None,
+        request: PaymentRequest | None = None,
+    ) -> bool:
+        """Платёж, остановленный решением, исполнен: он входит в историю клиента и получателя.
 
-        False — такого ожидающего платежа нет (или он уже в истории).
+        ``executed_at`` — когда об исполнении узнали (known_at строки; по умолчанию requested_at):
+        так же его видит офлайн-расчёт по записи исхода в хранилище событий. ``request`` — запрос
+        на случай, если ожидание не пережило перезагрузку хранилища (из журнала, можно с хешем IBAN).
+        False — платёж уже в истории или о нём ничего не известно.
         """
-        request = self._pending.pop(payment_id, None)
+        pending = self._pending.pop(payment_id, None)
+        request = pending if pending is not None else request
         if request is None or payment_id in self._recorded:
             return False
-        self._append_payment(request)
+        self._append_payment(request, known_at=executed_at)
         return True
+
+    def cancel_payment(self, payment_id: str) -> bool:
+        """Платёж не исполнен (отменён, отклонён): ожидание снимается; если он уже был в истории
+        (ALLOW / WARN), он из неё исключается — офлайн такие исходы не входят в историю
+        (EXCLUDED_OUTCOMES). False — платёж не ожидал и не был в истории."""
+        was_pending = self._pending.pop(payment_id, None) is not None
+        if payment_id in self._recorded and payment_id not in self._withdrawn:
+            self._withdrawn.add(payment_id)
+            return True
+        return was_pending
+
+    def is_recorded(self, payment_id: str) -> bool:
+        """Платёж уже входит в историю клиента и получателя."""
+        return payment_id in self._recorded
 
     def pending_payments(self) -> list[str]:
         """payment_id остановленных платежей, которые ждут подтверждения исполнения."""
         return list(self._pending)
 
-    def _append_payment(self, request: PaymentRequest) -> None:
+    def _append_payment(self, request: PaymentRequest, *, known_at: datetime | None = None) -> None:
         t = to_utc(request.requested_at)
-        self._tick(t)
-        iban = hash_iban(request.creditor_iban, self._iban_key)
+        known = max(to_utc(known_at), t) if known_at is not None else t
+        self._tick(known)
+        iban, country, bank = self._payee(request)
         amount_eur, _ = self._to_eur(request.amount, request.currency)
-        payment = self._payment_row(request, iban, amount_eur, t)
+        payment = self._payment_row(request, iban, country, bank, amount_eur, t, known)
         tables = {name: complete_entity(empty_entity(name), name) for name in FEATURE_ENTITIES}
         tables["payments"] = payment
         tables["accounts"] = self._tables["accounts"].select(customer_id=[request.customer_id])
@@ -310,6 +341,25 @@ class InMemoryOnlineStore:
             history[:] = [(m, v) for m, v in history if m != moment]
             history.append((moment, float(score)))
             history.sort(key=lambda mv: mv[0])
+
+    def drop_mule_scores_before(self, t: datetime) -> int:
+        """Удалить оценки с as_of < t (в снимки после t + 24 ч они уже не попадут). Число удалённых."""
+        t = to_utc(t)
+        n = 0
+        for account_id in list(self._mule):
+            history = self._mule[account_id]
+            kept = [(m, v) for m, v in history if m >= t]
+            n += len(history) - len(kept)
+            if kept:
+                history[:] = kept
+            else:
+                del self._mule[account_id]
+        return n
+
+    def mule_scores_as_of(self) -> datetime | None:
+        """Самый поздний момент загруженных оценок модели 3 (None — оценок нет)."""
+        latest = [h[-1][0] for h in self._mule.values() if h]
+        return max(latest) if latest else None
 
     def mule_score_at(self, account_id: str | None, t: datetime) -> float | None:
         """Максимум оценок счёта с as_of в (t − 24 ч, t]; нет таких — None."""
@@ -342,6 +392,17 @@ class InMemoryOnlineStore:
     def _tick(self, t: datetime) -> None:
         if self._clock is None or t > self._clock:
             self._clock = t
+
+    def _payee(self, request: PaymentRequest) -> tuple[str, str | None, str | None]:
+        """(iban_hash, страна, код банка) получателя. Запрос из журнала или контрольного случая
+        (LoggedPaymentRequest) несёт хеш вместо открытого IBAN — он берётся как есть."""
+        if request.creditor_iban:
+            return (hash_iban(request.creditor_iban, self._iban_key), iban_country(request.creditor_iban),
+                    iban_bank_code(request.creditor_iban))
+        iban_hash = getattr(request, "creditor_iban_hash", None)
+        if not iban_hash:
+            raise ValueError(f"{request.payment_id}: нет ни creditor_iban, ни creditor_iban_hash")
+        return iban_hash, getattr(request, "creditor_country", None), getattr(request, "creditor_bank_code", None)
 
     def _to_eur(self, amount: float, currency: str) -> tuple[float, bool]:
         cur = currency.upper()
@@ -402,7 +463,9 @@ class InMemoryOnlineStore:
         return complete_entity(table, "sessions")
 
     @staticmethod
-    def _query_row(request: PaymentRequest, iban: str, amount_eur: float, t: datetime) -> pa.Table:
+    def _query_row(
+        request: PaymentRequest, iban: str, country: str | None, bank: str | None, amount_eur: float, t: datetime
+    ) -> pa.Table:
         row = {
             "payment_id": request.payment_id,
             "customer_id": request.customer_id,
@@ -411,8 +474,8 @@ class InMemoryOnlineStore:
             "currency": request.currency,
             "amount_eur": amount_eur,
             "iban": iban,
-            "payee_country": iban_country(request.creditor_iban),
-            "payee_bank_code": iban_bank_code(request.creditor_iban),
+            "payee_country": country,
+            "payee_bank_code": bank,
             "creditor_name": request.creditor_name,
             "remittance_info": request.remittance_info,
             "payment_type": request.payment_type.value,
@@ -427,7 +490,15 @@ class InMemoryOnlineStore:
         return pa.Table.from_pylist([row], schema=_Q_SCHEMA)
 
     @staticmethod
-    def _payment_row(request: PaymentRequest, iban: str, amount_eur: float, t: datetime) -> pa.Table:
+    def _payment_row(
+        request: PaymentRequest,
+        iban: str,
+        country: str | None,
+        bank: str | None,
+        amount_eur: float,
+        t: datetime,
+        known_at: datetime,
+    ) -> pa.Table:
         row = {
             "payment_id": request.payment_id,
             "customer_id": request.customer_id,
@@ -436,8 +507,8 @@ class InMemoryOnlineStore:
             "currency": request.currency,
             "amount_eur": amount_eur,
             "creditor_iban_hash": iban,
-            "creditor_country": iban_country(request.creditor_iban),
-            "creditor_bank_code": iban_bank_code(request.creditor_iban),
+            "creditor_country": country,
+            "creditor_bank_code": bank,
             "creditor_name": request.creditor_name,
             "creditor_bic": request.creditor_bic,
             "remittance_info": request.remittance_info,
@@ -453,7 +524,7 @@ class InMemoryOnlineStore:
             "outcome": None,
             "transaction_id": None,
             "event_time": t,
-            "known_at": t,
+            "known_at": known_at,
         }
         table = pa.Table.from_pylist([row], schema=arrow_schema("payments", stored=True))
         return complete_entity(table, "payments")

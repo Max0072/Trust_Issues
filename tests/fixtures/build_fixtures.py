@@ -98,6 +98,8 @@ from ti.contracts import (
     TrainingRunStatus,
     ValidationReport,
     append_decision_records,
+    redact_control_cases,
+    redact_decision_record,
     categorical_feature_names,
     dataset_entity_path,
     fact_columns,
@@ -839,12 +841,12 @@ def decision_records(pay: pd.DataFrame, ent: dict[str, pd.DataFrame], cfg: Decis
             override=override, model_version=format_model_version(VERSIONS, cfg.version), mode=DecisionMode.LIVE,
             latency_ms=8 + j,
         )
-        recs.append(DecisionRecord(
+        recs.append(redact_decision_record(DecisionRecord(
             decision_id=dec.decision_id, payment_id=pid, created_at=datetime(2026, 11, 26, 9, j, tzinfo=UTC), request=req,
             feature_set_version=FEATURE_SET_VERSION, features=vec, facts=facts, fraud=fraud, scam_type=scam,
             segment=seg, threshold_action=None if own else action, applied_rules=[override] if override else [],
             model_action=action, decision=dec, models=VERSIONS, decision_config_version=cfg.version,
-        ))
+        ), IBAN_KEY))  # журнал без открытого IBAN, как пишет DecisionEngine
     return recs
 
 
@@ -888,7 +890,8 @@ def main() -> None:
     n_labels = write_labels(ds_dir / "labels.parquet", label_rows)
     files["labels"] = EntityFile(file="labels.parquet", rows=n_labels, columns=list(ent["labels"].columns))
     reports["labels"] = EntityReport(rows=n_labels)
-    write_control_cases(ds_dir / "control_cases.json", cases)
+    # в версии датасета запросы без открытого IBAN — как пишет datasets.commit (схема 1.1)
+    write_control_cases(ds_dir / "control_cases.json", redact_control_cases(cases, IBAN_KEY))
     period = Period(**{"from": T0, "to": T_END})
     report = ValidationReport(dataset_id=DATASET_ID, upload_id="up_0001", status=DatasetStatus.COMMITTED, version=1,
                               entities=reports, period=period)

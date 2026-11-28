@@ -100,6 +100,8 @@ ti serve                                              # uvicorn ti.api:app
 - `GET /v1/models`, `POST /v1/models/{version}/approve|promote|rollback`
 - `GET/PUT /v1/decision-config`, `POST /v1/decision-config/simulate`
 - `POST /v1/decision` — формат запроса и ответа строго по `data-spec.md`
+- `POST /v1/decision/{decision_id}/answers` — ответы клиента на вопросы (только повышают решение)
+- `POST /v1/payments/{payment_id}/outcome` — исход платежа после решения: `EXECUTED` / `CANCELLED` / `REJECTED` и время; остановленный платёж входит в историю только после `EXECUTED`
 - `GET /v1/monitoring`, `GET /healthz`
 
 Доступ: заголовок `X-API-Key`. Ключ `TI_DATA_KEY` — загрузка данных и `/v1/decision`; ключ `TI_ADMIN_KEY` — одобрение моделей и конфигурация (и всё, что можно с первым ключом). Если переменные не заданы, сервис стартует только с `TI_ALLOW_NO_AUTH=1`.

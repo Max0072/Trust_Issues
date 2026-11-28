@@ -53,6 +53,17 @@ class OnlineStore(Protocol):
         """Обновить состояние после решения (поручение входит в историю получателя/клиента)."""
         ...
 
+    def confirm_execution(
+        self, payment_id: str, executed_at: datetime | None = None, request: PaymentRequest | None = None
+    ) -> bool:
+        """Остановленный платёж исполнен: входит в историю с known_at = executed_at.
+        ``request`` — запрос из журнала, если ожидание не пережило перезагрузку. False — уже в истории."""
+        ...
+
+    def cancel_payment(self, payment_id: str) -> bool:
+        """Платёж не исполнен: снять ожидание или исключить из истории. False — не ожидал и не был в ней."""
+        ...
+
     def load_mule_scores(self, scores: Mapping[str, float], as_of: datetime | None = None) -> None:
         """account_id → mule_score (выход mule.score_accounts) на момент снимка счетов ``as_of``.
 

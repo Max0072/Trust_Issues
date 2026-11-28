@@ -62,22 +62,38 @@ decision.fit_thresholds(ft с mule, scores, base_config, models=…, version=dc-
 registry.attach_decision_config(каждая версия, dc-N)
 run_control_cases: DecisionEngine.build(as_of = ControlCaseSet.as_of) → decision.check_control_case(case, record, cfg)
   → результаты (оценка, порог, итог) в report.json всех трёх пакетов; TrainingRun.warnings, timings_s
-registry.approve(version, report[, force]) → registry.promote(version)   # fraud делает dc-N активной
+registry.approve(version, report[, force]) → registry.promote(version, check=…)
+  # promote/rollback — выпуск целиком: три модели одного запуска + их dc-N, одной транзакцией реестра;
+  # check собирает DecisionEngine выпуска до записи: не собрался → ReleaseNotLoadable (HTTP 409, CLI код 1)
   # блокирующие провалы (проверки, контрольные случаи) → отказ; force → ModelEntry.forced_approval + history FORCED
 
 DecisionEngine.load (старт сервиса, после promote/rollback/PUT конфигурации):
-  есть выпуск → from_registry: датасет = datasets.current_dataset (все версии + метки), иначе датасет модели fraud
+  есть выпуск → from_registry: датасет = datasets.current_dataset (все версии + метки + data/events),
+    иначе датасет модели fraud
   нет выпуска или он не грузится → rules_only: только жёсткие правила, Decision.degraded=True,
     model_version = rules-only@<dc>, встроенная конфигурация dc-0000 (default_config, на диск не пишется)
 DecisionEngine.build / from_registry:
   features.build_online_store(ds, iban_hash_key, as_of)
-  features.build_feature_table(ds, ACCOUNT, tmp, as_of=…) → mule.score_accounts(…, mule_runner) → mule.latest_scores
-  store.load_mule_scores(scores)
+  grid = features.mule_grid_moment(as_of or сейчас)                     # полночь UTC
+  features.build_feature_table(ds, ACCOUNT, tmp, as_of=grid) → mule.score_accounts(…, mule_runner) → mule.latest_scores
+  store.load_mule_scores(scores, as_of=grid)        # оценка действует для t в [grid, grid + 24 ч)
 DecisionEngine.decide(request):
+  если mule_grid_moment(clock()) новее загруженной сетки → пересчёт оценок модели 3 в фоновом потоке
+    (один одновременно; решения не ждут; до конца пересчёта — прежние оценки, пока в окне, иначе NaN;
+    ошибка → повтор не раньше чем через 10 минут)
+  повтор payment_id → прежняя запись (DecisionMemory), журнал не пишется
   snapshot = store.snapshot(request)
   fraud, scam = runners[...].predict(snapshot.features)    # не вызываются, если facts.is_own_account
   record = decision.decide(request, snapshot, fraud, scam, config)
-  record.decision.latency_ms = …; append_decision_records(log_dir, [record]); store.record_decision(…)
+  record = redact_decision_record(record, key)               # в журнале нет открытого IBAN
+  append_decision_records(log_dir, [record]); store.record_decision(…)
+    # ALLOW / WARN — сразу в истории; CHALLENGE / COOLING_OFF / HOLD — ждут исхода
+DecisionEngine.record_outcome(payment_id, EXECUTED | CANCELLED | REJECTED, occurred_at):
+  datasets.append_events(data/events, sessions + payments)  # строка поручения с outcome, stored-форма
+    # known_at: ALLOW / WARN — requested_at, остановленные — occurred_at (так их видит онлайн)
+  EXECUTED → store.confirm_execution(payment_id, executed_at=known_at, request=…)
+  CANCELLED / REJECTED → store.cancel_payment(payment_id)   # офлайн такие исходы исключены (EXCLUDED_OUTCOMES)
+  повтор того же исхода — ничего не пишет; другой исход → OutcomeConflict (409)
 
 run_monitor: read_decision_log + read_labels → monitoring.summarize(records, labels, config)
 ```
@@ -114,7 +130,7 @@ run_monitor: read_decision_log + read_labels → monitoring.summarize(records, l
   - класс `DatasetRejected(Exception)` с полем `report`
   - сверх списка (фаза 2): `append_events(...)` — поток событий, `current_dataset(...)` — «актуальный датасет» (все версии + метки + события → обычная версия `ds_NNNN` с source `merge:…`)
 - **Читает:** файлы загрузки (upload-форма), `data/labels/*.parquet`.
-- **Пишет:** `data/uploads/<up>/`, `data/datasets/<ds>/` (stored-форма, `labels.parquet` через `write_labels`, `control_cases.json`, `manifest.json`), `data/labels/labels_NNNN.parquet`.
+- **Пишет:** `data/uploads/<up>/` (после успешного commit — только `report.json`), `data/datasets/<ds>/` (stored-форма, `labels.parquet` через `write_labels`, `control_cases.json` без открытого IBAN — `redact_control_cases` ключом версии, `manifest.json`), `data/labels/labels_NNNN.parquet`, `data/events/<entity>/events_NNNN.parquet` (`append_events`; слой сборки пишет сюда исходы поручений).
 - **Образцы:** `tests/fixtures/upload/` — валидная загрузка; её commit ключом из `fixture_info.json` должен дать данные, эквивалентные `tests/fixtures/data/datasets/ds_0001/` (тот же состав колонок и строк сущностей; метки с созреванием).
 - **Файлы:** `src/ti/datasets/**`, `tests/datasets/**`.
 
@@ -125,7 +141,8 @@ run_monitor: read_decision_log + read_labels → monitoring.summarize(records, l
   - `build_feature_table(dataset_dir: Path, subject: SubjectType, out_root: Path, *, as_of: datetime | None = None, with_labels: bool = True) -> FeatureTableManifest`
   - `attach_mule_scores(payment_table_dir: Path, scored_account_table_dir: Path, out_root: Path) -> FeatureTableManifest`
   - `build_online_store(dataset_dir: Path, *, iban_hash_key: bytes, as_of: datetime | None = None) -> OnlineStore`
-  - класс `InMemoryOnlineStore` — реализация протокола `ti.contracts.OnlineStore` (`snapshot`, `record_decision`, `load_mule_scores`, `add_labels`, атрибут `feature_set_version`)
+  - класс `InMemoryOnlineStore` — реализация протокола `ti.contracts.OnlineStore` (`snapshot`, `record_decision`, `confirm_execution`, `cancel_payment`, `load_mule_scores`, `add_labels`, атрибут `feature_set_version`); сверх протокола — `pending_payments`, `mule_score_at`, `drop_mule_scores_before`. Запрос может прийти с открытым `creditor_iban` или с `creditor_iban_hash` и производными (`LoggedPaymentRequest`: журнал, контрольные случаи версии датасета).
+- **Пара «поручение — проводка»** (`payments.transaction_id`) входит в историю одной строкой: той стороной, о которой узнали раньше (при равных `known_at` — поручением). `dormant_then_active` берёт предыдущую проводку счёта только среди видимых на момент снимка.
 - **Читает:** версию датасета; оценённую таблицу счетов (для `attach_mule_scores`).
 - **Пишет:** `<out_root>/<ft_NNNN>/` через `write_feature_table`.
 - **Колонки таблиц:** PAYMENT — `PAYMENT_KEY_COLUMNS` + `fact_columns()` + `feature_names(PAYMENT)` + `PAYMENT_LABEL_COLUMNS`; ACCOUNT — `ACCOUNT_KEY_COLUMNS` + `feature_names(ACCOUNT)` + `ACCOUNT_LABEL_COLUMNS`. Без меток (`with_labels=False`) `label_columns=[]`. Строки факта — `payment_facts_to_row`.
@@ -193,8 +210,8 @@ run_monitor: read_decision_log + read_labels → monitoring.summarize(records, l
   - `approve(registry_path: Path, version: str, report: TrainingReport, *, actor: str, force: bool = False, reason: str = "") -> ModelEntry`
   - `set_active_decision_config(registry_path: Path, decision_config_version: str, *, actor: str) -> RegistryState` (фаза 3)
   - `champion(registry_path: Path, name: ModelName) -> ModelEntry | None`
-  - `promote(registry_path: Path, version: str, *, actor: str) -> ModelEntry`
-  - `rollback(registry_path: Path, name: ModelName, *, actor: str) -> ModelEntry`
+  - `promote(registry_path: Path, version: str, *, actor: str, check=None) -> ModelEntry` — выпуск целиком: три модели запуска `version` и их конфигурация; `check(ActiveRelease)` вызывается до записи, исключение отменяет транзакцию
+  - `rollback(registry_path: Path, name: ModelName, *, actor: str, check=None) -> ModelEntry` — откат выпуска целиком к прежнему
   - `active_release(registry_path: Path) -> ActiveRelease`
   - `release_versions(registry_path: Path, training_run_id: str) -> ModelVersions`
   - класс `RegistryError(Exception)`
@@ -230,10 +247,11 @@ run_monitor: read_decision_log + read_labels → monitoring.summarize(records, l
 ### api и cli — слой сборки (фаза 3)
 
 - `src/ti/cli.py` — все команды BUILD.md, тела вызывают `ti.api.pipeline`. Известные ошибки — одна строка в stderr, код 1; `ti bootstrap`, остановленный на approve, — код 2.
-- `src/ti/api/pipeline.py` — цепочки выше: `Settings`, `run_commit`, `upload_create/put/commit`, `run_append_labels`, `current_dataset_id`, `run_training`, `run_fit_thresholds`, `run_control_cases`, `run_approve(force)`, `run_promote`, `run_rollback`, `run_put_decision_config`, `run_simulate`, `run_monitor`, `run_bootstrap`, `DecisionEngine` (`load`, `from_registry`, `rules_only`, `build`, `decide`, `answer`).
+- `src/ti/api/pipeline.py` — цепочки выше: `Settings`, `run_commit`, `upload_create/put/commit`, `run_append_labels`, `current_dataset_id`, `run_training`, `run_fit_thresholds`, `run_control_cases`, `run_approve(force)`, `run_promote`, `run_rollback`, `run_put_decision_config`, `run_simulate`, `run_monitor`, `run_bootstrap`, `DecisionMemory` (решения по `decision_id`/`payment_id`, одна на процесс, восстанавливается из журнала), `OutcomeLog` (записанные исходы), `DecisionEngine` (`load`, `from_registry`, `from_release`, `rules_only`, `build`, `decide`, `answer`, `record_outcome`, `clock`, `wait_mule_refresh`).
 - `src/ti/api/service.py` — `AuthConfig` (X-API-Key, `hmac.compare_digest`), `Service` (текущий движок, перезагрузка, фоновое обучение — одно за раз).
-- `src/ti/api/app.py` — `create_app(settings=None, auth=None)`: маршруты BUILD.md + `GET /v1/datasets`, `POST /v1/decision/{decision_id}/answers`; `ti.api.app` = `create_app()` (окружение читается при старте).
-- Переменные окружения: `TI_DATA_DIR` (корень данных), `TI_IBAN_HASH_KEY` (ключ HMAC для IBAN; пусто — пустой ключ, только для разработки), `TI_DATA_KEY`, `TI_ADMIN_KEY`, `TI_ALLOW_NO_AUTH`.
+- `src/ti/api/app.py` — `create_app(settings=None, auth=None)`: маршруты BUILD.md + `GET /v1/datasets`, `POST /v1/decision/{decision_id}/answers`, `POST /v1/payments/{payment_id}/outcome`; `ti.api.app` = `create_app()` (окружение читается при старте). `GET /healthz` без ключа отвечает только `status` и `mode`, подробности (версии, датасет, причина деградации, `mule_scores_as_of`) — с ключом данных; `/docs` и `/openapi.json` при включённых ключах отключены.
+- `src/ti/api/entrypoint.py` — запуск в контейнере: проверка записи в `TI_DATA_DIR` (нет — код 78), при запуске от root — `chown` и понижение прав до `TI_RUN_AS`.
+- Переменные окружения: `TI_DATA_DIR` (корень данных), `TI_IBAN_HASH_KEY` (ключ HMAC для IBAN; пустой — сервис не стартует), `TI_ALLOW_EMPTY_IBAN_KEY` (`1` — разрешить пустой ключ, только для разработки), `TI_DATA_KEY`, `TI_ADMIN_KEY`, `TI_ALLOW_NO_AUTH`, `TI_MAX_UPLOAD_MB` (предел файла загрузки, по умолчанию 200; больше → 413), `TI_RUN_AS` (пользователь entrypoint, по умолчанию `ti`), `PORT`.
 
 ## Образцы (`tests/fixtures/`)
 
@@ -242,15 +260,15 @@ run_monitor: read_decision_log + read_labels → monitoring.summarize(records, l
 | Путь | Что |
 | --- | --- |
 | `upload/*.parquet`, `upload/control_cases.json` | загрузка в upload-форме, 9 сущностей (24 клиента, 37 платежей, 71 проводка, …), персонажи Мария, Андреас (RETAIL), студент-дроп; `ti bootstrap tests/fixtures/upload` проходит на нём целиком |
-| `data/datasets/ds_0001/` | версия датасета: stored-форма, `labels.parquet` с созреванием, `control_cases.json`, `manifest.json` |
+| `data/datasets/ds_0001/` | версия датасета: stored-форма, `labels.parquet` с созреванием, `control_cases.json` (схема 1.1, запросы с хешем IBAN), `manifest.json` |
 | `data/features/ft_0001` / `ft_0002` / `ft_0003` / `ft_0004` | платежи без mule / счета / счета + `mule_score` / платежи с mule |
 | `data/models/{mule,fraud,scam_type}-0001/` | настоящие CatBoost-пакеты (десятки строк, только чтобы загружались) |
 | `data/config/decision/dc-0001.json` | конфигурация решений с тремя сегментами и сценариями вопросов |
-| `data/decisions/2026-11-26.jsonl` | 6 записей журнала (COOLING_OFF, HOLD, существенность, свой счёт, …) |
+| `data/decisions/2026-11-26.jsonl` | 6 записей журнала (COOLING_OFF, HOLD, существенность, свой счёт, …), запросы без открытого IBAN |
 | `data/labels/labels_0001.parquet` | хранилище меток (поздняя жалоба FRAUD, MULE на студента) |
 | `data/registry/registry.json`, `data/training_runs/tr_0001.json` | реестр и запуск обучения |
 
-Значения признаков в таблицах образцов случайные; по ним проверяют форму и загрузку, а не качество. Решения контрольных случаев на моделях образцов не гарантированы. `model.cbm` при перестройке меняется побайтно (CatBoost пишет метаданные), остальные файлы детерминированы.
+Открытые IBAN есть только в `upload/` (upload-форма); в `data/` их нет (`tests/datasets/test_commit.py::test_fixture_data_has_no_open_iban`). Значения признаков в таблицах образцов случайные; по ним проверяют форму и загрузку, а не качество. Решения контрольных случаев на моделях образцов не гарантированы. `model.cbm` при перестройке меняется побайтно (CatBoost пишет метаданные), остальные файлы детерминированы.
 
 ## Решения фазы 1 (отличия от таблиц data-spec.md)
 
@@ -278,3 +296,13 @@ run_monitor: read_decision_log + read_labels → monitoring.summarize(records, l
 4. **Генератор и `ti demo bootstrap` удалены из CLI и слоя сборки;** `paths.generated_root` и `GenerationSummary` остаются в контрактах для будущего генератора.
 5. **Мало данных.** Нет класса в части разбиения, пустой valid, нет классов модели 2 — обучение идёт, причины в `report.json.notes` и `TrainingRun.warnings`. Если во всех данных у модели один класс, обучить её нельзя: запуск `FAILED` с `TrainingDataError` и текстом причины.
 6. **`.gitignore`:** правило `data/` заменено на `/data/` — прежнее скрывало `tests/fixtures/data/` (образцы не попадали в git).
+
+## Решения фазы 4 (доработки после ревью)
+
+1. **Контракты (только добавленные поля, MINOR-версии):**
+   - `ControlCase.request` — `LoggedPaymentRequest` (открытый `creditor_iban` необязателен, есть `creditor_iban_hash`, `creditor_country`, `creditor_bank_code`); контрольные случаи 1.0 → 1.1, файлы 1.0 читаются. `redact_control_cases(cases, key)`;
+   - протокол `OnlineStore`: `confirm_execution(payment_id, executed_at=None, request=None)`, `cancel_payment(payment_id)`; `paths.events_dir`.
+2. **Журнал решений и контрольные случаи версии датасета без открытого IBAN.** Хеш — тем же ключом, что сущности версии; `datasets.current_dataset(..., iban_hash_key=…)` хеширует и контрольные случаи старых версий 1.0.
+3. **Исход поручения** — `POST /v1/payments/{payment_id}/outcome` (ключ данных), тело `{"outcome": "EXECUTED" | "CANCELLED" | "REJECTED", "occurred_at": …}`. Строка поручения с `outcome` (`CANCELLED` → `CANCELLED_BY_CUSTOMER`) пишется в `data/events/` и входит в актуальный датасет, поэтому офлайн-признаки видят ту же историю, что онлайн.
+4. **Оценки модели 3 пересчитываются при смене суток** (см. «Цепочка сборки»); `EngineStatus.mule_scores_as_of` — в `/healthz` с ключом.
+5. **Утечки из будущего в признаках счёта и истории** (`dormant_then_active`, пара «поручение — проводка») исправлены, тесты — `tests/features/test_late_known_leaks.py`.

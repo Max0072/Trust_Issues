@@ -44,6 +44,7 @@ from ti.contracts import (
     read_entity,
     read_json,
     read_labels,
+    redact_control_cases,
     stored_spec,
     write_control_cases,
     write_dataset_manifest,
@@ -330,8 +331,12 @@ def _write_version(
     source: str | None,
     fingerprint: str,
     control_cases_src: Path | None,
+    iban_hash_key: bytes | None = None,
 ) -> ValidationReport:
-    """Записать версию во временную папку и атомарно переименовать в ds_NNNN."""
+    """Записать версию во временную папку и атомарно переименовать в ds_NNNN.
+
+    Контрольные случаи пишутся без открытого IBAN (хеш ключом ``iban_hash_key``, тем же, что у
+    сущностей версии). ``None`` — запросы копируются как есть (ключ не совпал с отпечатком)."""
     datasets_root = Path(datasets_root)
     datasets_root.mkdir(parents=True, exist_ok=True)
     tmp = Path(tempfile.mkdtemp(prefix=".tmp_ds_", dir=datasets_root))
@@ -348,7 +353,10 @@ def _write_version(
             files["labels"] = EntityFile(file=LABELS_FILE, rows=n, columns=cols)
         cc_file = None
         if control_cases_src is not None and control_cases_src.exists():
-            write_control_cases(tmp / CONTROL_CASES_FILE, read_control_cases(control_cases_src))
+            cases = read_control_cases(control_cases_src)
+            if iban_hash_key is not None:
+                cases = redact_control_cases(cases, iban_hash_key)
+            write_control_cases(tmp / CONTROL_CASES_FILE, cases)
             cc_file = CONTROL_CASES_FILE
         for _ in range(1000):
             dataset_id = next_id(datasets_root, DS_PREFIX)
@@ -404,6 +412,7 @@ def commit_upload(
         Path(datasets_root), tables=tables, labels=checked.labels, report=checked.report, created_at=now_,
         source=source, fingerprint=iban_key_fingerprint(iban_hash_key),
         control_cases_src=upload_dir / CONTROL_CASES_FILE if checked.has_control_cases else None,
+        iban_hash_key=iban_hash_key,
     )
     write_json(upload_dir / UPLOAD_REPORT_FILE, report)
     _purge_upload_files(upload_dir)
@@ -602,6 +611,7 @@ def current_dataset(
     events_store_dir: Path | None = None,
     maturation_days: int = 30,
     now: datetime | None = None,
+    iban_hash_key: bytes | None = None,
 ) -> DatasetManifest | None:
     """«Актуальный датасет» для расчёта признаков.
 
@@ -615,6 +625,8 @@ def current_dataset(
     строки со ссылкой на отсутствующий субъект отбрасываются (warning reference); метки
     объединяются по ключу (subject_type, subject_id, known_at), созревание пересчитывается
     на конец объединённого периода. Возвращает None, если версий нет.
+    ``iban_hash_key`` (если его отпечаток совпадает с версиями) — хешировать открытые IBAN
+    в контрольных случаях старых версий (схема 1.0).
     """
     datasets_root = Path(datasets_root)
     now_ = _now(now)
@@ -703,7 +715,9 @@ def current_dataset(
                               entities={e: reports[e] for e in ENTITY_NAMES if e in reports},
                               missing_entities=missing_entities, period=period)
     _write_version(datasets_root, tables=tables, labels=labels, report=report, created_at=now_, source=source,
-                   fingerprint=fingerprint, control_cases_src=cc_src)
+                   fingerprint=fingerprint, control_cases_src=cc_src,
+                   iban_hash_key=iban_hash_key if iban_hash_key is not None
+                   and iban_key_fingerprint(iban_hash_key) == fingerprint else None)
     for m in reversed(list_datasets(datasets_root)):
         if m.source == source:
             return m

@@ -1,5 +1,5 @@
 {
-  "schema_version": "1.0",
+  "schema_version": "1.1",
   "as_of": "2026-11-27T00:00:00Z",
   "cases": [
     {
@@ -11,7 +11,7 @@
         "debtor_account_id": "acc_maria_cur",
         "amount": 48000.0,
         "currency": "EUR",
-        "creditor_iban": "CY14002001280000000000000004",
+        "creditor_iban": null,
         "creditor_name": "Student Mule",
         "creditor_bic": null,
         "remittance_info": null,
@@ -37,7 +37,10 @@
         },
         "requested_at": "2026-11-27T14:05:00Z",
         "mode": "LIVE",
-        "bank_fraud_score": null
+        "bank_fraud_score": null,
+        "creditor_iban_hash": "ih_4f74761e8841e66a35afb3fba7944281",
+        "creditor_country": "CY",
+        "creditor_bank_code": "CY:002"
       },
       "expect_at_least": "COOLING_OFF",
       "expect_at_most": null
@@ -51,7 +54,7 @@
         "debtor_account_id": "acc_andreas_biz",
         "amount": 12000.0,
         "currency": "EUR",
-        "creditor_iban": "CY41005001280000000000000120",
+        "creditor_iban": null,
         "creditor_name": "Olive Supplies Ltd",
         "creditor_bic": null,
         "remittance_info": null,
@@ -77,7 +80,10 @@
         },
         "requested_at": "2026-11-27T14:05:00Z",
         "mode": "LIVE",
-        "bank_fraud_score": null
+        "bank_fraud_score": null,
+        "creditor_iban_hash": "ih_0d51d538a889ed1ca88f6e3f2532a57b",
+        "creditor_country": "CY",
+        "creditor_bank_code": "CY:005"
       },
       "expect_at_least": null,
       "expect_at_most": "ALLOW"
@@ -91,7 +97,7 @@
         "debtor_account_id": "acc_andreas_biz",
         "amount": 12000.0,
         "currency": "EUR",
-        "creditor_iban": "CY75005001280000000000000777",
+        "creditor_iban": null,
         "creditor_name": "Olive Supplies Ltd",
         "creditor_bic": null,
         "remittance_info": null,
@@ -117,7 +123,10 @@
         },
         "requested_at": "2026-11-27T14:05:00Z",
         "mode": "LIVE",
-        "bank_fraud_score": null
+        "bank_fraud_score": null,
+        "creditor_iban_hash": "ih_d80bf0f2803c7fc2dba3dcd1152ccf46",
+        "creditor_country": "CY",
+        "creditor_bank_code": "CY:005"
       },
       "expect_at_least": "CHALLENGE",
       "expect_at_most": null

@@ -7,10 +7,19 @@ import logging
 import os
 import threading
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Literal
 
 from ti.api import pipeline
-from ti.api.pipeline import DecisionEngine, DecisionMemory, ReleaseChange, Settings
+from ti.api.pipeline import (
+    DecisionEngine,
+    DecisionMemory,
+    OutcomeKind,
+    OutcomeLog,
+    OutcomeResult,
+    ReleaseChange,
+    Settings,
+)
 from ti.contracts import ModelName, TrainingParams, TrainingRun, paths
 
 log = logging.getLogger("ti.api")
@@ -85,6 +94,8 @@ class Service:
         self.training_run_id: str | None = None
         self.memory = DecisionMemory(paths.decision_log_dir(settings.data_root), limit=DecisionEngine.RECENT_LIMIT)
         """Недавние решения: общие для всех движков процесса и восстанавливаются из журнала."""
+        self.outcomes = OutcomeLog(paths.events_dir(settings.data_root))
+        """Записанные исходы поручений (идемпотентность POST /v1/payments/{id}/outcome)."""
 
     @property
     def engine(self) -> DecisionEngine:
@@ -126,6 +137,12 @@ class Service:
                 self._engine = change.engine
         log.info("rollback %s: выпуск заменён", name.value)
         return change
+
+    def record_outcome(self, payment_id: str, outcome: OutcomeKind, occurred_at: datetime) -> OutcomeResult:
+        """Исход поручения: хранилище событий + онлайн-хранилище текущего движка."""
+        return self.engine.record_outcome(payment_id, outcome, occurred_at,
+                                          events_dir=paths.events_dir(self.settings.data_root),
+                                          outcomes=self.outcomes)
 
     # --- обучение в фоне -------------------------------------------------
     @property

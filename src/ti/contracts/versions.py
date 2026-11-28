@@ -21,7 +21,7 @@ DECISION_CONFIG_SCHEMA_VERSION = "1.1"  # 1.1: ThresholdFitReport.warnings, Thre
 DECISION_LOG_SCHEMA_VERSION = "1.2"  # 1.1: Decision.degraded; 1.2: request без открытого IBAN (LoggedPaymentRequest)
 LABELS_SCHEMA_VERSION = "1.0"
 # Служебные файлы (не артефакты границы, но тоже версионируются).
-CONTROL_CASES_SCHEMA_VERSION = "1.0"
+CONTROL_CASES_SCHEMA_VERSION = "1.1"  # 1.1: ControlCase.request — LoggedPaymentRequest (хеш IBAN)
 REGISTRY_SCHEMA_VERSION = "1.1"  # 1.1: ModelEntry.forced_approval
 TRAINING_RUN_SCHEMA_VERSION = "1.1"  # 1.1: TrainingRun.warnings, timings_s
 

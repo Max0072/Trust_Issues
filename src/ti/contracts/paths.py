@@ -76,6 +76,12 @@ def labels_dir(root: Path | None = None) -> Path:
     return data_dir(root) / "labels"
 
 
+def events_dir(root: Path | None = None) -> Path:
+    """Сырое хранилище дописанных событий (``<entity>/events_NNNN.parquet``, stored-форма): сюда
+    POST /v1/payments/{id}/outcome пишет строку поручения с исходом. Входит в актуальный датасет."""
+    return data_dir(root) / "events"
+
+
 # --- Служебное --------------------------------------------------------------
 def registry_path(root: Path | None = None) -> Path:
     return data_dir(root) / "registry" / "registry.json"

@@ -95,28 +95,34 @@ OUT_ALL_COLUMNS: tuple[str, ...] = (
 def out_all_sql() -> str:
     """Исходящие операции клиентов: дебетовые проводки + поручения (кроме отменённых/отклонённых).
 
-    Проводка, на которую ссылается поручение (payments.transaction_id), не дублируется.
+    Пара «поручение — его проводка» (payments.transaction_id) входит одной строкой: той стороной,
+    о которой узнали раньше (при равных known_at — поручением). Правило не зависит от момента
+    признака: на любом t пересчёт по ``filter_known(t)`` выбирает ту же сторону (раньше проводку
+    исключали всегда, даже пока поручение ещё не было известно — утечка из будущего).
     ``is_own`` — только то, что видно по самой операции (категория OWN_TRANSFER); «получатель —
     свой счёт клиента» по accounts/payees зависит от момента признака и проверяется в запросах
     через :func:`own_pairs_cte` (``own_since <= t``). ``is_transfer`` — перевод получателю
     (не CARD, не OWN_TRANSFER / CASH_WITHDRAWAL): только такие строки идут в историю клиента.
     """
     return f"""
-WITH linked AS (SELECT DISTINCT transaction_id FROM payments WHERE transaction_id IS NOT NULL),
-ops AS (
+WITH ops AS (
     SELECT 'tx' AS src, x.transaction_id AS ref_id, a.customer_id, x.account_id, x.event_time, x.known_at,
            x.amount_eur, x.counterparty_iban_hash AS iban, x.counterparty_country AS country, x.category,
            x.payment_type, x.balance_after + x.amount_eur AS balance_before,
            (x.payment_type <> 'CARD' AND coalesce(x.category, '') NOT IN {sql_in(NON_TRANSFER_CATEGORIES)}) AS is_transfer
     FROM transactions x JOIN accounts a ON a.account_id = x.account_id
     WHERE x.direction = 'DEBIT'
-      AND NOT EXISTS (SELECT 1 FROM linked l WHERE l.transaction_id = x.transaction_id)
+      AND NOT EXISTS (SELECT 1 FROM payments lp WHERE lp.transaction_id = x.transaction_id
+                                                AND lp.known_at <= x.known_at)
     UNION ALL
     SELECT 'pmt', p.payment_id, p.customer_id, p.debtor_account_id, p.requested_at, p.known_at,
            p.amount_eur, p.creditor_iban_hash, p.creditor_country, NULL::VARCHAR,
            p.payment_type, NULL::DOUBLE, TRUE
     FROM payments p
-    WHERE p.outcome IS NULL OR p.outcome NOT IN {sql_in(EXCLUDED_OUTCOMES)}
+    WHERE (p.outcome IS NULL OR p.outcome NOT IN {sql_in(EXCLUDED_OUTCOMES)})
+      AND NOT EXISTS (SELECT 1 FROM transactions lx JOIN accounts la ON la.account_id = lx.account_id
+                      WHERE lx.transaction_id = p.transaction_id AND lx.direction = 'DEBIT'
+                        AND lx.known_at < p.known_at)
 )
 SELECT o.src, o.ref_id, o.customer_id, o.account_id, o.event_time, o.known_at, o.amount_eur, o.iban,
        o.country, o.category, o.payment_type, o.balance_before,
@@ -618,15 +624,14 @@ dwell AS (
     SELECT account_id, t, median((epoch(event_time) - epoch(last_in)) / 60.0) AS dwell
     FROM fl WHERE kind = 1 AND last_in IS NOT NULL GROUP BY ALL
 ),
-txl AS (
-    SELECT account_id, transaction_id, event_time,
-           lag(event_time) OVER (PARTITION BY account_id ORDER BY event_time, transaction_id) AS prev_et
-    FROM transactions
+-- первая проводка окна 48 ч и предыдущая проводка счёта, видимая на момент снимка (known_at <= t)
+first48 AS (
+    SELECT account_id, t, min(struct_pack(e := event_time, i := transaction_id)) AS f FROM T48 GROUP BY ALL
 ),
 dorm AS (
-    SELECT t48.account_id, t48.t,
-           min(struct_pack(e := t48.event_time, i := t48.transaction_id, p := txl.prev_et)) AS r
-    FROM T48 t48 JOIN txl ON txl.transaction_id = t48.transaction_id
+    SELECT f.account_id, f.t, f.f.e AS e, max(x.event_time) AS p
+    FROM first48 f LEFT JOIN transactions x ON x.account_id = f.account_id AND x.known_at <= f.t
+     AND (x.event_time < f.f.e OR (x.event_time = f.f.e AND x.transaction_id < f.f.i))
     GROUP BY ALL
 ),
 plab AS (
@@ -680,8 +685,8 @@ SELECT
     {div("ca.n_round_7d", "ca.n_in_7d")} AS inflow_round_share,
     {kw_share} AS inflow_remittance_keywords,
     {days_between("qa.t", "a.opened_at::TIMESTAMPTZ")} AS account_age_days,
-    (CASE WHEN dorm.r IS NULL OR dorm.r.p IS NULL THEN {NAN}
-          ELSE {days_between("dorm.r.e", "dorm.r.p")} END) AS dormant_then_active,
+    (CASE WHEN dorm.e IS NULL OR dorm.p IS NULL THEN {NAN}
+          ELSE {days_between("dorm.e", "dorm.p")} END) AS dormant_then_active,
     coalesce(rfc.n, 0)::DOUBLE AS reported_fraud_count,
     {div("coalesce(ca.inflow_30d, 0)", income_upper_sql("c.income_band_monthly_eur"))} AS turnover_30d_vs_income,
     coalesce(shared.n, 0)::DOUBLE AS shared_device_clients,

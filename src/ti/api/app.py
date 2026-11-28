@@ -13,7 +13,7 @@ from fastapi import Depends, FastAPI, Header, Query, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field
+from pydantic import AwareDatetime, BaseModel, Field
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from ti import datasets, registry, training
@@ -84,6 +84,13 @@ class AnswersRequest(BaseModel):
     answers: list[ChallengeAnswer] = Field(min_length=1)
 
 
+class OutcomeRequest(BaseModel):
+    """Тело POST /v1/payments/{payment_id}/outcome: что стало с поручением и когда."""
+
+    outcome: Literal["EXECUTED", "CANCELLED", "REJECTED"]
+    occurred_at: AwareDatetime
+
+
 # ---------------------------------------------------------------------------
 # Приложение
 # ---------------------------------------------------------------------------
@@ -148,6 +155,10 @@ def create_app(settings: Settings | None = None, auth: AuthConfig | None = None)
     async def _mismatch(_: Request, exc: ContractMismatch) -> JSONResponse:
         return _err(409, "contract_mismatch", str(exc))
 
+    @app.exception_handler(pipeline.OutcomeConflict)
+    async def _outcome_conflict(_: Request, exc: pipeline.OutcomeConflict) -> JSONResponse:
+        return _err(409, "outcome_conflict", str(exc))
+
     @app.exception_handler(TrainingBusy)
     async def _busy(_: Request, exc: TrainingBusy) -> JSONResponse:
         return _err(409, "training_busy", str(exc))
@@ -202,6 +213,7 @@ def create_app(settings: Settings | None = None, auth: AuthConfig | None = None)
             "dataset_id": st.dataset_id,
             "feature_set_version": FEATURE_SET_VERSION,
             "loaded_at": st.loaded_at.isoformat(),
+            "mule_scores_as_of": st.mule_scores_as_of.isoformat() if st.mule_scores_as_of else None,
             "auth": "keys" if svc.auth.enabled else "disabled",
             "training_run": svc.training_run_id if svc.training_active else None,
         }
@@ -350,6 +362,13 @@ def create_app(settings: Settings | None = None, auth: AuthConfig | None = None)
     @app.post("/v1/decision/{decision_id}/answers", response_model=Decision)
     def answers(decision_id: str, body: AnswersRequest, svc: DataSvc) -> Decision:
         return svc.engine.answer(decision_id, body.answers)
+
+    @app.post("/v1/payments/{payment_id}/outcome")
+    def payment_outcome(payment_id: str, body: OutcomeRequest, svc: DataSvc) -> dict[str, Any]:
+        """Исход поручения после решения. EXECUTED для остановленного платежа (CHALLENGE /
+        COOLING_OFF / HOLD) вводит его в историю клиента и получателя; CANCELLED / REJECTED
+        снимают ожидание. Идемпотентно: тот же исход повторно → repeated=true; другой → 409."""
+        return dump(svc.record_outcome(payment_id, body.outcome, body.occurred_at))
 
     @app.get("/v1/monitoring")
     def monitoring(svc: DataSvc) -> dict[str, Any]:

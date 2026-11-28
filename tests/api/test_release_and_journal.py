@@ -207,8 +207,8 @@ def test_decision_log_has_no_open_iban(client: TestClient, fx: Settings) -> None
 
 
 def test_no_open_iban_left_in_uploads_or_logs(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
-    """Загрузка через HTTP → commit → решения: открытые IBAN не остаются ни в data/, кроме
-    control_cases.json версии датасета (см. отчёт), ни в журнале процесса."""
+    """Загрузка через HTTP → commit → решения: открытые IBAN не остаются ни в data/ (включая
+    control_cases.json версии датасета), ни в журнале процесса."""
     import pyarrow.parquet as pq
 
     s = Settings(data_root=tmp_path / "data", iban_hash_key=IBAN_KEY)
@@ -227,7 +227,7 @@ def test_no_open_iban_left_in_uploads_or_logs(tmp_path: Path, caplog: pytest.Log
         assert c.post(f"/v1/datasets/{up}/commit", headers=DATA).status_code == 200
         c.post("/v1/decision", json=control_requests()["maria_safe_account"], headers=DATA)
     for f in s.data_root.rglob("*"):
-        if not f.is_file() or f.name == "control_cases.json":
+        if not f.is_file():
             continue
         data = f.read_bytes()
         assert not any(i.encode() in data for i in ibans), f

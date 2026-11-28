@@ -69,25 +69,43 @@ RUN=$(curl -s -X POST $URL/v1/training-runs -H "X-API-Key: $AK" \
   -H "Content-Type: application/json" -d '{"dataset_id":"ds_0001"}' | jq -r .run_id)
 curl -s $URL/v1/training-runs/$RUN -H "X-API-Key: $DK"                # QUEUED → RUNNING → SUCCEEDED|FAILED
 
-# 3. Одобрить и выпустить три модели (force — только осознанно, пишется в реестр)
+# 3. Одобрить три модели запуска (force — только осознанно, пишется в реестр) и выпустить
 for v in mule-0001 fraud-0001 scam_type-0001; do
   curl -s -X POST $URL/v1/models/$v/approve -H "X-API-Key: $AK" \
     -H "Content-Type: application/json" -d '{"force": true, "reason": "образец"}'
 done
-for v in mule-0001 fraud-0001 scam_type-0001; do
-  curl -s -X POST $URL/v1/models/$v/promote -H "X-API-Key: $AK"
-done
-curl -s $URL/healthz                                                  # "mode": "full", версии моделей
+curl -s -X POST $URL/v1/models/fraud-0001/promote -H "X-API-Key: $AK"   # выпуск целиком: все три модели
+curl -s $URL/healthz                                                  # {"status": "ok", "mode": "full"}
+curl -s $URL/healthz -H "X-API-Key: $DK"                              # + версии моделей, датасет, mule_scores_as_of
 ```
 
 После promote, rollback и `PUT /v1/decision-config` сервис перезагружает модели и пороги без
-рестарта.
+рестарта. Оценки модели 3 (дроп) действуют сутки от своей полуночи UTC: первое решение новых суток
+запускает их пересчёт в фоне, решения его не ждут (до конца пересчёта — прежние оценки, если они
+ещё действуют, иначе оценки нет).
 
 promote и rollback меняют выпуск целиком: три модели одного запуска обучения и их конфигурацию
 решений, одной транзакцией реестра (promote любой версии выпуска выводит все три). Если новый
 выпуск не загружается в полном режиме, реестр не меняется, работающие модели остаются, а запрос
 получает 409 с причиной (`ti models promote|rollback` — код 1). Повтор `POST /v1/decision` с тем же
 `payment_id` возвращает прежнее решение и не пишет вторую запись журнала (и после рестарта).
+
+## Исход платежа
+
+Остановленный платёж (`CHALLENGE`, `COOLING_OFF`, `HOLD`) входит в историю клиента и получателя,
+только когда банк сообщит, что он исполнен:
+
+```sh
+curl -s -X POST $URL/v1/payments/cc_maria/outcome -H "X-API-Key: $DK" \
+  -H "Content-Type: application/json" -d '{"outcome": "EXECUTED", "occurred_at": "2026-11-27T15:00:00Z"}'
+# {"payment_id": "cc_maria", "decision_id": "dec_…", "decision": "CHALLENGE", "outcome": "EXECUTED",
+#  "occurred_at": "2026-11-27T15:00:00Z", "history": "added", "repeated": false}
+```
+
+`CANCELLED` и `REJECTED` снимают ожидание (а платёж `ALLOW`/`WARN`, уже вошедший в историю,
+исключают). Исход дописывается в `data/events/` строкой поручения и входит в актуальный датасет,
+так что обучение видит ту же историю, что и онлайн. Повтор того же исхода ничего не меняет
+(`"repeated": true`), другой исход для того же платежа — 409, решения по платежу нет — 404.
 
 ## Пример `/v1/decision`
 
@@ -193,7 +211,7 @@ ti contracts export                         # JSON Schema контрактов �
 
 | Маршрут | Ключ | Что делает |
 | --- | --- | --- |
-| `GET /healthz` | — | статус, режим (`full`/`degraded`), версии моделей и конфигурации |
+| `GET /healthz` | — | `status` и `mode` (`full`/`degraded`); с ключом данных — ещё версии моделей и конфигурации, датасет, причина деградации, `mule_scores_as_of` |
 | `POST /v1/datasets` | данные | создать загрузку → `upload_id` |
 | `GET /v1/datasets` | данные | версии датасета |
 | `PUT /v1/datasets/{upload_id}/files/{entity}` | данные | файл сущности (Parquet/CSV) или `control_cases` |
@@ -201,14 +219,15 @@ ti contracts export                         # JSON Schema контрактов �
 | `POST /v1/labels` | данные | метки пакетом (`{"labels": [...]}`) |
 | `POST /v1/decision` | данные | решение по платежу |
 | `POST /v1/decision/{decision_id}/answers` | данные | ответы клиента на вопросы (только повышают решение) |
+| `POST /v1/payments/{payment_id}/outcome` | данные | исход платежа: `EXECUTED` / `CANCELLED` / `REJECTED` и `occurred_at` (идемпотентно) |
 | `GET /v1/training-runs/{run_id}` | данные | статус обучения |
 | `GET /v1/models` | данные | реестр и текущий выпуск |
 | `GET /v1/decision-config` | данные | активная конфигурация решений |
 | `GET /v1/monitoring` | данные | сводка по журналу решений |
 | `POST /v1/training-runs` | админ | запустить обучение в фоне (одно за раз) |
 | `POST /v1/models/{version}/approve` | админ | CANDIDATE → CHALLENGER; `{"force": true}` — вопреки провалам |
-| `POST /v1/models/{version}/promote` | админ | CHALLENGER → CHAMPION, перезагрузка |
-| `POST /v1/models/{name}/rollback` | админ | вернуть прошлую пару «модель + пороги» |
+| `POST /v1/models/{version}/promote` | админ | выпуск целиком (три модели запуска `version` + их конфигурация) → CHAMPION, перезагрузка; не загружается → 409, реестр не меняется |
+| `POST /v1/models/{name}/rollback` | админ | откат выпуска целиком к прежнему (`name` — имя модели или любая её версия); не загружается → 409 |
 | `PUT /v1/decision-config` | админ | новая версия конфигурации для текущих моделей, сразу активна |
 | `POST /v1/decision-config/simulate` | админ | прогон конфигурации на истории |
 
@@ -217,8 +236,9 @@ ti contracts export                         # JSON Schema контрактов �
 
 `/healthz` без ключа отвечает только `status` и `mode`; версии, датасет и причина деградации — с
 ключом данных. `/docs` и `/openapi.json` при включённых ключах отключены. Файл загрузки больше
-`TI_MAX_UPLOAD_MB` → 413. В журнале решений нет открытого IBAN (хеш и производные), а после commit
-в `data/uploads/<upload_id>/` остаётся только `report.json`.
+`TI_MAX_UPLOAD_MB` → 413. В журнале решений и в `control_cases.json` версии датасета нет открытого
+IBAN (хеш тем же ключом и производные), а после commit в `data/uploads/<upload_id>/` остаётся только
+`report.json`.
 
 ## Переменные окружения
 

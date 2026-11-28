@@ -1,5 +1,5 @@
 {
-  "schema_version": "1.0",
+  "schema_version": "1.1",
   "as_of": "2026-11-27T00:00:00Z",
   "cases": [
     {
@@ -37,7 +37,10 @@
         },
         "requested_at": "2026-11-27T14:05:00Z",
         "mode": "LIVE",
-        "bank_fraud_score": null
+        "bank_fraud_score": null,
+        "creditor_iban_hash": null,
+        "creditor_country": null,
+        "creditor_bank_code": null
       },
       "expect_at_least": "COOLING_OFF",
       "expect_at_most": null
@@ -77,7 +80,10 @@
         },
         "requested_at": "2026-11-27T14:05:00Z",
         "mode": "LIVE",
-        "bank_fraud_score": null
+        "bank_fraud_score": null,
+        "creditor_iban_hash": null,
+        "creditor_country": null,
+        "creditor_bank_code": null
       },
       "expect_at_least": null,
       "expect_at_most": "ALLOW"
@@ -117,7 +123,10 @@
         },
         "requested_at": "2026-11-27T14:05:00Z",
         "mode": "LIVE",
-        "bank_fraud_score": null
+        "bank_fraud_score": null,
+        "creditor_iban_hash": null,
+        "creditor_country": null,
+        "creditor_bank_code": null
       },
       "expect_at_least": "CHALLENGE",
       "expect_at_most": null

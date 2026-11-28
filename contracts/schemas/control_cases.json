@@ -21,7 +21,7 @@
           "type": "string"
         },
         "request": {
-          "$ref": "#/$defs/PaymentRequest"
+          "$ref": "#/$defs/LoggedPaymentRequest"
         },
         "expect_at_least": {
           "anyOf": [
@@ -62,20 +62,8 @@
       "title": "DecisionMode",
       "type": "string"
     },
-    "PaymentAction": {
-      "description": "Решение по платежу. Порядок: ALLOW < WARN < CHALLENGE < COOLING_OFF < HOLD.",
-      "enum": [
-        "ALLOW",
-        "WARN",
-        "CHALLENGE",
-        "COOLING_OFF",
-        "HOLD"
-      ],
-      "title": "PaymentAction",
-      "type": "string"
-    },
-    "PaymentRequest": {
-      "description": "Тело POST /v1/decision. Лишние поля игнорируются (банк может слать больше).",
+    "LoggedPaymentRequest": {
+      "description": "PaymentRequest в журнале решений: открытого IBAN нет (data-spec: в хранилище только iban_hash).\n\n``creditor_iban`` = None, вместо него хеш ``hash_iban`` и производные (страна, код банка).\nСтарые записи журнала с открытым IBAN читаются (поле осталось необязательным).\nСтроится :func:`ti.contracts.redact_payment_request`.",
       "properties": {
         "payment_id": {
           "title": "Payment Id",
@@ -101,8 +89,16 @@
           "type": "string"
         },
         "creditor_iban": {
-          "title": "Creditor Iban",
-          "type": "string"
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Creditor Iban"
         },
         "creditor_name": {
           "title": "Creditor Name",
@@ -181,6 +177,42 @@
           ],
           "default": null,
           "title": "Bank Fraud Score"
+        },
+        "creditor_iban_hash": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Creditor Iban Hash"
+        },
+        "creditor_country": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Creditor Country"
+        },
+        "creditor_bank_code": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Creditor Bank Code"
         }
       },
       "required": [
@@ -189,7 +221,6 @@
         "debtor_account_id",
         "amount",
         "currency",
-        "creditor_iban",
         "creditor_name",
         "payment_type",
         "vop_result",
@@ -199,8 +230,20 @@
         "session",
         "requested_at"
       ],
-      "title": "PaymentRequest",
+      "title": "LoggedPaymentRequest",
       "type": "object"
+    },
+    "PaymentAction": {
+      "description": "Решение по платежу. Порядок: ALLOW < WARN < CHALLENGE < COOLING_OFF < HOLD.",
+      "enum": [
+        "ALLOW",
+        "WARN",
+        "CHALLENGE",
+        "COOLING_OFF",
+        "HOLD"
+      ],
+      "title": "PaymentAction",
+      "type": "string"
     },
     "PaymentType": {
       "enum": [
@@ -372,7 +415,7 @@
   "additionalProperties": false,
   "properties": {
     "schema_version": {
-      "default": "1.0",
+      "default": "1.1",
       "title": "Schema Version",
       "type": "string"
     },
