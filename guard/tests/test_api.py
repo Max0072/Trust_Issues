@@ -14,7 +14,9 @@ from helpers import BANK, IBAN, OP, T0, FakeClock, FakeCore, request_body
 
 
 def test_auth(client: TestClient) -> None:
-    assert client.get("/healthz").json() == {"status": "ok", "core_mode": None, "core_mode_at": None}
+    assert client.get("/healthz").json() == {
+        "status": "ok", "core_mode": None, "core_mode_at": None, "fail_mode": "open",
+        "core_link": {"state": "unknown", "at": None, "since": None}, "unscreened_since_start": 0}
     assert client.post("/v1/payments", json=request_body()).status_code == 401
     assert client.post("/v1/payments", json=request_body(), headers={"X-API-Key": "op-key"}).status_code == 401
     assert client.get("/v1/cases", headers=BANK).status_code == 401
@@ -49,10 +51,11 @@ def test_allow_passes_without_state(client: TestClient, store: FileStore) -> Non
     assert client.get("/v1/payments/pay_1", headers=BANK).status_code == 404
 
 
-def test_core_down_is_503(client: TestClient, core: FakeCore) -> None:
+def test_core_down_passes_unscreened_by_default(client: TestClient, core: FakeCore) -> None:
+    """Fail-open по умолчанию (подробно — test_fail_open.py)."""
     core.available = False
     r = client.post("/v1/payments", json=request_body(), headers=BANK)
-    assert r.status_code == 503 and r.json()["error"] == "core_unavailable"
+    assert r.status_code == 200 and r.json()["status"] == "PASSED_UNSCREENED" and r.json()["passes"] is True
 
 
 def test_validation_error_has_no_iban(client: TestClient) -> None:

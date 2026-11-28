@@ -82,6 +82,7 @@ const STATUS = {
   CANCELLED: "Cancelled",
   EXPIRED: "Expired",
   REJECTED: "Rejected",
+  PASSED_UNSCREENED: "Sent — passed without screening",
 };
 const ACTIONS = { ALLOW: "Allow", WARN: "Warn", CHALLENGE: "Ask questions", COOLING_OFF: "Pause", HOLD: "Hold" };
 const CASE_KINDS = {
@@ -121,7 +122,31 @@ const EVENTS = {
   cancelled: "Client cancelled",
   expired: "Deadline passed",
 };
-const LOG_ACTIONS = { create: "created", assign: "took", resolve: "resolved" };
+const LOG_ACTIONS = {
+  create: "created", assign: "took", resolve: "resolved", takeover: "took over", close: "closed",
+  expire_due: "checked deadlines", core_rejected: "core rejected a delivery for",
+  unscreened: "let a payment pass without screening",
+};
+// Core down, guard fail-open (GUARD_FAIL_MODE=open): the payment passes without fraud checks.
+const UNSCREENED = {
+  banner: "Fraud checks unavailable — payments pass unscreened",
+  count: (n) => `${n} passed unscreened since guard start`,
+  badge: (n) => `Unscreened: ${n}`,
+  list: (n) => `Passed without screening (${n})`,
+  empty: "No payments passed without screening.",
+  result: "passed without screening",
+  outcomePending: "outcome not yet sent to the core",
+  outcomeSent: "outcome sent to the core",
+  reasons: {
+    core_unavailable: "core not answering",
+    core_not_ready: "core has no models",
+    core_timeout: "core timed out",
+  },
+  // The client sees an ordinary successful transfer.
+  clientTitle: "Transfer approved",
+  clientText: "Your transfer is on its way.",
+};
+const CORE_DOWN_STATES = new Set(["core_unavailable", "core_not_ready", "core_timeout"]);
 const ERRORS = {
   core_unavailable: "Payment checks are unavailable right now. Please try again.",
   guard_unavailable: "The bank service isn't answering. Please try again.",

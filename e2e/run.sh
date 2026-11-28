@@ -163,7 +163,7 @@ fi
 # --- 2. guard ------------------------------------------------------------------
 
 (cd "$ROOT/guard" && GUARD_DATA_DIR="$TMP/guard-data" GUARD_CORE_URL="$CORE_URL" GUARD_CORE_KEY="$DATA_KEY" \
-  GUARD_CORE_TIMEOUT_S=30 GUARD_BANK_KEY="$BANK_KEY" GUARD_OPERATOR_KEY="$OPERATOR_KEY" \
+  GUARD_CORE_TIMEOUT_S=30 GUARD_FAIL_MODE=open GUARD_BANK_KEY="$BANK_KEY" GUARD_OPERATOR_KEY="$OPERATOR_KEY" \
   exec uv run guard serve --host 127.0.0.1 --port "$GUARD_PORT") </dev/null >"$LOGS/guard.log" 2>&1 &
 GUARD_PGID=$!; PGIDS="$PGIDS $GUARD_PGID"
 if res=$(wait_http "$GUARD_URL/healthz" "$GUARD_PGID"); then

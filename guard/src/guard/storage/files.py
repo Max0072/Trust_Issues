@@ -2,6 +2,7 @@
 
 Раскладка ``<root>/``:
   payments/<payment_id>.json   остановленные платежи
+  unscreened/<payment_id>.json пропущенные без проверки (ядро не ответило, GUARD_FAIL_MODE=open)
   cases/<case_id>.json         кейсы
   operator_log.jsonl           журнал действий оператора
   counters.json                счётчики идентификаторов
@@ -33,6 +34,7 @@ from guard.contracts import (
     OperatorLogEntry,
     Page,
     StoppedPayment,
+    UnscreenedPayment,
     queue_order,
 )
 
@@ -64,7 +66,7 @@ class FileStore:
     def __init__(self, root: Path) -> None:
         self.root = Path(root)
         self._lock = threading.RLock()
-        for d in ("payments", "cases"):
+        for d in ("payments", "cases", "unscreened"):
             (self.root / d).mkdir(parents=True, exist_ok=True)
 
     # --- общее ---------------------------------------------------------------
@@ -100,6 +102,26 @@ class FileStore:
                 if p.final is None or (not p.outcome_reported and p.outcome_rejected is None):
                     out.append(p)
             return out
+
+    # --- пропущенные без проверки ------------------------------------------
+    def get_unscreened(self, payment_id: str) -> UnscreenedPayment | None:
+        return self._read(self.root / "unscreened" / f"{_safe(payment_id)}.json", UnscreenedPayment)
+
+    def put_unscreened(self, payment: UnscreenedPayment) -> None:
+        self._write(self.root / "unscreened" / f"{_safe(payment.payment_id)}.json", payment)
+
+    def _all_unscreened(self) -> list[UnscreenedPayment]:
+        with self._lock:
+            return [UnscreenedPayment.model_validate_json(f.read_text(encoding="utf-8"))
+                    for f in (self.root / "unscreened").glob("*.json")]
+
+    def list_unscreened(self, offset: int, limit: int) -> Page[UnscreenedPayment]:
+        items = sorted(self._all_unscreened(), key=lambda u: (u.passed_at, u.payment_id), reverse=True)
+        return Page[UnscreenedPayment](items=items[offset:offset + limit], total=len(items), offset=offset,
+                                       limit=limit)
+
+    def undelivered_unscreened(self) -> list[UnscreenedPayment]:
+        return sorted((u for u in self._all_unscreened() if u.outcome_pending), key=lambda u: u.passed_at)
 
     # --- кейсы ---------------------------------------------------------------
     def next_case_id(self) -> str:

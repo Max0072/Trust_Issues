@@ -76,6 +76,8 @@ class FakeCore:
     applied: dict[str, PaymentAction] = field(default_factory=dict)
     alarming_codes: set[str] = field(default_factory=lambda: {"bank_police_support"})
     available: bool = True
+    down_reason: str = "core_unavailable"
+    """Причина в CoreUnavailable, когда ``available`` = False: core_unavailable / core_not_ready / core_timeout."""
     decided: dict[str, Decision] = field(default_factory=dict)
     calls: list[tuple[str, Any]] = field(default_factory=list)
     labels: list[LabelRow] = field(default_factory=list)
@@ -92,7 +94,7 @@ class FakeCore:
 
     def _up(self, what: str) -> None:
         if not self.available:
-            raise CoreUnavailable(f"ядро недоступно ({what})")
+            raise CoreUnavailable(f"ядро недоступно ({what})", self.down_reason)  # type: ignore[arg-type]
 
     def decide(self, request: PaymentRequest) -> CoreDecision:
         self._up("decide")

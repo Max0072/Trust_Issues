@@ -4,7 +4,8 @@ Two proxies, one per screen, each forwarding only its own guard routes:
 
 * client screen — ``/api/bank/<guard path>``: guard's bank routes (``/v1/payments*``), bank key;
 * operator screen — ``/api/operator/<guard path>``: guard's operator routes (``/v1/cases*``,
-  ``/v1/operator-log``), operator key. ``POST /v1/cases`` (creating arbitrary alerts) is not
+  ``/v1/operator-log``, ``GET /v1/payments/unscreened`` — payments that passed without screening while
+  the core was down), operator key. ``POST /v1/cases`` (creating arbitrary alerts) is not
   forwarded. ``X-Operator`` is not taken from the browser: it is ``DEMO_OPERATOR_NAME``.
 
 Keys never reach the browser; any ``X-API-Key`` the browser sent is dropped. With DEMO_FAKE=1 a
@@ -58,6 +59,8 @@ PERSONAS: list[dict[str, str]] = [
 # Screen -> which guard routes. Anything else is not forwarded.
 _BANK = re.compile(r"^v1/payments(/[A-Za-z0-9_.:-]{1,128}(/(answers|confirm|cancel|review-request))?)?$")
 _OPERATOR = re.compile(r"^v1/(cases(/[A-Za-z0-9_.:-]{1,128}(/(assign|resolve))?)?|operator-log)$")
+_OPERATOR_PAYMENTS = "v1/payments/unscreened"
+"""Operator read route under /v1/payments: not a bank route (it is no payment id)."""
 _PAYMENT_ID = re.compile(r"^v1/payments/([A-Za-z0-9_.:-]{1,128})(/|$)")
 _ID = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
 _FORWARD_HEADERS = ("content-type", "accept")
@@ -97,8 +100,10 @@ def route_key(screen: str, method: str, path: str, settings: Settings) -> str | 
     """Guard key for this screen's route, '' for a route without a key, None if not allowed."""
     if path == "healthz":
         return ""
-    if screen == "bank" and _BANK.match(path):
+    if screen == "bank" and _BANK.match(path) and path != _OPERATOR_PAYMENTS:
         return settings.bank_key or ""
+    if screen == "operator" and path == _OPERATOR_PAYMENTS:
+        return (settings.operator_key or "") if method == "GET" else None
     if screen == "operator" and _OPERATOR.match(path):
         if method == "POST" and path == "v1/cases":
             return None  # creating arbitrary alerts is not for a demo screen

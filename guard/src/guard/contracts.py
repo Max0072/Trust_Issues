@@ -136,6 +136,9 @@ class PaymentStatus(StrEnum):
     CANCELLED = "CANCELLED"
     EXPIRED = "EXPIRED"
     REJECTED = "REJECTED"
+    PASSED_UNSCREENED = "PASSED_UNSCREENED"
+    """Решения ядра получить не удалось (недоступно, таймаут, 5xx, 503 not_ready), режим
+    GUARD_FAIL_MODE=open: платёж пропущен без проверки (fail-open), запись — UnscreenedPayment."""
 
 
 class FinalState(StrEnum):
@@ -228,6 +231,47 @@ class StoppedPayment(_M):
     case_ids: list[str] = Field(default_factory=list)
     review_case_id: str | None = None
     history: list[PaymentEvent] = Field(default_factory=list)
+
+
+UnscreenedReason = Literal["core_unavailable", "core_not_ready", "core_timeout"]
+"""Почему решения ядра нет: сеть или 5xx; 503 ``not_ready`` (ядро без моделей); таймаут."""
+
+
+class UnscreenedPayment(_M):
+    """Платёж, пропущенный без проверки ядром (fail-open). Обезличен так же, как StoppedPayment:
+    открытого IBAN нет, только имя получателя из запроса банка. Кейсов не создаёт; исход EXECUTED
+    уходит в ядро, когда оно снова отвечает (``outcome_reported``)."""
+
+    payment_id: str
+    customer_id: str
+    debtor_account_id: str
+    amount: float
+    currency: str
+    requested_at: AwareDatetime
+    passed_at: AwareDatetime
+    creditor_name: str | None = None
+    unscreened_reason: UnscreenedReason
+    core_error: str = ""
+    """Что ответило ядро (для оператора): без тел запросов."""
+    request_fingerprint: str | None = None
+    outcome_reported: bool = False
+    outcome_rejected: OutcomeRejection | None = None
+    outcome_attempt_at: AwareDatetime | None = None
+    """Последняя попытка доставить исход в ядро."""
+
+    @property
+    def outcome_pending(self) -> bool:
+        """Исход ещё не доставлен и ядро его не отклоняло (отметка ``undelivered``)."""
+        return not self.outcome_reported and self.outcome_rejected is None
+
+
+class FailMode(StrEnum):
+    """Что делать с новым платежом, если решения ядра нет (GUARD_FAIL_MODE)."""
+
+    OPEN = "open"
+    """Пропустить без проверки (PASSED_UNSCREENED), по умолчанию."""
+    CLOSED = "closed"
+    """Ответить банку 503 ``core_unavailable``: платёж не проходит."""
 
 
 class LifecyclePolicy(_M):
@@ -388,7 +432,9 @@ class OperatorLogEntry(_M):
     """Имя из X-Operator; ``guard`` — действие самого guard (закрытие кейса, отказ ядра)."""
     case_id: str | None = None
     payment_id: str | None = None
-    action: Literal["create", "assign", "resolve", "takeover", "close", "expire_due", "core_rejected"]
+    action: Literal["create", "assign", "resolve", "takeover", "close", "expire_due", "core_rejected",
+                    "unscreened"]
+    """``unscreened`` — от имени ``guard``: платёж пропущен без проверки, ядро не ответило."""
     decision: OperatorDecision | None = None
     comment: str = ""
 
@@ -432,10 +478,16 @@ class NotFound(GuardError):
 
 
 class CoreUnavailable(GuardError):
-    """Ядро не ответило (сеть, таймаут, 5xx). Платёж не пропускается молча (HTTP 503)."""
+    """Ядро не ответило (сеть, таймаут, 5xx, 503 not_ready). HTTP 503 там, где guard не может
+    продолжить без ядра; новый платёж в режиме GUARD_FAIL_MODE=open — пропуск без проверки.
+    ``reason`` — причина для ``unscreened_reason``."""
 
     status = 503
     code = "core_unavailable"
+
+    def __init__(self, message: str, reason: UnscreenedReason = "core_unavailable") -> None:
+        super().__init__(message)
+        self.reason: UnscreenedReason = reason
 
 
 class CoreRejected(GuardError):
@@ -468,6 +520,15 @@ class GuardStore(Protocol):
     def put_payment(self, payment: StoppedPayment) -> None: ...
     def unsettled_payments(self) -> list[StoppedPayment]:
         """Платежи без итога или с итогом, ещё не доставленным в ядро (для POST /v1/payments/expire-due)."""
+        ...
+
+    def get_unscreened(self, payment_id: str) -> UnscreenedPayment | None: ...
+    def put_unscreened(self, payment: UnscreenedPayment) -> None: ...
+    def list_unscreened(self, offset: int, limit: int) -> Page[UnscreenedPayment]:
+        """Пропущенные без проверки, новые первыми."""
+        ...
+    def undelivered_unscreened(self) -> list[UnscreenedPayment]:
+        """Пропущенные без проверки, исход которых ещё не доставлен в ядро."""
         ...
 
     def next_case_id(self) -> str: ...

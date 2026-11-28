@@ -95,7 +95,7 @@ setInterval(() => {
   if (c) c.textContent = new Date().toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
 }, 1000);
 
-const FINAL = new Set(["ALLOWED", "CONFIRMED", "CANCELLED", "EXPIRED", "REJECTED"]);
+const FINAL = new Set(["ALLOWED", "PASSED_UNSCREENED", "CONFIRMED", "CANCELLED", "EXPIRED", "REJECTED"]);
 
 // ---------------------------------------------------------------------------
 // Config and view switch
@@ -431,7 +431,7 @@ const client = {
   },
 
   async refreshNow() {
-    if (!this.payment || this.payment.status === "ALLOWED") return;
+    if (!this.payment || this.payment.status === "ALLOWED" || this.payment.status === "PASSED_UNSCREENED") return;
     try { this.payment = await bankApi("GET", "/v1/payments/" + encodeURIComponent(this.payment.payment_id)); this.render(); }
     catch { /* ignore */ }
   },
@@ -459,6 +459,8 @@ const client = {
     switch (p.status) {
       case "ALLOWED":
         return state("green", "✓", "Transfer approved", "Checks passed.", [summary, executionView(p)], [newBtn]);
+      case "PASSED_UNSCREENED": // the core is down and guard let it pass: an ordinary success for the client
+        return state("green", "✓", UNSCREENED.clientTitle, UNSCREENED.clientText, [summary, executionView(p)], [newBtn]);
       case "CONFIRMED":
         return state("green", "✓", "Transfer confirmed", "You confirmed it.", [summary, executionView(p)], [newBtn]);
       case "WARNED":
@@ -639,7 +641,8 @@ const demo = {
       section("Device signals", toggles,
         h("div", { class: "demo-field" }, h("span", {}, "Name check (VoP)"), seg(VOP, f.vop, (v) => { f.vop = v; }, "Name check"))),
       app.fake ? section("Fake guard decision",
-        seg([["", "Auto"], ["ALLOW", "Allow"], ["WARN", "Warn"], ["CHALLENGE", "Ask"], ["COOLING_OFF", "Pause"], ["HOLD", "Hold"]],
+        seg([["", "Auto"], ["ALLOW", "Allow"], ["WARN", "Warn"], ["CHALLENGE", "Ask"], ["COOLING_OFF", "Pause"], ["HOLD", "Hold"],
+          ["CORE_DOWN", "Core down"]],
           f.scenario, (v) => { f.scenario = v; }, "Fake guard decision")) : null,
       h("div", { class: "demo-foot" }, h("button", { type: "button", class: "demo-link", onclick: () => client.clearForm() }, "Clear the form")),
     ];
@@ -655,6 +658,8 @@ const demo = {
     const lines = [
       ["Status", t(STATUS, p.status)],
       p.decision ? ["Core decision", t(ACTIONS, p.decision) + (p.mode === "SHADOW" ? " (shadow: logged only)" : "")] : null,
+      p.status === "PASSED_UNSCREENED"
+        ? ["Screening", UNSCREENED.result + " (" + t(UNSCREENED.reasons, p.unscreened_reason) + ")"] : null,
       p.execution && p.execution.text ? ["Bank", p.execution.text] : null,
     ].filter(Boolean);
     return h("section", { class: "demo-sec" }, h("h3", {}, "Last transfer"),
@@ -675,6 +680,7 @@ const operator = {
   detail: null, caseLog: [], log: [],
   decision: null, comment: "",
   busy: false, timer: null, lastCard: "", lastList: "",
+  health: null, unscreened: null,
 
   async refresh() {
     clearTimeout(this.timer);
@@ -684,12 +690,15 @@ const operator = {
       if (this.filters.status) q.set("status", this.filters.status);
       if (this.filters.kind) q.set("kind", this.filters.kind);
       if (this.filters.mine) q.set("assignee", this.name);
-      const [page, log] = await Promise.all([
+      const [page, log, unscreened, health] = await Promise.all([
         opApi("GET", "/v1/cases?" + q),
         opApi("GET", "/v1/operator-log?limit=50"),
+        opApi("GET", "/v1/payments/unscreened?limit=50").catch(() => null),
+        call("/api/healthz", "GET").catch(() => null),
       ]);
       this.cases = page.items; this.total = page.total;
       this.log = log.items;
+      this.unscreened = unscreened; this.health = health;
       if (this.selectedId) await this.loadCard(this.selectedId, true);
       this.err = null;
     } catch (e) {
@@ -745,14 +754,26 @@ const operator = {
 
   render(force) {
     const root = $("#operator");
-    const listKey = JSON.stringify([this.cases, this.log, this.filters, this.selectedId, this.err, this.name]);
+    const listKey = JSON.stringify([this.cases, this.log, this.filters, this.selectedId, this.err, this.name,
+      this.unscreened, this.health]);
     const cardKey = JSON.stringify([this.detail, this.caseLog, this.busy, this.decision]);
     const typing = document.activeElement && root.contains(document.activeElement) &&
       ["TEXTAREA", "INPUT"].includes(document.activeElement.tagName);
     if (!force && listKey === this.lastList && cardKey === this.lastCard) return;
     if (!force && typing) return; // don't wipe what the operator is typing; next tick will catch up
     this.lastList = listKey; this.lastCard = cardKey;
-    root.replaceChildren(this.head(), h("div", { class: "console-body" }, this.queue(), this.card()), this.foot());
+    root.replaceChildren(...[this.head(), this.unscreenedBanner(),
+      h("div", { class: "console-body" }, this.queue(), this.card()), ...this.foot()].filter(Boolean));
+  },
+
+  // Core down (guard /healthz core_link): payments pass without fraud checks and create no cases.
+  unscreenedBanner() {
+    const hz = this.health, link = hz && hz.core_link;
+    if (!link || !CORE_DOWN_STATES.has(link.state)) return null;
+    return h("div", { class: "unscreened-banner", role: "alert" },
+      h("span", {}, UNSCREENED.banner),
+      h("span", { class: "small" }, "(" + t(UNSCREENED.reasons, link.state) + (link.since ? ", since " + fmtTime(link.since) : "") + ")"),
+      h("span", { class: "count" }, UNSCREENED.count(hz.unscreened_since_start || 0)));
   },
 
   head() {
@@ -767,6 +788,8 @@ const operator = {
       h("label", { class: "check small" }, h("input", { type: "checkbox", checked: this.filters.mine,
         onchange: (e) => { this.filters.mine = e.target.checked; this.refresh(); } }), "Mine only"),
       this.err ? h("span", { class: "badge badge-red" }, this.err) : null,
+      this.unscreened && this.unscreened.total
+        ? h("span", { class: "badge badge-red", title: UNSCREENED.list(this.unscreened.total) }, UNSCREENED.badge(this.unscreened.total)) : null,
       h("div", { class: "who" }, h("span", { class: "who-label" }, "Signed in as "),
         h("strong", { title: "Set on the server (DEMO_OPERATOR_NAME)" }, this.name)));
   },
@@ -881,7 +904,17 @@ const operator = {
     const d = h("details", { class: "console-foot" }, h("summary", {}, `Operator log (${this.log.length})`), logList(this.log, true));
     if (this.footOpen) d.open = true;
     d.addEventListener("toggle", () => { this.footOpen = d.open; });
-    return d;
+    const u = this.unscreened, items = (u && u.items) || [];
+    const list = h("details", { class: "console-foot" }, h("summary", {}, UNSCREENED.list(u ? u.total : 0)),
+      items.length ? h("ul", { class: "unscreened-list" }, items.map((x) => h("li", {},
+        h("span", { class: "when" }, fmtTime(x.passed_at)),
+        h("span", {}, h("strong", {}, money(x.amount, x.currency)), " → ", x.creditor_name || "—", " · ",
+          h("span", { class: "mono" }, x.customer_id), " · ", t(UNSCREENED.reasons, x.unscreened_reason)),
+        h("span", { class: "small muted" }, x.undelivered ? UNSCREENED.outcomePending : x.outcome_reported ? UNSCREENED.outcomeSent : (x.outcome_error || "")))))
+        : h("p", { class: "muted small" }, UNSCREENED.empty));
+    if (this.unscreenedOpen) list.open = true;
+    list.addEventListener("toggle", () => { this.unscreenedOpen = list.open; });
+    return [list, d];
   },
 };
 
@@ -890,7 +923,7 @@ function logList(items, withCase) {
   return h("ul", { class: "loglist" }, items.map((e) => h("li", {},
     h("span", { class: "when" }, fmtTime(e.at)),
     h("span", {}, h("strong", {}, e.operator), " ", LOG_ACTIONS[e.action] || e.action,
-      withCase ? [" ", h("span", { class: "mono" }, e.case_id)] : null,
+      withCase ? [" ", h("span", { class: "mono" }, e.case_id || e.payment_id || "")] : null,
       e.decision ? [": ", t(DECISIONS, e.decision)] : null,
       e.action === "resolve" && e.comment ? h("div", { class: "muted small" }, "“" + e.comment + "”") : null))));
 }
@@ -938,15 +971,16 @@ function statusBadge(s) {
 })();
 
 // Screenshots only, and only with the fake guard (DEMO_FAKE=1): ?demo_state=warn|challenge|cooling_off|hold|allow|
-// confirmed|cancelled|rejected|ready|form|signals|error opens the client in that state through the normal requests.
+// unscreened|confirmed|cancelled|rejected|ready|form|signals|error opens the client in that state through the normal
+// requests ("unscreened": the core is down, guard lets the payment pass without screening).
 // "form" fills the form with a scenario; "signals" also unfolds the demo controls where they are folded.
 async function demoState(name) {
   if (!app.fake || !name) return;
-  const SC = { allow: "ALLOW", warn: "WARN", challenge: "CHALLENGE", cooling_off: "COOLING_OFF", hold: "HOLD",
+  const SC = { allow: "ALLOW", unscreened: "CORE_DOWN", warn: "WARN", challenge: "CHALLENGE", cooling_off: "COOLING_OFF", hold: "HOLD",
     confirmed: "WARN", cancelled: "WARN", rejected: "HOLD", ready: "COOLING_OFF", form: "HOLD", error: "HOLD", signals: "HOLD" };
   const sc = SC[name];
   if (!sc) return;
-  client.applyPreset(PRESETS[["ALLOW", "WARN", "CHALLENGE", "COOLING_OFF", "HOLD"].indexOf(sc)]);
+  client.applyPreset(PRESETS[Math.max(0, ["ALLOW", "WARN", "CHALLENGE", "COOLING_OFF", "HOLD"].indexOf(sc))]);
   if (name === "form") return;
   if (name === "signals") { demo.open = true; demo.render(); fitPhone(); return; }
   if (name === "error") { client.error = ERRORS.guard_unavailable; client.render(); return; }

@@ -24,7 +24,8 @@ Docker (контекст — корень репозитория): `docker build
 | `GUARD_DATA_DIR` | `./guard-data` | файлы хранилища (платежи, кейсы, журнал оператора) |
 | `GUARD_CORE_URL` | `http://localhost:8000` | адрес ядра |
 | `GUARD_CORE_KEY` | — | ключ данных ядра (`TI_DATA_KEY`) |
-| `GUARD_CORE_TIMEOUT_S` | `5` | таймаут вызова ядра |
+| `GUARD_CORE_TIMEOUT_S` | `2` | таймаут одного вызова ядра (секунды): дольше банк не ждёт решения — нет ответа, значит ядро недоступно |
+| `GUARD_FAIL_MODE` | `open` | что делать с новым платежом, если решения ядра нет: `open` — пропустить без проверки (`PASSED_UNSCREENED`), `closed` — ответить 503 `core_unavailable` (платёж не проходит) |
 | `GUARD_BANK_KEY` | — | `X-API-Key` маршрутов банка |
 | `GUARD_OPERATOR_KEY` | — | `X-API-Key` маршрутов оператора (+ заголовок `X-Operator`); должен отличаться от ключа банка, иначе guard не стартует |
 | `GUARD_ALLOW_NO_AUTH` | — | `1` — старт без ключей (разработка) |
@@ -37,7 +38,7 @@ Docker (контекст — корень репозитория): `docker build
 
 Банк (`X-API-Key: $GUARD_BANK_KEY`):
 
-- `POST /v1/payments` — тело как у `POST /v1/decisions` ядра; решение, состояние и что показать клиенту. Повтор с тем же `payment_id` и тем же телом — то же состояние; с другим телом — 409 (guard хранит HMAC-отпечаток тела, ключ — `GUARD_BANK_KEY`; после смены ключа повтор старого платежа тоже даст 409). Ядро недоступно → 503.
+- `POST /v1/payments` — тело как у `POST /v1/decisions` ядра; решение, состояние и что показать клиенту. Повтор с тем же `payment_id` и тем же телом — то же состояние; с другим телом — 409 (guard хранит HMAC-отпечаток тела, ключ — `GUARD_BANK_KEY`; после смены ключа повтор старого платежа тоже даст 409). Решения ядра нет → см. «Ядро недоступно» (по умолчанию платёж проходит без проверки). `payment_id` `unscreened` и `expire-due` заняты маршрутами (400).
 - `GET /v1/payments/{id}`, `POST /v1/payments/{id}/answers`, `/confirm`, `/cancel`, `/review-request`.
 
 Оператор (`X-API-Key: $GUARD_OPERATOR_KEY`, `X-Operator: <имя>`):
@@ -51,12 +52,48 @@ Docker (контекст — корень репозитория): `docker build
 - `POST /v1/payments/expire-due` — зафиксировать истёкшие сроки, закрыть их кейсы, создать недостающие
   кейсы HOLD и дослать недоставленные исходы. Ответ `{"expired", "reported", "rejected", "pending",
   "cases_opened"}` (списки `payment_id`). Фоновых потоков нет: вызывать по расписанию снаружи (cron).
+- `GET /v1/payments/unscreened?offset=&limit=` — платежи, пропущенные без проверки, новые первыми:
+  `{"items": [{payment_id, customer_id, debtor_account_id, amount, currency, creditor_name, requested_at,
+  passed_at, unscreened_reason, core_error, outcome_reported, outcome_error, undelivered}], "total",
+  "offset", "limit", "since_start", "undelivered"}`. Открытого IBAN нет.
 - `GET /v1/operator-log` — журнал действий (только добавление): `create`, `assign`, `resolve`, `takeover`,
-  `expire_due`; от имени `guard` — `close` (кейс закрыт: платёж отменён или истёк) и `core_rejected`
-  (ядро отклонило исход или запись watchlist; у записи есть `payment_id`).
+  `expire_due`; от имени `guard` — `close` (кейс закрыт: платёж отменён или истёк), `core_rejected`
+  (ядро отклонило исход или запись watchlist; у записи есть `payment_id`) и `unscreened` (платёж пропущен
+  без проверки: причина, сумма, клиент).
 
-`GET /healthz` — без ключа: `{"status", "core_mode", "core_mode_at"}`, где `core_mode` — режим
-(`SHADOW`/`LIVE`) последнего решения ядра, которое видел guard (в памяти процесса; до первого решения — `null`).
+`GET /healthz` — без ключа: `{"status", "core_mode", "core_mode_at", "fail_mode", "core_link",
+"unscreened_since_start"}`. `core_mode` — режим (`SHADOW`/`LIVE`) последнего решения ядра, которое видел
+guard (до первого решения — `null`); `core_link` — `{"state", "at", "since"}` по последнему вызову ядра:
+`unknown` (вызовов ещё не было), `ok`, `core_unavailable`, `core_not_ready`, `core_timeout`;
+`unscreened_since_start` — сколько платежей пропущено без проверки с момента старта. Всё — в памяти процесса.
+
+## Ядро недоступно (fail-open)
+
+Решение владельца: антифрод не останавливает платежи банка, когда сам недоступен. Если по новому
+платежу решения ядра получить не удалось, в режиме `GUARD_FAIL_MODE=open` (по умолчанию) `POST /v1/payments`
+отвечает 200: `status: PASSED_UNSCREENED`, `passes: true`, `decision`/`decision_id`/`applied_action`/`mode` —
+`null`, `unscreened_reason`:
+
+| Что с ядром | `unscreened_reason` |
+| --- | --- |
+| нет соединения, 5xx, ответ не по контракту | `core_unavailable` |
+| 503 `not_ready` (ядро без выпущенных моделей решений не принимает) | `core_not_ready` |
+| нет ответа за `GUARD_CORE_TIMEOUT_S` | `core_timeout` |
+
+Не пропускаются: 4xx от ядра (неверный запрос, 401/403 из-за ключа — ошибка настройки) → 422
+`core_rejected`, как раньше; режим `closed` → 503 `core_unavailable`.
+
+Пропущенный платёж сохраняется (`unscreened/<payment_id>.json`: клиент, счёт, сумма, имя получателя, время,
+причина — без открытого IBAN), пишется в журнал (`unscreened`), кейса не создаёт. Повтор с тем же
+`payment_id` отдаёт то же (ядро не спрашивается снова); `GET /v1/payments/{id}` — тот же вид;
+`confirm`/`cancel`/`answers`/`review-request` — 409. Исход `EXECUTED` guard сообщает ядру как обычно: сразу
+(кроме таймаута — банк уже ждал), а если ядро всё ещё недоступно — отметка `undelivered:
+[{"what": "outcome"}]` и повтор при обращении к платежу или `POST /v1/payments/expire-due`; 4xx на исход —
+`outcome_error` и `core_rejected` в журнале, без повтора.
+
+Уже остановленные платежи отказ ядра не ослабляет: WARN, CHALLENGE, COOLING_OFF и HOLD остаются в своём
+состоянии со своими сроками; `answers` при недоступном ядре — 503 (состояние не меняется), подтвердить
+раньше срока — 409, повтор `POST /v1/payments` отдаёт сохранённое состояние, а не пропуск.
 
 ## Что показать клиенту (`show` в ответах `/v1/payments`)
 
@@ -83,6 +120,7 @@ Docker (контекст — корень репозитория): `docker build
 | `applied_action` | Состояние | Что дальше |
 | --- | --- | --- |
 | ALLOW | `ALLOWED` (не хранится) | платёж проходит |
+| — (решения ядра нет, `GUARD_FAIL_MODE=open`) | `PASSED_UNSCREENED` | платёж проходит без проверки; кейса нет, виден оператору в `GET /v1/payments/unscreened` |
 | WARN | `WARNED` | предупреждение; подтвердить можно сразу; без подтверждения до `GUARD_CONFIRM_WINDOW_H` → `EXPIRED` |
 | CHALLENGE | `AWAITING_ANSWERS` → `READY_TO_CONFIRM` | без ответа до срока → `EXPIRED` (отмена) |
 | COOLING_OFF | `COOLING_OFF` → `READY_TO_CONFIRM` | подтвердить раньше срока нельзя (409); после крайнего срока → `EXPIRED` |

@@ -15,12 +15,16 @@
 | Браузер | guard | Ключ |
 | --- | --- | --- |
 | экран клиента: `/api/bank/v1/payments`, `/api/bank/v1/payments/{id}[/answers\|/confirm\|/cancel\|/review-request]` | то же без `/api/bank` | `DEMO_GUARD_BANK_KEY` |
-| экран оператора: `GET /api/operator/v1/cases`, `/api/operator/v1/cases/{id}[/assign\|/resolve]`, `/api/operator/v1/operator-log` | то же без `/api/operator` | `DEMO_GUARD_OPERATOR_KEY` + `X-Operator: $DEMO_OPERATOR_NAME` |
+| экран оператора: `GET /api/operator/v1/cases`, `/api/operator/v1/cases/{id}[/assign\|/resolve]`, `/api/operator/v1/operator-log`, `GET /api/operator/v1/payments/unscreened` | то же без `/api/operator` | `DEMO_GUARD_OPERATOR_KEY` + `X-Operator: $DEMO_OPERATOR_NAME` |
 | `/api/healthz` | `/healthz` | — |
 | всё остальное под `/api` (в том числе `POST /api/operator/v1/cases`, операторские пути через `/api/bank` и наоборот) | не проксируется (404) | |
 
 `X-API-Key` и `X-Operator` из браузера отбрасываются: имя оператора — настройка сервера. Создавать
 алерты (`POST /v1/cases`) через демо нельзя. Если guard не отвечает — 502 `guard_unavailable`.
+
+Ядро недоступно — не ошибка для клиента: guard (`GUARD_FAIL_MODE=open`) отвечает `PASSED_UNSCREENED`,
+`passes: true`, банк исполняет платёж, клиент видит обычный успешный перевод. Экран «Service unavailable»
+— только если не отвечает сам guard или он отклонил запрос (5xx, например 503 в режиме `closed`).
 
 Демо открыто без пароля: экран оператора доступен любому, кто знает адрес. Закрыто только очевидное
 (подмена имени оператора, создание произвольных алертов, операторские маршруты с экрана клиента).
@@ -101,7 +105,8 @@ Docker (контекст — корень репозитория, в образ 
 `DEMO_FAKE=1`: сервер сам отвечает теми же маршрутами и формами, что guard. Решение — по сумме
 (< 500 ALLOW, < 2 000 WARN, < 10 000 CHALLENGE, < 30 000 COOLING_OFF, иначе HOLD) или по выбору
 «Fake guard decision» в «Demo: session signals» (заголовок `X-Demo-Scenario`, в настоящий guard
-не уходит). После `hold`/`keep` по платежу в HOLD, если других открытых кейсов по нему нет,
+не уходит); «Core down» — ядро не отвечает, платёж проходит без проверки (`PASSED_UNSCREENED`),
+счётчик и `core_link` в `/healthz`, список `GET /v1/payments/unscreened`. После `hold`/`keep` по платежу в HOLD, если других открытых кейсов по нему нет,
 заводится новый `PAYMENT_HOLD` — платёж не выпадает из очереди. Кейсы: HOLD → `PAYMENT_HOLD`, тревожный ответ → `ALARMING_ANSWER`, «ускорить паузу»
 → `REVIEW_REQUEST`; при старте в очереди один `MULE_ALERT`. Формы ответов — как у guard
 (`show.reasons` с кодами, `GET /v1/cases/{id}` с `card`). Fake играет и ядро, поэтому в карточке есть
@@ -125,7 +130,11 @@ Docker (контекст — корень репозитория, в образ 
    Оператор: «Fraud — reject payment, payee to watchlist» → у клиента «Transfer stopped»; метка FRAUD и
    запись watchlist по `payment_id` уходят в ядро (через guard), что ушло — в уведомлении оператору.
 6. Внизу экрана оператора — журнал действий; в карточке — ответы клиента, история платежа и журнал по кейсу.
-7. `DEMO_FAKE=1 DEMO_FAKE_MODE=SHADOW` → в шапке «Core: SHADOW» и плашка «Shadow mode: decisions are
+7. «Fake guard decision» → «Core down» (или настоящий guard при остановленном ядре) → у клиента обычный
+   «Transfer approved» и исполнение; в «Demo controls» в «Last transfer» — «passed without screening»;
+   у оператора красная плашка «Fraud checks unavailable — payments pass unscreened» со счётчиком и внизу
+   список «Passed without screening» (кейсов нет).
+8. `DEMO_FAKE=1 DEMO_FAKE_MODE=SHADOW` → в шапке «Core: SHADOW» и плашка «Shadow mode: decisions are
    logged, payments pass»; рискованные платежи проходят, у клиента видно, что решило бы ядро.
 
 ## Что показывается и откуда
@@ -138,6 +147,8 @@ Docker (контекст — корень репозитория, в образ 
   `card` (получатель без IBAN, ответы клиента, история платежа). `summary` не разбирается.
 - Режим ядра в шапке — `core_mode` из `GET /healthz` guard (режим последнего решения) и `mode` из
   ответов по платежу; в `SHADOW` — заметная плашка.
+- Плашка «Fraud checks unavailable» в консоли оператора — `core_link.state` и `unscreened_since_start` из
+  `GET /healthz` guard; список и бейдж «Unscreened: N» — `GET /v1/payments/unscreened` (`total`).
 - Интерфейс не обещает действий, которых система не делает: никого не уведомляет и не звонит.
   Если ядро советует связаться с доверенным лицом (`card.notify_trusted_contact`), оператор видит
   подсказку «Nobody has been notified automatically».

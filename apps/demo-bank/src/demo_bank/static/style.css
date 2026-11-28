@@ -417,6 +417,16 @@ button.demo-head:hover { color: var(--ink); }
 .console-foot summary { padding: 10px var(--s4); cursor: pointer; font-weight: 600; color: var(--ink-2); font-size: 14px; }
 .console-foot summary:hover { color: var(--ink); }
 .console-foot .loglist, .console-foot > p { padding: 0 var(--s4) var(--s3); margin: 0; max-height: 200px; overflow: auto; }
+/* core down, guard fail-open: payments pass without fraud checks */
+.unscreened-banner {
+  flex: none; display: flex; align-items: center; gap: var(--s3); flex-wrap: wrap; padding: var(--s2) var(--s4);
+  background: var(--red-soft); color: var(--red); font-weight: 700; font-size: 14px; border-bottom: 1px solid var(--line);
+}
+.unscreened-banner .count { margin-left: auto; font-weight: 600; }
+.unscreened-list { list-style: none; margin: 0; padding: 0 var(--s4) var(--s3); max-height: 200px; overflow: auto; font-size: 14px; }
+.unscreened-list li { padding: var(--s2) 0; border-bottom: 1px solid var(--line); display: grid; grid-template-columns: 120px 1fr auto; gap: var(--s3); }
+.unscreened-list li:last-child { border-bottom: 0; }
+.unscreened-list .when { color: var(--ink-3); font-size: var(--fs-sm); }
 
 .badge {
   display: inline-block; border-radius: 999px; padding: 2px 10px; font-size: 12px; font-weight: 600;

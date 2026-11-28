@@ -179,6 +179,9 @@ def test_route_key_table():
     assert route_key("operator", "GET", "v1/payments/p1", s) is None
     assert route_key("bank", "GET", "healthz", s) == ""
     assert route_key("bank", "POST", "v1/labels", s) is None
+    assert route_key("operator", "GET", "v1/payments/unscreened", s) == "o"
+    assert route_key("operator", "POST", "v1/payments/unscreened", s) is None
+    assert route_key("bank", "GET", "v1/payments/unscreened", s) is None
 
 
 def test_settings_from_env(monkeypatch):
@@ -216,7 +219,9 @@ OP = {"X-Operator": "anna"}
 def test_fake_config_flag(fake):
     c, _ = fake
     assert c.get("/demo/config").json()["fake"] is True
-    assert c.get("/api/healthz").json() == {"status": "ok", "fake": True, "core_mode": None, "core_mode_at": None}
+    assert c.get("/api/healthz").json() == {
+        "status": "ok", "fake": True, "core_mode": None, "core_mode_at": None, "fail_mode": "open",
+        "core_link": {"state": "unknown", "at": None, "since": None}, "unscreened_since_start": 0}
     c.post("/api/bank/v1/payments", json=payment("m1", 100))
     assert c.get("/api/healthz").json()["core_mode"] == "LIVE"
 
@@ -589,3 +594,75 @@ def test_incomplete_boc_env_means_simulated():
         assert c.post("/api/bank/v1/payments", json=payment("s2", 100)).json()["execution"]["status"] == "SIMULATED"
     assert fb.calls == []
     assert bank_mod.missing_env(env) == ["BOC_DEBTOR_ACCOUNT_ID"]
+
+
+# ---------------------------------------------------------------------------
+# Core down: guard fail-open (PASSED_UNSCREENED)
+# ---------------------------------------------------------------------------
+
+UNSCREENED_VIEW = {
+    "payment_id": "u1", "decision_id": None, "status": "PASSED_UNSCREENED", "decision": None, "applied_action": None,
+    "mode": None, "passes": True, "unscreened_reason": "core_not_ready", "show": {"warning": False, "reasons": []},
+    "case_ids": [], "outcome_reported": False, "undelivered": [{"what": "outcome", "message": "later"}],
+}
+
+
+def test_unscreened_payment_from_guard_is_executed():
+    """Real guard (mocked): core down → guard 200 PASSED_UNSCREENED, passes → the bank executes it."""
+    rec = Recorder(body=UNSCREENED_VIEW)
+    app = create_app(Settings(guard_url="http://guard.test", bank_key=BANK, operator_key=OPER),
+                     transport=httpx.MockTransport(rec))
+    with TestClient(app) as c:
+        r = c.post("/api/bank/v1/payments", json=payment("u1", 48000))
+        assert r.status_code == 200
+        v = r.json()
+        assert v["status"] == "PASSED_UNSCREENED" and v["execution"]["status"] == "SIMULATED"
+        assert c.get("/bank/payments/u1/execution").json()["status"] == "SIMULATED"
+
+
+def test_unscreened_list_goes_to_operator_screen_only(proxied):
+    c, rec = proxied
+    n = len(rec.calls)
+    assert c.get("/api/bank/v1/payments/unscreened").status_code == 404
+    assert c.post("/api/operator/v1/payments/unscreened", json={}).status_code == 404
+    assert len(rec.calls) == n
+    c.get("/api/operator/v1/payments/unscreened", params={"limit": "5"})
+    assert rec.calls[-1].url.path == "/v1/payments/unscreened" and rec.calls[-1].headers["x-api-key"] == OPER
+
+
+def test_fake_core_down_passes_unscreened(fake):
+    c, g = fake
+    cases_before = c.get("/api/operator/v1/cases", headers=OP).json()["total"]
+    r = c.post("/api/bank/v1/payments", json=payment("cd1", 48000), headers={"X-Demo-Scenario": "CORE_DOWN"})
+    assert r.status_code == 200
+    v = r.json()
+    assert (v["status"], v["passes"], v["decision"], v["unscreened_reason"]) == \
+        ("PASSED_UNSCREENED", True, None, "core_unavailable")
+    assert v["execution"]["status"] == "SIMULATED"
+    assert c.get("/api/bank/v1/payments/cd1").json()["status"] == "PASSED_UNSCREENED"
+    assert c.post("/api/bank/v1/payments/cd1/confirm").status_code == 409
+    assert c.get("/api/operator/v1/cases", headers=OP).json()["total"] == cases_before  # no case
+    hz = c.get("/api/healthz").json()
+    assert hz["core_link"]["state"] == "core_unavailable" and hz["unscreened_since_start"] == 1
+    page = c.get("/api/operator/v1/payments/unscreened").json()
+    assert page["total"] == 1 and page["since_start"] == 1 and page["items"][0]["payment_id"] == "cd1"
+    assert "LT601010012345678901" not in json.dumps(page)
+    log = c.get("/api/operator/v1/operator-log").json()["items"]
+    assert log[0]["action"] == "unscreened" and log[0]["payment_id"] == "cd1"
+    # the core is back: the next payment is decided again
+    c.post("/api/bank/v1/payments", json=payment("cd2", 100))
+    assert c.get("/api/healthz").json()["core_link"]["state"] == "ok"
+
+
+def test_ui_shows_unscreened_as_success_and_warns_operator(fake):
+    c, _ = fake
+    js, i18n = c.get("/static/app.js").text, c.get("/static/i18n.js").text
+    assert "Fraud checks unavailable — payments pass unscreened" in i18n and "passed without screening" in i18n
+    # client: an ordinary success screen for PASSED_UNSCREENED, the error screen stays for guard down / rejected
+    case = js[js.index('case "PASSED_UNSCREENED"'):]
+    case = case[:case.index("case ", 10)]
+    assert 'state("green"' in case and "UNSCREENED.clientTitle" in case and "Service unavailable" not in case
+    assert '"PASSED_UNSCREENED"' in js[:js.index("const app =")]  # final: no polling of the guard state
+    # operator: banner from /healthz core_link and the unscreened list; demo controls show the result
+    assert "unscreenedBanner" in js and "/v1/payments/unscreened" in js and "UNSCREENED.result" in js
+    assert '["CORE_DOWN", "Core down"]' in js

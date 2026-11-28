@@ -3,7 +3,8 @@
 POST /v1/decisions, /v1/decisions/{id}/answers, /v1/payments/{id}/outcome, /v1/labels, /v1/watchlist;
 GET /v1/settings/decision-config — запасной путь для вопросов сценария и срока ответа, если их нет в ответе
 решения. Ключ ядра — X-API-Key (GUARD_CORE_KEY).
-Таймаут → CoreUnavailable; 4xx → CoreRejected с сообщением ядра. Тела запросов в логи не пишутся.
+Сеть, таймаут, 5xx → CoreUnavailable с причиной (``core_timeout``, ``core_not_ready`` для 503 ``not_ready``,
+иначе ``core_unavailable``); 4xx → CoreRejected с сообщением ядра. Тела запросов в логи не пишутся.
 """
 
 from __future__ import annotations
@@ -114,7 +115,7 @@ def parse_decision(data: dict[str, Any]) -> CoreDecision:
 class HttpCoreClient:
     """Клиент ядра поверх httpx.Client. ``client`` можно передать готовым (тест, ASGI в процессе)."""
 
-    def __init__(self, base_url: str, api_key: str | None, timeout_s: float = 5.0,
+    def __init__(self, base_url: str, api_key: str | None, timeout_s: float = 2.0,
                  client: httpx.Client | None = None) -> None:
         headers = {"X-API-Key": api_key} if api_key else {}
         if client is None:
@@ -133,16 +134,27 @@ class HttpCoreClient:
             r = self._http.request(method, path, json=body)
         except httpx.TimeoutException:
             log.warning("ядро: таймаут %s %s", method, path)
-            raise CoreUnavailable(f"ядро не ответило вовремя ({method} {path})") from None
+            raise CoreUnavailable(f"ядро не ответило вовремя ({method} {path})", "core_timeout") from None
         except httpx.HTTPError as e:
             log.warning("ядро недоступно: %s %s (%s)", method, path, e.__class__.__name__)
             raise CoreUnavailable(f"ядро недоступно ({method} {path}): {e.__class__.__name__}") from None
         if r.status_code >= 500:
             log.warning("ядро: %s на %s %s", r.status_code, method, path)
+            if r.status_code == 503 and self._error_code(r) == "not_ready":
+                raise CoreUnavailable(f"ядро не готово принимать решения ({method} {path}): {self._message(r)}",
+                                      "core_not_ready")
             raise CoreUnavailable(f"ядро ответило {r.status_code} ({method} {path})")
         if r.status_code >= 400:
             raise CoreRejected(f"ядро отклонило {method} {path}: {self._message(r)}", r.status_code)
         return r
+
+    @staticmethod
+    def _error_code(r: httpx.Response) -> str | None:
+        try:
+            data = r.json()
+        except ValueError:
+            return None
+        return str(data.get("error")) if isinstance(data, dict) and data.get("error") is not None else None
 
     @staticmethod
     def _message(r: httpx.Response) -> str:

@@ -6,7 +6,8 @@
 
 Без выпущенных моделей (CHAMPION) ядро решений не принимает (503 not_ready), поэтому основной
 сценарий идёт на установке образца tests/fixtures/data (выпуск 0001 — то же, что даёт
-``ti bootstrap tests/fixtures/upload --force``) в режиме LIVE. Отдельно — ядро без моделей.
+``ti bootstrap tests/fixtures/upload --force``) в режиме LIVE. Отдельно — ядро без моделей: guard
+в режиме GUARD_FAIL_MODE=open пропускает платёж без проверки и отмечает это.
 """
 
 from __future__ import annotations
@@ -117,20 +118,34 @@ def test_guard_with_real_core(stack: tuple[TestClient, TestClient], tmp_path: Pa
     assert req["creditor_iban"] not in blob
 
 
-def test_core_without_models_never_passes_payment(bare_stack: tuple[TestClient, TestClient],
-                                                  tmp_path: Path) -> None:
-    """Ядро без CHAMPION отвечает 503 not_ready → guard отвечает банку 503, платёж не разрешён и не
-    сохранён как решённый; повтор по тому же payment_id снова идёт в ядро, а не отдаёт «разрешено»."""
+def test_core_without_models_passes_payment_unscreened(bare_stack: tuple[TestClient, TestClient],
+                                                       tmp_path: Path) -> None:
+    """Ядро без CHAMPION решений не принимает (503 not_ready). guard в режиме open (по умолчанию) не
+    останавливает банк: платёж пропущен без проверки (PASSED_UNSCREENED, core_not_ready), решения ядра
+    нет, кейса нет, запись и журнал guard есть, открытого IBAN нет. Повтор — то же состояние.
+    Ядро ответило на исход 4xx (решения по платежу у него нет) — это отмечено, без повтора."""
     guard, core_http = bare_stack
     req = _control_request(CONTROL_CASE)
     assert core_http.post("/v1/decisions", json=req, headers={"X-API-Key": CORE_KEY}).status_code == 503
 
     for _ in range(2):
         r = guard.post("/v1/payments", json=req, headers=BANK)
-        assert r.status_code == 503, r.text
-        assert r.json()["error"] == "core_unavailable"
-        assert "passes" not in r.json() and "ALLOW" not in r.text
-    assert guard.get(f"/v1/payments/{req['payment_id']}", headers=BANK).status_code == 404
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body["status"] == "PASSED_UNSCREENED" and body["passes"] is True
+        assert body["unscreened_reason"] == "core_not_ready"
+        assert body["decision"] is None and body["decision_id"] is None and body["applied_action"] is None
+    assert guard.get(f"/v1/payments/{req['payment_id']}", headers=BANK).json()["status"] == "PASSED_UNSCREENED"
+    assert guard.get("/v1/cases", headers=OP).json()["total"] == 0
+    listed = guard.get("/v1/payments/unscreened", headers=OP).json()
+    assert listed["total"] == 1 and listed["items"][0]["payment_id"] == req["payment_id"]
+    h = guard.get("/healthz").json()
+    assert h["core_link"]["state"] == "core_not_ready" and h["unscreened_since_start"] == 1
+    log = guard.get("/v1/operator-log", headers=OP).json()["items"]
+    assert any(e["action"] == "unscreened" and e["payment_id"] == req["payment_id"] for e in log)
+
+    blob = "".join(p.read_text() for p in (tmp_path / "guard").rglob("*") if p.is_file())
+    assert req["creditor_iban"] not in blob
 
 
 def test_mule_confirmed_goes_to_core_watchlist(stack: tuple[TestClient, TestClient]) -> None:

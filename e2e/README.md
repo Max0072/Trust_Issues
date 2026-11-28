@@ -10,7 +10,8 @@ e2e/run.sh            # из любого каталога; нужны uv, pytho
 2. **Ядро**: `ti bootstrap tests/fixtures/upload --force` (`TI_IBAN_HASH_KEY=ti-fixture-iban-key`),
    `ti serve` с `TI_READ_KEY`/`TI_DATA_KEY`/`TI_ADMIN_KEY`, ожидание `GET /readyz` = 200 (пока маршрута
    нет — `/healthz` с `"mode": "full"`), `PUT /v1/settings/mode` → `LIVE`.
-3. **guard** (`guard serve`) — на это ядро, ключ ядра = ключ данных, свои ключи банка и оператора.
+3. **guard** (`guard serve`) — на это ядро, ключ ядра = ключ данных, свои ключи банка и оператора,
+   `GUARD_FAIL_MODE=open`.
 4. **demo-bank** — на этот guard; `BOC_*` сброшены, исполнение имитируется (`bank_sandbox: false`).
 5. Сценарии `e2e/scenarios.py` (stdlib `urllib`, без pytest) — через `/api/bank/…` и `/api/operator/…`
    демо-банка, как браузер; проверки в ядре — прямыми запросами к его API.
@@ -24,7 +25,7 @@ e2e/run.sh            # из любого каталога; нужны uv, pytho
 | watchlist | Андреас, 2 000 EUR тому же получателю → `applied_action = HOLD` |
 | SHADOW | `PUT /v1/settings/mode` SHADOW, тот же платёж Марии → `decision` ∈ CHALLENGE/COOLING_OFF/HOLD, `applied_action = ALLOW`, `mode = SHADOW`, `status = ALLOWED`, кейсов нет, `GET /v1/payments/{id}` в guard — 404; в журнале ядра `mode = SHADOW`, `applied_action = ALLOW` |
 | чтение | `GET /v1/decisions`, `/v1/monitoring/timeseries`, `/v1/settings` ключом чтения → 200 |
-| ядро остановлено | ядро гасится (последним) → `POST /api/bank/v1/payments` отвечает 5xx, `passes` нет, у банка нет исполнения (404) |
+| ядро остановлено | до остановки — платёж Марии остановлен; ядро гасится (последним). guard в режиме `GUARD_FAIL_MODE=open`: новый платёж → 200, `status = PASSED_UNSCREENED`, `passes: true`, `unscreened_reason` из `core_unavailable`/`core_not_ready`/`core_timeout`, решения нет, `execution.status = SIMULATED`; `/healthz` guard: `unscreened_since_start` +1, `core_link.state` — недоступно; в `GET /v1/payments/unscreened` с `undelivered: true`, кейса нет. Ранее остановленный платёж не проходит: ответы → 503, `confirm` → 409, повтор `POST` и `GET` — то же состояние, `passes: false`, исполнения нет |
 
 Переменные: `E2E_READY_TIMEOUT_S` (по умолчанию 180) — сколько ждать готовности каждого сервиса
 (первый `uv run` может ставить зависимости).

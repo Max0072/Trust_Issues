@@ -2,7 +2,8 @@
 
 Same routes and JSON shapes as guard (guard/src/guard/api/app.py, guard/README.md). The decision
 is picked by amount (see ``pick``) or by the ``X-Demo-Scenario`` header (ALLOW, WARN, CHALLENGE,
-COOLING_OFF, HOLD). Client reasons are ``{code, text}``, case reasons ``{code, weight, text}``,
+COOLING_OFF, HOLD, or CORE_DOWN: the core does not answer and guard, fail-open, lets the payment pass
+unscreened — ``PASSED_UNSCREENED``, listed by ``GET /v1/payments/unscreened``, counted in ``/healthz``). Client reasons are ``{code, text}``, case reasons ``{code, weight, text}``,
 questions carry ``question_id`` and option codes; the UI translates by code. ``GET /v1/cases/{id}``
 returns ``{case, payment, card}`` with structured fields and the payment history.
 
@@ -23,6 +24,8 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 
 ACTIONS = ("ALLOW", "WARN", "CHALLENGE", "COOLING_OFF", "HOLD")
+CORE_DOWN = "CORE_DOWN"
+"""Scenario: the core does not answer; guard (GUARD_FAIL_MODE=open) passes the payment unscreened."""
 FINAL = ("CONFIRMED", "CANCELLED", "EXPIRED", "REJECTED")
 
 # Texts as the core renders them (ti.contracts.reasons): guard passes them to the client as is.
@@ -112,6 +115,9 @@ class FakeGuard:
         self.payments: dict[str, dict[str, Any]] = {}
         self.cases: dict[str, dict[str, Any]] = {}
         self.log: list[dict[str, Any]] = []
+        self.unscreened: dict[str, dict[str, Any]] = {}
+        self.unscreened_since_start = 0
+        self.core_link: dict[str, Any] = {"state": "unknown", "at": None, "since": None}
         self._n = 0
         self._lock = threading.Lock()
         if seed:
@@ -133,7 +139,8 @@ class FakeGuard:
                scenario: str | None) -> tuple[int, Any]:
         if parts == ["healthz"]:
             return 200, {"status": "ok", "fake": True, "core_mode": self.last_mode,
-                         "core_mode_at": _iso(self.last_mode_at)}
+                         "core_mode_at": _iso(self.last_mode_at), "fail_mode": "open",
+                         "core_link": dict(self.core_link), "unscreened_since_start": self.unscreened_since_start}
         # все маршруты guard, кроме /healthz, живут под /v1
         if len(parts) < 2 or parts[0] != "v1":
             raise _Err(404, "http", "Not Found")
@@ -142,7 +149,13 @@ class FakeGuard:
         if head == "payments":
             if len(parts) == 1 and method == "POST":
                 return 200, self.create_payment(data, scenario)
+            if parts[1:] == ["unscreened"] and method == "GET":
+                return 200, self.list_unscreened(q)
             pid = self._id(parts[1])
+            if len(parts) == 2 and method == "GET" and pid in self.unscreened:
+                return 200, self.unscreened_view(self.unscreened[pid])
+            if pid in self.unscreened:
+                raise _Err(409, "conflict", f"payment {pid} passed unscreened: nothing to do with it")
             if len(parts) == 2 and method == "GET":
                 return 200, self.view(self._load(pid))
             if len(parts) == 3 and method == "POST":
@@ -323,9 +336,52 @@ class FakeGuard:
                          "case_id": "case_00001", "action": "create", "decision": None,
                          "comment": "алерт alert_demo_0001"})
 
-    def _log(self, operator: str, case_id: str, action: str, decision: str | None = None, comment: str = "") -> None:
+    def _log(self, operator: str, case_id: str | None, action: str, decision: str | None = None, comment: str = "",
+             payment_id: str | None = None) -> None:
         self.log.append({"entry_id": f"log_{uuid.uuid4().hex[:16]}", "at": _iso(self.now()), "operator": operator,
-                         "case_id": case_id, "action": action, "decision": decision, "comment": comment})
+                         "case_id": case_id, "payment_id": payment_id, "action": action, "decision": decision,
+                         "comment": comment})
+
+    def _link(self, state: str) -> None:
+        now = _iso(self.now())
+        if state != self.core_link["state"]:
+            self.core_link["since"] = now
+        self.core_link.update(state=state, at=now)
+
+    # ---------------------------------------------------------- unscreened
+    def pass_unscreened(self, pid: str, data: dict[str, Any], amount: float) -> dict[str, Any]:
+        """Guard's fail-open: no decision from the core, the payment passes unscreened. No case; a log entry."""
+        self._link("core_unavailable")
+        now = self.now()
+        u = {"payment_id": pid, "customer_id": data.get("customer_id"), "debtor_account_id": data.get("debtor_account_id"),
+             "amount": amount, "currency": str(data.get("currency", "EUR")),
+             "creditor_name": str(data.get("creditor_name") or "") or None, "requested_at": _iso(now),
+             "passed_at": _iso(now), "unscreened_reason": "core_unavailable",
+             "core_error": "core did not answer (fake: CORE_DOWN)", "outcome_reported": False, "outcome_error": None,
+             "undelivered": True}
+        self.unscreened[pid] = u
+        self.unscreened_since_start += 1
+        self._log("guard", None, "unscreened", payment_id=pid,
+                  comment=f"платёж пропущен без проверки (core_unavailable): {amount:.2f} {u['currency']}")
+        return self.unscreened_view(u)
+
+    @staticmethod
+    def unscreened_view(u: dict[str, Any]) -> dict[str, Any]:
+        return {"payment_id": u["payment_id"], "decision_id": None, "status": "PASSED_UNSCREENED", "decision": None,
+                "applied_action": None, "mode": None, "passes": True, "unscreened_reason": u["unscreened_reason"],
+                "can_confirm": False, "can_answer": False, "can_request_review": False,
+                "show": {"warning": False, "reasons": [], "flow_id": None, "questions": [], "confirm_from": None,
+                         "expires_at": None},
+                "case_ids": [], "review_case_id": None, "final_at": u["passed_at"],
+                "outcome_reported": u["outcome_reported"], "outcome_error": None,
+                "undelivered": [{"what": "outcome", "message": "outcome not delivered to the core yet"}]
+                if u["undelivered"] else []}
+
+    def list_unscreened(self, q: dict[str, str]) -> dict[str, Any]:
+        items = sorted(self.unscreened.values(), key=lambda u: u["passed_at"], reverse=True)
+        page = self._page(items, q, 50)
+        page.update(since_start=self.unscreened_since_start, undelivered=sum(1 for u in items if u["undelivered"]))
+        return page
 
     # ----------------------------------------------------------------- bank
     def create_payment(self, data: Any, scenario: str | None) -> dict[str, Any]:
@@ -338,7 +394,12 @@ class FakeGuard:
             raise _Err(422, "validation", "amount must be > 0")
         if pid in self.payments:
             return self.view(self._load(pid))
+        if pid in self.unscreened:
+            return self.unscreened_view(self.unscreened[pid])
         sc = (scenario or "").upper()
+        if sc == CORE_DOWN:
+            return self.pass_unscreened(pid, data, amount)
+        self._link("ok")
         action = sc if sc in ACTIONS else pick(amount)
         spec = SCENARIOS[action]
         decision_id = f"dec_{uuid.uuid4().hex[:12]}"
