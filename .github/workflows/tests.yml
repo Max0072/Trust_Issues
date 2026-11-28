@@ -25,6 +25,9 @@ jobs:
     env:
       # тестовая база сервиса CI, не секрет; тесты хранилищ Postgres идут только при заданной переменной
       TI_TEST_DATABASE_URL: postgresql://ti:ti@localhost:5432/ti_test
+      # без цветного вывода: справка CLI сравнивается в тестах как текст
+      NO_COLOR: "1"
+      TERM: dumb
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6

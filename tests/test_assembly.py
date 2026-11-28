@@ -41,7 +41,8 @@ def test_cli_commands_registered() -> None:
         assert cmd in out
     for gone in ("generate", "demo"):
         assert f" {gone} " not in out
-    assert "--force" in CliRunner().invoke(cli_app, ["models", "approve", "--help"]).output
+    plain = {"NO_COLOR": "1", "TERM": "dumb", "FORCE_COLOR": None}  # справка сравнивается как текст
+    assert "--force" in CliRunner(env=plain).invoke(cli_app, ["models", "approve", "--help"]).output
 
 
 def test_pipeline_entrypoints_exist() -> None:
