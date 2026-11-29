@@ -415,6 +415,30 @@ details.demo-result[open] > summary .demo-result-line::after { transform: rotate
 .demo-feed .tone-amber .demo-tone { background: #d08a1e; }
 .demo-feed .tone-red .demo-tone { background: var(--red); }
 
+/* "▶ Play demo": the button in the head, the caption under it; while it plays, manual controls are locked */
+.demo-headrow { display: flex; align-items: center; gap: var(--s2); padding-right: var(--s3); }
+.demo-headrow .demo-head { flex: 1; min-width: 0; }
+.demo-play { flex: none; height: 28px; padding: 0 10px; border: 1px solid var(--accent); border-radius: var(--r-sm);
+  background: var(--accent); color: #fff; font: inherit; font-size: 12.5px; font-weight: 600; white-space: nowrap; cursor: pointer; }
+.demo-play:hover:not(:disabled) { background: var(--accent-hover); }
+.demo-play.on { background: var(--card); color: var(--red); border-color: var(--line-2); }
+.demo-play.on:hover:not(:disabled) { background: var(--red-soft); }
+.demo-play:disabled { opacity: .55; cursor: default; }
+.demo-caption { flex: none; margin: 0 var(--s3) var(--s3); padding: 8px 10px; border-radius: var(--r-sm); font-size: 13px;
+  background: var(--accent-soft); border: 1px solid #bcdbe0; color: var(--ink-2); }
+.demo-caption-head { display: flex; align-items: baseline; gap: var(--s2); }
+.demo-caption-head strong { color: var(--ink); font-weight: 600; }
+.demo-caption p { margin: 2px 0 0; line-height: 1.35; }
+.demo-caption.tone-run .demo-caption-head strong::before { content: "● "; color: #d08a1e; }
+.demo-caption.tone-done { background: var(--green-soft); border-color: #b9dfc8; }
+.demo-caption.tone-info { background: var(--card); border-color: var(--line); }
+.demo-caption.tone-error { background: var(--amber-soft); border-color: #f0c98a; }
+.demo-caption.tone-error strong { color: var(--amber); }
+.demo-caption-x { margin-left: auto; border: 0; background: none; padding: 0 2px; font-size: 16px; line-height: 1; color: var(--ink-3); cursor: pointer; }
+.demo-caption-x:hover { color: var(--ink); }
+.demo.playing .demo-body { pointer-events: none; opacity: .6; }
+.demo-playing #client, .demo-playing #operator, .demo-playing .switch { pointer-events: none; }
+
 /* folded: a strip above the phone; the controls open over the page */
 .demo-compact .demo { order: 0; width: var(--phone-col, 410px); max-width: 100%; position: relative; z-index: 20; background: var(--card); }
 .demo-compact .demo .demo-body {

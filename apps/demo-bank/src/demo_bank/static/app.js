@@ -233,6 +233,7 @@ const client = {
     const f = this.form;
     this.backToForm();
     this.picker = false;
+    this.detachTemplate(iban);
     this.templateKey = null;
     f.name = name; f.iban = iban;
     if (f.type === "INTERNAL") f.type = "SEPA_INSTANT";
@@ -336,6 +337,15 @@ const client = {
   },
   onIban(v) {
     this.form.iban = v;
+    if (this.detachTemplate(v)) {
+      // the speed row may change (a "Demo Bank transfer" template): redraw, keep typing in the same field
+      const focused = document.activeElement && document.activeElement.id;
+      this.syncPayeeSignal();
+      this.render();
+      const el = focused && (focused === "f-name" || focused === "f-iban") ? document.getElementById(focused) : null;
+      if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); }
+      return;
+    }
     this.syncPayeeSignal();
     this.syncContinue();
     demo.render();
@@ -429,9 +439,26 @@ const client = {
     this.backToForm();
     const tpl = this.templateKey && (prof.templates || []).find((x) => x.key === this.templateKey);
     if (tpl && tpl.available) this.applyTemplate(tpl);
-    else { if (this.templateKey) this.templateKey = null; this.syncPayeeSignal(); this.render(); }
+    else { this.templateKey = null; this.resetSignals(); this.syncPayeeSignal(); this.render(); }
   },
   template() { return this.templateKey && this.profile ? (this.profile.templates || []).find((x) => x.key === this.templateKey) : null; },
+  // Device signals, speed and name check back to the defaults: they belong to the story of a template (or to the
+  // previous customer), not to the payee typed in now. "Payee added just now" follows the payee again.
+  resetSignals() {
+    this.form.signals = { ...SIGNALS_OFF };
+    this.manual = {};
+    this.form.type = "SEPA_INSTANT";
+    this.form.vop = "MATCH";
+  },
+  // A payee other than the template's put into the form by hand: the template no longer applies, its signals go.
+  // Returns true when it detached a template.
+  detachTemplate(iban) {
+    const tpl = this.template();
+    if (!tpl || normIban(iban) === normIban(tpl.form && tpl.form.iban)) return false;
+    this.templateKey = null;
+    this.resetSignals();
+    return true;
+  },
   applyTemplate(tpl) {
     if (!tpl || !tpl.available || this.busy) return;
     const fm = tpl.form;
@@ -800,15 +827,24 @@ const demo = {
     const compact = this.compact(), open = !compact || this.open;
     const p = client.persona(), tpl = client.template();
     root.classList.toggle("open", open);
-    const head = h(compact ? "button" : "div", compact
+    root.classList.toggle("playing", play.running);
+    // "▶ Play demo" sits in the head; folded, the head is a toggle button, so the play button stands beside it.
+    const playBtn = h("button", { type: "button", class: "demo-play" + (play.running ? " on" : ""),
+      disabled: play.stopping, title: play.running ? DEMO.play.stopHint : DEMO.play.startHint,
+      onclick: () => (play.running ? play.stop() : play.start()) },
+      play.running ? (play.stopping ? DEMO.play.stopping : DEMO.play.stop) : DEMO.play.start);
+    const toggle = h(compact ? "button" : "div", compact
       ? { type: "button", class: "demo-head", "aria-expanded": open ? "true" : "false",
           onclick: () => { this.open = !this.open; this.render(); fitPhone(); } }
       : { class: "demo-head" },
       h("span", { class: "demo-dot", "aria-hidden": "true" }),
       h("span", { class: "demo-title" }, DEMO.title),
       compact ? h("span", { class: "demo-now" }, [p ? p.name : null, tpl ? tpl.label : null].filter(Boolean).join(" · ")) : null,
-      compact ? h("span", { class: "demo-chev", "aria-hidden": "true" }) : h("span", { class: "demo-sub" }, DEMO.sub));
-    if (!open) { root.replaceChildren(head); return; }
+      compact ? h("span", { class: "demo-chev", "aria-hidden": "true" }) : h("span", { class: "demo-sub" }, DEMO.sub),
+      compact ? null : playBtn);
+    const head = compact ? h("div", { class: "demo-headrow" }, toggle, playBtn) : toggle;
+    const caption = this.captionView();
+    if (!open) { root.replaceChildren(...[head, caption].filter(Boolean)); return; }
 
     const oldList = root.querySelector(".demo-clist");
     const listTop = oldList ? oldList.scrollTop : null;
@@ -819,11 +855,23 @@ const demo = {
       this.fold("who", DEMO.who.title, p ? p.full_name : "", this.whoView()),
       this.fold("feed", DEMO.feed.title, this.feed.length ? String(this.feed.length) : "", this.feedView()),
       this.advancedView(), this.syncView());
-    root.replaceChildren(head, newBody);
+    root.replaceChildren(...[head, caption, newBody].filter(Boolean));
     newBody.scrollTop = top;
     const list = root.querySelector(".demo-clist");
     if (list && listTop != null) list.scrollTop = listTop;
     if (typing) { const s = $("#demo-search"); s.focus(); s.setSelectionRange(s.value.length, s.value.length); }
+  },
+
+  // The line under the head while the demo plays: "Step 2 of 5 — …" and one sentence; after it, the outcome.
+  captionView() {
+    const c = play.caption;
+    if (!c) return null;
+    return h("div", { class: "demo-caption tone-" + c.tone, role: "status", "aria-live": "polite" },
+      h("div", { class: "demo-caption-head" },
+        h("strong", {}, c.n ? DEMO.play.step(c.n, PLAY_STEPS, c.title) : c.title),
+        play.running ? null : h("button", { type: "button", class: "demo-caption-x", "aria-label": DEMO.play.dismiss,
+          onclick: () => { play.caption = null; this.render(); fitPhone(); } }, "×")),
+      h("p", {}, c.text));
   },
 
   // A folded section of the remote: closed by default, its open state is remembered.
@@ -1041,6 +1089,20 @@ const demo = {
 // Operator screen
 // ---------------------------------------------------------------------------
 
+// Customer names for the operator screen: the bank's own data (GET /demo/customers/{id}), fetched once per id.
+const custNames = {};
+function custLabel(id) {
+  if (!id) return null;
+  if (!(id in custNames)) {
+    custNames[id] = null;
+    call("/demo/customers/" + encodeURIComponent(id), "GET")
+      .then((p) => { custNames[id] = (p && (p.full_name || p.name)) || null; if (custNames[id]) operator.render(true); })
+      .catch(() => {});
+  }
+  const name = custNames[id];
+  return name ? h("span", { title: id }, name) : h("span", { class: "mono" }, id);
+}
+
 const operator = {
   active: false,
   get name() { return app.operator; },
@@ -1207,7 +1269,7 @@ const operator = {
       parts.push(kv([
         ["Payment", h("span", { class: "mono" }, c.payment_id)],
         ["Amount", card ? money(card.amount, card.currency) : money(c.amount, c.currency)],
-        card ? ["Customer", h("span", { class: "mono" }, card.customer_id)] : null,
+        card ? ["Customer", custLabel(card.customer_id)] : null,
         card ? ["Payee", payee] : null,
         p ? ["Status now", statusBadge(p.status)] : null,
         card ? ["Core decision", t(ACTIONS, card.core_decision)] : (c.core_decision ? ["Core decision", t(ACTIONS, c.core_decision)] : null),
@@ -1279,7 +1341,7 @@ const operator = {
       items.length ? h("ul", { class: "unscreened-list" }, items.map((x) => h("li", {},
         h("span", { class: "when" }, fmtTime(x.passed_at)),
         h("span", {}, h("strong", {}, money(x.amount, x.currency)), " → ", x.creditor_name || "—", " · ",
-          h("span", { class: "mono" }, x.customer_id), " · ", t(UNSCREENED.reasons, x.unscreened_reason)),
+          custLabel(x.customer_id), " · ", t(UNSCREENED.reasons, x.unscreened_reason)),
         h("span", { class: "small muted" }, x.undelivered ? UNSCREENED.outcomePending : x.outcome_reported ? UNSCREENED.outcomeSent
           : x.outcome_not_sent ? (UNSCREENED.notSent[x.outcome_not_sent] || x.outcome_not_sent) : (x.outcome_error || "")))))
         : h("p", { class: "muted small" }, UNSCREENED.empty));
@@ -1318,6 +1380,258 @@ function statusBadge(s) {
 }
 
 // ---------------------------------------------------------------------------
+// Play demo: the story played on the live stand by the app itself, through the same methods the presenter's
+// clicks call (client.setCustomer, applyTemplate, send, act, operator.select / assign / resolve). Every action
+// waits for its real result (at most PLAY_TIMEOUT_MS), then a pause to read the screen. Stop ends it after the
+// request in flight. ?play=1 starts it after the page loads.
+// ---------------------------------------------------------------------------
+
+const PLAY_STEPS = 5;
+const PLAY_READ_MS = 3000;       // to read a screen after its result
+const PLAY_QUESTIONS_MS = 4500;  // to read the questions and the picked answers before submitting
+const PLAY_BEAT_MS = 1200;       // between two actions on one screen (a form filled, a case opened)
+const PLAY_TIMEOUT_MS = 20000;   // one action and its result
+const PLAY_PASSING = new Set(["ALLOWED", "PASSED_UNSCREENED", "CONFIRMED"]);
+const PLAY_ALARMING = ["bank_police_support", "safe_or_new_account", "promised_income_or_recovery", "remote_access",
+  "online_only", "new_details_by_message"];
+const PLAY_ANSWERS = { called_by: "bank_police_support", purpose: "safe_or_new_account" };
+class PlayStop extends Error {}
+class PlayFail extends Error {}
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// Answers for the questions the service sent: the alarming option where the story has one (the call, the purpose),
+// else the first (neutral) option; if none of those exists, an alarming option in up to two questions.
+function playAnswers(qs) {
+  const ans = {};
+  let alarming = 0;
+  for (const q of qs) {
+    const opts = q.options || [], pref = PLAY_ANSWERS[q.question_id];
+    if (pref && opts.includes(pref)) { ans[q.question_id] = pref; alarming++; } else if (opts.length) ans[q.question_id] = opts[0];
+  }
+  if (!alarming) {
+    for (const q of qs) {
+      if (alarming >= 2) break;
+      const o = (q.options || []).find((x) => PLAY_ALARMING.includes(x));
+      if (o) { ans[q.question_id] = o; alarming++; }
+    }
+  }
+  return ans;
+}
+
+const play = {
+  running: false,
+  stopping: false,
+  caption: null,  // {n, title, text, tone: run | done | info | error}
+
+  say(n, title, text, tone) { this.caption = { n, title, text, tone: tone || "run" }; demo.render(); fitPhone(); },
+  stop() { if (this.running && !this.stopping) { this.stopping = true; demo.render(); } },
+  check() { if (this.stopping) throw new PlayStop(); },
+  async pause(ms) {
+    const end = Date.now() + ms;
+    while (Date.now() < end) { this.check(); await sleep(Math.min(150, end - Date.now())); }
+    this.check();
+  },
+  // One action: its own errors come back as "<what> failed: …"; no result within PLAY_TIMEOUT_MS is an error too.
+  async step(what, fn) {
+    this.check();
+    let timer;
+    try {
+      return await Promise.race([fn(), new Promise((_, rej) => {
+        timer = setTimeout(() => rej(new Error(DEMO.play.timeout(PLAY_TIMEOUT_MS / 1000))), PLAY_TIMEOUT_MS);
+      })]);
+    } catch (e) {
+      if (e instanceof PlayStop || e instanceof PlayFail) throw e;
+      throw new PlayFail(DEMO.play.failed(what, e.message));
+    } finally { clearTimeout(timer); }
+  },
+  // Poll until fn() gives something truthy; transient request errors are retried until the deadline.
+  async until(fn) {
+    const end = Date.now() + PLAY_TIMEOUT_MS;
+    let last = null;
+    while (Date.now() < end) {
+      this.check();
+      try { const v = await fn(); if (v) return v; } catch (e) { last = e; }
+      await sleep(400);
+    }
+    throw new Error(last ? last.message : DEMO.play.timeout(PLAY_TIMEOUT_MS / 1000));
+  },
+  // Side by side when the window is wide enough, else the tab the step is about.
+  show(v) {
+    const target = window.matchMedia("(max-width: 960px)").matches ? v : "both";
+    if (location.hash !== "#" + target) location.hash = target;
+    setView();
+  },
+
+  async start() {
+    if (this.running) return;
+    if (client.busy || operator.busy) { toast(DEMO.play.busy, true); return; }
+    this.running = true; this.stopping = false;
+    const saved = { hash: location.hash, filters: { ...operator.filters }, open: demo.open };
+    document.body.classList.add("demo-playing");
+    demo.open = false;  // folded strip: the phone stays in view
+    operator.filters = { status: "", kind: "", mine: false };  // the case must be visible in the queue
+    try {
+      await this.story();
+      this.say(0, DEMO.play.doneTitle, app.fake ? DEMO.play.doneFake : DEMO.play.done, "done");
+    } catch (e) {
+      if (e instanceof PlayStop) this.say(0, DEMO.play.stoppedTitle, DEMO.play.stopped, "info");
+      else this.say(0, DEMO.play.errorTitle, e instanceof PlayFail ? e.message : DEMO.play.failed(DEMO.play.title, e.message), "error");
+    } finally {
+      this.running = false; this.stopping = false;
+      document.body.classList.remove("demo-playing");
+      operator.filters = saved.filters;
+      demo.open = saved.open;
+      if (location.hash !== saved.hash) {
+        if (saved.hash) location.hash = saved.hash;
+        else history.replaceState(null, "", location.pathname + location.search);
+      }
+      setView();
+      demo.render(); fitPhone();
+    }
+  },
+
+  async customer(id) {
+    await this.step(DEMO.play.loading, () => this.until(() => !client.busy));
+    await this.step(DEMO.play.loading, () => client.setCustomer(id));
+    if (client.customerId !== id || !client.profile) throw new PlayFail(DEMO.play.noCustomer(id));
+  },
+  template(key) {
+    const tpl = ((client.profile && client.profile.templates) || []).find((x) => x.key === key);
+    if (!tpl || !tpl.available) throw new PlayFail(DEMO.play.noTemplate(tpl ? tpl.label : key, client.profile.name, tpl && tpl.reason));
+    client.applyTemplate(tpl);
+    return tpl;
+  },
+  // "Continue" on the phone; the decision of the service is the result.
+  async send(what) {
+    if (!client.formReady()) throw new PlayFail(DEMO.play.formNotReady(client.profile.name));
+    await this.step(what, async () => {
+      await client.send();
+      if (!client.payment) throw new Error(client.error || DEMO.play.noDecision);
+    });
+    return client.payment;
+  },
+  // The open case of this payment: an alarming answer first, else the held payment.
+  async findCase(pid) {
+    const v = await bankApi("GET", "/v1/payments/" + encodeURIComponent(pid));
+    let found = [];
+    for (const id of (v && v.case_ids) || []) {
+      try {
+        const d = await opApi("GET", "/v1/cases/" + encodeURIComponent(id));
+        if (d && d.case && d.case.status !== "RESOLVED") found.push(d.case);
+      } catch { /* not there yet */ }
+    }
+    if (!found.length) {
+      const page = await opApi("GET", "/v1/cases?limit=100");
+      found = ((page && page.items) || []).filter((c) => c.payment_id === pid && c.status !== "RESOLVED");
+    }
+    const best = found.find((c) => c.kind === "ALARMING_ANSWER") || found.find((c) => c.kind === "PAYMENT_HOLD") || found[0];
+    return best ? best.case_id : null;
+  },
+
+  async story() {
+    const P = DEMO.play;
+    const page = await this.step(P.loading, () => call("/demo/customers?" + new URLSearchParams({ q: "", limit: "100" }), "GET"));
+    const pinned = ((page && page.items) || []).filter((q) => q.pinned);
+    if (pinned.length < 2) throw new PlayFail(P.needPinned);
+
+    // 1. A usual payment passes.
+    this.say(1, P.t1, P.s1);
+    this.show("client");
+    await this.customer(pinned[0].customer_id);
+    this.template("usual");
+    await this.pause(PLAY_BEAT_MS);
+    let pay = await this.send(P.t1);
+    if (!PLAY_PASSING.has(pay.status)) throw new PlayFail(P.usualStopped(t(STATUS, pay.status)));
+    await this.pause(PLAY_READ_MS);
+
+    // 2. "Safe account" call to a fresh payee (a new one every run: step 4 puts the payee on the watchlist).
+    this.say(2, P.t2, P.s2);
+    const tpl = this.template("safe_account");
+    const np = await this.step(P.newPayee, () => call("/demo/new-payee?" + new URLSearchParams({ country: "CY", kind: "person" }), "GET"));
+    if (!np || !np.iban || !np.name) throw new PlayFail(P.failed(P.newPayee, P.noDecision));
+    client.fillPayee(np.name, np.iban, true);
+    // the template's story stays: the call and the pasted IBAN, its amount; only the payee is new
+    client.form.signals = { ...SIGNALS_OFF, ...((tpl.form && tpl.form.signals) || {}), payee_added_in_session: true };
+    client.form.vop = (tpl.form && tpl.form.vop) || "MATCH";
+    client.manual = { payee_added_in_session: true };
+    client.render();
+    await this.pause(PLAY_BEAT_MS);
+    pay = await this.send(P.t2);
+    if (PLAY_PASSING.has(pay.status) || pay.status === "WARNED") throw new PlayFail(P.letThrough);
+    await this.pause(PLAY_READ_MS);
+
+    // 3. Questions: the answers of someone coached by the caller.
+    const qs = (pay.can_answer && pay.show && pay.show.questions) || [];
+    if (pay.status === "HOLD" || !qs.length) {
+      this.say(3, P.t3, pay.status === "HOLD" ? P.s3held : P.s3none);
+      await this.pause(PLAY_READ_MS);
+    } else {
+      this.say(3, P.t3, P.s3);
+      client.answers = playAnswers(qs);
+      client.render();
+      const q = document.querySelector("#client fieldset.question");
+      if (q) q.scrollIntoView({ block: "start", behavior: "smooth" });
+      await this.pause(PLAY_QUESTIONS_MS);
+      await this.step(P.t3, () => client.act("answers"));
+      pay = client.payment;
+      if (!pay) throw new PlayFail(P.failed(P.t3, P.noDecision));
+      await this.pause(PLAY_READ_MS);
+    }
+    if (pay.status !== "HOLD") throw new PlayFail(P.notHeld(t(STATUS, pay.status)));
+
+    // 4. The operator confirms fraud: payment rejected, payee to the watchlist.
+    this.say(4, P.t4, P.s4);
+    this.show("operator");
+    const pid = pay.payment_id;
+    const caseId = await this.step(P.findCase, () => this.until(() => this.findCase(pid)));
+    await this.step(P.t4, () => operator.select(caseId));
+    const opened = operator.detail && operator.detail.case;
+    if (!opened || opened.case_id !== caseId) throw new PlayFail(P.failed(P.findCase, caseId));
+    await this.pause(PLAY_BEAT_MS);
+    if (opened.assignee !== operator.name) {
+      await this.step(P.take, () => operator.assign());
+      const c = operator.detail && operator.detail.case;
+      if (!c || c.case_id !== caseId || c.assignee !== operator.name) throw new PlayFail(P.failed(P.take, P.seeToast));
+      await this.pause(PLAY_BEAT_MS);
+    }
+    operator.decision = "fraud_confirmed";
+    operator.comment = P.comment;
+    operator.render(true);
+    await this.pause(PLAY_BEAT_MS);
+    await this.step(P.save, () => operator.resolve());
+    const done = operator.detail && operator.detail.case;
+    if (!done || done.case_id !== caseId || done.status !== "RESOLVED") throw new PlayFail(P.failed(P.save, P.seeToast));
+    await this.pause(PLAY_BEAT_MS);
+    this.show("client");
+    await this.step(P.t4, () => this.until(async () => {
+      await client.refreshNow();
+      return client.payment && client.payment.payment_id === pid && client.payment.status === "REJECTED";
+    }));
+    await this.pause(PLAY_READ_MS);
+
+    // 5. Network effect: another customer pays the same account, nothing suspicious about the payment itself.
+    if (app.fake) {
+      this.say(5, P.t5, P.s5fake, "info");
+      await this.pause(PLAY_READ_MS);
+      return;
+    }
+    this.say(5, P.t5, P.s5);
+    client.templateKey = null;  // a hand-filled form: no template is applied to the new customer
+    await this.customer(pinned[1].customer_id);
+    Object.assign(client.form, { name: np.name, iban: np.iban, amount: "250", ref: "", type: "SEPA_CT", vop: "MATCH", scenario: "" });
+    client.form.signals = { ...SIGNALS_OFF };
+    client.manual = { payee_added_in_session: true };  // no signals at all, not even "payee added just now"
+    client.render();
+    await this.pause(PLAY_BEAT_MS);
+    pay = await this.send(P.t5);
+    if (PLAY_PASSING.has(pay.status)) throw new PlayFail(P.secondPassed);
+    if (!((pay.show && pay.show.reasons) || []).some((r) => r && r.code === "PAYEE_ON_WATCHLIST"))
+      throw new PlayFail(P.notWatchlist(t(STATUS, pay.status)));
+    await this.pause(PLAY_READ_MS);
+  },
+};
+
+// ---------------------------------------------------------------------------
 // Start
 // ---------------------------------------------------------------------------
 
@@ -1344,7 +1658,8 @@ function statusBadge(s) {
   if (window.ResizeObserver) new ResizeObserver(fitPhone).observe($("#client-pane"));
   window.addEventListener("resize", fitPhone);
   setView();
-  demoState(qp.get("demo_state"));
+  await demoState(qp.get("demo_state")).catch((e) => console.error(e));
+  if (qp.get("play") === "1") play.start();
 })();
 
 // Screenshots only, and only with the fake guard (DEMO_FAKE=1): ?demo_state=warn|challenge|cooling_off|hold|allow|
