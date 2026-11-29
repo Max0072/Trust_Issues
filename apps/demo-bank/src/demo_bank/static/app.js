@@ -28,14 +28,53 @@ function h(tag, attrs, ...children) {
 }
 const $ = (sel) => document.querySelector(sel);
 
+// Motion. The screens are rebuilt from scratch on every render (polls, busy flags), so an entrance must not replay
+// on each rebuild: an element animates only when the key of its slot changed (a new screen, a new case, another
+// pick). A rebuild inside the animation window gets the class again with --elapsed, a negative delay that resumes
+// the animation where the previous node left it; after the window a rebuild is static.
+const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+const motion = {
+  keys: {}, at: {},
+  // ms since the slot's key last changed; Infinity when it did not change (or, quiet, on its first sighting)
+  age(slot, key, quiet) {
+    const now = performance.now();
+    if (!(slot in this.keys)) { this.keys[slot] = key; this.at[slot] = quiet ? -Infinity : now; }
+    else if (this.keys[slot] !== key) { this.keys[slot] = key; this.at[slot] = now; }
+    return now - this.at[slot];
+  },
+  // the value changed without a render that should show it (typing): remember it, no animation
+  note(slot, key) { if (slot in this.keys && this.keys[slot] !== key) { this.keys[slot] = key; this.at[slot] = -Infinity; } },
+  enter(el, slot, key, opts) {
+    const o = opts || {}, dt = this.age(slot, key, o.quiet);
+    if (el && !reducedMotion.matches && dt < (o.window || 800)) {
+      el.classList.add(o.cls || "enter");
+      el.style.setProperty("--elapsed", Math.round(dt) + "ms");
+    }
+    return el;
+  },
+  // the picked one of a group (customer, scenario, speed, decision): it takes its highlight with a short fade
+  pick(el, slot, key, on) { return on ? this.enter(el, slot, key, { quiet: true, cls: "picked", window: 300 }) : el; },
+  // replay a one-off animation on a node that stays (amount filled by a shortcut)
+  replay(el, cls) {
+    if (!el || reducedMotion.matches) return;
+    el.classList.remove(cls); void el.offsetWidth; el.classList.add(cls);
+  },
+  scroll(el, block) { if (el) el.scrollIntoView({ block: block || "nearest", behavior: reducedMotion.matches ? "auto" : "smooth" }); },
+};
+const pick = (el, slot, key, on) => motion.pick(el, slot, key, on);
+
 let toastTimer;
 function toast(msg, isError) {
   const el = $("#toast");
   el.textContent = msg;
   el.className = "toast" + (isError ? " error" : "");
-  el.hidden = false;
+  if (el.hidden) { el.hidden = false; void el.offsetWidth; }
+  el.classList.add("show");
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => (el.hidden = true), 4000);
+  toastTimer = setTimeout(() => {
+    el.classList.remove("show");
+    toastTimer = setTimeout(() => (el.hidden = true), 240);
+  }, 4000);
 }
 
 class ApiError extends Error {
@@ -121,18 +160,54 @@ async function pollHealth() {
   setTimeout(pollHealth, 10000);
 }
 
+let currentView = null;
 function setView() {
   const view = (location.hash || "#client").slice(1);
   const v = ["client", "operator", "both"].includes(view) ? view : "client";
-  $("#layout").className = "layout view-" + v;
-  document.querySelectorAll(".switch a").forEach((a) => {
-    a.classList.toggle("active", a.dataset.view === v);
-    a.setAttribute("aria-selected", a.dataset.view === v ? "true" : "false");
-  });
-  operator.active = v !== "client";
-  if (operator.active) operator.refresh();
-  fitPhone();
+  const prev = currentView;
+  currentView = v;
+  const apply = () => {
+    $("#layout").className = "layout view-" + v;
+    document.querySelectorAll(".switch a").forEach((a) => {
+      a.classList.toggle("active", a.dataset.view === v);
+      a.setAttribute("aria-selected", a.dataset.view === v ? "true" : "false");
+    });
+    operator.active = v !== "client";
+    if (operator.active) operator.refresh();
+    fitPhone();
+  };
+  if (!prev || prev === v) { apply(); return; }
+  // the phone stays on screen (client ↔ side by side): it glides to its new place; a pane that appears fades in
+  if (prev !== "operator" && v !== "operator") flipPhone(apply); else apply();
+  const shown = { client: ["#client-pane"], operator: ["#operator-pane"], both: ["#client-pane", "#operator-pane"] };
+  shown[v].filter((s) => !shown[prev].includes(s)).forEach((s) => motion.replay($(s), "pane-in"));
 }
+
+// FLIP: measure the device, change the layout, then play the device from where it was to where it is now
+// (transform only). Same proportions → one scale; only the height changed → it slides, centre to centre.
+function flipPhone(change) {
+  const dev = $("#client-pane .device");
+  const visible = dev && dev.offsetParent && !reducedMotion.matches && !window.matchMedia("(max-width: 480px)").matches;
+  const a = visible ? dev.getBoundingClientRect() : null;
+  if (dev) dev.getAnimations().forEach((x) => x.cancel());
+  change();
+  if (!a || !dev.offsetParent) return;
+  const b = dev.getBoundingClientRect();
+  if (!b.width || !b.height) return;
+  const sx = a.width / b.width, sy = a.height / b.height;
+  let from;
+  if (Math.abs(sx - sy) < 0.02) {
+    if (Math.abs(a.left - b.left) < 1 && Math.abs(a.top - b.top) < 1 && Math.abs(sx - 1) < 0.005) return;
+    from = `translate(${a.left - b.left}px, ${a.top - b.top}px) scale(${sx})`;
+  } else {
+    const dx = (a.left + a.width / 2) - (b.left + b.width / 2), dy = (a.top + a.height / 2) - (b.top + b.height / 2);
+    if (Math.abs(dx) < 1 && Math.abs(dy) < 1) return;
+    from = `translate(${dx}px, ${dy}px)`;
+  }
+  dev.style.transformOrigin = "0 0";
+  dev.animate([{ transform: from }, { transform: "none" }], { duration: 300, easing: "cubic-bezier(.2, .7, .2, 1)" });
+}
+const fitPhoneSmooth = () => flipPhone(fitPhone);
 
 // Layout only: the phone is a device of fixed proportions (390 px screen, up to 844 px tall) that always fits
 // the window. On low windows it gets a bit shorter (down to 720 px), then the whole device is zoomed out.
@@ -212,7 +287,9 @@ const client = {
     if (this.payment) demo.track(this.payment);
     const view = this.payment ? this.stateView() : this.error ? this.errorView()
       : this.picker ? this.pickerView() : this.formView();
-    root.replaceChildren(this.header(), view);
+    // a new screen (another state, the form of another customer) comes in; the same one re-rendered stays still
+    motion.enter(view, "screen", this.screenKey() + "|" + this.customerId);
+    root.replaceChildren(motion.enter(this.header(), "head", this.customerId, { quiet: true }), view);
     // the same screen re-rendered (busy, poll): keep where the user was in it
     const sc = root.querySelector(".screen-scroll");
     if (sc && keepScroll && this.lastScreen === this.screenKey()) sc.scrollTop = top;
@@ -285,7 +362,8 @@ const client = {
   setAmount(v) {
     this.form.amount = String(v);
     const el = $("#f-amount");
-    if (el) el.value = formatAmount(this.form.amount);
+    if (el) { el.value = formatAmount(this.form.amount); motion.replay(el.closest(".amount-line"), "swap"); }
+    motion.note("amount", this.form.amount);
     this.syncContinue();
   },
 
@@ -337,6 +415,7 @@ const client = {
   },
   onIban(v) {
     this.form.iban = v;
+    motion.note("payee", normIban(v));
     if (this.detachTemplate(v)) {
       // the speed row may change (a "Demo Bank transfer" template): redraw, keep typing in the same field
       const focused = document.activeElement && document.activeElement.id;
@@ -370,21 +449,25 @@ const client = {
               h("span", { class: "account-name" }, p && p.account ? p.account.name : "—"),
               p && p.account && p.account.iban_last4 ? h("span", { class: "account-iban" }, "•••• " + p.account.iban_last4) : null)),
           // "To" suggests the customer's real payees (from the bank's data): picking one fills the IBAN
-          row("f-name", "To", h("input", { id: "f-name", required: true, maxlength: 140, value: f.name, list: "f-payees",
+          // a payee put in by a template or a tap fades in; typing does not (motion.note in onIban)
+          motion.enter(row("f-name", "To", h("input", { id: "f-name", required: true, maxlength: 140, value: f.name, list: "f-payees",
             autocomplete: "off", placeholder: "Payee name", oninput: (e) => this.onName(e.target.value) })),
+            "payee", normIban(f.iban), { quiet: true, cls: "swap", window: 300 }),
           h("datalist", { id: "f-payees" }, ((p && p.payees) || []).filter((q) => !q.own_account).map((q) =>
             h("option", { value: q.name, label: formatIban(q.iban) + " · " + DEMO.payments(q.payments) }))),
-          row("f-iban", "IBAN", h("input", { id: "f-iban", class: "iban", required: true, maxlength: 42, value: formatIban(f.iban),
+          motion.enter(row("f-iban", "IBAN", h("input", { id: "f-iban", class: "iban", required: true, maxlength: 42, value: formatIban(f.iban),
             autocomplete: "off", autocapitalize: "characters", spellcheck: "false", placeholder: "CY17 0020 0128 …",
-            oninput: (e) => { reformat(e.target, formatIban, /[A-Za-z0-9]/); this.onIban(e.target.value); } }))),
+            oninput: (e) => { reformat(e.target, formatIban, /[A-Za-z0-9]/); this.onIban(e.target.value); } })),
+            "payee", normIban(f.iban), { cls: "swap", window: 300 })),
         this.recentView(),
         h("label", { class: "amount", for: "f-amount" },
           h("span", { class: "sr-only" }, "Amount in euro"),
-          h("span", { class: "amount-line" },
+          motion.enter(h("span", { class: "amount-line" },
             h("span", { class: "cur", "aria-hidden": "true" }, "€"),
             h("input", { id: "f-amount", required: true, inputmode: "decimal", autocomplete: "off", placeholder: "0",
               value: formatAmount(f.amount),
-              oninput: (e) => { reformat(e.target, formatAmount, /[0-9.]/); f.amount = e.target.value.replace(/,/g, ""); this.syncContinue(); } })),
+              oninput: (e) => { reformat(e.target, formatAmount, /[0-9.]/); f.amount = e.target.value.replace(/,/g, ""); motion.note("amount", f.amount); this.syncContinue(); } })),
+            "amount", f.amount, { quiet: true, cls: "swap", window: 300 }),
           h("span", { class: "amount-hint" + (this.overBalance() ? " over" : ""), "aria-live": "polite" }, this.amountHint())),
         h("div", { class: "rows" },
           row("f-ref", "Reference", h("input", { id: "f-ref", maxlength: 140, value: f.ref, oninput: set("ref"),
@@ -392,11 +475,15 @@ const client = {
         internal
           ? h("div", { class: "seg seg-fixed" }, h("span", { class: "seg-btn", "aria-current": "true" }, "Demo Bank transfer"))
           : h("div", { class: "seg", role: "radiogroup", "aria-label": "Speed" },
-            SPEEDS.map(([v, title]) => h("button", { type: "button", class: "seg-btn", role: "radio",
-              "aria-checked": f.type === v ? "true" : "false", onclick: () => { f.type = v; this.render(); } }, title))),
+            SPEEDS.map(([v, title]) => {
+              const b = h("button", { type: "button", class: "seg-btn", role: "radio",
+                "aria-checked": f.type === v ? "true" : "false", onclick: () => { f.type = v; this.render(); } }, title);
+              return f.type === v ? motion.enter(b, "speed", v, { quiet: true, cls: "picked", window: 300 }) : b;
+            })),
         h("p", { class: "seg-note" }, internal ? "Between Demo Bank accounts — arrives instantly" : cur[2])),
       h("div", { class: "screen-actions" },
-        h("button", { class: "btn", type: "submit", disabled: this.busy || !this.formReady() }, this.busy ? "Checking…" : "Continue")));
+        h("button", { class: "btn" + (this.busy ? " is-busy" : ""), type: "submit", disabled: this.busy || !this.formReady() },
+          this.busy ? "Checking…" : "Continue")));
   },
 
   // Under "To": the last payees this customer paid (from the bank's data); a tap fills the name and IBAN.
@@ -582,6 +669,7 @@ const client = {
   async act(op) {
     const id = this.payment.payment_id;
     this.busy = true;
+    this.busyOp = op;  // which button shows the spinner
     this.render();
     try {
       if (op === "review") {
@@ -604,6 +692,7 @@ const client = {
       if (e.status === 409) this.refreshNow();
     } finally {
       this.busy = false;
+      this.busyOp = null;
       this.render();
       this.schedulePoll();
     }
@@ -630,7 +719,8 @@ const client = {
       ? h("ul", { class: "reasons" }, reasons.map((r) => h("li", { title: r.code || "" }, r.text))) : null;
     const summary = h("div", { class: "summary" },
       h("span", { class: "muted" }, "To " + (sent.name || "payee")), h("span", { class: "amt" }, money(sent.amount, sent.currency)));
-    const btn = (label, op, cls) => h("button", { class: "btn " + (cls || ""), disabled: this.busy, onclick: () => this.act(op) }, label);
+    const btn = (label, op, cls) => h("button", { class: "btn " + (cls || "") + (this.busy && this.busyOp === op ? " is-busy" : ""),
+      "data-op": op, disabled: this.busy, onclick: () => this.act(op) }, label);
     const newBtn = h("button", { class: "btn", onclick: () => this.reset() }, "New transfer");
     const state = (tone, icon, title, text, body, actions) => screenView(tone, icon, title, text, body, actions);
     const questions = p.can_answer && (s.questions || []).length ? this.questionsView(s.questions) : null;
@@ -702,11 +792,21 @@ zeroHandlers["client-refresh"] = () => client.refreshNow();
 // and payee, notes, questions) scrolling inside the phone, and the actions pinned to the bottom of the screen.
 function screenView(tone, icon, title, text, body, actions) {
   const acts = (actions || []).filter(Boolean);
-  return h("div", { class: "screen tone-" + tone },
-    h("div", { class: "screen-scroll" },
-      h("div", { class: "state", role: "status" },
-        h("div", { class: "state-icon", "aria-hidden": "true" }, icon), h("h2", {}, title), text ? h("p", {}, text) : null),
-      body),
+  const scroll = h("div", { class: "screen-scroll" },
+    h("div", { class: "state", role: "status" },
+      h("div", { class: "state-icon", "aria-hidden": "true" }, icon), h("h2", {}, title), text ? h("p", {}, text) : null),
+    body);
+  // the order things come in when the screen enters (CSS .screen.enter .rise): title and text, then each reason,
+  // the amount, notes, each question; the icon has its own, slightly later, entrance
+  let i = 0;
+  const rise = (el) => { el.classList.add("rise"); el.style.setProperty("--i", String(Math.min(i++, 9))); };
+  for (const el of scroll.children) {
+    if (el.classList.contains("state")) [...el.children].filter((c) => !c.classList.contains("state-icon")).forEach(rise);
+    else if (el.classList.contains("reasons")) [...el.children].forEach(rise);
+    else if (el.querySelector(":scope > fieldset.question")) [...el.children].forEach(rise);
+    else rise(el);
+  }
+  return h("div", { class: "screen tone-" + tone }, scroll,
     acts.length ? h("div", { class: "screen-actions" }, acts) : null);
 }
 
@@ -835,11 +935,14 @@ const demo = {
       play.running ? (play.stopping ? DEMO.play.stopping : DEMO.play.stop) : DEMO.play.start);
     const toggle = h(compact ? "button" : "div", compact
       ? { type: "button", class: "demo-head", "aria-expanded": open ? "true" : "false",
-          onclick: () => { this.open = !this.open; this.render(); fitPhone(); } }
+          onclick: () => { this.open = !this.open; this.render(); fitPhoneSmooth(); } }
       : { class: "demo-head" },
       h("span", { class: "demo-dot", "aria-hidden": "true" }),
       h("span", { class: "demo-title" }, DEMO.title),
-      compact ? h("span", { class: "demo-now" }, [p ? p.name : null, tpl ? tpl.label : null].filter(Boolean).join(" · ")) : null,
+      compact ? (() => {
+        const now = [p ? p.name : null, tpl ? tpl.label : null].filter(Boolean).join(" · ");
+        return motion.enter(h("span", { class: "demo-now" }, now), "demo-now", now, { quiet: true, cls: "swap", window: 300 });
+      })() : null,
       compact ? h("span", { class: "demo-chev", "aria-hidden": "true" }) : h("span", { class: "demo-sub" }, DEMO.sub),
       compact ? null : playBtn);
     const head = compact ? h("div", { class: "demo-headrow" }, toggle, playBtn) : toggle;
@@ -866,12 +969,13 @@ const demo = {
   captionView() {
     const c = play.caption;
     if (!c) return null;
-    return h("div", { class: "demo-caption tone-" + c.tone, role: "status", "aria-live": "polite" },
+    // the box stays, its words change: the new step fades in (only when the step changed, not on every render)
+    return motion.enter(h("div", { class: "demo-caption tone-" + c.tone + (play.running ? " running" : ""), role: "status", "aria-live": "polite" },
       h("div", { class: "demo-caption-head" },
         h("strong", {}, c.n ? DEMO.play.step(c.n, PLAY_STEPS, c.title) : c.title),
         play.running ? null : h("button", { type: "button", class: "demo-caption-x", "aria-label": DEMO.play.dismiss,
-          onclick: () => { play.caption = null; this.render(); fitPhone(); } }, "×")),
-      h("p", {}, c.text));
+          onclick: () => { play.caption = null; this.render(); fitPhoneSmooth(); } }, "×")),
+      h("p", {}, c.text)), "caption", [c.n, c.title, c.text, c.tone].join("|"), { window: 400 });
   },
 
   // A folded section of the remote: closed by default, its open state is remembered.
@@ -889,11 +993,12 @@ const demo = {
   // GET /demo/customers (the bank's database).
   customersView() {
     const pg = this.page, items = pg.items || [];
+    motion.age("crow", client.customerId, true);
     const search = h("input", { id: "demo-search", class: "demo-search", type: "search", placeholder: DEMO.search,
       value: this.query, "aria-label": DEMO.search, autocomplete: "off",
       oninput: (e) => { clearTimeout(this.searchTimer); const v = e.target.value; this.searchTimer = setTimeout(() => this.loadCustomers(v), 200); } });
-    const row = (q) => h("button", { type: "button", role: "radio", class: "demo-crow" + (q.pinned ? " pinned" : ""),
-      title: q.full_name + " · " + q.customer_id,
+    const row = (q) => pick(h("button", { type: "button", role: "radio", class: "demo-crow" + (q.pinned ? " pinned" : ""),
+      title: q.full_name + " · " + q.customer_id, "data-customer": q.customer_id,
       "aria-checked": q.customer_id === client.customerId ? "true" : "false", onclick: () => client.setCustomer(q.customer_id) },
       h("span", { class: "demo-crow-main" },
         h("strong", {}, q.full_name),
@@ -901,7 +1006,7 @@ const demo = {
       h("span", { class: "demo-crow-side" },
         h("span", { class: "demo-crow-bal" }, q.balance == null ? "—" : money(q.balance, q.currency).replace(/\.\d\d$/, "")),
         h("small", {}, h("span", { class: "demo-seg-tag" + (q.segment === "SME" ? " sme" : "") }, DEMO.segment(q.segment)),
-          " · " + DEMO.payeesN(q.payees))));
+          " · " + DEMO.payeesN(q.payees)))), "crow", q.customer_id, q.customer_id === client.customerId);
     const pinned = items.filter((q) => q.pinned), rest = items.filter((q) => !q.pinned);
     const list = items.length
       ? h("div", { class: "demo-clist", role: "radiogroup", "aria-label": DEMO.customer },
@@ -994,19 +1099,20 @@ const demo = {
   // Templates applied to the selected customer; one their data can't fill is greyed out with the reason.
   scenariosView() {
     const p = client.persona(), cur = client.templateKey;
+    motion.age("scn", cur, true);  // no scenario is a state too: picking the same one again shows the pick
     const list = ((p && p.templates) || []).map((tpl) => {
       if (!tpl.available) return h("button", { type: "button", class: "demo-scn off", disabled: true, title: tpl.reason || "" },
         h("span", { class: "demo-scn-top" }, h("strong", {}, tpl.label)),
         h("span", { class: "demo-scn-flags off" }, tpl.reason || ""));
       const fm = tpl.form, sig = fm.signals || {};
       const risky = !client.payeeStatus(fm.iban).known || SIGNAL_KEYS.some((k) => k !== "payee_added_in_session" && sig[k]);
-      return h("button", { type: "button", class: "demo-scn" + (cur === tpl.key ? " active" : ""),
+      return pick(h("button", { type: "button", class: "demo-scn" + (cur === tpl.key ? " active" : ""), "data-template": tpl.key,
         "aria-pressed": cur === tpl.key ? "true" : "false", onclick: () => client.applyTemplate(tpl) },
         h("span", { class: "demo-scn-top" },
           h("strong", {}, tpl.label),
           h("small", {}, money(fm.amount, "EUR").replace(/\.00$/, ""))),
         h("span", { class: "demo-scn-payee" }, fm.name),
-        h("span", { class: "demo-scn-flags" + (risky ? " risky" : "") }, templateFlags(tpl)));
+        h("span", { class: "demo-scn-flags" + (risky ? " risky" : "") }, templateFlags(tpl))), "scn", tpl.key, cur === tpl.key);
     });
     const noAcc = p && !p.account ? h("p", { class: "demo-hint" }, DEMO.noAccount) : null;
     return h("section", { class: "demo-sec" }, h("h3", {}, DEMO.scenarios, h("span", { class: "demo-h3-hint" }, " · " + DEMO.scenariosHint)),
@@ -1161,6 +1267,7 @@ const operator = {
   },
 
   async assign() {
+    this.busyOp = "assign";
     await this.run(() => opApi("POST", `/v1/cases/${encodeURIComponent(this.selectedId)}/assign`, { assignee: this.name }),
       "Case is yours.");
   },
@@ -1168,6 +1275,7 @@ const operator = {
   async resolve() {
     if (!this.decision) { toast("Pick a decision first.", true); return; }
     const body = { decision: this.decision, comment: this.comment.trim() };
+    this.busyOp = "resolve";
     await this.run(async () => {
       const r = await opApi("POST", `/v1/cases/${encodeURIComponent(this.selectedId)}/resolve`, body);
       this.decision = null; this.comment = "";
@@ -1181,7 +1289,7 @@ const operator = {
     this.busy = true; this.render(true);
     try { const msg = await fn(); toast(typeof msg === "string" ? msg : okMsg); }
     catch (e) { toast(e.message, true); }
-    finally { this.busy = false; await this.refresh(); this.render(true); }
+    finally { this.busy = false; this.busyOp = null; await this.refresh(); this.render(true); }
   },
 
   render(force) {
@@ -1194,8 +1302,27 @@ const operator = {
     if (!force && listKey === this.lastList && cardKey === this.lastCard) return;
     if (!force && typing) return; // don't wipe what the operator is typing; next tick will catch up
     this.lastList = listKey; this.lastCard = cardKey;
+    // a rebuild keeps where the queue and the open case were scrolled to (another case opens at its top)
+    const oldQ = root.querySelector(".queue"), oldC = root.querySelector(".card");
+    const qTop = oldQ ? oldQ.scrollTop : 0, cTop = oldC && this.renderedId === this.selectedId ? oldC.scrollTop : 0;
     root.replaceChildren(...[this.head(), this.unscreenedBanner(),
       h("div", { class: "console-body" }, this.queue(), this.card()), ...this.foot()].filter(Boolean));
+    const q = root.querySelector(".queue"), c = root.querySelector(".card");
+    if (q) q.scrollTop = qTop;
+    if (c) c.scrollTop = cTop;
+    this.renderedId = this.selectedId;
+  },
+
+  // A case the queue has not shown before comes in with a short highlight. The queue on first load, and old cases
+  // that a filter brings into view, stay still.
+  seen: null,
+  isNew(c) {
+    if (!this.seen) return Infinity;
+    if (!this.seen.has(c.case_id)) {
+      const fresh = Date.now() - new Date(c.created_at).getTime() < 120000;
+      this.seen.set(c.case_id, fresh ? performance.now() : -Infinity);
+    }
+    return performance.now() - this.seen.get(c.case_id);
   },
 
   // Core down (guard /healthz core_link): payments pass without fraud checks and create no cases.
@@ -1228,17 +1355,25 @@ const operator = {
 
   queue() {
     const head = h("div", { class: "queue-head" }, `Cases · ${this.total}`);
+    const firstLoad = !this.seen;
+    if (firstLoad) this.seen = new Map(this.cases.map((c) => [c.case_id, -Infinity]));
     if (!this.cases.length) return h("div", { class: "queue" }, head, h("div", { class: "empty" },
       h("div", { class: "empty-icon", "aria-hidden": "true" }, "✓"), h("strong", {}, "No cases."),
       h("span", { class: "small" }, "Send a risky transfer from the client screen.")));
-    return h("div", { class: "queue" }, head, this.cases.map((c) =>
-      h("div", { class: "queue-item" + (c.case_id === this.selectedId ? " selected" : "") + (c.status === "RESOLVED" ? " resolved" : ""),
-        onclick: () => this.select(c.case_id), role: "button", tabindex: "0",
+    return h("div", { class: "queue" }, head, this.cases.map((c) => {
+      const el = h("div", { class: "queue-item" + (c.case_id === this.selectedId ? " selected" : "") + (c.status === "RESOLVED" ? " resolved" : ""),
+        onclick: () => this.select(c.case_id), role: "button", tabindex: "0", "data-case": c.case_id,
         onkeydown: (e) => { if (e.key === "Enter") this.select(c.case_id); } },
         h("span", { class: "title" }, t(CASE_KINDS, c.kind)),
         h("span", {}, kindBadge(c)),
         h("span", { class: "meta" }, caseLine(c)),
-        h("span", { class: "meta" }, [`P${c.priority}`, t(CASE_STATUS, c.status), c.assignee ? "· " + c.assignee : "", "· " + ago(c.created_at)].join(" ")))));
+        // the status line fades when the case moves on (Open → In progress → Resolved)
+        motion.enter(h("span", { class: "meta" }, [`P${c.priority}`, t(CASE_STATUS, c.status), c.assignee ? "· " + c.assignee : "", "· " + ago(c.created_at)].join(" ")),
+          "qstatus:" + c.case_id, c.status + "|" + (c.assignee || ""), { quiet: true, cls: "swap", window: 300 }));
+      const dt = this.isNew(c);
+      if (dt < 1800 && !reducedMotion.matches) { el.classList.add("arrive"); el.style.setProperty("--elapsed", Math.round(dt) + "ms"); }
+      return el;
+    }));
   },
 
   card() {
@@ -1254,7 +1389,8 @@ const operator = {
     const parts = [
       h("div", { class: "card-head" },
         h("div", {}, h("h2", {}, t(CASE_KINDS, c.kind) + " · " + c.case_id), h("div", { class: "muted small" }, caseLine(c))),
-        h("div", { class: "badges" }, kindBadge(c), statusBadge(c.status))),
+        h("div", { class: "badges" }, kindBadge(c),
+          motion.enter(statusBadge(c.status), "cstatus:" + c.case_id, c.status, { quiet: true, cls: "swap", window: 300 }))),
       h("h3", {}, "Case"),
       kv([["Priority", "P" + c.priority], ["Status", t(CASE_STATUS, c.status)], ["Assignee", c.assignee || "nobody"],
         ["Opened", fmtTime(c.created_at)], ["Event time", fmtTime(c.event_time)],
@@ -1271,7 +1407,7 @@ const operator = {
         ["Amount", card ? money(card.amount, card.currency) : money(c.amount, c.currency)],
         card ? ["Customer", custLabel(card.customer_id)] : null,
         card ? ["Payee", payee] : null,
-        p ? ["Status now", statusBadge(p.status)] : null,
+        p ? ["Status now", motion.enter(statusBadge(p.status), "pstatus:" + p.payment_id, p.status, { quiet: true, cls: "swap", window: 300 })] : null,
         card ? ["Core decision", t(ACTIONS, card.core_decision)] : (c.core_decision ? ["Core decision", t(ACTIONS, c.core_decision)] : null),
         card ? ["Applied", t(ACTIONS, card.applied_action) + (card.mode === "SHADOW" ? " (shadow)" : "")] : null,
         card && card.confirm_from ? ["Can confirm from", fmtTime(card.confirm_from)] : null,
@@ -1314,22 +1450,27 @@ const operator = {
         r.comment ? h("div", { class: "small", style: "margin-top:4px" }, "“" + r.comment + "”") : null));
     } else {
       const mine = c.assignee === this.name;
+      const spin = (op) => (this.busy && this.busyOp === op ? " is-busy" : "");
       if (!mine) parts.push(h("div", { style: "margin-bottom:10px" },
-        h("button", { class: "btn btn-sm", disabled: this.busy, onclick: () => this.assign() }, c.assignee ? `Take over from ${c.assignee}` : "Take case")));
+        h("button", { class: "btn btn-sm" + spin("assign"), "data-op": "assign", disabled: this.busy, onclick: () => this.assign() },
+          c.assignee ? `Take over from ${c.assignee}` : "Take case")));
+      motion.age("decision", this.selectedId + ":" + this.decision, true);
       parts.push(h("div", { class: "decisions" }, (DECISIONS_BY_KIND[c.kind] || []).map((d) =>
-        h("button", { class: "decision" + (this.decision === d ? " active" : ""), type: "button",
-          onclick: () => { this.decision = d; this.render(true); } }, t(DECISIONS, d)))));
+        pick(h("button", { class: "decision" + (this.decision === d ? " active" : ""), type: "button", "data-decision": d,
+          onclick: () => { this.decision = d; this.render(true); } }, t(DECISIONS, d)), "decision", this.selectedId + ":" + d, this.decision === d))));
       if (c.kind === "REVIEW_REQUEST") parts.push(h("p", { class: "muted small" },
         "Call the client first. Scammers coach victims to push support — never release just because they insist."));
       parts.push(h("div", { class: "field" },
         h("textarea", { rows: 3, maxlength: 2000, placeholder: "Comment (what you checked, who you spoke to)",
           oninput: (e) => { this.comment = e.target.value; } }, this.comment)));
-      parts.push(h("button", { class: "btn btn-sm", disabled: this.busy || !this.decision, onclick: () => this.resolve() }, "Save decision"));
+      parts.push(h("button", { class: "btn btn-sm" + spin("resolve"), "data-op": "resolve", disabled: this.busy || !this.decision,
+        onclick: () => this.resolve() }, "Save decision"));
     }
 
     parts.push(h("h3", {}, "Case activity"));
     parts.push(logList(this.caseLog, false));
-    return h("div", { class: "card" }, parts);
+    // another case opened: its content fades in; the same case re-rendered (poll, busy) stays still
+    return motion.enter(h("div", { class: "card" }, parts), "card", this.selectedId, { window: 400 });
   },
 
   foot() {
@@ -1387,9 +1528,10 @@ function statusBadge(s) {
 // ---------------------------------------------------------------------------
 
 const PLAY_STEPS = 5;
-const PLAY_READ_MS = 3000;       // to read a screen after its result
-const PLAY_QUESTIONS_MS = 4500;  // to read the questions and the picked answers before submitting
+const PLAY_READ_MS = 3400;       // to read a screen after its result (its entrance takes ~0.6 s of it)
+const PLAY_QUESTIONS_MS = 5200;  // to read the questions and pick the answers one by one before submitting
 const PLAY_BEAT_MS = 1200;       // between two actions on one screen (a form filled, a case opened)
+const PLAY_POINT_MS = 650;       // what is about to be pressed is highlighted this long first
 const PLAY_TIMEOUT_MS = 20000;   // one action and its result
 const PLAY_PASSING = new Set(["ALLOWED", "PASSED_UNSCREENED", "CONFIRMED"]);
 const PLAY_ALARMING = ["bank_police_support", "safe_or_new_account", "promised_income_or_recovery", "remote_access",
@@ -1423,7 +1565,16 @@ const play = {
   stopping: false,
   caption: null,  // {n, title, text, tone: run | done | info | error}
 
-  say(n, title, text, tone) { this.caption = { n, title, text, tone: tone || "run" }; demo.render(); fitPhone(); },
+  say(n, title, text, tone) { this.caption = { n, title, text, tone: tone || "run" }; demo.render(); fitPhoneSmooth(); },
+  // Presentation only: before the show presses something, the viewer sees what (a soft ring, scrolled into view).
+  // Nothing waits on it; what is not on screen (a folded panel) is skipped without a pause.
+  async point(el) {
+    this.check();
+    if (!el || !el.isConnected || !el.offsetParent) return;
+    motion.scroll(el);
+    el.classList.add("play-point");
+    try { await this.pause(PLAY_POINT_MS); } finally { el.classList.remove("play-point"); }
+  },
   stop() { if (this.running && !this.stopping) { this.stopping = true; demo.render(); } },
   check() { if (this.stopping) throw new PlayStop(); },
   async pause(ms) {
@@ -1486,12 +1637,13 @@ const play = {
         else history.replaceState(null, "", location.pathname + location.search);
       }
       setView();
-      demo.render(); fitPhone();
+      demo.render(); fitPhoneSmooth();
     }
   },
 
   async customer(id) {
     await this.step(DEMO.play.loading, () => this.until(() => !client.busy));
+    await this.point(document.querySelector(`#demo .demo-crow[data-customer="${CSS.escape(id)}"]`));
     await this.step(DEMO.play.loading, () => client.setCustomer(id));
     if (client.customerId !== id || !client.profile) throw new PlayFail(DEMO.play.noCustomer(id));
   },
@@ -1504,6 +1656,7 @@ const play = {
   // "Continue" on the phone; the decision of the service is the result.
   async send(what) {
     if (!client.formReady()) throw new PlayFail(DEMO.play.formNotReady(client.profile.name));
+    await this.point($("#client .screen-actions .btn[type=submit]"));
     await this.step(what, async () => {
       await client.send();
       if (!client.payment) throw new Error(client.error || DEMO.play.noDecision);
@@ -1538,6 +1691,7 @@ const play = {
     this.say(1, P.t1, P.s1);
     this.show("client");
     await this.customer(pinned[0].customer_id);
+    await this.point(document.querySelector('#demo .demo-scn[data-template="usual"]'));
     this.template("usual");
     await this.pause(PLAY_BEAT_MS);
     let pay = await this.send(P.t1);
@@ -1546,6 +1700,7 @@ const play = {
 
     // 2. "Safe account" call to a fresh payee (a new one every run: step 4 puts the payee on the watchlist).
     this.say(2, P.t2, P.s2);
+    await this.point(document.querySelector('#demo .demo-scn[data-template="safe_account"]'));
     const tpl = this.template("safe_account");
     const np = await this.step(P.newPayee, () => call("/demo/new-payee?" + new URLSearchParams({ country: "CY", kind: "person" }), "GET"));
     if (!np || !np.iban || !np.name) throw new PlayFail(P.failed(P.newPayee, P.noDecision));
@@ -1567,11 +1722,23 @@ const play = {
       await this.pause(PLAY_READ_MS);
     } else {
       this.say(3, P.t3, P.s3);
-      client.answers = playAnswers(qs);
-      client.render();
+      // the answers are picked one by one, the way the customer would tap them; all are in before "Submit"
+      const answers = playAnswers(qs), began = Date.now();
       const q = document.querySelector("#client fieldset.question");
-      if (q) q.scrollIntoView({ block: "start", behavior: "smooth" });
-      await this.pause(PLAY_QUESTIONS_MS);
+      if (q) motion.scroll(q, "start");
+      await this.pause(700);
+      for (const [qid, val] of Object.entries(answers)) {
+        const input = document.querySelector(`#client input[name="${CSS.escape("q_" + qid)}"][value="${CSS.escape(val)}"]`);
+        await this.point(input && input.closest(".option"));
+        client.answers[qid] = val;
+        const now = input && input.isConnected ? input
+          : document.querySelector(`#client input[name="${CSS.escape("q_" + qid)}"][value="${CSS.escape(val)}"]`);
+        if (now) now.checked = true;
+        await this.pause(500);
+      }
+      client.answers = answers;
+      await this.pause(Math.max(600, PLAY_QUESTIONS_MS - (Date.now() - began)));
+      await this.point($('#client .btn[data-op="answers"]'));
       await this.step(P.t3, () => client.act("answers"));
       pay = client.payment;
       if (!pay) throw new PlayFail(P.failed(P.t3, P.noDecision));
@@ -1584,20 +1751,26 @@ const play = {
     this.show("operator");
     const pid = pay.payment_id;
     const caseId = await this.step(P.findCase, () => this.until(() => this.findCase(pid)));
+    // the case may reach the queue on its next poll: give it a moment so the viewer sees it arrive and opened
+    for (let i = 0; i < 20 && !document.querySelector(`#operator .queue-item[data-case="${CSS.escape(caseId)}"]`); i++) await this.pause(150);
+    await this.point(document.querySelector(`#operator .queue-item[data-case="${CSS.escape(caseId)}"]`));
     await this.step(P.t4, () => operator.select(caseId));
     const opened = operator.detail && operator.detail.case;
     if (!opened || opened.case_id !== caseId) throw new PlayFail(P.failed(P.findCase, caseId));
     await this.pause(PLAY_BEAT_MS);
     if (opened.assignee !== operator.name) {
+      await this.point($('#operator .btn[data-op="assign"]'));
       await this.step(P.take, () => operator.assign());
       const c = operator.detail && operator.detail.case;
       if (!c || c.case_id !== caseId || c.assignee !== operator.name) throw new PlayFail(P.failed(P.take, P.seeToast));
       await this.pause(PLAY_BEAT_MS);
     }
+    await this.point(document.querySelector('#operator .decision[data-decision="fraud_confirmed"]'));
     operator.decision = "fraud_confirmed";
     operator.comment = P.comment;
     operator.render(true);
     await this.pause(PLAY_BEAT_MS);
+    await this.point($('#operator .btn[data-op="resolve"]'));
     await this.step(P.save, () => operator.resolve());
     const done = operator.detail && operator.detail.case;
     if (!done || done.case_id !== caseId || done.status !== "RESOLVED") throw new PlayFail(P.failed(P.save, P.seeToast));

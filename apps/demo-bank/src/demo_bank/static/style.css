@@ -29,6 +29,10 @@
   --r-sm: 8px; --r-md: 12px; --r-lg: 16px;
   --topbar-h: 56px;
 
+  /* motion: one curve, three lengths (app.js adds .enter / .swap / .picked only when something really changed) */
+  --ease: cubic-bezier(.2, .7, .2, 1);
+  --dur-s: 140ms; --dur-m: 240ms; --dur-l: 300ms;
+
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   color: var(--ink);
   font-size: var(--fs-md);
@@ -61,6 +65,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .switch a {
   padding: 6px var(--s4); border-radius: var(--r-sm); text-decoration: none; color: var(--ink-2);
   font-weight: 500; font-size: 14px; white-space: nowrap;
+  transition: background-color var(--dur-m) var(--ease), color var(--dur-s) var(--ease), box-shadow var(--dur-m) var(--ease);
 }
 .switch a:hover { color: var(--ink); }
 .switch a.active { background: #fff; color: var(--ink); box-shadow: 0 1px 2px rgba(0,0,0,.1); }
@@ -419,7 +424,8 @@ details.demo-result[open] > summary .demo-result-line::after { transform: rotate
 .demo-headrow { display: flex; align-items: center; gap: var(--s2); padding-right: var(--s3); }
 .demo-headrow .demo-head { flex: 1; min-width: 0; }
 .demo-play { flex: none; height: 28px; padding: 0 10px; border: 1px solid var(--accent); border-radius: var(--r-sm);
-  background: var(--accent); color: #fff; font: inherit; font-size: 12.5px; font-weight: 600; white-space: nowrap; cursor: pointer; }
+  background: var(--accent); color: #fff; font: inherit; font-size: 12.5px; font-weight: 600; white-space: nowrap; cursor: pointer;
+  min-width: 108px; text-align: center; /* Play ↔ Stop ↔ Stopping… keep the head as wide */ }
 .demo-play:hover:not(:disabled) { background: var(--accent-hover); }
 .demo-play.on { background: var(--card); color: var(--red); border-color: var(--line-2); }
 .demo-play.on:hover:not(:disabled) { background: var(--red-soft); }
@@ -429,6 +435,8 @@ details.demo-result[open] > summary .demo-result-line::after { transform: rotate
 .demo-caption-head { display: flex; align-items: baseline; gap: var(--s2); }
 .demo-caption-head strong { color: var(--ink); font-weight: 600; }
 .demo-caption p { margin: 2px 0 0; line-height: 1.35; }
+/* while the show runs the caption keeps one height, so the phone below does not move with every step */
+.demo-caption.running { min-height: 92px; }
 .demo-caption.tone-run .demo-caption-head strong::before { content: "● "; color: #d08a1e; }
 .demo-caption.tone-done { background: var(--green-soft); border-color: #b9dfc8; }
 .demo-caption.tone-info { background: var(--card); border-color: var(--line); }
@@ -610,10 +618,12 @@ details.demo-result[open] > summary .demo-result-line::after { transform: rotate
 .badge-blue { background: var(--blue-soft); color: var(--blue); }
 
 .toast {
-  position: fixed; bottom: var(--s5); left: 50%; transform: translateX(-50%); background: var(--ink); color: #fff;
+  position: fixed; bottom: var(--s5); left: 50%; transform: translate(-50%, 10px); background: var(--ink); color: #fff;
   padding: var(--s3) var(--s4); border-radius: var(--r-md); z-index: 50; max-width: min(420px, 90vw); font-size: 14px;
   box-shadow: 0 8px 24px rgba(0,0,0,.22);
+  opacity: 0; transition: opacity var(--dur-m) var(--ease), transform var(--dur-m) var(--ease);
 }
+.toast.show { opacity: 1; transform: translate(-50%, 0); }
 .toast.error { background: var(--red); }
 
 /* --- medium screens: stack panes, page scrolls ---------------------------- */
@@ -655,3 +665,79 @@ details.demo-result[open] > summary .demo-result-line::after { transform: rotate
 /* folded sections of the remote */
 .demo-fold > .demo-sec, .demo-fold > .demo-who { margin: 0 0 var(--s3); }
 .demo-fold .demo-feed { max-height: 200px; overflow-y: auto; }
+
+/* --- motion ---------------------------------------------------------------
+   Only opacity and transform move. Entrances run once per real change: app.js puts the class on a rebuilt node
+   only while its key is new, with --elapsed so a rebuild in the middle resumes the animation instead of restarting. */
+@keyframes fade-in { from { opacity: 0; } }
+@keyframes rise-in { from { opacity: 0; transform: translateY(8px); } }
+@keyframes screen-in { from { opacity: 0; transform: translateY(6px) scale(.995); } }
+@keyframes icon-in { from { opacity: 0; transform: scale(.82); } }
+@keyframes swap-in { from { opacity: .15; transform: translateY(3px); } }
+@keyframes picked-in { from { opacity: .55; } }
+@keyframes spin { to { transform: rotate(360deg); } }
+@keyframes point-ring { from { opacity: .7; transform: scale(1); } to { opacity: 0; transform: scale(1.05); } }
+
+/* phone: a new screen, its icon a beat later, then title, reasons, amount, notes and questions one after another */
+.screen.enter { animation: screen-in var(--dur-m) var(--ease) backwards; animation-delay: calc(0ms - var(--elapsed, 0ms)); }
+.screen.enter .state-icon { animation: icon-in var(--dur-l) var(--ease) backwards; animation-delay: calc(70ms - var(--elapsed, 0ms)); }
+.screen.enter .rise {
+  animation: rise-in var(--dur-m) var(--ease) backwards;
+  animation-delay: calc(90ms + var(--i, 0) * 45ms - var(--elapsed, 0ms));
+}
+.app-head.enter .who-text, .app-head.enter .avatar, .app-head.enter .balance {
+  animation: swap-in var(--dur-m) var(--ease) backwards; animation-delay: calc(0ms - var(--elapsed, 0ms));
+}
+/* a value put in by a template or a shortcut (amount, payee), a status that moved on, a caption step */
+.swap { animation: swap-in var(--dur-m) var(--ease) backwards; animation-delay: calc(0ms - var(--elapsed, 0ms)); }
+.demo-caption.enter > * { animation: swap-in var(--dur-m) var(--ease) backwards; animation-delay: calc(0ms - var(--elapsed, 0ms)); }
+/* the picked one of a group takes its highlight softly */
+.picked { animation: picked-in var(--dur-m) var(--ease) backwards; animation-delay: calc(0ms - var(--elapsed, 0ms)); }
+
+/* views: a pane that appears fades in (the phone itself glides, app.js flipPhone) */
+.pane-in { animation: rise-in var(--dur-l) var(--ease) backwards; }
+
+/* operator: an opened case fades in, a new case slides into the queue with a highlight that fades out */
+.card.enter > * { animation: fade-in var(--dur-m) var(--ease) backwards; animation-delay: calc(0ms - var(--elapsed, 0ms)); }
+@keyframes queue-arrive { from { opacity: 0; transform: translateY(-6px); } }
+@keyframes queue-glow { from { background-color: var(--amber-soft); } 60% { background-color: var(--amber-soft); } }
+.queue-item.arrive {
+  animation: queue-arrive var(--dur-l) var(--ease) backwards, queue-glow 1800ms var(--ease);
+  animation-delay: calc(0ms - var(--elapsed, 0ms)), calc(0ms - var(--elapsed, 0ms));
+}
+
+/* controls: soft hover / press / focus; a press gives a little */
+.btn, .chip, .seg-btn, .demo-scn, .demo-crow, .decision, .option, .payee-item, .demo-play, .demo-btn, .demo-seg button,
+.queue-item, .link-btn, .back-link, .demo-link, .demo-caption-x, button.demo-head {
+  transition: background-color var(--dur-s) var(--ease), border-color var(--dur-s) var(--ease), color var(--dur-s) var(--ease),
+    box-shadow var(--dur-m) var(--ease), opacity var(--dur-m) var(--ease), transform var(--dur-s) var(--ease);
+}
+.btn:active:not(:disabled), .chip:active, .seg-btn:active, .demo-scn:active:not(:disabled), .demo-crow:active,
+.decision:active, .demo-play:active:not(:disabled), .demo-btn:active:not(:disabled), .demo-seg button:active { transform: scale(.975); }
+.option:active, .payee-item:active { transform: scale(.99); }
+.field input, .field select, .field textarea, .payee-search, .demo-search, .demo-select {
+  transition: border-color var(--dur-s) var(--ease), box-shadow var(--dur-m) var(--ease);
+}
+
+/* a request in flight: the button keeps its colour and shows a thin spinner instead of greying out */
+.btn.is-busy::before {
+  content: ""; width: 15px; height: 15px; flex: none; border-radius: 50%;
+  border: 2px solid currentColor; border-right-color: transparent; animation: spin .8s linear infinite; opacity: .9;
+}
+.btn.is-busy:disabled { background: var(--accent); color: #fff; opacity: .88; cursor: progress; }
+.btn-ghost.is-busy:disabled, .btn-danger.is-busy:disabled { background: var(--card); color: var(--ink-2); }
+.btn-amber.is-busy:disabled { background: var(--amber); }
+.btn-sm.is-busy::before { width: 13px; height: 13px; }
+
+/* the show points at what it is about to press */
+.play-point { position: relative; z-index: 1; box-shadow: 0 0 0 2px var(--accent), 0 0 0 6px rgba(14, 83, 99, .16) !important; }
+.play-point::after {
+  content: ""; position: absolute; inset: -3px; border-radius: inherit; border: 2px solid var(--accent); pointer-events: none;
+  opacity: 0; animation: point-ring 650ms var(--ease);
+}
+.btn.play-point { box-shadow: 0 0 0 3px #fff, 0 0 0 5px var(--accent) !important; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
+  .btn.is-busy::before { border-right-color: currentColor; opacity: .5; }
+}
