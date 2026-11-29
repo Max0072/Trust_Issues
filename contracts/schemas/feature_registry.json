@@ -150,7 +150,7 @@
       "kind": "number",
       "group": "payee",
       "reason_code": "REPEAT_GROWING_PAYEE",
-      "description": "Сумма / медиана прошлых платежей этому IBAN",
+      "description": "Сумма / медиана прошлых платежей этому IBAN за 180 дней; пусто, если их меньше 3",
       "categorical": false
     },
     {
@@ -158,7 +158,7 @@
       "kind": "category",
       "group": "payee",
       "reason_code": "CRYPTO_OR_EMI_PAYEE",
-      "description": "BANK / NEOBANK / EMI / CRYPTO_VASP / UNKNOWN",
+      "description": "BANK / NEOBANK / EMI / CRYPTO_VASP / UNKNOWN: запись получателя у клиента, иначе любая запись этого IBAN, иначе тип банка получателя (bank_code), если все его известные записи — CRYPTO_VASP или все — EMI",
       "categorical": true
     },
     {
@@ -486,7 +486,7 @@
       "kind": "number",
       "group": "money_movement",
       "reason_code": "SPLIT_PAYMENTS",
-      "description": "Платежей новым получателям за 24 ч, включая текущий",
+      "description": "Разных новых получателей (IBAN) за 24 ч, включая текущего",
       "categorical": false
     },
     {

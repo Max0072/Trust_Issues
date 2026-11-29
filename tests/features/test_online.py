@@ -122,7 +122,7 @@ def test_record_decision_updates_history() -> None:
     s2 = store.snapshot(second)
     assert s2.features["payee_is_new"] == 0.0
     assert s2.features["payee_prior_payments_60d"] == 1.0
-    assert s2.features["count_to_new_payees_24h"] == 2.0
+    assert s2.features["count_to_new_payees_24h"] == 1.0  # тот же новый получатель — один
     assert s2.features["amount_to_new_payees_24h"] == pytest.approx(2 * first.amount)
     assert s2.features["n_payments_180d"] == s1.features["n_payments_180d"] + 1
     assert s2.features["payee_boc_senders_30d"] == 1.0

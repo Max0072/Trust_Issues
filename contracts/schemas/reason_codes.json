@@ -85,9 +85,9 @@
   },
   "SPLIT_PAYMENTS": {
     "code": "SPLIT_PAYMENTS",
-    "text_ru": "{value:.0f} перевода новым получателям за сутки",
+    "text_ru": "Новых получателей за сутки: {value:.0f}",
     "value_feature": "count_to_new_payees_24h",
-    "fallback_ru": "Несколько переводов новым получателям за сутки"
+    "fallback_ru": "Переводы нескольким новым получателям за сутки"
   },
   "NEW_DEVICE_24H": {
     "code": "NEW_DEVICE_24H",

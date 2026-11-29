@@ -28,9 +28,11 @@ from typing import Any, Iterable, Mapping, Sequence
 from ti.contracts import INCOME_BAND_UPPER_EUR, IncomeBand
 from ti.features.definitions import (
     CALL_DETECTION_PLATFORMS,
+    CRYPTO_INSTITUTIONS,
     EXCLUDED_OUTCOMES,
     HISTORY_DAYS,
     NEW_SENDERS_HOURS,
+    PAYEE_GROWTH_MIN_PAYMENTS,
     PAYEE_REPEAT_DAYS,
     RECENT_DAYS,
     REMITTANCE_KEYWORDS,
@@ -398,6 +400,16 @@ def payment_record(
             pany_it = max(rows, key=lambda p: _struct_key((p["customer_id"], p["payee_id"], p["institution_type"])))[
                 "institution_type"]
 
+    # pbank: все записи payees банка получателя (любые клиенты), известные на t, одного типа
+    # из CRYPTO_INSTITUTIONS
+    pbank_it = None
+    qbank = q["payee_bank_code"]
+    if qbank is not None:
+        bank_types = {p["institution_type"] for p in payees if p.get("bank_code") == qbank
+                      and p["known_at"] is not None and p["known_at"] <= t}
+        if len(bank_types) == 1 and next(iter(bank_types)) in CRYPTO_INSTITUTIONS:
+            pbank_it = next(iter(bank_types))
+
     # dev / ses
     dev_rows = [d for d in tables["devices"] if d["device_id"] == q["device_id"] and d["customer_id"] == cid
                 and q["device_id"] is not None and d["known_at"] is not None and d["known_at"] <= t]
@@ -464,10 +476,12 @@ def payment_record(
             "n_cat": sum(1 for e in H if e["category"] is not None),
             "payee_60": sum(1 for e in same_payee if e["event_time"] > p_lo),
             "payee_median": _quantile_cont((e["amount_eur"] for e in same_payee), 0.5),
+            "payee_n": len(same_payee),
             "new_payees_30": len({e["iban"] for e in H if e["iban"] is not None and e["event_time"] > r_lo
                                   and pf.get(e["iban"]) is not None and pf[e["iban"]] > r_lo}),
             "split_amt": math.fsum(split_amts) if split_amts else None,
-            "split_cnt": len(split),
+            "split_payees": len({e["iban"] for e in split}),
+            "split_has_q": qiban is not None and any(e["iban"] == qiban for e in split),
         }
     hv = hist or {}
 
@@ -590,7 +604,7 @@ def payment_record(
 
     # ---------------------------------------------------------------- итоговая строка
     cpf = pf.get(qiban) if qiban is not None else None
-    institution = _coalesce(prow["institution_type"] if prow else None, pany_it,
+    institution = _coalesce(prow["institution_type"] if prow else None, pany_it, pbank_it,
                             "BANK" if pacc is not None else None, "UNKNOWN")
     cv = c or {}
     dv = da or {}
@@ -689,7 +703,8 @@ def payment_record(
         "payee_is_new": _b2f(not (cpf is not None and cpf < t)),
         "minutes_since_payee_added": _minutes(t, prow["created_at"] if prow else None),
         "payee_prior_payments_60d": float(hv.get("payee_60") or 0),
-        "payee_amount_growth": _div(amount, hv.get("payee_median")),
+        "payee_amount_growth": (_div(amount, hv.get("payee_median"))
+                                if (hv.get("payee_n") or 0) >= PAYEE_GROWTH_MIN_PAYMENTS else None),
         "payee_institution_type": institution,
         "payee_bank_code": q["payee_bank_code"],
         "payee_country": payee_country,
@@ -735,7 +750,8 @@ def payment_record(
         "savings_moved_7d": savings_7d,
         "loan_or_overdraft_7d": loan_7d,
         "amount_to_new_payees_24h": float((hv.get("split_amt") or 0) + (amount if cur_new24 else 0)),
-        "count_to_new_payees_24h": float((hv.get("split_cnt") or 0) + (1 if cur_new24 else 0)),
+        "count_to_new_payees_24h": float((hv.get("split_payees") or 0)
+                                         + (1 if cur_new24 and not hv.get("split_has_q") else 0)),
         # сессия и устройство
         "device_age_hours": _hours(t, dev["first_seen_at"] if dev else None),
         "device_platform": platform,

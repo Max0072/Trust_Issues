@@ -38,6 +38,7 @@ from ti.features.definitions import (
     MONEY_MOVEMENT_DAYS,
     NEW_SENDERS_HOURS,
     NON_TRANSFER_CATEGORIES,
+    PAYEE_GROWTH_MIN_PAYMENTS,
     PAYEE_REPEAT_DAYS,
     RECENT_DAYS,
     REMITTANCE_NONE,
@@ -415,6 +416,7 @@ hw AS (
         count(category) OVER w180 AS n_cat,
         count(m) OVER (PARTITION BY customer_id, k_iban ORDER BY ts {_open_frame(days=P)}) AS payee_60,
         median(amt) OVER (PARTITION BY customer_id, k_iban ORDER BY ts {_open_frame(days=H)}) AS payee_median,
+        count(m) OVER (PARTITION BY customer_id, k_iban ORDER BY ts {_open_frame(days=H)}) AS payee_n,
         count(fe) OVER w30 AS new_payees_30
     FROM hs
     WINDOW w180 AS (PARTITION BY customer_id ORDER BY ts {_open_frame(days=H)}),
@@ -427,12 +429,13 @@ pair_run AS (
     WINDOW w AS (PARTITION BY customer_id, iban ORDER BY event_time RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)
 ),
 split_pairs AS (
-    SELECT hq.payment_id, hq.t, f.customer_id, f.iban
+    SELECT hq.payment_id, hq.t, hq.iban AS q_iban, f.customer_id, f.iban
     FROM hq JOIN hev f ON f.customer_id = hq.customer_id AND f.fe = 1
      AND f.event_time > hq.t - INTERVAL {S} HOUR AND f.event_time < hq.t
 ),
 split AS (
-    SELECT sp.payment_id, sum(r.s) AS split_amt, sum(r.c) AS split_cnt
+    SELECT sp.payment_id, sum(r.s) AS split_amt, count(*) AS split_payees,
+           bool_or(sp.iban = sp.q_iban) AS split_has_q
     FROM split_pairs sp ASOF JOIN pair_run r ON r.customer_id = sp.customer_id AND r.iban = sp.iban
      AND sp.t > r.event_time
     GROUP BY sp.payment_id
@@ -443,7 +446,8 @@ hist_win AS (
         w.max_bal_share, w.n_supplier, w.n_cat,
         CASE WHEN hq.iban IS NULL THEN 0 ELSE w.payee_60 END AS payee_60,
         CASE WHEN hq.iban IS NOT NULL THEN w.payee_median END AS payee_median,
-        w.new_payees_30, sp.split_amt, sp.split_cnt
+        CASE WHEN hq.iban IS NOT NULL THEN w.payee_n ELSE 0 END AS payee_n,
+        w.new_payees_30, sp.split_amt, sp.split_payees, sp.split_has_q
     FROM hw w JOIN hq ON hq.payment_id = w.payment_id
     LEFT JOIN split sp ON sp.payment_id = w.payment_id
     WHERE w.n_pay > 0
@@ -468,7 +472,7 @@ def payment_features_sql(*, has_remittance: bool, has_trusted_contact: bool, ref
     )
     cur_new24 = f"(cpf.pf IS NULL OR cpf.pf > q.t - INTERVAL {SPLIT_HOURS} HOUR)"
     institution = (
-        "coalesce(prow.institution_type, pany.institution_type, "
+        "coalesce(prow.institution_type, pany.institution_type, pbank.institution_type, "
         "CASE WHEN pacc.payee_account_id IS NOT NULL THEN 'BANK' END, 'UNKNOWN')"
     )
     limit_at = (
@@ -520,6 +524,24 @@ pany AS (
     SELECT q.payment_id, p.it AS institution_type
     FROM q ASOF JOIN payees_any p ON p.iban_hash = q.iban AND p.known_at <= q.t
 ),
+-- Тип по банку получателя (bank_code из IBAN): все записи payees этого банка (любые клиенты),
+-- известные на t, одного типа из CRYPTO_INSTITUTIONS. Накопление по known_at и ASOF known_at <= t.
+pbank_k AS (
+    SELECT bank_code, known_at,
+           count(*) FILTER (WHERE institution_type IS NULL OR institution_type NOT IN {sql_in(CRYPTO_INSTITUTIONS)}) AS n_other,
+           min(institution_type) FILTER (WHERE institution_type IN {sql_in(CRYPTO_INSTITUTIONS)}) AS lo,
+           max(institution_type) FILTER (WHERE institution_type IN {sql_in(CRYPTO_INSTITUTIONS)}) AS hi
+    FROM payees WHERE bank_code IS NOT NULL AND known_at IS NOT NULL GROUP BY ALL
+),
+pbank_run AS (
+    SELECT bank_code, known_at, sum(n_other) OVER w AS n_other, min(lo) OVER w AS lo, max(hi) OVER w AS hi
+    FROM pbank_k
+    WINDOW w AS (PARTITION BY bank_code ORDER BY known_at RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)
+),
+pbank AS (
+    SELECT q.payment_id, CASE WHEN p.n_other = 0 AND p.lo = p.hi THEN p.lo END AS institution_type
+    FROM q ASOF JOIN pbank_run p ON p.bank_code = q.payee_bank_code AND p.known_at <= q.t
+),
 dev AS (
     SELECT q.payment_id, d.first_seen_at, d.platform, d.is_trusted
     FROM q JOIN devices d ON d.device_id = q.device_id AND d.customer_id = q.customer_id AND d.known_at <= q.t
@@ -569,12 +591,15 @@ hist_join AS (
         count(h.category) AS n_cat,
         count(*) FILTER (WHERE h.iban = h.q_iban AND h.event_time > h.t - INTERVAL {PAYEE_REPEAT_DAYS} DAY) AS payee_60,
         median(h.amount_eur) FILTER (WHERE h.iban = h.q_iban) AS payee_median,
+        count(*) FILTER (WHERE h.iban = h.q_iban) AS payee_n,
         count(DISTINCT h.iban) FILTER (WHERE h.event_time > h.t - INTERVAL {R} DAY
                                        AND pf.pf > h.t - INTERVAL {R} DAY) AS new_payees_30,
         sum(h.amount_eur) FILTER (WHERE h.event_time > h.t - INTERVAL {SPLIT_HOURS} HOUR
                                   AND pf.pf > h.t - INTERVAL {SPLIT_HOURS} HOUR) AS split_amt,
-        count(*) FILTER (WHERE h.event_time > h.t - INTERVAL {SPLIT_HOURS} HOUR
-                         AND pf.pf > h.t - INTERVAL {SPLIT_HOURS} HOUR) AS split_cnt
+        count(DISTINCT h.iban) FILTER (WHERE h.event_time > h.t - INTERVAL {SPLIT_HOURS} HOUR
+                                       AND pf.pf > h.t - INTERVAL {SPLIT_HOURS} HOUR) AS split_payees,
+        bool_or(h.iban = h.q_iban) FILTER (WHERE h.event_time > h.t - INTERVAL {SPLIT_HOURS} HOUR
+                                           AND pf.pf > h.t - INTERVAL {SPLIT_HOURS} HOUR) AS split_has_q
     FROM H h
     LEFT JOIN pf ON pf.payment_id = h.payment_id AND pf.iban = h.iban
     LEFT JOIN cust c ON c.payment_id = h.payment_id
@@ -707,7 +732,8 @@ SELECT
     {b2f("NOT (cpf.pf IS NOT NULL AND cpf.pf < q.t)")} AS payee_is_new,
     {minutes_between("q.t", "prow.created_at")} AS minutes_since_payee_added,
     coalesce(hist.payee_60, 0)::DOUBLE AS payee_prior_payments_60d,
-    {div("q.amount_eur", "hist.payee_median")} AS payee_amount_growth,
+    (CASE WHEN coalesce(hist.payee_n, 0) >= {PAYEE_GROWTH_MIN_PAYMENTS}
+          THEN {div("q.amount_eur", "hist.payee_median")} END) AS payee_amount_growth,
     {institution} AS payee_institution_type,
     q.payee_bank_code::VARCHAR AS payee_bank_code,
     q.payee_country::VARCHAR AS payee_country,
@@ -751,7 +777,8 @@ SELECT
     (CASE WHEN c.customer_id IS NULL THEN {NAN}
           ELSE (coalesce(mm.loan_in, 0) + greatest(0, -coalesce(mm.min_balance, 0)))::DOUBLE END) AS loan_or_overdraft_7d,
     (coalesce(hist.split_amt, 0) + CASE WHEN {cur_new24} THEN q.amount_eur ELSE 0 END)::DOUBLE AS amount_to_new_payees_24h,
-    (coalesce(hist.split_cnt, 0) + CASE WHEN {cur_new24} THEN 1 ELSE 0 END)::DOUBLE AS count_to_new_payees_24h,
+    (coalesce(hist.split_payees, 0)
+     + CASE WHEN {cur_new24} AND NOT coalesce(hist.split_has_q, FALSE) THEN 1 ELSE 0 END)::DOUBLE AS count_to_new_payees_24h,
     -- сессия и устройство
     {hours_between("q.t", "dev.first_seen_at")} AS device_age_hours,
     dev.platform::VARCHAR AS device_platform,
@@ -784,6 +811,7 @@ LEFT JOIN pacc ON pacc.payment_id = q.payment_id
 LEFT JOIN bal ON bal.payment_id = q.payment_id
 LEFT JOIN prow ON prow.payment_id = q.payment_id
 LEFT JOIN pany ON pany.payment_id = q.payment_id
+LEFT JOIN pbank ON pbank.payment_id = q.payment_id
 LEFT JOIN dev ON dev.payment_id = q.payment_id
 LEFT JOIN ses s ON s.payment_id = q.payment_id
 LEFT JOIN hist ON hist.payment_id = q.payment_id

@@ -21,6 +21,8 @@ NEW_SENDERS_HOURS = 48
 SPLIT_HOURS = 24
 MONEY_MOVEMENT_DAYS = 7
 MULE_SCORE_WINDOW_HOURS = 24
+# payee_amount_growth есть, только если прошлых платежей этому получателю за HISTORY_DAYS не меньше.
+PAYEE_GROWTH_MIN_PAYMENTS = 3
 
 # Исходы поручения, при которых деньги не ушли: в историю клиента и получателя не входят.
 EXCLUDED_OUTCOMES: tuple[str, ...] = ("CANCELLED_BY_CUSTOMER", "REJECTED")
@@ -28,6 +30,8 @@ EXCLUDED_OUTCOMES: tuple[str, ...] = ("CANCELLED_BY_CUSTOMER", "REJECTED")
 NON_TRANSFER_CATEGORIES: tuple[str, ...] = ("OWN_TRANSFER", "CASH_WITHDRAWAL")
 SAVINGS_ACCOUNT_TYPES: tuple[str, ...] = ("SAVINGS", "DEPOSIT")
 CRYPTO_INSTITUTIONS: tuple[str, ...] = ("CRYPTO_VASP", "EMI")
+# Также: тип по банку получателя (запасной шаг payee_institution_type) выводится, только если все
+# известные на t записи payees этого банка (bank_code) одного типа из CRYPTO_INSTITUTIONS.
 CALL_DETECTION_PLATFORMS: tuple[str, ...] = ("ANDROID",)
 
 # Группы ключевых слов назначения (порядок = приоритет). Значение признака remittance_keywords.

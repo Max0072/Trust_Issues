@@ -86,8 +86,9 @@ PAYMENT_FEATURES: tuple[FeatureSpec, ...] = (
     _f("payee_is_new", BO, "payee", R.NEW_PAYEE, "Клиент раньше не платил этому IBAN"),
     _f("minutes_since_payee_added", N, "payee", R.NEW_PAYEE, "Минут с Payee.created_at"),
     _f("payee_prior_payments_60d", N, "payee", R.REPEAT_GROWING_PAYEE, "Платежей клиента этому IBAN за 60 дней"),
-    _f("payee_amount_growth", N, "payee", R.REPEAT_GROWING_PAYEE, "Сумма / медиана прошлых платежей этому IBAN"),
-    _f("payee_institution_type", C, "payee", R.CRYPTO_OR_EMI_PAYEE, "BANK / NEOBANK / EMI / CRYPTO_VASP / UNKNOWN"),
+    _f("payee_amount_growth", N, "payee", R.REPEAT_GROWING_PAYEE, "Сумма / медиана прошлых платежей этому IBAN за 180 дней; пусто, если их меньше 3"),
+    _f("payee_institution_type", C, "payee", R.CRYPTO_OR_EMI_PAYEE, "BANK / NEOBANK / EMI / CRYPTO_VASP / UNKNOWN: запись получателя у клиента, иначе любая запись этого IBAN, "
+       "иначе тип банка получателя (bank_code), если все его известные записи — CRYPTO_VASP или все — EMI"),
     _f("payee_bank_code", C, "payee", R.CRYPTO_OR_EMI_PAYEE, "Код банка из IBAN (iban_bank_code)"),
     _f("payee_country", C, "payee", R.FIRST_FOREIGN_TRANSFER, "Страна IBAN получателя"),
     _f("payee_country_differs", BO, "payee", R.FIRST_FOREIGN_TRANSFER, "Страна получателя не страна проживания"),
@@ -137,7 +138,7 @@ PAYMENT_FEATURES: tuple[FeatureSpec, ...] = (
     _f("savings_moved_7d", N, "money_movement", R.SAVINGS_DRAINED, "EUR со SAVINGS/DEPOSIT на текущий счёт за 7 дней"),
     _f("loan_or_overdraft_7d", N, "money_movement", R.NEW_LOAN, "EUR LOAN_DISBURSEMENT / овердрафта за 7 дней"),
     _f("amount_to_new_payees_24h", N, "money_movement", R.SPLIT_PAYMENTS, "EUR новым получателям за 24 ч, включая текущий"),
-    _f("count_to_new_payees_24h", N, "money_movement", R.SPLIT_PAYMENTS, "Платежей новым получателям за 24 ч, включая текущий"),
+    _f("count_to_new_payees_24h", N, "money_movement", R.SPLIT_PAYMENTS, "Разных новых получателей (IBAN) за 24 ч, включая текущего"),
     # Сессия и устройство
     _f("device_age_hours", N, "session", R.NEW_DEVICE_24H, "Часов с Device.first_seen_at"),
     _f("device_platform", C, "session", R.NEW_DEVICE_24H, "IOS / ANDROID / WEB"),

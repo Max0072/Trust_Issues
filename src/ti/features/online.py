@@ -202,6 +202,9 @@ class InMemoryOnlineStore:
             name: _IndexedTable(complete_entity(empty_entity(name), name), keys) for name, keys in _INDEX_KEYS.items()
         }
         self._out_all = _IndexedTable(self._empty_out_all(), ("customer_id", "iban", "account_id"))
+        self._bank_payees: _IndexedTable = _IndexedTable(self._tables["payees"].schema.empty_table(), ("bank_code",))
+        """Для типа по банку получателя: по строке payees на (bank_code, institution_type) — с
+        наименьшим known_at. Результат шага на любой момент t зависит только от них."""
         self._recorded: set[str] = set()
         self._pending: dict[str, PaymentRequest] = {}
         self._withdrawn: set[str] = set()
@@ -239,6 +242,7 @@ class InMemoryOnlineStore:
         self._flags = flags
         for name, keys in _INDEX_KEYS.items():
             self._tables[name] = _IndexedTable(tables[name], keys)
+        self._bank_payees = _IndexedTable(_earliest_per_bank_type(tables["payees"]), ("bank_code",))
         self._out_all = _IndexedTable(out_all, ("customer_id", "iban", "account_id"))
         self._recorded = {r for r, s in zip(out_all.column("ref_id").to_pylist(), out_all.column("src").to_pylist()) if s == "pmt"}
         self._fx = _fx_rates(tables["payments"], tables["transactions"])
@@ -263,7 +267,7 @@ class InMemoryOnlineStore:
         self._tick(t)
         iban, country, bank = self._payee(request)
         amount_eur, _ = self._to_eur(request.amount, request.currency)
-        tables = self._slice(request, iban)
+        tables = self._slice(request, iban, bank)
         out_all = self._out_all.select(customer_id=[request.customer_id], iban=[iban])
         if self._withdrawn and out_all.num_rows:
             keep = pc.invert(pc.is_in(out_all.column("ref_id"), value_set=pa.array(sorted(self._withdrawn), pa.string())))
@@ -507,7 +511,20 @@ class InMemoryOnlineStore:
             return float(amount), True
         return float(amount) * rate, False
 
-    def _slice(self, request: PaymentRequest, iban: str) -> dict[str, pa.Table]:
+    def _payees_slice(self, customer_id: str, iban: str, bank: str | None) -> pa.Table:
+        """Строки payees клиента и IBAN плюс представители банка получателя (без повторов)."""
+        main = self._tables["payees"].select(customer_id=[customer_id], iban_hash=[iban])
+        if bank is None:
+            return main
+        reps = self._bank_payees.select(bank_code=[bank])
+        if reps.num_rows == 0:
+            return main
+        dup = pc.or_kleene(pc.equal(reps.column("customer_id"), customer_id),
+                           pc.equal(reps.column("iban_hash"), iban))
+        reps = reps.filter(pc.invert(pc.fill_null(dup, False)))
+        return pa.concat_tables([main, reps]) if reps.num_rows else main
+
+    def _slice(self, request: PaymentRequest, iban: str, bank: str | None = None) -> dict[str, pa.Table]:
         acc = self._tables["accounts"]
         accounts = acc.select(
             customer_id=[request.customer_id], account_id=[request.debtor_account_id], iban_hash=[iban]
@@ -521,7 +538,7 @@ class InMemoryOnlineStore:
             "customers": self._tables["customers"].select(customer_id=[request.customer_id]),
             "accounts": accounts,
             "devices": self._tables["devices"].select(device_id=[request.device_id]),
-            "payees": self._tables["payees"].select(customer_id=[request.customer_id], iban_hash=[iban]),
+            "payees": self._payees_slice(request.customer_id, iban, bank),
             "transactions": self._tables["transactions"].select(
                 account_id=list({*own_accounts, request.debtor_account_id})
             ),
@@ -631,6 +648,22 @@ class InMemoryOnlineStore:
             "known_at": known_at,
         }
         return row
+
+
+def _earliest_per_bank_type(payees: pa.Table) -> pa.Table:
+    """Строки payees с наименьшим known_at на каждую пару (bank_code, institution_type)."""
+    if payees.num_rows == 0:
+        return payees
+    frame = pd.DataFrame({
+        "b": np.asarray(payees.column("bank_code").to_pylist(), dtype=object),
+        "it": np.asarray(payees.column("institution_type").to_pylist(), dtype=object),
+        "k": payees.column("known_at").to_pandas(),
+    })
+    frame = frame[frame["b"].notna() & frame["k"].notna()]
+    if frame.empty:
+        return payees.schema.empty_table()
+    pos = frame.groupby(["b", "it"], dropna=False, sort=False)["k"].idxmin()
+    return payees.take(pa.array(sorted(int(i) for i in pos), pa.int64()))
 
 
 def _fx_rates(payments: pa.Table, transactions: pa.Table) -> dict[str, float]:
