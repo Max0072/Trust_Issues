@@ -1,27 +1,38 @@
 # Trust Issues
 
-Сервис оценки платежей на APP-фрод (мошенник уговорил клиента перевести деньги) и поиска
-дропов. Принимает данные банка через загрузку, сам обучает три модели CatBoost и отвечает на
-`POST /v1/serving/decisions` действием (`ALLOW` / `WARN` / `CHALLENGE` / `COOLING_OFF` / `HOLD`) с
-причинами.
+Антифрод для банковских переводов: ловит APP-фрод (мошенник уговорил клиента перевести деньги) и
+счета-дропы. Сервис сам обучается на данных банка (три модели CatBoost) и на каждый платёж отвечает
+действием `ALLOW` / `WARN` / `CHALLENGE` / `COOLING_OFF` / `HOLD` с причинами.
 
-- Модель 3 (`mule`) — P(счёт BoC — дроп); её оценка идёт в модель 1.
+**Живое демо:** https://demo-production-76be54fc.up.railway.app — экран клиента банка и пульт ведущего
+(Demo controls): выбор любого из 53 клиентов базы банка и шаблона сценария.
+
+| Сервис | Где | Что делает |
+| --- | --- | --- |
+| ядро `ti` | `src/ti` | данные, обучение, решения (`/v1/training/…`, `/v1/serving/…`, `/v1/settings/…`) |
+| guard | [`guard/`](guard/README.md) | применяет решение: пауза, вопросы клиенту, кейсы оператора; итог — обратно в ядро |
+| demo-bank | [`apps/demo-bank/`](apps/demo-bank/README.md) | демо-банк со своей базой клиентов; ядро забирает её при старте (`TI_BANK_URL`) |
+
+- Модель 3 (`mule`) — P(счёт — дроп); её оценка идёт в модель 1.
 - Модель 1 (`fraud`) — P(платёж сделан под влиянием мошенника).
 - Модель 2 (`scam_type`) — тип схемы; выбирает сценарий вопросов клиенту.
-- Слой решений не обучается: свой счёт → ALLOW; пороги из бюджетов трения по платежам без жалобы
-  (допустимое трение для честных + ожидаемая доля незаявленного мошенничества); потолок
-  существенности (RETAIL 1 000 EUR, SME 5 000 EUR); watchlist → HOLD; ответы клиента
-  только повышают решение.
+- Слой решений не обучается: **настройки порогов** (пороги из бюджетов трения по платежам без жалобы,
+  сегменты, сценарии вопросов, пауза) и **правила на фактах** (свой счёт → ALLOW; потолок
+  существенности RETAIL 1 000 EUR, SME 5 000 EUR; watchlist → HOLD); ответы клиента только повышают решение.
 
-Первая версия: один процесс FastAPI, данные и модели — файлы в `TI_DATA_DIR`. Генератор
-синтетики отложен: данные приходят только через загрузку. В репозитории есть маленький образец
-`tests/fixtures/upload/` — на нём проверяется механика, а не качество моделей.
+Быстрый старт:
 
-Документация: [`docs/BUILD.md`](docs/BUILD.md) (что строим),
-[`docs/MODULES.md`](docs/MODULES.md) (модули и контракты),
-[`docs/spec/`](docs/spec/) (полные спецификации).
+```sh
+e2e/run.sh                                            # вся система локально: demo-bank → ядро → guard → сценарии (нужны uv, python3, curl)
+cd apps/demo-bank && uv sync && DEMO_FAKE=1 uv run demo-bank   # только экран демо-банка без guard, http://localhost:8000
+```
 
-## Запуск локально
+Документация: [`docs/MODULES.md`](docs/MODULES.md) (модули и контракты), [`docs/spec/`](docs/spec/)
+(спецификации), [`e2e/README.md`](e2e/README.md) (сквозные сценарии); история сборки —
+[`docs/BUILD.md`](docs/BUILD.md), [`docs/BUILD-2.md`](docs/BUILD-2.md). Маленький образец
+`tests/fixtures/upload/` проверяет механику, а не качество моделей.
+
+## Запуск ядра локально
 
 ```sh
 uv sync
@@ -138,11 +149,15 @@ ti datasets commit $DIR --purpose training   # обучающие данные
 Commit SERVING-версии через API пересобирает движок до статуса `COMMITTED`: переобучение и перезапуск не
 нужны. Обучаться на SERVING-версии нельзя — 400.
 
+Обычный путь в демо: история клиентов — из базы банка. Ядро с `TI_BANK_URL`/`TI_BANK_KEY` при старте без
+SERVING-версий само забирает выгрузку банка (до конца — `/readyz` 503); повтор — `POST
+/v1/serving/sources/bank/datasets` или `ti sources bank init`. Подробнее — `apps/demo-bank/README.md`.
+
 Адаптеры источников пишут только в контур работы (SERVING-загрузки; параметра `purpose` нет, commit —
 `POST /v1/serving/datasets/{upload_id}/commit`, адрес — в поле `next` ответа): `POST
 /v1/serving/sources/boc/datasets` — счета и выписки песочницы BoC с клиентом подписки и пустыми прочими
 сущностями (commit проходит: контрагент, тип платежа и IBAN карточного счёта, которых в песочнице нет,
-остаются пустыми — схема датасета 1.3, предупреждение `null_share`; см. [docs/boc-sandbox.md](docs/boc-sandbox.md)); `POST /v1/serving/sources/jinius/datasets` — история платежей
+остаются пустыми — схема датасета 1.4, предупреждение `null_share`; см. [docs/boc-sandbox.md](docs/boc-sandbox.md)); `POST /v1/serving/sources/jinius/datasets` — история платежей
 поставщикам.
 
 Контрольные случаи берутся из `control_cases.json` всех версий и считаются на истории движка (SERVING);
@@ -281,6 +296,7 @@ ti monitor                                  # сводка по журналу �
 ti bootstrap <dir> [--force]                # commit дважды (TRAINING и SERVING) → train → approve → promote
 ti serve [--host] [--port]                  # uvicorn ti.api:app
 ti contracts export                         # JSON Schema контрактов → contracts/schemas/
+ti sources bank init                        # забрать базу банка (TI_BANK_URL, TI_BANK_KEY) → SERVING-версия
 ti storage migrate                          # схема Postgres + перенос файлов TI_DATA_DIR в TI_DATABASE_URL (повторяемо)
 ```
 
@@ -294,6 +310,8 @@ ti storage migrate                          # схема Postgres + перено
 | `PUT /v1/settings/mode` | админ | сменить режим (`{"mode": "LIVE", "reason": "..."}`); LIVE без CHAMPION или без загруженных моделей → 409 |
 | `POST /v1/training/datasets`, `POST /v1/serving/datasets` | данные | создать загрузку контура → `upload_id` (`purpose` в ответе: TRAINING или SERVING); дальше все `…/datasets/{upload_id}…` — по адресу того же контура, загрузка другого контура — 404 |
 | `GET /v1/training/datasets`, `GET /v1/serving/datasets` | чтение | версии датасета контура (с `purpose`) |
+| `POST /v1/serving/sources/bank/datasets` | данные | забрать выгрузку базы банка (`TI_BANK_URL`) → SERVING-версия, синхронно; тот же отпечаток — `UNCHANGED`; отказ проверок — 422 |
+| `GET /v1/serving/sources/bank` | чтение | настроен ли источник «база банка» и итог последней инициализации |
 | `POST /v1/serving/sources/boc/datasets` | данные | счета и выписки песочницы BoC → новая загрузка контура работы (SERVING; `next` — адрес commit); без `BOC_*` — 503 |
 | `POST /v1/serving/sources/jinius/datasets` | данные | история платежей Jinius → новая загрузка контура работы (payees, payments; SERVING) |
 | `POST /v1/serving/sources/jinius/remittances/screen` | данные | проверка строк файла оплаты поставщикам решением ядра; ничего не отправляет |
@@ -350,6 +368,7 @@ IBAN (хеш тем же ключом и производные), а после 
 | `TI_READ_KEY` | ключ X-API-Key только для маршрутов чтения (дашборды) |
 | `TI_DATA_KEY` | ключ X-API-Key для загрузки данных и `/v1/serving/decisions` (и чтения) |
 | `TI_ADMIN_KEY` | ключ X-API-Key для обучения, одобрения моделей и конфигурации |
+| `TI_BANK_URL`, `TI_BANK_KEY` | адрес выгрузки базы банка и ключ к ней: при старте с пустой историей клиентов ядро само забирает базу как SERVING-версию (`/v1/serving/sources/bank`, `ti sources bank init`) |
 | `TI_ALLOW_NO_AUTH` | `1` — разрешить старт без ключей (только для разработки) |
 | `TI_ALLOW_EMPTY_IBAN_KEY` | `1` — разрешить старт с пустым `TI_IBAN_HASH_KEY` (только для разработки) |
 | `TI_MAX_UPLOAD_MB` | предел размера одного файла загрузки, МБ (по умолчанию 200; больше → 413) |

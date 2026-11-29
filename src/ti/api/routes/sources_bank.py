@@ -22,6 +22,7 @@ from __future__ import annotations
 import logging
 import tempfile
 import threading
+import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -182,6 +183,10 @@ def _error_text(exc: Exception) -> str:
     return f"{type(exc).__name__}"
 
 
+STARTUP_ATTEMPTS = 6
+STARTUP_RETRY_DELAY_S = 15.0
+
+
 def on_startup(app: FastAPI, svc: Any) -> None:
     """Источник настроен и история клиентов пуста → инициализация в фоне (старт не ждёт банк)."""
     try:
@@ -198,10 +203,20 @@ def on_startup(app: FastAPI, svc: Any) -> None:
     _begin(st, "startup")
 
     def work() -> None:
-        try:
-            _run(app, svc, "startup")
-        except Exception:  # noqa: BLE001 — итог уже записан; ядро работает дальше
-            pass
+        # Банк может подняться позже ядра (общий деплой, холодный старт): сеть и HTTP-ошибки повторяем,
+        # остальное (отклонённые данные, настройка) — нет. Итог каждой попытки пишет _run.
+        for attempt in range(1, STARTUP_ATTEMPTS + 1):
+            try:
+                _run(app, svc, "startup")
+                return
+            except (bank.BankNetworkError, bank.BankHTTPError):
+                if attempt == STARTUP_ATTEMPTS:
+                    return
+                time.sleep(STARTUP_RETRY_DELAY_S)
+                with st.lock:
+                    st.status, st.finished_at = RUNNING, None
+            except Exception:  # noqa: BLE001 — итог уже записан; ядро работает дальше
+                return
 
     st.thread = threading.Thread(target=work, name="bank-init", daemon=True)
     st.thread.start()

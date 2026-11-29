@@ -431,28 +431,6 @@ Model Registry: CANDIDATE → CHALLENGER → CHAMPION, откат         │
 
 **Снаружи три класса интерфейсов: синхронный REST для решений, поток событий из банка и вебхуки обратно в банк.** Все контракты описаны в OpenAPI 3.1 и AsyncAPI, схемы событий — в реестре схем с версиями. В текущей версии есть только REST: контракты — pydantic-модели `ti.contracts` (JSON Schema — `ti contracts export` → `contracts/schemas/`); поток событий, AsyncAPI и вебхуки — не в текущей версии. Имена маршрутов единые: коллекции во множественном числе, все настройки под `/v1/settings/`, префикс `/v1` в обоих сервисах. В ядре адреса разделены по контурам данных: контур обучения — `/v1/training/…` (datasets, runs, models), контур работы — `/v1/serving/…` (datasets, sources, decisions, payments, labels, watchlist, mule-alerts, accounts, subjects); общие — `/v1/settings/…`, `/v1/monitoring/…`, `/v1/audit…`, `/v1/status`, `/healthz`, `/readyz`. Назначение данных задаёт адрес: параметра `purpose` в запросах нет. Прежние адреса убраны совсем (404), псевдонимов нет. Собственный API guard (`/v1/payments…`, `/v1/cases…`) не менялся.
 
-Было → стало (ядро; всё, что не названо, — без изменений):
-
-| Было | Стало |
-| --- | --- |
-| `POST /v1/datasets` (`?purpose=` или тело `{"purpose"}`; по умолчанию TRAINING) | `POST /v1/training/datasets` или `POST /v1/serving/datasets` (без `purpose`) |
-| `GET /v1/datasets` (все версии) | `GET /v1/training/datasets` (только TRAINING), `GET /v1/serving/datasets` (только SERVING) |
-| `PUT /v1/datasets/{upload_id}/files/{entity}` | `PUT /v1/{training\|serving}/datasets/{upload_id}/files/{entity}` |
-| `POST /v1/datasets/{upload_id}/commit` | `POST /v1/{training\|serving}/datasets/{upload_id}/commit` |
-| `GET /v1/datasets/{upload_id}` | `GET /v1/{training\|serving}/datasets/{upload_id}` (загрузка другого контура — 404) |
-| `POST /v1/training-runs`, `GET /v1/training-runs`, `GET /v1/training-runs/{run_id}` | `POST /v1/training/runs`, `GET /v1/training/runs`, `GET /v1/training/runs/{run_id}` |
-| `GET /v1/models`, `POST /v1/models/{version}/approve` \| `promote` \| `rollback`, `GET /v1/models/{version}/report` | `GET /v1/training/models`, `POST /v1/training/models/{version}/approve` \| `promote` \| `rollback`, `GET /v1/training/models/{version}/report` |
-| `POST /v1/sources/boc/datasets` (`purpose` в теле) | `POST /v1/serving/sources/boc/datasets` (без `purpose`, всегда SERVING) |
-| `POST /v1/sources/jinius/datasets` (`purpose` в теле), `POST /v1/sources/jinius/remittances/screen` | `POST /v1/serving/sources/jinius/datasets` (без `purpose`), `POST /v1/serving/sources/jinius/remittances/screen` |
-| `POST /v1/decisions`, `GET /v1/decisions`, `GET /v1/decisions/{decision_id}`, `POST /v1/decisions/{decision_id}/answers` | `POST /v1/serving/decisions`, `GET /v1/serving/decisions`, `GET /v1/serving/decisions/{decision_id}`, `POST /v1/serving/decisions/{decision_id}/answers` |
-| `POST /v1/payments/{payment_id}/outcome` | `POST /v1/serving/payments/{payment_id}/outcome` |
-| `POST /v1/labels` | `POST /v1/serving/labels` |
-| `GET` \| `POST /v1/watchlist`, `DELETE /v1/watchlist/{entry_id}` | `GET` \| `POST /v1/serving/watchlist`, `DELETE /v1/serving/watchlist/{entry_id}` |
-| `GET /v1/mule-alerts` | `GET /v1/serving/mule-alerts` |
-| `GET /v1/accounts/{account_id}/graph` | `GET /v1/serving/accounts/{account_id}/graph` |
-| `POST /v1/subjects/{customer_id}/erase` | `POST /v1/serving/subjects/{customer_id}/erase` |
-| `ti datasets commit <dir> [--purpose SERVING]` (по умолчанию TRAINING) | `ti datasets commit <dir> --purpose training\|serving` (обязательно) |
-
 Ядро `ti` (ключ в скобках: чтение < данные < администратор):
 
 | Интерфейс | Кто вызывает | Назначение |

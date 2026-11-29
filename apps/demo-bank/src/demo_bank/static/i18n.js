@@ -239,6 +239,7 @@ const DEMO = {
 const CORE_DOWN_STATES =new Set(["core_unavailable", "core_not_ready", "core_timeout"]);
 const ERRORS = {
   core_unavailable: "Payment checks are unavailable right now. Please try again.",
+  cannot_generate: "No data to make a payee of this kind for this country.",
   guard_unavailable: "The bank service isn't answering. Please try again.",
   conflict: "That isn't possible right now.",
   not_found: "Not found.",

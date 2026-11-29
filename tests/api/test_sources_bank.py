@@ -178,7 +178,10 @@ def test_startup_initialises_empty_history_and_readyz_says_so(settings: Settings
 
 
 def test_startup_with_bank_down_keeps_core_alive_and_retry_works(settings: Settings, bank_env: None,
-                                                                 fake: FakeBank) -> None:
+                                                                 fake: FakeBank, monkeypatch) -> None:
+    from ti.api.routes import sources_bank
+    monkeypatch.setattr(sources_bank, "STARTUP_ATTEMPTS", 2)
+    monkeypatch.setattr(sources_bank, "STARTUP_RETRY_DELAY_S", 0.05)
     fake.down = True
     with TestClient(_app(settings, fake)) as c:
         _wait(c)
@@ -283,3 +286,19 @@ def test_bank_history_without_other_sources_is_exactly_the_new_export(
     bank_client.app.state.bank_transport = FakeBank(tmp_path / "b")
     assert bank_client.post("/v1/serving/sources/bank/datasets", headers=DATA).status_code == 201
     assert len(_history_payments(settings)) == n_small
+
+
+def test_startup_retries_until_the_bank_answers(settings: Settings, bank_env: None, fake: FakeBank, monkeypatch) -> None:
+    """Банк поднялся позже ядра: инициализация при старте повторяется и доходит до конца сама."""
+    from ti.api.routes import sources_bank
+    monkeypatch.setattr(sources_bank, "STARTUP_RETRY_DELAY_S", 0.3)
+    fake.down = True
+    with TestClient(_app(settings, fake)) as c:
+        fake.down = False
+        import time
+        for _ in range(100):
+            st = c.get("/v1/serving/sources/bank", headers=DATA).json()
+            if st["init"]["status"] == "COMMITTED":
+                break
+            time.sleep(0.2)
+        assert st["init"]["status"] == "COMMITTED" and st["history_loaded"] is True

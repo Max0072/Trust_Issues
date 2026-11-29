@@ -420,7 +420,7 @@ const client = {
   // Switch the customer: their profile comes from the bank's database. An applied template is applied again to the
   // new customer; a hand-filled form stays and its payee is re-checked against the new customer's payees.
   async setCustomer(id) {
-    if (!id) return;
+    if (!id || this.busy) return;  // an answer in flight belongs to the current customer
     let prof;
     try { prof = await call("/demo/customers/" + encodeURIComponent(id), "GET"); }
     catch (e) { toast("Can't load the customer: " + e.message, true); return; }
@@ -433,7 +433,7 @@ const client = {
   },
   template() { return this.templateKey && this.profile ? (this.profile.templates || []).find((x) => x.key === this.templateKey) : null; },
   applyTemplate(tpl) {
-    if (!tpl || !tpl.available) return;
+    if (!tpl || !tpl.available || this.busy) return;
     const fm = tpl.form;
     this.templateKey = tpl.key;
     this.backToForm();
@@ -485,7 +485,7 @@ const client = {
   },
 
   async send() {
-    const req = this.buildRequest();
+    const req = this.buildRequest(), who = this.persona().name;
     this.busy = true;
     this.render();
     try {
@@ -493,7 +493,7 @@ const client = {
       const view = await bankApi("POST", "/v1/payments", req, headers);
       this.sent = { amount: req.amount, currency: req.currency, name: req.creditor_name };
       this.answers = {};
-      if (view && view.payment_id) demo.addAttempt({ id: view.payment_id, customer: this.persona().name, payee: req.creditor_name,
+      if (view && view.payment_id) demo.addAttempt({ id: view.payment_id, customer: who, payee: req.creditor_name,
         amount: req.amount, currency: req.currency, status: view.status || null, decision: view.decision || null });
       this.setPayment(view);
     } catch (e) {
@@ -778,7 +778,10 @@ const demo = {
   async loadCustomers(q) {
     this.query = q || "";
     try {
-      this.page = await call("/demo/customers?" + new URLSearchParams({ q: this.query, limit: "100" }), "GET");
+      const q0 = this.query;
+      const page = await call("/demo/customers?" + new URLSearchParams({ q: q0, limit: "100" }), "GET");
+      if (q0 !== this.query) return;  // a newer search is already on its way
+      this.page = page;
     } catch (e) { toast("Can't load customers: " + e.message, true); }
     this.render();
   },
