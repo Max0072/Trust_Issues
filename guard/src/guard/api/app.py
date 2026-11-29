@@ -1000,9 +1000,7 @@ def create_app(runtime: Runtime | None = None) -> FastAPI:
                 "error": "core_reset_refused", "message": f"ядро не сбросило демо-историю: {e}",
                 "core_status": getattr(e, "core_status", None)})
         removed = svc.store.demo_reset()
-        svc.unscreened_since_start = 0
-        svc.last_mode = None
-        svc.last_mode_at = None
+        svc.unscreened_since_start = 0  # режим ядра не забываем: связь с ядром не история демо
         return {"reset": True, "removed": removed, "core": core}
 
     # --- банк ----------------------------------------------------------------

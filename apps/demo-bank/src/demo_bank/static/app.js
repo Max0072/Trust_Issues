@@ -928,7 +928,7 @@ const demo = {
     const body = root.querySelector(".demo-body");
     const top = body ? body.scrollTop : 0;
     const typing = document.activeElement && document.activeElement.id === "demo-search";
-    const compact = this.compact(), open = !compact || this.open;
+    const compact = this.compact(), open = !compact || (this.open && !play.running);  // folded while Play runs: the list would cover the phone
     const p = client.persona(), tpl = client.template();
     root.classList.toggle("open", open);
     root.classList.toggle("playing", play.running);
@@ -949,7 +949,7 @@ const demo = {
     const playCtl = h("span", { class: "demo-play-ctl" }, resetBtn, speedBtn, pauseBtn, playBtn);
     const toggle = h(compact ? "button" : "div", compact
       ? { type: "button", class: "demo-head", "aria-expanded": open ? "true" : "false",
-          onclick: () => { this.open = !this.open; this.render(); fitPhoneSmooth(); } }
+          onclick: () => { if (play.running) return; this.open = !this.open; this.render(); fitPhoneSmooth(); } }
       : { class: "demo-head" },
       h("span", { class: "demo-dot", "aria-hidden": "true" }),
       h("span", { class: "demo-title" }, compact ? DEMO.titleShort : DEMO.title),
@@ -957,7 +957,7 @@ const demo = {
         const now = [p ? p.name : null, tpl ? tpl.label : null].filter(Boolean).join(" · ");
         return motion.enter(h("span", { class: "demo-now" }, now), "demo-now", now, { quiet: true, cls: "swap", window: 300 });
       })() : null,
-      compact ? h("span", { class: "demo-chev", "aria-hidden": "true" }) : h("span", { class: "demo-head-gap" }),
+      compact ? (play.running ? null : h("span", { class: "demo-chev", "aria-hidden": "true" })) : h("span", { class: "demo-head-gap" }),
       compact ? null : playCtl);
     const head = compact ? h("div", { class: "demo-headrow" }, toggle, playCtl) : toggle;
     const caption = this.resetConfirm && !play.running ? this.resetView() : this.captionView();

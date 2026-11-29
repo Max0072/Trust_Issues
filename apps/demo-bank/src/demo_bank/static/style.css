@@ -836,3 +836,7 @@ details.demo-result[open] > summary .demo-result-line::after { transform: rotate
   *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
   .btn.is-busy::before { border-right-color: currentColor; opacity: .5; }
 }
+
+/* folded strip: the customer is on the phone already, the name in the head only got truncated */
+.demo-compact .demo-now { display: none; }
+.demo-compact .demo-chev { margin-left: 2px; }
