@@ -10,7 +10,7 @@
 (`customers`, `accounts`, `payees`, `payments`, `transactions`, `devices`, `sessions`, `labels` в Parquet и
 `control_cases.json`). Путь — `DEMO_BANK_DATA`; по умолчанию — небольшая база внутри пакета
 `src/demo_bank/bankdata/` (копия `datalab/data/upload/demo-clients-53`: 53 клиента — три персоны
-`demo_maria`/`demo_andreas`/`demo_alex` и 50 клиентов из синтетического мира; попадает в Docker-образ). Читается
+`demo_despina`/`demo_andreas`/`demo_alex` и 50 клиентов из синтетического мира; попадает в Docker-образ). Читается
 pandas/pyarrow, которые и так ставятся с ядром. Другие люди — другая папка, без правок кода.
 
 В коде демо-банка нет ни клиентов, ни получателей, ни готовых платежей — всё выводится из базы
@@ -172,7 +172,7 @@ Docker (контекст — корень репозитория, в образ 
 | `DEMO_FAKE_MODE` | `LIVE` | `SHADOW` — fake ведёт себя как ядро в теневом режиме: решение считается, платёж проходит |
 | `DEMO_OPERATOR_NAME` | `demo.operator` | имя оператора для guard (`X-Operator`); из браузера не берётся |
 | `DEMO_BANK_DATA` | `src/demo_bank/bankdata` | папка базы банка (формат загрузки ядра) |
-| `DEMO_PINNED_CUSTOMERS` | `demo_maria,demo_andreas,demo_alex` | клиенты, закреплённые сверху в меню (id через запятую; отсутствующие в базе пропускаются) |
+| `DEMO_PINNED_CUSTOMERS` | `demo_despina,demo_andreas,demo_alex` | клиенты, закреплённые сверху в меню (id через запятую; отсутствующие в базе пропускаются) |
 | `DEMO_EXPORT_KEY` | — | ключ выгрузки базы для сервиса (ядру — `TI_BANK_KEY`); не задан — выгрузка выключена |
 | `BOC_CLIENT_ID`, `BOC_CLIENT_SECRET`, `BOC_SUBSCRIPTION_ID` | — | приложение и подписка песочницы BoC |
 | `BOC_REDIRECT_URI` | — | адрес возврата после согласия: `<адрес demo-bank>/bank/boc/callback` |
@@ -205,17 +205,17 @@ COOLING_OFF, иначе HOLD). «Force the decision (fake guard)» в «Advanced
 Откройте `http://localhost:8000/#both` — клиент слева, оператор справа (или две вкладки `#client` и `#operator`).
 В Demo controls выберите клиента (все клиенты базы банка, поиск, персоны сверху), затем шаблон — или
 заполните форму сами: получатель из Recent / All payees / New payee, сумма вручную или быстрой кнопкой. Например:
-Maria → 100 € аптеке из Recent (ALLOW), затем New payee · LT · Person и 15 000 € (fake: WARN).
-Для базы по умолчанию (Maria, Andreas, Alex):
+Despina → 100 € аптеке из Recent (ALLOW), затем New payee · LT · Person и 15 000 € (fake: WARN).
+Для базы по умолчанию (Despina, Andreas, Alex):
 
 1. **Usual payment** у Andreas (его поставщик Kition Olive Supplies Ltd, ~12 000 €) → «Transfer approved» и
    исполнение в банке. У Alex тот же шаблон — его собственный частый получатель; Kition для Alex — «New payee».
 2. **Same payee, new bank details** → вопросы. Честные ответы → «You can send it now»; «Yes — the bank, police
    or support» → удержание, у оператора кейс «Alarming answer».
 3. **New payee, purchase** → предупреждение с причинами → «Send anyway» или «Cancel».
-4. **Investment** (Maria: ~16 000 € криптоплощадке) → пауза с обратным отсчётом; «Contact support to speed this
+4. **Investment** (Despina: ~16 000 € криптоплощадке) → пауза с обратным отсчётом; «Contact support to speed this
    up» → кейс «Speed-up request»; оператор «Release» → «You can send it now».
-5. **“Safe account” call** (Maria: 48 000 € на свежий счёт Alex, звонок) → «We're reviewing this transfer».
+5. **“Safe account” call** (Despina: 48 000 € на свежий счёт Alex, звонок) → «We're reviewing this transfer».
    Оператор «Fraud — reject payment, payee to watchlist» → «This transfer was not completed»; метка FRAUD и запись watchlist
    уходят в ядро через guard.
 6. Внизу экрана оператора — журнал действий; в карточке — ответы клиента, история платежа и журнал по кейсу.

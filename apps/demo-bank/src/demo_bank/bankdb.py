@@ -32,7 +32,7 @@ from ti.sources.bank import CONTROL_CASES, fingerprint
 DEFAULT_DIR = Path(__file__).parent / "bankdata"
 CRYPTO = ("CRYPTO_VASP", "CRYPTO", "EMI")
 """Payee institutions a scam investment goes to."""
-PINNED = ("demo_maria", "demo_andreas", "demo_alex")
+PINNED = ("demo_despina", "demo_andreas", "demo_alex")
 """Customers shown first in the presenter's list (DEMO_PINNED_CUSTOMERS); ids not in the data are skipped."""
 ACCOUNT_NAMES = {"CURRENT": "Current account", "BUSINESS": "Business account", "SAVINGS": "Savings account"}
 
@@ -46,7 +46,7 @@ BANK_FALLBACK = {"CY": ("00200128", 16), "GR": ("0110125", 16), "DE": ("10010010
                  "MT": ("VALL22013", 18), "LT": ("73000", 11), "EE": ("2200", 12), "BG": ("UNCR70001", 9)}
 NEW_PAYEE_COUNTRIES = ("CY", "LT", "GR", "DE", "GB", "MT", "EE", "BG")
 _FIRST = {  # (men, women)
-    "CY": (["Andreas", "Christos", "Nikos", "Panayiotis"], ["Eleni", "Maria", "Sofia", "Katerina"]),
+    "CY": (["Andreas", "Christos", "Nikos", "Panayiotis"], ["Eleni", "Andri", "Sofia", "Katerina"]),
     "GR": (["Giorgos", "Dimitris", "Kostas", "Nikos"], ["Eleni", "Ioanna", "Vasiliki", "Anna"]),
     "LT": (["Tomas", "Mantas", "Lukas", "Jonas"], ["Ieva", "Gabija", "Rasa", "Austėja"]),
     "DE": (["Lukas", "Jonas", "Felix", "Paul"], ["Anna", "Lea", "Sophie", "Marie"]),

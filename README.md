@@ -210,7 +210,7 @@ curl -s -X PUT $URL/v1/settings/mode -H "X-API-Key: $AK" -H "Content-Type: appli
 
 ## Пример `/v1/serving/decisions`
 
-Запрос (`PaymentRequest`, формат — `docs/spec/data-spec.md`; это контрольный случай Марии из
+Запрос (`PaymentRequest`, формат — `docs/spec/data-spec.md`; это контрольный случай Деспины из
 образца):
 
 ```sh

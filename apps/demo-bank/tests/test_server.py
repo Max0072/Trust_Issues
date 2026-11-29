@@ -21,17 +21,17 @@ OPER = "operator-key-for-tests"
 
 
 SAFE_IBAN = "CY82002000000000770000000005"
-"""Alex's account: the payee of the "safe account" control case (demo dataset, maria_safe_account)."""
+"""Alex's account: the payee of the "safe account" control case (demo dataset, despina_safe_account)."""
 
 
 def payment(pid: str = "demo_1", amount: float = 48000.0, customer: str = "test_outsider") -> dict:
     """A "safe account"-like transfer. By default from a customer the bank's database does not know, so the fake
-    guard decides by amount (``fake.pick``); ``customer="demo_maria"`` — the bank's customer, decided by its rules."""
+    guard decides by amount (``fake.pick``); ``customer="demo_despina"`` — the bank's customer, decided by its rules."""
     return {
-        "payment_id": pid, "customer_id": customer, "debtor_account_id": "demo_acc_maria_cur", "amount": amount,
+        "payment_id": pid, "customer_id": customer, "debtor_account_id": "demo_acc_despina_cur", "amount": amount,
         "currency": "EUR", "creditor_iban": SAFE_IBAN, "creditor_name": "Alex Ioannou",
         "remittance_info": None, "payment_type": "INTERNAL", "vop_result": "MATCH",
-        "vop_overridden": False, "channel": "MOBILE", "device_id": "demo_dev_maria",
+        "vop_overridden": False, "channel": "MOBILE", "device_id": "demo_dev_despina",
         "session": {"session_id": "s1", "login_at": "2026-11-28T10:00:00Z", "payee_added_in_session": True,
                     "iban_pasted": True, "on_active_call": True},
         "requested_at": "2026-11-28T10:04:00Z",
@@ -227,16 +227,16 @@ def test_customers_come_from_the_bank_database(fake):
     """The default database is demo-clients-53: the three personas pinned first, then 50 more customers."""
     c, _ = fake
     cfg = c.get("/demo/config").json()
-    assert "personas" not in cfg and cfg["customers_total"] == 53 and cfg["default_customer"] == "demo_maria"
+    assert "personas" not in cfg and cfg["customers_total"] == 53 and cfg["default_customer"] == "demo_despina"
     page = c.get("/demo/customers", params={"limit": 100}).json()
     assert page["total"] == 53 and len(page["items"]) == 53
     assert [(i["customer_id"], i["name"], i["full_name"], i["note"], i["pinned"]) for i in page["items"][:3]] == [
-        ("demo_maria", "Maria", "Maria Georgiou", "78, retired", True),
+        ("demo_despina", "Despina", "Despina Georgiou", "78, retired", True),
         ("demo_andreas", "Andreas", "Andreas Constantinou", "41, self employed", True),
         ("demo_alex", "Alex", "Alex Ioannou", "20, student", True)]
     assert not any(i["pinned"] for i in page["items"][3:])
-    maria = page["items"][0]
-    assert (maria["age"], maria["occupation"], maria["segment"], maria["balance"], maria["payees"]) == (
+    despina = page["items"][0]
+    assert (despina["age"], despina["occupation"], despina["segment"], despina["balance"], despina["payees"]) == (
         78, "retired", "RETAIL", 53946.08, 7)
     assert {i["segment"] for i in page["items"]} == {"RETAIL", "SME"}
     assert c.get("/demo/customers", params={"q": "sme"}).json()["total"] == 10
@@ -259,7 +259,7 @@ def test_pinned_customers_setting(monkeypatch):
 def test_profile_summary_quick_amounts_and_payee_details(fake):
     """The "who is this" card and the amount shortcuts come from the customer's payments to others."""
     c, _ = fake
-    m = c.get("/demo/customers/demo_maria").json()
+    m = c.get("/demo/customers/demo_despina").json()
     assert m["payer"] == {"payments": 36, "median_amount": 70.6, "p95_amount": 123.0, "per_month": 6.3,
                             "channel": "MOBILE", "device_platform": "ANDROID"}
     assert m["quick_amounts"] == {"usual": 70.6, "large": 360.0, "almost_all": 48000.0}
@@ -306,7 +306,7 @@ def test_templates_are_filled_from_the_customers_history(fake):
     assert 0.8 * a["account"]["balance"] < safe["amount"] <= a["account"]["balance"]
     for t in a["templates"]:
         assert t["available"] and t["form"]["amount"] <= a["account"]["balance"]
-    m = c.get("/demo/customers/demo_maria").json()
+    m = c.get("/demo/customers/demo_despina").json()
     assert (_tpl(m, "safe_account")["form"]["name"], _tpl(m, "safe_account")["form"]["amount"]) == ("Alex Ioannou", 48000.0)
 
 
@@ -692,7 +692,7 @@ def test_allowed_payment_is_executed_after_consent(caplog):
         assert "paymentid=PAY123" in ex["consent_url"] and "redirect_uri=http://testserver/bank/boc/callback" in ex["consent_url"]
         _no_secrets(r.text)
         init = next((h, b) for _, p, h, b in fb.calls if p.endswith("/initiate"))
-        assert init[0]["customerDevice"] == "demo_dev_maria" and init[0]["customerSessionId"] == "s1"
+        assert init[0]["customerDevice"] == "demo_dev_despina" and init[0]["customerSessionId"] == "s1"
         signed = next(b for _, p, _, b in fb.calls if p.endswith("/jwssignverifyapi/sign"))
         body = json.loads(signed)
         assert body["debtor"]["accountId"] == "351012345671" and body["creditor"]["accountId"] == IBAN

@@ -126,7 +126,7 @@ run_monitor: read_decision_log + read_labels → monitoring.summarize(records, l
   - `generate(out_dir: Path, *, customers: int = 2000, seed: int = 42, history_days: int = 180, eval_days: int = 45, eval_end: datetime = EVAL_END_DEFAULT) -> GenerationSummary`
 - **Пишет:** `out_dir/<entity>.parquet` для customers, accounts, devices, sessions, payees, transactions, payments, labels через `write_entity(..., stored=False)`; `out_dir/control_cases.json` через `write_control_cases`. Метки HONEST не пишет (созревание делает datasets).
 - **Читает:** ничего.
-- **Обязательно для демо:** персонажи с id из `DEMO_PERSONAS`; у студента-дропа счёт открыт за 9 дней до платежа Марии, до него только 2 мелких входящих (≤ €300), нет смены устройства; у Марии ровно 5 получателей за 180 дней (3 коммунальные + 2 аптеки, ≤ €300), сбережения €50–60 тыс. на `MARIA_SAVINGS_ACCOUNT_ID`; Андреас — `customer_type=RETAIL`, `SELF_EMPLOYED` (как в data-spec.md), постоянные поставщики. Контрольный случай «новый IBAN» — сумма от €1 000 (порог существенности RETAIL; см. «Решения фазы 3»). `PaymentRequest` в случаях должен ссылаться на существующие `customer_id`, `debtor_account_id`, `device_id`.
+- **Обязательно для демо:** персонажи с id из `DEMO_PERSONAS`; у студента-дропа счёт открыт за 9 дней до платежа Деспины, до него только 2 мелких входящих (≤ €300), нет смены устройства; у Деспины ровно 5 получателей за 180 дней (3 коммунальные + 2 аптеки, ≤ €300), сбережения €50–60 тыс. на `MARIA_SAVINGS_ACCOUNT_ID`; Андреас — `customer_type=RETAIL`, `SELF_EMPLOYED` (как в data-spec.md), постоянные поставщики. Контрольный случай «новый IBAN» — сумма от €1 000 (порог существенности RETAIL; см. «Решения фазы 3»). `PaymentRequest` в случаях должен ссылаться на существующие `customer_id`, `debtor_account_id`, `device_id`.
 - **Файлы:** `src/ti/sources/generator/**`, `tests/generator/**`.
 
 ### datasets — приём, проверки, версии
@@ -288,7 +288,7 @@ run_monitor: read_decision_log + read_labels → monitoring.summarize(records, l
 
 | Путь | Что |
 | --- | --- |
-| `upload/*.parquet`, `upload/control_cases.json` | загрузка в upload-форме, 9 сущностей (24 клиента, 37 платежей, 71 проводка, …), персонажи Мария, Андреас (RETAIL), студент-дроп; `ti bootstrap tests/fixtures/upload` проходит на нём целиком |
+| `upload/*.parquet`, `upload/control_cases.json` | загрузка в upload-форме, 9 сущностей (24 клиента, 37 платежей, 71 проводка, …), персонажи Деспина, Андреас (RETAIL), студент-дроп; `ti bootstrap tests/fixtures/upload` проходит на нём целиком |
 | `data/datasets/ds_0001/` | версия датасета: stored-форма, `labels.parquet` с созреванием, `control_cases.json` (схема 1.1, запросы с хешем IBAN), `manifest.json` — старый манифест без `purpose` (= TRAINING) |
 | `data/datasets/ds_0002/` | те же данные с `purpose=SERVING` (история движка решений; копия ds_0001 без новых случайных чисел) |
 | `data/features/ft_0001` / `ft_0002` / `ft_0003` / `ft_0004` | платежи без mule / счета / счета + `mule_score` / платежи с mule |

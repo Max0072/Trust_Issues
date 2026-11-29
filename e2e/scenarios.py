@@ -125,7 +125,7 @@ def maria_template() -> dict[str, Any]:
     for c in cases:
         if c["request"].get("customer_id") == "cust_maria" and c["request"]["payment_id"] == "cc_maria":
             return c["request"]
-    raise Fail("в control_cases.json нет контрольного случая Марии (payment_id cc_maria)")
+    raise Fail("в control_cases.json нет контрольного случая Деспины (payment_id cc_maria)")
 
 
 def request(base: dict[str, Any], payment_id: str, **over: Any) -> dict[str, Any]:
@@ -259,7 +259,7 @@ def s_bank_init() -> str:
 
 
 def s_honest() -> str:
-    """Честный платёж привычному получателю: Мария, 55 EUR аптеке из своей истории, своё устройство."""
+    """Честный платёж привычному получателю: Деспина, 55 EUR аптеке из своей истории, своё устройство."""
     req = request(maria_template(), pid("honest"), amount=55.0,
                   creditor_iban="CY31002001280000000000000110", creditor_name="Pharmacy Kyriakou",
                   payment_type="SEPA_CT", device_id="dev_maria",
@@ -293,7 +293,7 @@ def alarming_answers(v: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def s_maria() -> str:
-    """Контрольный случай Марии → остановлен (любое останавливающее действие) → по фактическому
+    """Контрольный случай Деспины → остановлен (любое останавливающее действие) → по фактическому
     состоянию до HOLD → оператор fraud_confirmed → метка и watchlist в ядре.
 
     CHALLENGE — тревожные ответы (повышают до HOLD, кейс ALARMING_ANSWER); COOLING_OFF — «ускорить»
@@ -301,7 +301,7 @@ def s_maria() -> str:
     req = request(maria_template(), pid("maria"))
     STATE["maria_req"] = req
     p = req["payment_id"]
-    v = view_of(ok(pay(req), "POST payments (Мария)"))
+    v = view_of(ok(pay(req), "POST payments (Деспина)"))
     notes = [short(v)]
     expect(v.get("applied_action") in STOPPING, f"ожидалось останавливающее действие: {notes[0]}")
 
@@ -450,7 +450,7 @@ def s_core_down() -> str:
     stopped_req = request(maria_template(), pid("core_down_stopped"))
     sv = view_of(ok(pay(stopped_req), "POST payments (до остановки ядра)"))
     expect(sv.get("applied_action") in STOPPING and sv.get("passes") is False,
-           f"платёж Марии должен быть остановлен: {short(sv)}")
+           f"платёж Деспины должен быть остановлен: {short(sv)}")
     sp = stopped_req["payment_id"]
     hz0 = ok(demo("GET", "/api/healthz"), "GET /api/healthz до остановки")
     n0 = int(hz0.get("unscreened_since_start") or 0)
@@ -523,7 +523,7 @@ def s_core_down() -> str:
 SCENARIOS: list[tuple[str, Callable[[], str]]] = [
     ("пустой сервис → инициализация из базы банка → платёж", s_bank_init),  # первым: сервис стартовал пустым
     ("честный платёж привычному получателю", s_honest),
-    ("Мария: остановка → до HOLD → fraud_confirmed", s_maria),
+    ("Деспина: остановка → до HOLD → fraud_confirmed", s_maria),
     ("другой клиент → тот же получатель (watchlist)", s_watchlist_repeat),
     ("SHADOW: рискованный платёж проходит", s_shadow),
     ("чтение: decisions, timeseries, settings", s_reads),

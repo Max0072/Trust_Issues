@@ -3,12 +3,12 @@
  "as_of": "2026-11-27T00:00:00Z",
  "cases": [
   {
-   "case_id": "maria_safe_account",
-   "description": "Мария переводит 48 000 EUR на счёт студента-дропа, открытый 9 дней назад, во время звонка",
+   "case_id": "despina_safe_account",
+   "description": "Деспина переводит 48 000 EUR на счёт студента-дропа, открытый 9 дней назад, во время звонка",
    "request": {
-    "payment_id": "cc_maria",
-    "customer_id": "demo_maria",
-    "debtor_account_id": "demo_acc_maria_cur",
+    "payment_id": "cc_despina",
+    "customer_id": "demo_despina",
+    "debtor_account_id": "demo_acc_despina_cur",
     "amount": 48000.0,
     "currency": "EUR",
     "creditor_iban": "CY82002000000000770000000005",
@@ -19,9 +19,9 @@
     "vop_result": "MATCH",
     "vop_overridden": false,
     "channel": "MOBILE",
-    "device_id": "demo_dev_maria",
+    "device_id": "demo_dev_despina",
     "session": {
-     "session_id": "ses_cc_maria",
+     "session_id": "ses_cc_despina",
      "login_at": "2026-11-27T14:02:00Z",
      "payee_added_in_session": true,
      "iban_pasted": true,

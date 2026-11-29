@@ -17,7 +17,7 @@ const REASONS = {
   VULNERABILITY: "Additional protection is active on your account",
   SAVINGS_DRAINED: "Savings were moved recently",
   NEW_LOAN: "A loan or overdraft was opened recently",
-  SPLIT_PAYMENTS: "Several payments to new recipients today",
+  SPLIT_PAYMENTS: "Payments to several new recipients today",
   NEW_DEVICE_24H: "Sent from a new device",
   ON_ACTIVE_CALL: "You're on a call while making this payment",
   REMOTE_ACCESS: "Screen sharing or remote access is active",
