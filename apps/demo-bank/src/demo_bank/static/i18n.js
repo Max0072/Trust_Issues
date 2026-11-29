@@ -178,6 +178,7 @@ const DEMO = {
   payeesN: (n) => `${n} payee${n === 1 ? "" : "s"}`,
   // "who is this": the selected customer as a payer, from the bank's data
   who: {
+    title: "Customer profile",
     usual: "Usual amount",
     perMonth: "Payments",
     perMonthVal: (m, n) => `${m} a month (${n} in history)`,
@@ -188,7 +189,7 @@ const DEMO = {
   channels: { MOBILE: "Mobile app", WEB: "Web", BRANCH: "Branch", API: "API", ATM: "ATM", PHONE: "Phone" },
   platforms: { IOS: "iPhone", ANDROID: "Android", WEB: "Browser" },
   np: {
-    title: "New payee",
+    title: "New random payee", foldHint: "pick a country",
     country: "Country",
     kind: "Payee type",
     kinds: { person: "Person", company: "Company", crypto: "Crypto / EMI" },

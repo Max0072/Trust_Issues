@@ -376,7 +376,6 @@ const client = {
               value: formatAmount(f.amount),
               oninput: (e) => { reformat(e.target, formatAmount, /[0-9.]/); f.amount = e.target.value.replace(/,/g, ""); this.syncContinue(); } })),
           h("span", { class: "amount-hint" + (this.overBalance() ? " over" : ""), "aria-live": "polite" }, this.amountHint())),
-        this.quickAmounts(),
         h("div", { class: "rows" },
           row("f-ref", "Reference", h("input", { id: "f-ref", maxlength: 140, value: f.ref, oninput: set("ref"),
             placeholder: "Optional" }))),
@@ -810,13 +809,28 @@ const demo = {
 
     const oldList = root.querySelector(".demo-clist");
     const listTop = oldList ? oldList.scrollTop : null;
-    const newBody = h("div", { class: "demo-body" }, this.customersView(), this.whoView(), this.scenariosView(),
-      this.newPayeeView(), this.payeeView(), this.resultView(), this.feedView(), this.advancedView(), this.syncView());
+    // Always visible: who pays, what to try, what happened. Everything else is folded (and remembers its state).
+    const newBody = h("div", { class: "demo-body" }, this.customersView(), this.scenariosView(),
+      this.payeeView(), this.resultView(),
+      this.fold("np", DEMO.np.title, DEMO.np.foldHint, this.newPayeeView()),
+      this.fold("who", DEMO.who.title, p ? p.full_name : "", this.whoView()),
+      this.fold("feed", DEMO.feed.title, this.feed.length ? String(this.feed.length) : "", this.feedView()),
+      this.advancedView(), this.syncView());
     root.replaceChildren(head, newBody);
     newBody.scrollTop = top;
     const list = root.querySelector(".demo-clist");
     if (list && listTop != null) list.scrollTop = listTop;
     if (typing) { const s = $("#demo-search"); s.focus(); s.setSelectionRange(s.value.length, s.value.length); }
+  },
+
+  // A folded section of the remote: closed by default, its open state is remembered.
+  fold(key, title, hint, content) {
+    if (!content) return null;
+    const d = h("details", { class: "demo-adv demo-fold" },
+      h("summary", {}, h("span", { class: "demo-adv-title" }, title), h("span", { class: "demo-adv-hint" }, hint || "")), content);
+    d.open = store.get("demo.fold." + key) === "1";
+    d.addEventListener("toggle", () => store.set("demo.fold." + key, d.open ? "1" : "0"));
+    return d;
   },
 
   // Who pays: every customer of the bank (pinned ones first), with search. Picking one switches the phone to them.
@@ -881,7 +895,7 @@ const demo = {
       opt.kinds.map((k) => h("button", { type: "button", role: "radio", "aria-checked": np.kind === k ? "true" : "false",
         title: off[k] || "", class: off[k] ? "off" : "",
         onclick: () => { np.kind = k; store.set("demo.np.kind", k); this.render(); } }, DEMO.np.kinds[k] || k)));
-    return h("section", { class: "demo-sec" }, h("h3", {}, DEMO.np.title),
+    return h("section", { class: "demo-sec" },
       h("div", { class: "demo-np" }, select,
         h("button", { type: "button", class: "demo-btn", disabled: !!why || np.busy, onclick: () => this.generatePayee() },
           np.busy ? "…" : DEMO.np.generate)),
@@ -915,7 +929,7 @@ const demo = {
   feedView() {
     if (!this.feed.length) return null;
     return h("section", { class: "demo-sec" },
-      h("h3", {}, DEMO.feed.title, h("span", { class: "demo-h3-hint" }, " · " + DEMO.feed.hint),
+      h("h3", {}, h("span", { class: "demo-h3-hint" }, DEMO.feed.hint),
         h("button", { type: "button", class: "demo-link demo-h3-act", onclick: () => { this.feed = []; this.saveFeed(); this.render(); } }, DEMO.feed.clear)),
       h("ol", { class: "demo-feed" }, this.feed.map((e) => h("li", { class: "tone-" + (RESULT_TONE[e.status] || "grey") },
         h("i", { class: "demo-tone", "aria-hidden": "true" }),

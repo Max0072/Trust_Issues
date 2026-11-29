@@ -627,3 +627,7 @@ details.demo-result[open] > summary .demo-result-line::after { transform: rotate
   .console-body { grid-template-columns: 1fr; grid-template-rows: minmax(120px, 35%) minmax(0, 1fr); }
   .queue { border-right: 0; border-bottom: 1px solid var(--line); }
 }
+
+/* folded sections of the remote */
+.demo-fold > .demo-sec, .demo-fold > .demo-who { margin: 0 0 var(--s3); }
+.demo-fold .demo-feed { max-height: 200px; overflow-y: auto; }
