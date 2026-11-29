@@ -566,17 +566,30 @@ ev_pf AS (
     FROM ev WHERE iban IS NOT NULL
 ),
 pairs AS (
-    SELECT DISTINCT q.payment_id, q.customer_id, h.iban, q.t
-    FROM H h JOIN q ON q.payment_id = h.payment_id
-    WHERE h.iban IS NOT NULL AND h.event_time > q.t - INTERVAL {R} DAY
-    UNION
-    SELECT payment_id, customer_id, iban, t FROM q WHERE iban IS NOT NULL
+    SELECT payment_id, customer_id, iban, t, max(ev_t) AS last_ev
+    FROM (
+        SELECT q.payment_id, q.customer_id, h.iban, q.t, h.event_time AS ev_t
+        FROM H h JOIN q ON q.payment_id = h.payment_id
+        WHERE h.iban IS NOT NULL AND h.event_time > q.t - INTERVAL {R} DAY
+        UNION ALL
+        SELECT payment_id, customer_id, iban, t, NULL FROM q WHERE iban IS NOT NULL
+    )
+    GROUP BY ALL
 ),
 pf AS (
-    SELECT p.payment_id, p.iban, CASE WHEN {_not_own("e", "p.t")} THEN e.pf END AS pf
+    SELECT p.payment_id, p.iban, p.t, p.last_ev, CASE WHEN {_not_own("e", "p.t")} THEN e.pf END AS pf
     FROM pairs p ASOF LEFT JOIN ev_pf e ON e.customer_id = p.customer_id AND e.iban = p.iban AND e.known_at <= p.t
 ),
-hist_join AS (
+-- Новые получатели за 24 ч: по парам (платёж, получатель) из pairs/pf (last_ev — последнее событие
+-- пары в H), потом счёт по платежу —
+-- count(DISTINCT) внутри общего GROUP BY по всем платежам держал хеш-множества в памяти (OOM).
+split_j AS (
+    SELECT pf.payment_id, count(*) AS split_payees, bool_or(pf.iban = q.iban) AS split_has_q
+    FROM pf JOIN q ON q.payment_id = pf.payment_id
+    WHERE pf.last_ev > pf.t - INTERVAL {SPLIT_HOURS} HOUR AND pf.pf > pf.t - INTERVAL {SPLIT_HOURS} HOUR
+    GROUP BY pf.payment_id
+),
+hist_join0 AS (
     SELECT h.payment_id,
         count(*) AS n_pay,
         count(DISTINCT h.iban) AS n_payees,
@@ -595,15 +608,15 @@ hist_join AS (
         count(DISTINCT h.iban) FILTER (WHERE h.event_time > h.t - INTERVAL {R} DAY
                                        AND pf.pf > h.t - INTERVAL {R} DAY) AS new_payees_30,
         sum(h.amount_eur) FILTER (WHERE h.event_time > h.t - INTERVAL {SPLIT_HOURS} HOUR
-                                  AND pf.pf > h.t - INTERVAL {SPLIT_HOURS} HOUR) AS split_amt,
-        count(DISTINCT h.iban) FILTER (WHERE h.event_time > h.t - INTERVAL {SPLIT_HOURS} HOUR
-                                       AND pf.pf > h.t - INTERVAL {SPLIT_HOURS} HOUR) AS split_payees,
-        bool_or(h.iban = h.q_iban) FILTER (WHERE h.event_time > h.t - INTERVAL {SPLIT_HOURS} HOUR
-                                           AND pf.pf > h.t - INTERVAL {SPLIT_HOURS} HOUR) AS split_has_q
+                                  AND pf.pf > h.t - INTERVAL {SPLIT_HOURS} HOUR) AS split_amt
     FROM H h
     LEFT JOIN pf ON pf.payment_id = h.payment_id AND pf.iban = h.iban
     LEFT JOIN cust c ON c.payment_id = h.payment_id
     GROUP BY h.payment_id
+),
+hist_join AS (
+    SELECT j.*, s.split_payees, s.split_has_q
+    FROM hist_join0 j LEFT JOIN split_j s ON s.payment_id = j.payment_id
 ),
 {_window_history_ctes()},
 hist AS (
