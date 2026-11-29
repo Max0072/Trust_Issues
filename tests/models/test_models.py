@@ -343,6 +343,33 @@ def test_amount_ratio_below_one_is_not_a_reason() -> None:
     assert all("0 раз" not in r.text for r in reasons)
 
 
+def test_missing_payee_added_counts_for_new_payee() -> None:
+    """Новый получатель: записи о нём нет, minutes_since_payee_added пуст, а его вклад — главный.
+    Пропуск здесь информативен — засчитывается в NEW_PAYEE; при payee_is_new=0 — отбрасывается."""
+    contrib = {"minutes_since_payee_added": 0.9, "payee_is_new": 0.05}
+    new = models.contributions_to_reasons(contrib, SubjectType.PAYMENT,
+                                          {"minutes_since_payee_added": float("nan"), "payee_is_new": 1.0})
+    assert [r.code for r in new] == [ReasonCode.NEW_PAYEE] and new[0].weight == 0.95
+    old = models.contributions_to_reasons({"minutes_since_payee_added": 0.9}, SubjectType.PAYMENT,
+                                          {"minutes_since_payee_added": None, "payee_is_new": 0.0})
+    assert old == []
+
+
+def test_amount_reason_needs_payment_history() -> None:
+    """AMOUNT_X_P95 после одного-трёх платежей: «обычной суммы» нет, сравнивать не с чем."""
+    contrib = {"amount_x_p95": 0.8}
+    feats = {"amount_x_p95": 5.0}
+    few = models.contributions_to_reasons(contrib, SubjectType.PAYMENT, {**feats, "n_payments_180d": 3.0})
+    assert few == []
+    unknown = models.contributions_to_reasons(contrib, SubjectType.PAYMENT, {**feats, "n_payments_180d": None})
+    assert unknown == []
+    many = models.contributions_to_reasons(contrib, SubjectType.PAYMENT, {**feats, "n_payments_180d": 36.0})
+    assert [r.code for r in many] == [ReasonCode.AMOUNT_X_P95]
+    # ключа нет — поведение прежнее
+    assert [r.code for r in models.contributions_to_reasons(contrib, SubjectType.PAYMENT, feats)] == \
+        [ReasonCode.AMOUNT_X_P95]
+
+
 def test_reason_shown_only_when_fact_holds() -> None:
     """Стенд, демо «Rent»: SHAP у payee_institution_type=UNKNOWN и кода банка давал
     CRYPTO_OR_EMI_PAYEE первым у кипрского банковского IBAN; «Rent, November» — SUSPICIOUS_REFERENCE;

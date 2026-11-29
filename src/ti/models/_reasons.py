@@ -82,7 +82,39 @@ FACTS: dict[ReasonCode, tuple[tuple[str, Callable[[object], bool]], ...]] = {
 }
 """Причина-факт платежа: код выдаётся, только если хотя бы одно условие выполнено на известном
 значении. Неизвестное значение (None / NaN / CAT_MISSING) условие не выполняет. Скоры
-(BANK_FRAUD_SCORE, *_MULE_SCORE) и AMOUNT_X_P95 (см. _ratio_below_one) здесь не проверяются."""
+(BANK_FRAUD_SCORE, *_MULE_SCORE) и AMOUNT_X_P95 (см. _ratio_below_one, _too_few_payments) здесь
+не проверяются."""
+
+
+INFORMATIVE_MISSING: dict[str, tuple[str, Callable[[object], bool]]] = {
+    "minutes_since_payee_added": ("payee_is_new", _is),
+}
+"""Пропуск, который сам по себе сигнал: {признак: (признак-факт, условие)}. Если значение признака
+неизвестно, а условие выполнено на известном значении признака-факта, вклад пропуска засчитывается
+в код признака. Записи о получателе нет, потому что он новый, — пропуск minutes_since_payee_added
+объясняет NEW_PAYEE. В остальных случаях вклад неизвестного значения отбрасывается."""
+
+MIN_PAYMENTS_FOR_USUAL_AMOUNT = 10
+"""Меньше исходящих за 180 дней (n_payments_180d) — «обычной суммы» клиента нет, сравнивать
+не с чем: AMOUNT_X_P95 не выдаётся."""
+
+
+def _missing_is_informative(name: str, features: FeatureVector) -> bool:
+    rule = INFORMATIVE_MISSING.get(name)
+    if rule is None:
+        return False
+    fact, ok = rule
+    v = features.get(fact)
+    return not _value_missing(v) and ok(v)
+
+
+def _too_few_payments(features: FeatureVector | None) -> bool:
+    """n_payments_180d в векторе есть и неизвестен или меньше MIN_PAYMENTS_FOR_USUAL_AMOUNT.
+    Ключа нет (или нет вектора) — проверять нечем, AMOUNT_X_P95 не отсекается."""
+    if features is None or "n_payments_180d" not in features:
+        return False
+    v = features["n_payments_180d"]
+    return _value_missing(v) or not _ge(MIN_PAYMENTS_FOR_USUAL_AMOUNT)(v)
 
 
 def fact_holds(code: ReasonCode, features: FeatureVector | None) -> bool:
@@ -114,11 +146,14 @@ def contributions_to_reasons(
         v = float(value)
         if math.isnan(v):
             continue
-        if features is not None and name in features and _value_missing(features[name]):
-            continue  # значение неизвестно: вклад пропуска — не сигнал, причиной не становится
+        if (features is not None and name in features and _value_missing(features[name])
+                and not _missing_is_informative(name, features)):
+            continue  # значение неизвестно: вклад пропуска — не сигнал (кроме INFORMATIVE_MISSING)
         sums[code] = sums.get(code, 0.0) + v
     if _ratio_below_one(features):
         sums.pop(ReasonCode.AMOUNT_X_P95, None)  # сумма не больше обычной — такой причины нет
+    if _too_few_payments(features):
+        sums.pop(ReasonCode.AMOUNT_X_P95, None)  # истории почти нет — «обычной суммы» нет
     # вклад SHAP — не факт: «получатель — криптобиржа» только если он действительно EMI/VASP и т. п.
     # вес 0.00 после округления — не объяснение (INSTANT_PAYMENT 0.0 у SEPA_INSTANT)
     positive = [(code, s) for code, s in sums.items() if round(s, 2) > 0 and fact_holds(code, features)]

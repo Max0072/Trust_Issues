@@ -71,6 +71,10 @@ def contributions_to_reasons(
     до 2 знаков), text = ti.contracts.render_reason_text(code, features). Пустой список,
     если положительных нет. Если ``features`` передан и значение признака в нём пропущено
     (None, NaN, CAT_MISSING), его вклад не учитывается: неизвестное значение — не сигнал.
-    AMOUNT_X_P95 не выдаётся, если amount_x_p95 < 1 (сумма не больше обычной).
+    Исключение — информативные пропуски (``_reasons.INFORMATIVE_MISSING``): пустой
+    minutes_since_payee_added при payee_is_new = 1 засчитывается в NEW_PAYEE.
+    AMOUNT_X_P95 не выдаётся, если amount_x_p95 < 1 (сумма не больше обычной) или если
+    n_payments_180d в векторе есть и неизвестен или меньше MIN_PAYMENTS_FOR_USUAL_AMOUNT (10):
+    истории почти нет, сравнивать не с чем.
     """
     return _contributions_to_reasons(contributions, subject, features, top_k=top_k)
