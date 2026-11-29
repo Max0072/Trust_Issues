@@ -127,6 +127,8 @@ const LOG_ACTIONS = {
   expire_due: "checked deadlines", core_rejected: "core rejected a delivery for",
   unscreened: "let a payment pass without screening",
 };
+// Operator toolbar: the two quiet buttons that open the side drawer.
+const OP_UI = { activity: "Activity", activityTitle: "Operator activity", unscreened: "Unscreened" };
 // Core down, guard fail-open (GUARD_FAIL_MODE=open): the payment passes without fraud checks.
 const UNSCREENED = {
   banner: "Fraud checks unavailable — payments pass unscreened",
@@ -154,7 +156,14 @@ const UNSCREENED = {
 // Demo controls (presenter only, outside the phone).
 const DEMO = {
   title: "Demo controls",
-  sub: "Presenter only",
+  more: "More tools",
+  moreHint: "all customers, payee, profile, log, advanced",
+  reset: {
+    button: "Reset history",
+    confirm: "Reset all demo history? Decisions, cases and watchlist will be cleared.",
+    ok: "Reset", cancel: "Cancel", done: "History cleared",
+    playing: "Not available while the demo plays",
+  },
   scenarios: "Scenarios",
   scenariosHint: "Filled from this customer's history",
   // what a scenario makes suspicious, from the signals it sets (the payee is known or new from the customer's data)
@@ -243,6 +252,13 @@ const DEMO = {
     stopping: "Stopping…",
     startHint: "Play the whole story on the live stand: real requests, with pauses to read each screen",
     stopHint: "Stop after the request in flight",
+    pause: "❚❚ Pause",
+    resume: "▶ Resume",
+    pauseHint: "Hold the walkthrough before its next action (Space)",
+    paused: "Paused",
+    speedHint: "Playback speed: 0.5× doubles every pause in the walkthrough",
+    introTitle: "Live demo — 5 steps, about a minute",
+    intro: "A usual payment, a scam call, the operator's decision, and how it protects the next customer.",
     dismiss: "Hide",
     step: (n, total, title) => `Step ${n} of ${total} — ${title}`,
     t1: "Usual payment",

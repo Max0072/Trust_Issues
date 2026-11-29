@@ -9,7 +9,7 @@ from fastapi.routing import APIRoute
 
 from guard.api import create_app
 
-TOP_LEVEL = {"payments", "cases", "operator-log"}
+TOP_LEVEL = {"payments", "cases", "operator-log", "demo"}
 SEGMENT = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 PARAM = re.compile(r"^\{[a-z_][a-z0-9_]*(:[a-z]+)?\}$")
 

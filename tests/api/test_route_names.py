@@ -28,7 +28,7 @@ CONTOUR_GROUPS = {
                 "accounts", "subjects"},
 }
 """Контуры данных: обучение и работа. Назначение (purpose) задаёт адрес."""
-COMMON = {"monitoring", "settings", "audit", "status"}
+COMMON = {"monitoring", "settings", "audit", "status", "demo"}
 """Общие группы, без префикса контура."""
 TOP_LEVEL = set(CONTOUR_GROUPS) | COMMON
 OLD_TOP_LEVEL = ("datasets", "labels", "training-runs", "models", "decisions", "payments", "watchlist",

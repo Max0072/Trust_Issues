@@ -258,6 +258,30 @@ def create_app(settings: Settings | None = None, transport: httpx.AsyncBaseTrans
                                  headers=headers)
         return r.status_code, r.content, r.headers.get("content-type", "application/json")
 
+    @app.post("/demo/reset")
+    async def demo_reset() -> JSONResponse:
+        """Wipe the demo's traces: guard (and through it the core) first, then this bank's in-memory orders and
+        executions. Guard or core refuses (reset not enabled there, 404) → a JSON error, nothing local is dropped.
+        Balances come from the bank's data and are never changed by demo payments: nothing to restore."""
+        if fake is not None:
+            return JSONResponse(content={"reset": True, "guard": {"fake": True, "removed": fake.reset()},
+                                         "bank": bank.reset()})
+        assert client is not None
+        headers = {"x-api-key": settings.bank_key} if settings.bank_key else {}
+        try:
+            r = await client.post("/v1/demo/reset", headers=headers)
+        except httpx.HTTPError as e:
+            log.warning("guard unavailable on demo reset: %s", type(e).__name__)
+            return JSONResponse(status_code=502, content={"error": "guard_unavailable", "message": "guard did not answer"})
+        downstream = _json(r.content)
+        if r.status_code != 200:
+            message = (downstream or {}).get("message") if isinstance(downstream, dict) else None
+            return JSONResponse(status_code=502, content={
+                "error": "reset_refused", "guard_status": r.status_code, "downstream": downstream,
+                "message": message or (f"guard answered {r.status_code}: is GUARD_DEMO_RESET_ENABLED=1 set "
+                                       "(and TI_DEMO_RESET_ENABLED=1 on the core)?")})
+        return JSONResponse(content={"reset": True, "guard": downstream, "bank": bank.reset()})
+
     async def _execute_if_passes(data: Any) -> Any:
         """Guard says ``passes`` → start execution once; add ``execution`` to the payment view."""
         view = data.get("payment") if isinstance(data, dict) and isinstance(data.get("payment"), dict) else data

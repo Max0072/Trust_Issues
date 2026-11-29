@@ -145,11 +145,28 @@ class FakeGuard:
         self._n = 0
         self._lock = threading.Lock()
         self.mule_account = mule_account
+        self._seeded = bool(seed and mule_account)
         """Account of the seeded mule alert: from the bank's database (its newest account); None — no alert."""
         if seed and mule_account:
             self._seed()
 
     # ------------------------------------------------------------------ entry
+
+    def reset(self) -> dict[str, int]:
+        """Demo reset: drop payments, cases, the log and unscreened payments; the seeded mule alert comes back."""
+        with self._lock:
+            counts = {"payments": len(self.payments), "cases": len(self.cases), "operator_log": len(self.log),
+                      "unscreened": len(self.unscreened)}
+            self.payments.clear()
+            self.cases.clear()
+            self.log.clear()
+            self.unscreened.clear()
+            self.unscreened_since_start = 0
+            self.last_mode = self.last_mode_at = None
+            self._n = 0
+        if self._seeded:
+            self._seed()
+        return counts
     def handle(self, method: str, path: str, query: dict[str, str], body: bytes, *, operator: str | None = None,
                scenario: str | None = None, context: dict[str, Any] | None = None) -> tuple[int, Any]:
         """``context`` — what the bank knows about a new payment (see ``by_rules``)."""

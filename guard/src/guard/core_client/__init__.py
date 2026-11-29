@@ -208,6 +208,10 @@ class HttpCoreClient:
             body.pop("decision_id", None)
         self._call("POST", "/v1/serving/watchlist", body)
 
+    def demo_reset(self) -> dict[str, Any]:
+        """Сброс демо-истории ядра (``POST /v1/demo/reset``; в ядре — только при TI_DEMO_RESET_ENABLED=1)."""
+        return self._call("POST", "/v1/demo/reset").json()
+
     def challenge_info(self, flow_id: FlowId) -> ChallengeInfo | None:
         """Вопросы сценария из GET /v1/settings/decision-config. Нет конфигурации (ядро без моделей) или ядро
         недоступно — None: показать вопросы guard не может, срок берётся из настройки."""

@@ -441,6 +441,38 @@ class Service:
             log.info("субъект %s удалён (%s); движок решений перезагружен", report.subject, report.erasure_id)
         return report
 
+    # --- сброс демо-истории ----------------------------------------------------
+    def demo_reset(self) -> dict[str, int]:
+        """Стереть следы демонстрации: журнал решений, watchlist, файлы меток и событий; затем память
+        процесса (недавние решения, исходы, watchlist, кэши маршрутов) сбрасывается и движок
+        пересобирается — как после рестарта. Датасеты, модели, конфигурации и аудит не трогаются.
+        Цепочка аудита не ломается: она не ссылается на строки журнала решений."""
+        import shutil
+
+        from ti.api.demo_reset import wipe_tables
+
+        with self._train_lock:
+            if self.training_active:
+                raise TrainingBusy(f"идёт обучение {self.training_run_id}: сброс после его окончания")
+            with self._reload_lock, self.memory.lock:
+                counts = wipe_tables(self.storage)
+                root = self.settings.data_root
+                for name, d in (("label_files", paths.labels_dir(root)), ("event_files", paths.events_dir(root)),
+                                ("decision_files", paths.decision_log_dir(root))):
+                    n = sum(1 for p in d.rglob("*") if p.is_file()) if d.is_dir() else 0
+                    if d.is_dir():
+                        shutil.rmtree(d)
+                    counts[name] = n
+                for store in (self.storage.decisions, self.storage.watchlist):
+                    inner = getattr(store, "inner", store)
+                    if hasattr(inner, "_by_payment"):  # индекс файлового журнала решений
+                        inner._by_payment = None
+                        inner._file_of = {}
+                self._forget_after_erase()
+            self.reload("demo reset")
+        log.info("демо-история сброшена: %s", counts)
+        return counts
+
     def record_outcome(self, payment_id: str, outcome: OutcomeKind, occurred_at: datetime) -> OutcomeResult:
         """Исход поручения: хранилище событий + онлайн-хранилище текущего движка. Модели не загружены —
         исход всё равно записывается (в события: актуальный датасет и следующее обучение его увидят)."""

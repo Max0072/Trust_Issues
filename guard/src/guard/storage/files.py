@@ -123,6 +123,25 @@ class FileStore:
     def undelivered_unscreened(self) -> list[UnscreenedPayment]:
         return sorted((u for u in self._all_unscreened() if u.outcome_pending), key=lambda u: u.passed_at)
 
+    def demo_reset(self) -> dict[str, int]:
+        """Стереть демо-историю: cases/*, payments/*, unscreened/*, operator_log.jsonl, counters.json."""
+        counts: dict[str, int] = {}
+        with self._lock:
+            for d in ("cases", "payments", "unscreened"):
+                files = [p for p in (self.root / d).glob("*") if p.is_file()]
+                for p in files:
+                    p.unlink()
+                counts[d] = len(files)
+                (self.root / d).mkdir(parents=True, exist_ok=True)
+            log_path = self.root / "operator_log.jsonl"
+            counts["operator_log"] = (sum(1 for x in log_path.read_text(encoding="utf-8").splitlines() if x.strip())
+                                      if log_path.exists() else 0)
+            log_path.unlink(missing_ok=True)
+            counters = self.root / "counters.json"
+            counts["counters"] = int(counters.exists())
+            counters.unlink(missing_ok=True)
+        return counts
+
     # --- кейсы ---------------------------------------------------------------
     def next_case_id(self) -> str:
         with self._lock:

@@ -144,6 +144,15 @@ class BankExecutor:
         self._lock = threading.Lock()
         self._client: boc.BocClient | None = None
 
+    def reset(self) -> dict[str, int]:
+        """Forget every order, execution and pending consent (demo reset); counts of what was dropped."""
+        with self._lock:
+            counts = {"orders": len(self.orders), "executions": len(self.executions), "pending": len(self._pending)}
+            self.orders.clear()
+            self.executions.clear()
+            self._pending.clear()
+        return counts
+
     # ------------------------------------------------------------- config
     @property
     def configured(self) -> bool:
