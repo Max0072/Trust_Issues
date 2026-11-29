@@ -943,21 +943,24 @@ const demo = {
     const pauseBtn = play.running ? h("button", { type: "button", class: "demo-pause" + (play.paused ? " on" : ""),
       disabled: play.stopping, title: DEMO.play.pauseHint, "aria-pressed": play.paused ? "true" : "false",
       onclick: () => play.togglePause() }, play.paused ? DEMO.play.resume : DEMO.play.pause) : null;
-    const playCtl = h("span", { class: "demo-play-ctl" }, speedBtn, pauseBtn, playBtn);
+    // "Reset" (clears the demo history) stands beside Play while nothing runs; the confirm opens under the head
+    const resetBtn = play.running ? null : h("button", { type: "button", class: "demo-speed demo-reset-top", disabled: this.resetting,
+      title: DEMO.reset.confirm, onclick: () => { this.resetConfirm = !this.resetConfirm; this.render(); fitPhoneSmooth(); } }, DEMO.reset.short);
+    const playCtl = h("span", { class: "demo-play-ctl" }, resetBtn, speedBtn, pauseBtn, playBtn);
     const toggle = h(compact ? "button" : "div", compact
       ? { type: "button", class: "demo-head", "aria-expanded": open ? "true" : "false",
           onclick: () => { this.open = !this.open; this.render(); fitPhoneSmooth(); } }
       : { class: "demo-head" },
       h("span", { class: "demo-dot", "aria-hidden": "true" }),
-      h("span", { class: "demo-title" }, DEMO.title),
-      compact ? (() => {
+      h("span", { class: "demo-title" }, compact ? DEMO.titleShort : DEMO.title),
+      compact && !play.running ? (() => {
         const now = [p ? p.name : null, tpl ? tpl.label : null].filter(Boolean).join(" · ");
         return motion.enter(h("span", { class: "demo-now" }, now), "demo-now", now, { quiet: true, cls: "swap", window: 300 });
       })() : null,
       compact ? h("span", { class: "demo-chev", "aria-hidden": "true" }) : h("span", { class: "demo-head-gap" }),
       compact ? null : playCtl);
     const head = compact ? h("div", { class: "demo-headrow" }, toggle, playCtl) : toggle;
-    const caption = this.captionView();
+    const caption = this.resetConfirm && !play.running ? this.resetView() : this.captionView();
     if (!open) { root.replaceChildren(...[head, caption].filter(Boolean)); return; }
 
     const oldList = root.querySelector(".demo-clist");
@@ -970,7 +973,7 @@ const demo = {
         this.fold("np", DEMO.np.title, DEMO.np.foldHint, this.newPayeeView()),
         this.fold("who", DEMO.who.title, p ? p.full_name : "", this.whoView()),
         this.fold("feed", DEMO.feed.title, this.feed.length ? String(this.feed.length) : "", this.feedView()),
-        this.advancedView(), this.syncView(), this.resetView()));
+        this.advancedView(), this.syncView()));
     root.replaceChildren(...[head, caption, newBody].filter(Boolean));
     newBody.scrollTop = top;
     const list = root.querySelector(".demo-clist");
@@ -1016,7 +1019,7 @@ const demo = {
         h("button", { type: "button", class: "btn btn-sm btn-danger" + (this.resetting ? " is-busy" : ""), disabled: off,
           onclick: () => this.resetHistory() }, DEMO.reset.ok),
         h("button", { type: "button", class: "demo-link", disabled: this.resetting,
-          onclick: () => { this.resetConfirm = false; this.render(); } }, DEMO.reset.cancel)));
+          onclick: () => { this.resetConfirm = false; this.render(); fitPhoneSmooth(); } }, DEMO.reset.cancel)));
   },
   async resetHistory() {
     if (play.running || this.resetting) return;

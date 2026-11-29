@@ -156,10 +156,12 @@ const UNSCREENED = {
 // Demo controls (presenter only, outside the phone).
 const DEMO = {
   title: "Demo controls",
+  titleShort: "Demo",
   more: "More tools",
   moreHint: "all customers, payee, profile, log, advanced",
   reset: {
     button: "Reset history",
+    short: "Reset",
     confirm: "Reset all demo history? Decisions, cases and watchlist will be cleared.",
     ok: "Reset", cancel: "Cancel", done: "History cleared",
     playing: "Not available while the demo plays",

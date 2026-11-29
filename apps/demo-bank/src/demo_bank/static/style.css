@@ -423,7 +423,10 @@ details.demo-result[open] > summary .demo-result-line::after { transform: rotate
 
 /* "▶ Play demo": the button in the head, the caption under it; while it plays, manual controls are locked */
 .demo-headrow { display: flex; align-items: center; gap: var(--s2); padding-right: var(--s3); }
-.demo-headrow .demo-head { flex: 1; min-width: 0; }
+.demo-headrow { flex-wrap: wrap; padding-left: 0; }
+.demo-headrow .demo-head { flex: 1; min-width: 92px; overflow: hidden; }
+.demo-headrow .demo-play-ctl { margin-left: auto; padding: 0 0 6px var(--s3); }
+.demo-headrow .demo-play-ctl:not(:only-child) { padding-top: 6px; }
 .demo-play { flex: none; height: 28px; padding: 0 10px; border: 1px solid var(--accent); border-radius: var(--r-sm);
   background: var(--accent); color: #fff; font: inherit; font-size: 12.5px; font-weight: 600; white-space: nowrap; cursor: pointer;
   min-width: 108px; text-align: center; /* Play ↔ Stop ↔ Stopping… keep the head as wide */ }
@@ -435,7 +438,11 @@ details.demo-result[open] > summary .demo-result-line::after { transform: rotate
 .demo-play-ctl { flex: none; display: flex; align-items: center; gap: 6px; }
 .demo-pause, .demo-speed { flex: none; height: 28px; padding: 0 8px; border: 1px solid var(--line-2); border-radius: var(--r-sm);
   background: var(--card); color: var(--ink-2); font: inherit; font-size: 12.5px; font-weight: 600; white-space: nowrap; cursor: pointer; }
-.demo-pause { min-width: 84px; text-align: center; }
+.demo-pause { min-width: 78px; text-align: center; }
+.demo.playing .demo-play { min-width: 64px; }
+.demo-reset-top { font-weight: 500; color: var(--ink-3); }
+/* the reset confirm, shown under the head in place of the caption */
+.demo > .demo-reset { flex: none; margin: 0 var(--s3) var(--s3); padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--card); }
 .demo-pause.on { color: var(--accent); border-color: var(--accent); }
 .demo-speed { min-width: 40px; text-align: center; font-variant-numeric: tabular-nums; }
 .demo-speed.slow { color: var(--accent); border-color: var(--accent); }
@@ -449,7 +456,7 @@ details.demo-result[open] > summary .demo-result-line::after { transform: rotate
 .demo-caption-head strong { color: var(--ink); font-weight: 600; }
 .demo-caption p { margin: 2px 0 0; line-height: 1.35; }
 /* while the show runs the caption keeps one height, so the phone below does not move with every step */
-.demo-caption.running { min-height: 92px; }
+.demo-caption.running { min-height: 74px; }
 .demo-caption.tone-run .demo-caption-head strong::before { content: "● "; color: #d08a1e; }
 .demo-caption.tone-done { background: var(--green-soft); border-color: #b9dfc8; }
 .demo-caption.tone-info { background: var(--card); border-color: var(--line); }
