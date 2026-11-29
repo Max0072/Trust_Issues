@@ -616,17 +616,17 @@ const client = {
       case "CONFIRMED":
         return state("green", "✓", "Transfer confirmed", "You confirmed it.", [summary, executionView(p)], [newBtn]);
       case "WARNED":
-        return state("amber", "!", "Check before you send", "This transfer has signs we often see in scams.",
-          [reasonList(), summary, h("div", { class: "note" }, "A bank will never ask you to move money to keep it safe.")],
+        return state("amber", "!", "Review this transfer", "Some details of this payment are unusual for your account. Please check them before you continue.",
+          [reasonList(), summary, h("div", { class: "note" }, "We will never ask you to move money to another account to keep it safe.")],
           [btn("Send anyway", "confirm", "btn-amber"), btn("Cancel transfer", "cancel", "btn-danger")]);
       case "AWAITING_ANSWERS":
-        return state("amber", "?", "A few quick questions", "Answer honestly. Nobody from the bank will tell you what to pick.",
+        return state("amber", "?", "A few questions before we continue", "Your answers help us protect your account. We will never tell you what to select.",
           [reasonList(), summary,
             s.expires_at ? h("p", { class: "hint" }, "Answer within ", countdown(s.expires_at, "", "client-refresh")) : null,
             questions || h("p", { class: "hint" }, "No questions available.")],
           [questions ? btn("Submit answers", "answers") : null, btn("Cancel transfer", "cancel", "btn-danger")]);
       case "COOLING_OFF":
-        return state("amber", "⏸", "We paused this transfer", "Scammers rush you. A short pause protects your money.",
+        return state("amber", "⏸", "This transfer is on a short pause", "For larger or unusual payments we add time to reconsider. Nothing has left your account.",
           [h("div", { class: "timer" }, h("div", { class: "muted small" }, "You can confirm in"),
             s.confirm_from ? h("div", { class: "countdown" }, countdown(s.confirm_from, "", "client-refresh")) : h("div", { class: "countdown" }, "—"),
             s.confirm_from ? h("div", { class: "muted small" }, "from " + fmtTime(s.confirm_from)) : null),
@@ -639,13 +639,13 @@ const client = {
             p.can_request_review && !p.review_case_id ? btn("Contact support to speed this up", "review", "btn-ghost") : null,
             btn("Cancel transfer", "cancel", "btn-danger")]);
       case "READY_TO_CONFIRM":
-        return state("amber", "✓", "You can send it now", "Still sure? Only send money to people you know and trust.",
+        return state("amber", "✓", "You can now complete this transfer", "Please confirm only if you know and trust the recipient.",
           [reasonList(), summary, questions,
             s.expires_at ? h("p", { class: "hint" }, "Confirm before " + fmtTime(s.expires_at)) : null],
           [btn("Send money", "confirm"), btn("Cancel transfer", "cancel", "btn-danger")]);
       case "HOLD":
-        return state("amber", "⏸", "On hold until the bank checks it",
-          "The bank's fraud team will review it. Don't share codes or move money elsewhere while you wait.",
+        return state("amber", "⏸", "We're reviewing this transfer",
+          "Our team is checking it and will update you here. Nothing has left your account.",
           [reasonList(), summary], [btn("Cancel transfer", "cancel", "btn-danger")]);
       case "CANCELLED":
         return state("grey", "✕", "Transfer cancelled", "No money left your account.", [summary], [newBtn]);
@@ -653,7 +653,7 @@ const client = {
         return state("grey", "✕", "Transfer expired", "It wasn't confirmed in time, so it was cancelled. No money left your account.",
           [summary], [newBtn]);
       case "REJECTED":
-        return state("red", "✕", "Transfer stopped", "The bank stopped this transfer to protect you. No money left your account.",
+        return state("red", "✕", "This transfer was not completed", "We declined it to protect your account. No money has left your account.",
           [summary], [newBtn]);
       default:
         return state("grey", "?", String(p.status), "", [summary], [newBtn]);

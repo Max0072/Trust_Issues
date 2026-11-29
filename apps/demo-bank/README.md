@@ -215,8 +215,8 @@ Maria → 100 € аптеке из Recent (ALLOW), затем New payee · LT �
 3. **New payee, purchase** → предупреждение с причинами → «Send anyway» или «Cancel».
 4. **Investment** (Maria: ~16 000 € криптоплощадке) → пауза с обратным отсчётом; «Contact support to speed this
    up» → кейс «Speed-up request»; оператор «Release» → «You can send it now».
-5. **“Safe account” call** (Maria: 48 000 € на свежий счёт Alex, звонок) → «On hold until the bank checks it».
-   Оператор «Fraud — reject payment, payee to watchlist» → «Transfer stopped»; метка FRAUD и запись watchlist
+5. **“Safe account” call** (Maria: 48 000 € на свежий счёт Alex, звонок) → «We're reviewing this transfer».
+   Оператор «Fraud — reject payment, payee to watchlist» → «This transfer was not completed»; метка FRAUD и запись watchlist
    уходят в ядро через guard.
 6. Внизу экрана оператора — журнал действий; в карточке — ответы клиента, история платежа и журнал по кейсу.
 7. «Force the decision» → «Core down» (или настоящий guard при остановленном ядре) → у клиента обычный
