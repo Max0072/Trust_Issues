@@ -42,3 +42,14 @@ def test_older_content_after_another_is_a_new_version(tmp_path: Path) -> None:
     b = _commit(tmp_path, b_dir)
     a2 = _commit(tmp_path, UPLOAD)
     assert len({a1, b, a2}) == 3
+
+
+def test_same_files_from_another_source_are_another_version(tmp_path: Path) -> None:
+    def commit(source: str) -> str:
+        rep = commit_directory(UPLOAD, tmp_path / "uploads", tmp_path / "datasets", iban_hash_key=KEY,
+                               purpose=DatasetPurpose.SERVING, source=source)
+        return rep.dataset_id
+
+    bank = commit("bank:export")
+    assert commit("api:upload") != bank
+    assert commit("api:upload") == commit("api:upload")

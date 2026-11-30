@@ -493,7 +493,7 @@ def commit_upload(
     purpose_ = DatasetPurpose(purpose) if purpose is not None else upload_purpose(upload_dir)
     digest = content_digest(upload_dir, purpose_, iban_hash_key, maturation_days=maturation_days,
                             labels_store_dir=labels_store_dir)
-    same = identical_latest(Path(datasets_root), purpose_, digest)
+    same = identical_latest(Path(datasets_root), purpose_, digest, source)
     if same is not None:  # то же содержимое, что у последней версии контура: вторая копия истории не нужна
         log.warning("commit: содержимое совпадает с последней %s-версией %s — новая версия не создана",
                     purpose_.value, same.dataset_id)
@@ -547,13 +547,16 @@ def content_digest(upload_dir: Path, purpose: DatasetPurpose, iban_hash_key: byt
     return h.hexdigest()
 
 
-def identical_latest(datasets_root: Path, purpose: DatasetPurpose, digest: str) -> DatasetManifest | None:
-    """Последняя загруженная версия контура, если у неё то же содержимое (иначе None).
+def identical_latest(datasets_root: Path, purpose: DatasetPurpose, digest: str,
+                     source: str | None) -> DatasetManifest | None:
+    """Последняя загруженная версия контура, если у неё то же содержимое и тот же ``source`` (иначе None).
 
     Только последняя: у источников, где действует последняя версия (``bank:``), повтор более старой
-    выгрузки после другой должен снова стать действующим — это новая версия."""
+    выгрузки после другой должен снова стать действующим — это новая версия. И только того же источника:
+    те же файлы из другого источника — другая версия (выгрузку банка заменит следующая, а версию из
+    другого источника — нет)."""
     bases = base_datasets(datasets_root, [purpose])
-    if bases and bases[-1].content_sha256 == digest:
+    if bases and bases[-1].content_sha256 == digest and bases[-1].source == source:
         return bases[-1]
     return None
 
