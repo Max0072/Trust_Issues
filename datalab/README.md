@@ -26,8 +26,8 @@ cd datalab && uv run python -m datalab.evalrun --train /tmp/ti-world \
     --eval-from 2026-11-13T00:00:00+00:00
 ```
 
-Step 3 is self-contained: it bootstraps its own service in `--work` (default:
-`datalab/data/runs/evalrun-<out>`), copies only the release into a fresh data directory per test
+Step 3 is self-contained: it bootstraps its own service in `--work` (default: a new temporary
+directory `$TMPDIR/ti-evalrun-<out>-*`, printed at start and recorded as `work_dir` in the report), copies only the release into a fresh data directory per test
 set, replays every payment of the test set in time order and writes `report.json` and `report.md`
 to `--out`. If approval fails on the training set, the bench approves with `--force` and marks the
 report as a forced release. The run above took 106 s: 1,798 payments replayed, 0 errors, decision
