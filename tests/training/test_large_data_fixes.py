@@ -216,3 +216,24 @@ def test_evaluate_scores_on_foreign_table(tmp_path: Path) -> None:
     write_feature_table(table, df2, manifest)
     metrics, n, notes = training.evaluate_scores(table, ModelName.MULE, good)
     assert metrics is None and n == 0 and notes
+
+
+def test_scam_type_absent_classes_get_zero_and_no_catboost_noise(
+        tmp_path: Path, payment_table: Path, capfd: pytest.CaptureFixture[str]) -> None:
+    """В образце есть не все схемы: CatBoost писал в stderr «Found only N unique classes ... Probably something
+    is wrong with data». Это ожидаемо; у отсутствующих классов вероятность 0, top_class — из присутствующих."""
+    from ti.contracts import ScamType
+    from ti.models import load_model
+
+    pkg = tmp_path / "scam_type-0001"
+    training.train_scam_type(payment_table, pkg, version="scam_type-0001", params=FAST)
+    assert "Found only" not in capfd.readouterr().err
+    rep = read_training_report(pkg)
+    note = next(n for n in rep.notes if n.startswith("классов нет в train"))
+    absent = [c.strip() for c in note.split(":", 1)[1].split("—")[0].split(",")]
+    assert absent and all(a in {c.value for c in ScamType} for a in absent)
+    runner = load_model(pkg)
+    table = pd.read_parquet(next(payment_table.glob("*.parquet")))
+    out = runner.predict_frame(table.head(200))
+    assert (out[[f"proba_{c}" for c in absent]].to_numpy() == 0).all()
+    assert not set(out["top_class"]) & set(absent)

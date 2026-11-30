@@ -197,7 +197,8 @@ def train_package(
     if multiclass:
         missing = [c for c in classes if c not in train_classes]
         if missing:
-            notes.append(f"классов нет в train: {', '.join(missing)} — их softmax-вероятность мала, но не 0")
+            notes.append(f"классов нет в train: {', '.join(missing)} — модель даёт им вероятность 0 и не "
+                         "предскажет эти схемы, пока их примеров нет в обучающих данных")
 
     fitted = fit(
         part_x["train"], part_y["train"], part_x["valid"], part_y["valid"], categorical, params,

@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import io
+import logging
+import re
 from dataclasses import dataclass
 from typing import Any, Callable
 
@@ -10,6 +13,8 @@ import pandas as pd
 from catboost import CatBoostClassifier, Pool
 
 from ti.contracts import TrainingParams
+
+log = logging.getLogger("ti.training")
 
 MAX_ITERATIONS = 2000
 """Верхняя граница итераций: обучение на сотнях тысяч строк должно занимать минуты."""
@@ -100,7 +105,9 @@ def fit(
     if on_iteration is not None:
         fit_kwargs["callbacks"] = [_Iterations(on_iteration, int(cb["iterations"]))]
     model = CatBoostClassifier(**cb)
-    model.fit(train_pool, **fit_kwargs)
+    err = io.StringIO()
+    model.fit(train_pool, log_cerr=err, **fit_kwargs)
+    _relay_catboost_stderr(err.getvalue())
     best = model.get_best_iteration() if use_eval else None
     best_it = int(best) if best is not None else int(model.tree_count_ or cb["iterations"]) - 1
     used = {k: v for k, v in cb.items()}
@@ -108,6 +115,23 @@ def fit(
     used["best_iteration"] = best_it
     used["tree_count"] = int(model.tree_count_ or 0)
     return Fitted(model=model, params=used, best_iteration=best_it, features=list(x_train.columns), categorical=cats)
+
+
+_ABSENT_CLASSES_RE = re.compile(r"^Found only \d+ unique classes in the data, but have defined \d+ classes")
+"""Ожидаемое сообщение CatBoost, когда части схем мошенничества нет в train: это не ошибка данных —
+обучение пишет своё пояснение (заметка отчёта «классов нет в train»), а модель даёт таким классам
+вероятность 0."""
+
+
+def _relay_catboost_stderr(text: str) -> None:
+    """Сообщения CatBoost в stderr — в журнал ``ti.training``; ожидаемое про отсутствующие классы — только debug."""
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        if _ABSENT_CLASSES_RE.match(line):
+            log.debug("catboost: %s", line)
+        else:
+            log.warning("catboost: %s", line)
 
 
 def raw_proba(f: Fitted, x: pd.DataFrame, *, multiclass: bool) -> np.ndarray:
