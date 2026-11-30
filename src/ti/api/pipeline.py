@@ -1295,14 +1295,18 @@ class DecisionEngine:
     def decide_record(self, request: PaymentRequest) -> DecisionRecord:
         """Решение по запросу. Идемпотентно по payment_id: повтор (в том числе после перезагрузки
         движка или рестарта процесса) возвращает прежнюю запись и не пишет в журнал второй раз.
-        В журнал и в память запрос идёт без открытого IBAN (redact_decision_record)."""
+        В журнал и в память запрос идёт без открытого IBAN (redact_decision_record).
+
+        ``latency_ms`` ответа — всё время запроса в движке: ожидание очереди решений, проверка повтора,
+        признаки, модели, слой решений, запись в журнал и аудит, обновление истории. В журнале — то же
+        время на момент записи (без самой записи и обновления истории)."""
+        t0 = time.perf_counter()
         self._maybe_refresh_mule()
         with self.memory.lock, self._lock:
             prev = self.memory.by_payment(request.payment_id)
             if prev is not None:
                 log.info("повтор платежа %s: прежнее решение %s", request.payment_id, prev.decision_id)
                 return prev
-            t0 = time.perf_counter()
             snap = self.store.snapshot(request)
             snap = self._with_watchlist(snap, request)
             fraud = scam = None
@@ -1314,19 +1318,21 @@ class DecisionEngine:
                     log.exception("модель не ответила на платёж %s", request.payment_id)
                     raise NotReady(NotReady.MODEL_FAILED, f"{type(exc).__name__}: {exc}") from exc
             record = decision.decide(request, snap, fraud, scam, self.config)
-            record.decision.latency_ms = int((time.perf_counter() - t0) * 1000)
             final = record.decision.mode
             if self.service_mode is not None and self.service_mode() == DecisionMode.SHADOW:
                 final = DecisionMode.SHADOW  # SHADOW, если он в режиме сервиса, конфигурации или запросе
             record.decision = with_mode(record.decision, final)
             record = redact_decision_record(record, self.iban_hash_key)
+            record.decision.latency_ms = int((time.perf_counter() - t0) * 1000)
             if self.journal is not None:
                 self.journal.append([record])
             # история клиента и получателя следует тому, что банк применил: в SHADOW (applied_action =
             # ALLOW) платёж исполняется сразу и входит в историю как ALLOW; в журнале — оба поля
             self.store.record_decision(request, applied_decision(record.decision))
-            self.memory.remember(record)
-            return record
+            out = record.model_copy(update={"decision": record.decision.model_copy(
+                update={"latency_ms": int((time.perf_counter() - t0) * 1000)})})
+            self.memory.remember(out)  # повтор платежа отвечает тем же, что и первый ответ
+            return out
 
     def _with_watchlist(self, snap: OnlineSnapshot, request: PaymentRequest) -> OnlineSnapshot:
         if self.watchlist is None:
@@ -2105,8 +2111,8 @@ def _eraser_decisions(s: Settings) -> "audit_pkg.Eraser":
                     res.files += 1
                     if not ctx.dry_run:
                         _atomic_text(f, "".join(x + "\n" for x in out if x.strip()))
-            if not ctx.dry_run and res.files and hasattr(st, "_by_payment"):
-                st._by_payment = None  # индекс payment_id → decision_id строится заново
+            if not ctx.dry_run and res.files and hasattr(st, "reset_index"):
+                st.reset_index()  # индекс журнала строится заново
         return res
 
     return audit_pkg.Eraser(owner="decisions", erase=erase, discover=discover)

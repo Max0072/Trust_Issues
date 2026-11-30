@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import threading
 from contextlib import contextmanager
@@ -36,7 +37,7 @@ from ti.contracts import (
     StorageConflict,
     TrainingRun,
     WatchlistEntry,
-    append_decision_records,
+    decision_log_file,
     paths,
     read_decision_config,
     read_json,
@@ -175,15 +176,38 @@ _DAY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
 class FileDecisionLog:
-    """``decisions/<YYYY-MM-DD>.jsonl``. Поиск по decision_id / payment_id — по индексу
-    «id → файл дня», который строится при первом обращении и дополняется при записи;
-    чего нет в индексе (записал другой процесс), ищется сканированием файлов."""
+    """``decisions/<YYYY-MM-DD>.jsonl``, только дописывание.
+
+    Поиск по decision_id / payment_id — по индексу в памяти: payment_id → decision_id и
+    decision_id → (файл, смещение, длина) последней строки этого решения. Индекс строится один раз
+    (O(размер журнала)), дальше дочитывается инкрементально: для каждого файла помнится inode и
+    сколько байт проиндексировано, и читаются только дописанные байты (свои записи индексируются
+    при записи, чужие — записал другой процесс, например CLI — при следующем обращении).
+    Поэтому промах (новый payment_id — обычный случай) стоит O(1), а не чтения всего журнала.
+
+    Какие файлы сверять: при каждом обращении — два последних (сегодня и вчера: дописывают только
+    в файл дня ``created_at``); все — когда изменилась сама папка (новый файл или атомарная замена
+    файла при удалении субъекта). Файл заменён (другой inode) или стал короче — индекс строится
+    заново. Строка по смещению не та (файл переписан на месте) — тоже.
+    """
+
+    _TAIL_FILES = 2
 
     def __init__(self, root: Path) -> None:
         self.dir = paths.decision_log_dir(root)
         self._lock = threading.RLock()
-        self._by_payment: dict[str, str] | None = None
-        self._file_of: dict[str, str] = {}
+        self.reset_index()
+
+    def reset_index(self) -> None:
+        """Забыть индекс (после переписывания файлов: удаление субъекта); построится при обращении."""
+        with self._lock:
+            self._built = False
+            self._by_payment: dict[str, str] = {}
+            self._pos: dict[str, tuple[str, int, int]] = {}
+            self._state: dict[str, tuple[int, int]] = {}
+            """Имя файла → (inode, проиндексировано байт: до конца последней целой строки)."""
+            self._dir_mtime: int | None = None
+            self._names: list[str] = []
 
     def _files(self, descending: bool = False) -> list[Path]:
         if not self.dir.is_dir():
@@ -198,74 +222,108 @@ class FileDecisionLog:
         raw = json.loads(line)
         return raw.get("decision_id"), raw.get("payment_id")
 
-    def _index(self) -> dict[str, str]:
-        if self._by_payment is None:
-            by_payment: dict[str, str] = {}
-            for path in self._files():
-                for line in path.read_text(encoding="utf-8").splitlines():
-                    if not line.strip():
-                        continue
-                    did, pid = self._ids(line)
-                    if not did or not pid:
-                        continue
-                    by_payment.setdefault(pid, did)
-                    self._file_of[did] = path.name
-            self._by_payment = by_payment
-        return self._by_payment
+    def _note(self, name: str, offset: int, length: int, did: str, pid: str) -> None:
+        self._by_payment.setdefault(pid, did)
+        prev = self._pos.get(did)
+        if prev is None or (name, offset) >= (prev[0], prev[1]):
+            self._pos[did] = (name, offset, length)
+
+    def _scan(self, name: str, ino: int, start: int) -> None:
+        """Проиндексировать целые строки файла начиная с байта ``start``."""
+        with (self.dir / name).open("rb") as fh:
+            fh.seek(start)
+            data = fh.read()
+        end = data.rfind(b"\n") + 1  # оборванная последняя строка (запись идёт) — в следующий раз
+        pos = start
+        for raw in data[:end].split(b"\n")[:-1]:
+            if raw.strip():
+                did, pid = self._ids(raw.decode("utf-8"))
+                if did and pid:
+                    self._note(name, pos, len(raw), did, pid)
+            pos += len(raw) + 1
+        self._state[name] = (ino, start + end)
+
+    def _refresh(self) -> None:
+        """Дочитать индекс до текущего состояния файлов (под ``self._lock``)."""
+        try:
+            dir_mtime = self.dir.stat().st_mtime_ns
+        except FileNotFoundError:
+            return
+        if dir_mtime != self._dir_mtime:
+            self._names = [p.name for p in self._files()]
+            self._dir_mtime = dir_mtime
+            check = self._names
+        else:
+            check = self._names[-self._TAIL_FILES:]
+        for name in check:
+            try:
+                st = (self.dir / name).stat()
+            except FileNotFoundError:
+                continue
+            known = self._state.get(name)
+            if known is None:
+                self._scan(name, st.st_ino, 0)
+            elif known[0] != st.st_ino or st.st_size < known[1]:
+                self._rebuild()  # файл переписан: прежние смещения и id в нём недействительны
+                return
+            elif st.st_size > known[1]:
+                self._scan(name, st.st_ino, known[1])
+        self._built = True
+
+    def _rebuild(self) -> None:
+        self.reset_index()
+        self._refresh()
 
     def append(self, records: Sequence[DecisionRecord]) -> int:
         with self._lock, file_lock(self.dir / ".lock"):
-            n = append_decision_records(self.dir, records)
-            if self._by_payment is not None:
-                for r in records:
-                    self._by_payment.setdefault(r.payment_id, r.decision_id)
-                    name = f"{r.created_at.date().isoformat()}.jsonl"
-                    if name >= self._file_of.get(r.decision_id, ""):
-                        self._file_of[r.decision_id] = name
-            return n
+            self.dir.mkdir(parents=True, exist_ok=True)
+            if self._built:
+                self._refresh()  # под файловой блокировкой: чужие записи до нашей уже в индексе
+            for r in records:
+                path = decision_log_file(self.dir, r.created_at)
+                line = (r.model_dump_json(by_alias=True) + "\n").encode("utf-8")
+                with path.open("ab") as fh:
+                    fh.seek(0, os.SEEK_END)
+                    offset = fh.tell()
+                    fh.write(line)
+                    ino = os.fstat(fh.fileno()).st_ino
+                if not self._built:
+                    continue
+                known = self._state.get(path.name)
+                if known is None and offset == 0 or known is not None and known == (ino, offset):
+                    self._note(path.name, offset, len(line) - 1, r.decision_id, r.payment_id)
+                    self._state[path.name] = (ino, offset + len(line))
+                    if path.name not in self._names:  # новый файл дня: папка сверится при обращении
+                        self._names = sorted([*self._names, path.name])
+            return len(records)
 
-    @staticmethod
-    def _last_in(path: Path, needle: str) -> str | None:
-        found = None
-        if path.exists():
-            for line in path.read_text(encoding="utf-8").splitlines():
-                if needle in line:
-                    found = line
-        return found
-
-    def _scan_last(self, needle: str) -> DecisionRecord | None:
-        for path in self._files(descending=True):
-            found = self._last_in(path, needle)
-            if found is not None:
-                return parse_decision_line(found, path.name)
-        return None
+    def _read_at(self, decision_id: str) -> DecisionRecord | None:
+        """Последняя запись решения по индексу; None — в индексе нет. Строка по смещению не та → KeyError."""
+        at = self._pos.get(decision_id)
+        if at is None:
+            return None
+        name, offset, length = at
+        with (self.dir / name).open("rb") as fh:
+            fh.seek(offset)
+            line = fh.read(length).decode("utf-8", errors="replace")
+        if f'"decision_id":"{decision_id}"' not in line:
+            raise KeyError(decision_id)
+        return parse_decision_line(line, name)
 
     def get(self, decision_id: str) -> DecisionRecord | None:
-        needle = f'"decision_id":"{decision_id}"'
         with self._lock:
-            self._index()
-            name = self._file_of.get(decision_id)
-        if name is not None:
-            found = self._last_in(self.dir / name, needle)
-            if found is not None:
-                return parse_decision_line(found, name)
-        return self._scan_last(needle)
+            self._refresh()
+            try:
+                return self._read_at(decision_id)
+            except (KeyError, FileNotFoundError, ValueError):
+                self._rebuild()
+                return self._read_at(decision_id)
 
     def by_payment(self, payment_id: str) -> DecisionRecord | None:
         with self._lock:
-            decision_id = self._index().get(payment_id)
-        if decision_id is None:  # мог записать другой процесс (например, CLI при работающем сервисе)
-            needle = f'"payment_id":"{payment_id}"'
-            for path in self._files():
-                for line in path.read_text(encoding="utf-8").splitlines():
-                    if needle in line:
-                        did, pid = self._ids(line)
-                        if pid == payment_id and did:
-                            decision_id = did
-                            break
-                if decision_id is not None:
-                    break
-            if decision_id is None:
+            self._refresh()
+            decision_id = self._by_payment.get(payment_id)
+            if decision_id is None:  # индекс полон: такого платежа в журнале нет
                 return None
         return self.get(decision_id)
 

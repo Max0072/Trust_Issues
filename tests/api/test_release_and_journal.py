@@ -380,3 +380,22 @@ def test_entrypoint_as_root_chowns_and_drops(tmp_path: Path, monkeypatch: pytest
     assert chowned == {"data", "sub", "f"} and all(c[2:] == (10001, 10001) for c in calls if c[0] == "chown")
     order = [c[0] for c in calls if c[0] != "chown"]
     assert order == ["setgroups", "setgid", "setuid"]
+
+
+def test_latency_includes_journal_write(client: TestClient, fx: Settings, monkeypatch: pytest.MonkeyPatch) -> None:
+    """latency_ms считался от снимка признаков до слоя решений: проверка повтора по журналу, запись в
+    журнал и аудит и обновление истории в него не входили (там и пряталось время, растущее с журналом)."""
+    import time as _time
+
+    engine = client.app.state.service.engine
+    journal = engine.journal
+    slow_append = journal.append
+
+    def append(records):  # type: ignore[no-untyped-def]
+        _time.sleep(0.12)
+        return slow_append(records)
+
+    monkeypatch.setattr(journal, "append", append)
+    req = control_requests()["maria_safe_account"]
+    body = client.post("/v1/serving/decisions", json=req, headers=DATA).json()
+    assert body["latency_ms"] >= 120
