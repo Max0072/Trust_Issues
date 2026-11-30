@@ -211,7 +211,7 @@
       "description": "Отчёт commit (формат из data-spec.md, «Проверки при commit»).",
       "properties": {
         "schema_version": {
-          "default": "1.4",
+          "default": "1.5",
           "title": "Schema Version",
           "type": "string"
         },
@@ -290,7 +290,7 @@
   "description": "manifest.json версии датасета. Версия неизменяема.",
   "properties": {
     "schema_version": {
-      "default": "1.4",
+      "default": "1.5",
       "title": "Schema Version",
       "type": "string"
     },
@@ -351,6 +351,18 @@
     "purpose": {
       "$ref": "#/$defs/DatasetPurpose",
       "default": "TRAINING"
+    },
+    "content_sha256": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Content Sha256"
     }
   },
   "required": [

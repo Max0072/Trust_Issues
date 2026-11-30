@@ -321,6 +321,8 @@ def bootstrap(
         typer.echo(f"Каталог загружен только в контур обучения: {res.dataset_id}. История клиентов пуста — "
                    "загрузите её из базы банка (`ti sources bank init`) или `ti datasets commit --purpose serving`.",
                    err=True)
+    for note in res.notes:
+        typer.echo(note, err=True)
     if res.stopped:
         typer.echo(f"Остановлено: {res.stopped}", err=True)
         raise typer.Exit(code=2)

@@ -1730,6 +1730,13 @@ class BootstrapResult(BaseModel):
     """Почему цепочка остановилась до promote (None — дошла до конца)."""
     service_mode: DecisionMode | None = None
     """Режим сервиса после bootstrap (новая установка — SHADOW: решения не применяются)."""
+    reused: list[str] = Field(default_factory=list)
+    """Версии, которые уже были загружены с тем же содержимым (повторный bootstrap того же каталога):
+    вторая копия истории не создаётся."""
+    already_bootstrapped: bool = False
+    """Каталог уже загружен и действующий выпуск обучен на нём: ничего не делалось."""
+    notes: list[str] = Field(default_factory=list)
+    """Пояснения для человека (печатает `ti bootstrap`)."""
     timings_s: dict[str, float] = Field(default_factory=dict)
 
 
@@ -1755,6 +1762,7 @@ def run_bootstrap(
     res = BootstrapResult()
     t = res.timings_s
     t_all = time.perf_counter()
+    before = {m.dataset_id for m in datasets.base_datasets(paths.datasets_root(s.data_root))}
     with _timed(t, "commit"):
         report = run_commit(src_dir, s, source=f"bootstrap:{Path(src_dir).name}", purpose=DatasetPurpose.TRAINING)
     res.dataset_id = report.dataset_id
@@ -1764,6 +1772,25 @@ def run_bootstrap(
         with _timed(t, "commit_serving"):
             sv = run_commit(src_dir, s, source=f"bootstrap:{Path(src_dir).name}", purpose=DatasetPurpose.SERVING)
         res.serving_dataset_id = sv.dataset_id
+    new_ids = [d for d in (res.dataset_id, res.serving_dataset_id) if d is not None]
+    res.reused = [d for d in new_ids if d in before]
+    others = sorted(before - set(new_ids))
+    if res.reused:
+        res.notes.append(f"Каталог уже загружен: {', '.join(res.reused)} — то же содержимое, новые версии не "
+                         "созданы (вторая копия истории не нужна).")
+    if others and len(res.reused) < len(new_ids):
+        res.notes.append(f"В TI_DATA_DIR уже были другие версии ({', '.join(others)}): новые объединяются с ними "
+                         "(обучение — на новой TRAINING-версии, история движка — на всех SERVING). Для отдельной "
+                         "установки используйте новый TI_DATA_DIR.")
+    if len(res.reused) == len(new_ids) and _release_trained_on(s, res.dataset_id):
+        res.already_bootstrapped = True
+        res.promoted = True
+        res.release = registry.active_release(_reg(s))
+        res.service_mode = current_service_mode(s).mode
+        res.notes.append("Действующий выпуск уже обучен на этих данных: bootstrap ничего не делал. "
+                         "Переобучить — POST /v1/training/runs или `ti train --dataset <id>`.")
+        t["total"] = round(time.perf_counter() - t_all, 3)
+        return res
 
     with _timed(t, "train"):
         run = run_training(report.dataset_id, s, params=params)
@@ -1821,6 +1848,23 @@ _COLLECT = {"account_id": "accounts", "debtor_account_id": "accounts", "payment_
             "session_id": "sessions", "payee_id": "payees", "transaction_id": "transactions"}
 _ERASE_LOCK = threading.RLock()
 """Удаление субъекта и запись данных (commit, метки) в одном процессе не идут одновременно."""
+
+
+def _release_trained_on(s: Settings, dataset_id: str | None) -> bool:
+    """Действующий выпуск есть и все три модели обучены на ``dataset_id``."""
+    rel = registry.active_release(_reg(s))
+    if rel.models is None or dataset_id is None:
+        return False
+    for v in rel.models.as_dict().values():
+        entry = next((e for e in _reg(s).load().entries if e.version == v), None)
+        if entry is None or entry.training_run_id is None:
+            return False
+        try:
+            if read_training_run(entry.training_run_id, s).dataset_id != dataset_id:
+                return False
+        except Exception:  # noqa: BLE001 - запуска нет или не читается: считаем, что не на этих данных
+            return False
+    return True
 
 
 def _files_under(root: Path, suffixes: tuple[str, ...]) -> list[Path]:
