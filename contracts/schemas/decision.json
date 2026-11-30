@@ -184,7 +184,8 @@
         "MULE_NETWORK",
         "ACCOUNT_TAKEOVER",
         "PAYEE_ON_WATCHLIST",
-        "CUSTOMER_ANSWER"
+        "CUSTOMER_ANSWER",
+        "UNUSUAL_COMBINATION"
       ],
       "title": "ReasonCode",
       "type": "string"

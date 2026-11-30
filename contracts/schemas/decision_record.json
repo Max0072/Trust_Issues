@@ -809,7 +809,8 @@
         "MULE_NETWORK",
         "ACCOUNT_TAKEOVER",
         "PAYEE_ON_WATCHLIST",
-        "CUSTOMER_ANSWER"
+        "CUSTOMER_ANSWER",
+        "UNUSUAL_COMBINATION"
       ],
       "title": "ReasonCode",
       "type": "string"
@@ -988,7 +989,7 @@
   "description": "Одна запись журнала решений (append-only). Снимок всего, что нужно для повтора решения.",
   "properties": {
     "schema_version": {
-      "default": "1.5",
+      "default": "1.6",
       "title": "Schema Version",
       "type": "string"
     },

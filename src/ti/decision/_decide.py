@@ -48,6 +48,16 @@ def _rule_reason(code: ReasonCode) -> Reason:
     return Reason(code=code, weight=1.0, text=render_reason_text(code))
 
 
+def with_fallback_reason(action: PaymentAction, reasons: list[Reason]) -> list[Reason]:
+    """Клиента не останавливают без объяснения: решение выше ALLOW без единой конкретной причины (условия
+    причин вкладчиков не выполнены — риск сложился из многих малых вкладов) получает общую
+    UNUSUAL_COMBINATION. Есть конкретная причина или ALLOW — список как есть."""
+    if reasons or PaymentAction(action) == PaymentAction.ALLOW:
+        return reasons
+    return [Reason(code=ReasonCode.UNUSUAL_COMBINATION, weight=0.0,
+                   text=render_reason_text(ReasonCode.UNUSUAL_COMBINATION))]
+
+
 def _check_prediction(pred: Prediction | None, name: ModelName, expected: str) -> None:
     if pred is None:
         return
@@ -126,6 +136,7 @@ def decide(
     reasons: list[Reason] = list(fraud.reasons) if (fraud is not None and not own) else []
     if out.watchlist_hit:
         reasons = [_rule_reason(ReasonCode.PAYEE_ON_WATCHLIST), *reasons]
+    reasons = with_fallback_reason(out.final_action, reasons)
 
     # DecisionRecord.degraded: часть данных о клиенте не нашлась (snapshot.missing); модели вызывались
     degraded = bool(snapshot.missing)
@@ -209,6 +220,7 @@ def apply_challenge_answers(
             override = OverrideCode.CUSTOMER_ANSWER
         if all(r.code != ReasonCode.CUSTOMER_ANSWER for r in reasons):
             reasons = [_rule_reason(ReasonCode.CUSTOMER_ANSWER), *reasons]
+        reasons = [r for r in reasons if r.code != ReasonCode.UNUSUAL_COMBINATION]  # конкретная причина есть
 
     segment = segment_by_name(config, record.segment)
     action = build_action(new, segment, record.facts.has_trusted_contact, flow)

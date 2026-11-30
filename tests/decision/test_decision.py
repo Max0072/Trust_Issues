@@ -547,3 +547,28 @@ def test_fit_reports_unreachable_budget_for_scores_at_one(tmp_path: Path, config
     # превышение их бюджетов на общих порогах — не «недостижимо»
     assert ok.fit_report.warnings and not any("недостижим" in w for w in ok.fit_report.warnings)
     assert not any(w.startswith("сегмент retail_payment") for w in ok.fit_report.warnings)
+
+
+def _no_reasons(p: float) -> Prediction:
+    return fraud(p).model_copy(update={"reasons": []})
+
+
+def test_stopped_payment_always_has_a_reason(config: DecisionConfig, log: list[DecisionRecord]) -> None:
+    """Высокий риск без конкретной причины (условия причин вкладчиков не выполнены) давал пустой reasons:
+    клиента останавливали без объяснения. Теперь — общая UNUSUAL_COMBINATION, и только в этом случае."""
+    rec = by_pid(log, "pmt_0022")
+    out = D.decide(rec.request, snap(rec), _no_reasons(rec.fraud.probability), rec.scam_type, config, now=NOW)
+    assert out.decision.decision == PA.COOLING_OFF
+    [r] = out.decision.reasons
+    assert r.code == ReasonCode.UNUSUAL_COMBINATION and r.text and r.weight == 0.0
+    # есть конкретная причина — общей нет
+    with_specific = D.decide(rec.request, snap(rec), fraud(0.99), rec.scam_type, config, now=NOW)
+    assert ReasonCode.UNUSUAL_COMBINATION not in [r.code for r in with_specific.decision.reasons]
+    # ALLOW — без причин, как и было
+    low_rec = next(r for r in log if r.decision.decision == PA.ALLOW and not r.facts.is_own_account)
+    low = D.decide(low_rec.request, snap(low_rec), _no_reasons(low_rec.fraud.probability), low_rec.scam_type,
+                   config, now=NOW)
+    assert low.decision.decision == PA.ALLOW and low.decision.reasons == []
+    # тревожный ответ — конкретная причина CUSTOMER_ANSWER вытесняет общую
+    ans = D.apply_challenge_answers(out, [answer("called_by", "bank_police_support")], config, now=NOW)
+    assert [r.code for r in ans.decision.reasons] == [ReasonCode.CUSTOMER_ANSWER]

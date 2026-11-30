@@ -32,7 +32,8 @@ DECISION_CONFIG_SCHEMA_VERSION = "1.2"  # 1.1: ThresholdFitReport.warnings, Thre
 #      Budgets.expected_unreported_fraud_share/_source
 # 1.1: Decision.degraded; 1.2: request без открытого IBAN (LoggedPaymentRequest); 1.3: Decision.applied_action;
 # 1.5: Decision.degraded удалён; 1.4: request.supplier_tin/vat/reg_no (в журнале — None) и supplier_id_hash/supplier_name_hash
-DECISION_LOG_SCHEMA_VERSION = "1.5"
+# 1.6: ReasonCode.UNUSUAL_COMBINATION (общая причина, когда конкретной нет)
+DECISION_LOG_SCHEMA_VERSION = "1.6"
 LABELS_SCHEMA_VERSION = "1.0"
 # Служебные файлы (не артефакты границы, но тоже версионируются).
 # 1.1: ControlCase.request — LoggedPaymentRequest (хеш IBAN); 1.2: реквизиты поставщика в запросе
