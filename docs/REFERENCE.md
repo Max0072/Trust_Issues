@@ -280,8 +280,16 @@ Response after training on the sample (reason texts are service messages, curren
 
 A reason is returned only if the fact behind it holds (for example `NEW_PAYEE` only when the
 customer has no earlier accepted payment to the IBAN and no payee record older than 7 days;
-`NEW_DEVICE_24H` only for a device under 24 hours old). So `reasons` can be empty even when the
-decision is above `ALLOW`.
+`NEW_DEVICE_24H` only for a device under 24 hours old). When the decision is above `ALLOW` and no
+specific reason holds (the risk comes from many small contributions), `reasons` has the generic
+`UNUSUAL_COMBINATION` ("Сочетание деталей этого платежа необычно для клиента", weight 0.0), so a
+stopped payment always has an explanation; with any specific reason it is not added.
+
+`applied_action` is what the bank applies: in `SHADOW` it is always `ALLOW` while `decision` is
+only logged, and the response then carries `applied_action_note` saying so (absent when they are
+equal). `latency_ms` is the whole time of the request in the engine, including the duplicate check,
+the decision log and audit write and the history update. `vop_result` (default `NOT_AVAILABLE`),
+`vop_overridden` (default `false`) and `device_id` may be omitted.
 
 The same request on a service without released models returns 503, and nothing is written to the
 log (the message means "no released models (CHAMPION)"):
@@ -389,7 +397,8 @@ data (`TI_DATA_KEY`) < admin (`TI_ADMIN_KEY`); a higher key allows everything a 
 Errors are JSON `{"error": "...", "message": "..."}` without stack traces.
 
 `/healthz` without a key returns only `status`, `ready` and `reason`; versions, dataset and the
-loading error text need any key. `/docs` and `/openapi.json` are disabled when keys are set. An
+loading error text need any key. `/docs`, `/redoc` and `/openapi.json` describe the API (no data;
+every call still needs its key) and are on by default; `TI_API_DOCS=0` turns them off. An
 upload file larger than `TI_MAX_UPLOAD_MB` → 413. The decision log and the `control_cases.json` of a
 dataset version contain no clear IBAN (only the hash with the same key and derived values), and after
 commit only `report.json` remains in `data/uploads/<upload_id>/`.
@@ -406,6 +415,7 @@ commit only `report.json` remains in `data/uploads/<upload_id>/`.
 | `TI_BANK_URL`, `TI_BANK_KEY` | address of the bank base export and its key: on a start with empty customer history the core pulls the base itself as a SERVING version (`/v1/serving/sources/bank`, `ti sources bank init`) |
 | `TI_BANK_TIMEOUT_S` | timeout of one call to the bank export, seconds (default 30) |
 | `TI_ALLOW_NO_AUTH` | `1`: allow starting without keys (development only) |
+| `TI_API_DOCS` | `0`: switch off the interactive API docs (`/docs`, `/redoc`, `/openapi.json`; on by default) |
 | `TI_ALLOW_EMPTY_IBAN_KEY` | `1`: allow starting with an empty `TI_IBAN_HASH_KEY` (development only) |
 | `TI_MAX_UPLOAD_MB` | size limit of one upload file, MB (default 200; larger → 413) |
 | `TI_DATABASE_URL` | Postgres for the registry, decision configs, decision log, training runs, service state, watchlist and audit (schema migrations at start); if unset, files in `TI_DATA_DIR`. Datasets, features and model packages are always in `TI_DATA_DIR` |
