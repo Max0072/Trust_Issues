@@ -59,3 +59,52 @@ jobs:
             uv.lock
       - run: uv sync --frozen
       - run: uv run --frozen pytest -p no:warnings -rs
+
+  # datalab: своё uv-окружение, ядро ставится по пути (..); evalrun поднимает `ti` через `uv run --project ..`,
+  # поэтому окружение ядра тоже синхронизируется.
+  datalab:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      NO_COLOR: "1"
+      TERM: dumb
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+          enable-cache: true
+          cache-dependency-glob: |
+            datalab/uv.lock
+            uv.lock
+      - run: uv sync --frozen
+      - run: uv sync --frozen
+        working-directory: datalab
+      - run: uv run --frozen pytest -p no:warnings -rs
+        working-directory: datalab
+
+  # Ядро (обучено на образце) → guard → сценарии по HTTP: e2e/run.sh (код выхода ≠ 0 при любом FAIL).
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      NO_COLOR: "1"
+      TERM: dumb
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+          enable-cache: true
+          cache-dependency-glob: |
+            guard/uv.lock
+            uv.lock
+      - run: uv sync --frozen
+      - run: uv sync --frozen
+        working-directory: guard
+      - run: bash e2e/run.sh
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-logs
+          path: e2e/.logs/
