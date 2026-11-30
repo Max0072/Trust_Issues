@@ -230,18 +230,19 @@ class FileDecisionLog:
 
     def _scan(self, name: str, ino: int, start: int) -> None:
         """Проиндексировать целые строки файла начиная с байта ``start``."""
-        with (self.dir / name).open("rb") as fh:
-            fh.seek(start)
-            data = fh.read()
-        end = data.rfind(b"\n") + 1  # оборванная последняя строка (запись идёт) — в следующий раз
         pos = start
-        for raw in data[:end].split(b"\n")[:-1]:
-            if raw.strip():
-                did, pid = self._ids(raw.decode("utf-8"))
-                if did and pid:
-                    self._note(name, pos, len(raw), did, pid)
-            pos += len(raw) + 1
-        self._state[name] = (ino, start + end)
+        with (self.dir / name).open("rb") as fh:  # построчно: память — одна строка, не весь файл
+            fh.seek(start)
+            for raw in fh:
+                if not raw.endswith(b"\n"):  # оборванная последняя строка (запись идёт) — в следующий раз
+                    break
+                line = raw[:-1]
+                if line.strip():
+                    did, pid = self._ids(line.decode("utf-8"))
+                    if did and pid:
+                        self._note(name, pos, len(line), did, pid)
+                pos += len(raw)
+        self._state[name] = (ino, pos)
 
     def _refresh(self) -> None:
         """Дочитать индекс до текущего состояния файлов (под ``self._lock``)."""
