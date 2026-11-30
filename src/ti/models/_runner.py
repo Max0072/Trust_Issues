@@ -172,8 +172,16 @@ class CatBoostModelRunner:
             probs = proba[0]
             k = int(np.argmax(probs))
             top = self.classes[k]
-            contrib = shap[0, k, : len(self.features)]
-            reasons = contributions_to_reasons(dict(zip(self.features, contrib)), self.subject, values)
+            # Classes absent from training have probability exactly 0 and no SHAP dimension of their own:
+            # CatBoost explains only the classes it learned, in declared order. Map the top class onto them.
+            dims = list(range(len(self.classes)))
+            if shap.shape[1] != len(self.classes):
+                dims = [i for i, p in enumerate(probs) if p > 0.0]
+            if len(dims) == shap.shape[1] and k in dims:
+                contrib = shap[0, dims.index(k), : len(self.features)]
+                reasons = contributions_to_reasons(dict(zip(self.features, contrib)), self.subject, values)
+            else:  # cannot attribute safely: no reasons rather than reasons of another class
+                reasons = []
             return Prediction(
                 model_name=self.name,
                 model_version=self.version,

@@ -237,3 +237,20 @@ def test_scam_type_absent_classes_get_zero_and_no_catboost_noise(
     out = runner.predict_frame(table.head(200))
     assert (out[[f"proba_{c}" for c in absent]].to_numpy() == 0).all()
     assert not set(out["top_class"]) & set(absent)
+
+
+@pytest.mark.parametrize("full", [False, True])
+def test_scam_type_single_prediction_explains_with_absent_classes(
+        tmp_path: Path, payment_table: Path, full: bool) -> None:
+    """Объяснение одного платежа (SHAP) не падает, когда в train были не все схемы: SHAP CatBoost есть только
+    для выученных классов, а вероятности — для всех объявленных."""
+    from ti.models import load_model
+
+    pkg = tmp_path / "scam_type-0001"
+    training.train_scam_type(payment_table, pkg, version="scam_type-0001", **({} if full else {"params": FAST}))
+    runner = load_model(pkg)
+    table = pd.read_parquet(next(payment_table.glob("*.parquet")))
+    for row in table.head(20).to_dict("records"):
+        pred = runner.predict(row)
+        assert pred.top_class in runner.classes
+        assert pred.class_probabilities[pred.top_class] == pytest.approx(pred.probability)

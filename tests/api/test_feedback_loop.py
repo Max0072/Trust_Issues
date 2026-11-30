@@ -106,7 +106,7 @@ def test_serve_export_commit_train(ready_client: TestClient, released: Settings,
     assert read_dataset_manifest(paths.dataset_dir(rep.dataset_id, released.data_root)).purpose == DatasetPurpose.TRAINING
     assert "payments.holdout" not in rep.missing_optional_fields
     ds = pipeline.current_dataset_id(released)
-    run = pipeline.run_training(ds, released, params=FAST)
+    run = pipeline.run_training(ds, released)
     assert run.status.value == "SUCCEEDED"
 
     fraud_pkg = paths.model_package_dir(run.models["fraud"], released.data_root)
