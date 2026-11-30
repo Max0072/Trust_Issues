@@ -1,13 +1,13 @@
-"""Реестр признаков (models-and-features.md) и колонки таблиц признаков.
+"""Feature registry (models-and-features.md) and feature table columns.
 
-Типы признаков в таблице признаков и в векторе FeatureVector:
+Feature types in the feature table and in the FeatureVector:
 
-* ``number`` — float64, пропуск = NaN;
-* ``bool``   — float64 со значениями 0.0 / 1.0, пропуск = NaN («неизвестно» ≠ «нет»);
-* ``category`` — строка, пропуск = null. На входе CatBoost null заменяется на
-  :data:`CAT_MISSING` (это делают training и models, одинаково).
+* ``number`` — float64, missing = NaN;
+* ``bool``   — float64 with values 0.0 / 1.0, missing = NaN ("unknown" ≠ "no");
+* ``category`` — string, missing = null. At the CatBoost input null is replaced with
+  :data:`CAT_MISSING` (training and models do this identically).
 
-Порядок признаков в списках — порядок колонок в таблице и во входе модели.
+The order of features in the lists is the column order in the table and in the model input.
 """
 
 from __future__ import annotations
@@ -20,23 +20,23 @@ from ti.contracts.enums import SubjectType
 from ti.contracts.reasons import ReasonCode as R
 
 FEATURE_SET_VERSION = "fs-1.3"
-"""Версия набора признаков. Меняется при любом изменении списка, смысла или типа признака.
+"""Feature set version. Changes on any change to the list, meaning or type of a feature.
 
-fs-1.1: признаки поставщика supplier_* и iban_new_for_known_supplier (модели 1 и 2); из признаков
-модели 3 убран analyst_dismissed_days (считался из меток NOT_MULE — класса 0 её цели).
+fs-1.1: supplier features supplier_* and iban_new_for_known_supplier (models 1 and 2); analyst_dismissed_days
+removed from the model 3 features (it was computed from NOT_MULE labels, class 0 of its target).
 
-fs-1.2: из признаков модели 3 убран reported_fraud_count — утечка разметки: метка MULE выводится
-из тех же жалоб FRAUD на счёт, а в жизни жалобы приходят после вывода денег. Счётчик остался
-служебной колонкой таблицы счетов (:data:`ACCOUNT_SIGNAL_COLUMNS`), в модель не идёт.
+fs-1.2: reported_fraud_count removed from the model 3 features as label leakage: the MULE label is derived
+from the same FRAUD complaints against the account, and in real life complaints arrive after the money is cashed out.
+The counter remains a service column of the account table (:data:`ACCOUNT_SIGNAL_COLUMNS`) and does not go into the model.
 
-fs-1.3: знакомство с получателем — из истории платежей, а не из записи payees. Новые признаки
-payee_prior_payments_180d и days_since_first_payment_to_payee (только принятые платежи, известные на
-момент: отменённые и отклонённые не считаются). payee_is_new = нет ни прошлого принятого платежа
-этому IBAN, ни устоявшейся записи получателя (старше PAYEE_RECORD_ESTABLISHED_DAYS). device_age_hours —
-от самого раннего из Device.first_seen_at и прошлых операций клиента с этого устройства."""
+fs-1.3: familiarity with the payee comes from the payment history rather than the payees record. New features
+payee_prior_payments_180d and days_since_first_payment_to_payee (only accepted payments known at
+that moment: cancelled and rejected ones do not count). payee_is_new = there is neither a past accepted payment
+to this IBAN nor an established payee record (older than PAYEE_RECORD_ESTABLISHED_DAYS). device_age_hours is
+measured from the earliest of Device.first_seen_at and the customer's past operations from this device."""
 
 CAT_MISSING = "__NA__"
-"""Значение категориального признака для CatBoost, когда признак неизвестен."""
+"""Value of a categorical feature for CatBoost when the feature is unknown."""
 
 
 class FeatureKind(StrEnum):
@@ -52,7 +52,7 @@ class FeatureSpec(BaseModel):
     kind: FeatureKind
     group: str
     reason_code: R | None
-    """Код причины, к которому сводится вклад SHAP; None — контекст, клиенту не показывается."""
+    """Reason code that the SHAP contribution is mapped to; None means context, not shown to the customer."""
     description: str
 
     @computed_field  # type: ignore[prop-decorator]
@@ -68,10 +68,10 @@ def _f(name: str, kind: str, group: str, code: R | None, description: str) -> Fe
 N, BO, C = "number", "bool", "category"
 
 # ---------------------------------------------------------------------------
-# Модели 1 и 2: признаки платежа
+# Models 1 and 2: payment features
 # ---------------------------------------------------------------------------
 PAYMENT_FEATURES: tuple[FeatureSpec, ...] = (
-    # Платёж
+    # Payment
     _f("amount_eur_log", N, "payment", R.AMOUNT_X_P95, "log1p(amount in EUR)"),
     _f("amount_x_p95", N, "payment", R.AMOUNT_X_P95, "Amount / p95 of outgoing over 180 days, not blended with the segment"),
     _f("amount_vs_max", N, "payment", R.AMOUNT_X_P95, "Amount / historical maximum outgoing"),
@@ -88,7 +88,7 @@ PAYMENT_FEATURES: tuple[FeatureSpec, ...] = (
     _f("channel_unusual", BO, "payment", R.UNUSUAL_BEHAVIOUR, "Channel differs from the customer's primary_channel"),
     _f("hour_vs_usual", N, "payment", R.UNUSUAL_BEHAVIOUR, "Share of the customer's outgoing over 180 days at this hour of day"),
     _f("minutes_since_login", N, "payment", R.UNUSUAL_BEHAVIOUR, "Minutes from session login to payment"),
-    # Получатель
+    # Payee
     _f("payee_is_new", BO, "payee", R.NEW_PAYEE,
        "No past accepted payment by the customer to this IBAN and no payee record older than 7 days"),
     _f("minutes_since_payee_added", N, "payee", R.NEW_PAYEE, "Minutes since Payee.created_at; NaN — no record"),
@@ -111,8 +111,8 @@ PAYMENT_FEATURES: tuple[FeatureSpec, ...] = (
     _f("payee_boc_senders_30d", N, "payee", R.PAYEE_MANY_SENDERS, "Same over 30 days"),
     _f("payee_new_senders_48h", N, "payee", R.PAYEE_MANY_SENDERS, "Senders over 48 h who first paid within 30 days"),
     _f("payee_mule_score", N, "payee", R.PAYEE_MULE_SCORE, "mule_score of the recipient account (model 3), max over 24 h"),
-    # Поставщик (ключ: TIN / VAT / рег. номер, иначе нормализованное имя получателя; NaN — ключа нет).
-    # Учитываются только исполненные платежи клиента (проводка или outcome = EXECUTED), видимые на момент.
+    # Supplier (key: TIN / VAT / registration number, otherwise the normalised payee name; NaN means no key).
+    # Only the customer's executed payments (a posting or outcome = EXECUTED) visible at that moment are counted.
     _f("supplier_known", BO, "supplier", None, "Customer has paid this supplier before (executed payments)"),
     _f("supplier_prior_payments_count", N, "supplier", None, "Customer's executed payments to this supplier"),
     _f("supplier_days_since_first_payment", N, "supplier", None,
@@ -123,7 +123,7 @@ PAYMENT_FEATURES: tuple[FeatureSpec, ...] = (
        "Supplier is known but has not been paid to this IBAN yet"),
     _f("supplier_iban_changed_days_ago", N, "supplier", R.SUPPLIER_IBAN_CHANGED,
        "Days since the first payment to the newest of the supplier's past IBANs; NaN if there was one IBAN"),
-    # Клиент
+    # Customer
     _f("age", N, "customer", R.VULNERABILITY, "Age in years"),
     _f("protection_mode", C, "customer", R.VULNERABILITY, "STANDARD / ENHANCED"),
     _f("self_declared_vulnerability", BO, "customer", R.VULNERABILITY, "Customer requested extra protection"),
@@ -136,7 +136,7 @@ PAYMENT_FEATURES: tuple[FeatureSpec, ...] = (
     _f("customer_tenure_days", N, "customer", None, "Days since customer_since"),
     _f("account_age_days", N, "customer", None, "Days since debit account opened_at"),
     _f("has_trusted_contact", BO, "customer", None, "Trusted contact assigned"),
-    # История (окно 180 дней, только переводы, без CARD)
+    # History (180-day window, transfers only, excluding CARD)
     _f("history_days", N, "history", None, "Days of customer history"),
     _f("n_payees_180d", N, "history", R.NEW_PAYEE, "Unique recipients over 180 days"),
     _f("n_payments_180d", N, "history", R.NEW_PAYEE, "Outgoing transfers over 180 days"),
@@ -145,12 +145,12 @@ PAYMENT_FEATURES: tuple[FeatureSpec, ...] = (
     _f("new_payees_30d", N, "history", R.NEW_PAYEE, "New recipients over 30 days"),
     _f("max_balance_share_hist", N, "history", R.AMOUNT_X_P95, "Max share of balance in a single payment over 180 days"),
     _f("supplier_share", N, "history", None, "Share of outgoing in category SUPPLIER"),
-    # Движение денег
+    # Money movement
     _f("savings_moved_7d", N, "money_movement", R.SAVINGS_DRAINED, "EUR from SAVINGS/DEPOSIT to current account over 7 days"),
     _f("loan_or_overdraft_7d", N, "money_movement", R.NEW_LOAN, "EUR LOAN_DISBURSEMENT / overdraft over 7 days"),
     _f("amount_to_new_payees_24h", N, "money_movement", R.SPLIT_PAYMENTS, "EUR to new recipients over 24 h, including this one"),
     _f("count_to_new_payees_24h", N, "money_movement", R.SPLIT_PAYMENTS, "Distinct new recipients (IBAN) over 24 h, including this one"),
-    # Сессия и устройство
+    # Session and device
     _f("device_age_hours", N, "session", R.NEW_DEVICE_24H,
        "Hours since the device first appeared for the customer: Device.first_seen_at or a past operation from it"),
     _f("device_platform", C, "session", R.NEW_DEVICE_24H, "IOS / ANDROID / WEB"),
@@ -167,13 +167,13 @@ PAYMENT_FEATURES: tuple[FeatureSpec, ...] = (
     _f("vpn_or_proxy", BO, "session", R.UNUSUAL_BEHAVIOUR, "Session via VPN or proxy"),
     _f("session_duration_s", N, "session", R.UNUSUAL_BEHAVIOUR, "Session duration, s (post-MVP: usually NaN)"),
     _f("amount_pasted", BO, "session", R.UNUSUAL_BEHAVIOUR, "Amount pasted (post-MVP: usually NaN)"),
-    # Внешние скоры
+    # External scores
     _f("bank_fraud_score", N, "external", R.BANK_FRAUD_SCORE, "Bank fraud-system score 0–1"),
     _f("sender_mule_score", N, "external", R.SENDER_MULE_SCORE, "mule_score of the sender account (model 3)"),
 )
 
 # ---------------------------------------------------------------------------
-# Модель 3: признаки счёта BoC
+# Model 3: BoC account features
 # ---------------------------------------------------------------------------
 ACCOUNT_FEATURES: tuple[FeatureSpec, ...] = (
     _f("new_senders_48h", N, "flow", R.MANY_NEW_SENDERS_48H, "Senders over 48 h who first paid within 30 days"),
@@ -221,34 +221,34 @@ def feature_spec(subject: SubjectType, name: str) -> FeatureSpec:
 
 
 # ---------------------------------------------------------------------------
-# Служебные колонки таблиц признаков (не признаки: в модель не идут)
+# Service columns of the feature tables (not features: they do not go into the model)
 # ---------------------------------------------------------------------------
 
 AS_OF_COLUMN = "as_of"
-"""Момент, на который посчитаны признаки (UTC). Для платежа = requested_at."""
+"""The moment the features are computed for (UTC). For a payment = requested_at."""
 
 PAYMENT_KEY_COLUMNS: tuple[str, ...] = (
     "payment_id",
     "customer_id",
     "debtor_account_id",
-    "payee_account_id",  # account_id получателя, если это счёт BoC, иначе null
+    "payee_account_id",  # the payee's account_id if it is a BoC account, otherwise null
     "payee_iban_hash",
     AS_OF_COLUMN,
 )
 ACCOUNT_KEY_COLUMNS: tuple[str, ...] = ("account_id", "customer_id", AS_OF_COLUMN)
 
 FACT_PREFIX = "fact_"
-"""Колонки fact_<поле PaymentFacts> — факты платежа для слоя решений (подбор порогов, симуляция)."""
+"""Columns fact_<PaymentFacts field>: payment facts for the decision layer (threshold fitting, simulation)."""
 
 PAYMENT_LABEL_COLUMNS: tuple[str, ...] = (
-    "label",  # PaymentLabel | null — действующая метка на labels_cutoff
+    "label",  # PaymentLabel | null: the label in effect at labels_cutoff
     "scam_type",  # ScamType | null
     "label_known_at",  # datetime | null
 )
 ACCOUNT_LABEL_COLUMNS: tuple[str, ...] = (
-    "label",  # AccountLabel | null (MULE / NOT_MULE, прямая или выведенная)
-    "label_derived",  # bool: метка выведена из меток платежей (FRAUD на счёт / FRAUD_OTHER со счёта)
-    "label_event_time",  # datetime | null — начало активности дропа
+    "label",  # AccountLabel | null (MULE / NOT_MULE, direct or derived)
+    "label_derived",  # bool: the label is derived from payment labels (FRAUD to the account / FRAUD_OTHER from the account)
+    "label_event_time",  # datetime | null: start of the mule activity
     "label_known_at",  # datetime | null
 )
 
@@ -260,14 +260,14 @@ PAYMENT_WEIGHT_COLUMNS: tuple[str, ...] = (
 features; training turns them into sample weights (TrainingParams.holdout_weight_cap)."""
 
 ACCOUNT_SIGNAL_COLUMNS: tuple[str, ...] = (
-    "reported_fraud_count",  # float: кейсов FRAUD на платежи на этот счёт, известных на as_of (known_at <= as_of)
+    "reported_fraud_count",  # float: FRAUD cases on payments to this account known at as_of (known_at <= as_of)
 )
-"""Служебные колонки таблицы счетов (в extra_columns): считаются тем же SQL, что и признаки, в модель
-не идут. reported_fraud_count — сигнал «новой жалобы» для снятия подавления алерта (mule.build_alerts);
-как признак это утечка: из тех же жалоб выводится метка MULE."""
+"""Service columns of the account table (in extra_columns): computed by the same SQL as the features, they do not
+go into the model. reported_fraud_count is the "new complaint" signal for lifting alert suppression (mule.build_alerts);
+as a feature it would be leakage: the MULE label is derived from the same complaints."""
 
 MULE_SCORE_COLUMN = "mule_score"
-"""Колонка оценённой таблицы счетов (выход mule.score_accounts и training.mule_oof_scores)."""
+"""Column of the scored account table (output of mule.score_accounts and training.mule_oof_scores)."""
 
 KEY_COLUMNS_BY_SUBJECT: dict[SubjectType, tuple[str, ...]] = {
     SubjectType.PAYMENT: PAYMENT_KEY_COLUMNS,
@@ -278,5 +278,5 @@ LABEL_COLUMNS_BY_SUBJECT: dict[SubjectType, tuple[str, ...]] = {
     SubjectType.ACCOUNT: ACCOUNT_LABEL_COLUMNS,
 }
 
-# Признаки модели 1, которые приходят из модели 3 (подставляются features.attach_mule_scores).
+# Model 1 features that come from model 3 (filled in by features.attach_mule_scores).
 MULE_DERIVED_PAYMENT_FEATURES: tuple[str, ...] = ("payee_mule_score", "sender_mule_score")

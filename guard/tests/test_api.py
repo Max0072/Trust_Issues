@@ -1,4 +1,4 @@
-"""guard.api с подставным ядром: ключи, маршруты банка и оператора, ошибки, отсутствие IBAN."""
+"""guard.api with a fake core: keys, bank and operator routes, errors, no IBAN exposed."""
 
 from __future__ import annotations
 
@@ -52,7 +52,7 @@ def test_allow_passes_without_state(client: TestClient, store: FileStore) -> Non
 
 
 def test_core_down_passes_unscreened_by_default(client: TestClient, core: FakeCore) -> None:
-    """Fail-open по умолчанию (подробно — test_fail_open.py)."""
+    """Fail-open by default (in detail: test_fail_open.py)."""
     core.available = False
     r = client.post("/v1/payments", json=request_body(), headers=BANK)
     assert r.status_code == 200 and r.json()["status"] == "PASSED_UNSCREENED" and r.json()["passes"] is True
@@ -100,7 +100,7 @@ def test_challenge_expiry_is_lazy_and_reported(client: TestClient, core: FakeCor
     assert v["status"] == "AWAITING_ANSWERS" and v["show"]["questions"][0]["question_id"] == "called_by"
     assert "alarming" not in str(v)
     clock.advance(minutes=31)
-    assert store.get_payment("pay_1").final is None  # таймеров нет
+    assert store.get_payment("pay_1").final is None  # no timers
     core.available = False
     v = client.get("/v1/payments/pay_1", headers=BANK).json()
     assert v["status"] == "EXPIRED" and v["outcome_reported"] is False
@@ -227,7 +227,7 @@ def test_questions_from_core_skip_decision_config(client: TestClient, core: Fake
     assert not [c for c in core.calls if c[0] == "challenge_info"]
     core.actions["pay_2"] = PA.CHALLENGE
     v = client.post("/v1/payments", json=request_body("pay_2"), headers=BANK).json()
-    assert v["show"]["questions"][0]["question_id"] == "called_by"  # запасной путь: /v1/settings/decision-config
+    assert v["show"]["questions"][0]["question_id"] == "called_by"  # fallback: /v1/settings/decision-config
     assert ("challenge_info", "safe_account_scam") in core.calls
 
 

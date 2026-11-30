@@ -1,9 +1,10 @@
-"""Линтер имён HTTP-маршрутов ядра и порядок маршрутов под /v1/settings/.
+"""Linter for the core's HTTP route names and the order of routes under /v1/settings/.
 
-Правила: всё под /v1/ (кроме /healthz и /readyz); статические сегменты — строчные слова через дефис, без
-подчёркиваний; первый сегмент после /v1 — контур (training | serving) или общая группа; второй сегмент
-у контура — из утверждённого списка его групп; datasets обоих контуров устроены одинаково. Каталог настроек
-``/v1/settings/{section_id}`` не должен перехватывать собственные маршруты разделов настроек.
+Rules: everything is under /v1/ (except /healthz and /readyz); static segments are lowercase words joined
+by hyphens, no underscores; the first segment after /v1 is a track (training | serving) or a shared group;
+a track's second segment comes from the approved list of its groups; datasets are laid out the same in both
+tracks. The settings catalogue ``/v1/settings/{section_id}`` must not intercept the settings sections' own
+routes.
 """
 
 from __future__ import annotations
@@ -27,26 +28,26 @@ CONTOUR_GROUPS = {
     "serving": {"datasets", "sources", "decisions", "payments", "labels", "watchlist", "mule-alerts",
                 "accounts", "subjects"},
 }
-"""Контуры данных: обучение и работа. Назначение (purpose) задаёт адрес."""
+"""Data tracks: training and serving. The purpose sets the address."""
 COMMON = {"monitoring", "settings", "audit", "status"}
-"""Общие группы, без префикса контура."""
+"""Shared groups, without a track prefix."""
 TOP_LEVEL = set(CONTOUR_GROUPS) | COMMON
 OLD_TOP_LEVEL = ("datasets", "labels", "training-runs", "models", "decisions", "payments", "watchlist",
                  "mule-alerts", "accounts", "subjects", "sources")
-"""Прежние адреса ядра до разделения контуров: убраны совсем, без псевдонимов."""
+"""The core's old addresses from before the track split: removed entirely, no aliases."""
 SEGMENT = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 PARAM = re.compile(r"^\{[a-z_][a-z0-9_]*(:[a-z]+)?\}$")
 
 
 def _app():
-    # без запуска lifespan: только сборка роутеров, данные не читаются
+    # without running lifespan: routers are only assembled, no data is read
     return create_app(Settings(data_root=Path("/nonexistent-ti-route-lint"), iban_hash_key=IBAN_KEY),
                       AuthConfig(data_key=DATA_KEY, admin_key=ADMIN_KEY))
 
 
 def _walk(routes: list) -> list:  # type: ignore[type-arg]
-    """Маршруты по порядку, включая подключённые роутеры (FastAPI ≥ 0.16x оборачивает их в
-    _IncludedRouter с ``original_router``), — как ``route_paths`` в tests/test_assembly.py."""
+    """Routes in order, including included routers (FastAPI ≥ 0.16x wraps them in
+    _IncludedRouter with ``original_router``), like ``route_paths`` in tests/test_assembly.py."""
     out = []
     for r in routes:
         inner = getattr(r, "original_router", None)
@@ -64,7 +65,7 @@ def _routes() -> list[APIRoute]:
 def test_core_routes_follow_naming_rules() -> None:
     routes = _routes()
     paths = {r.path for r in routes}
-    assert {"/healthz", "/readyz", "/v1/serving/decisions", "/v1/settings/mode", "/v1/audit"} <= paths  # обход полный
+    assert {"/healthz", "/readyz", "/v1/serving/decisions", "/v1/settings/mode", "/v1/audit"} <= paths  # full walk
     bad: list[str] = []
     for r in routes:
         if r.path in ("/healthz", "/readyz"):
@@ -87,7 +88,7 @@ def test_core_routes_follow_naming_rules() -> None:
 
 
 def test_datasets_same_shape_in_both_contours() -> None:
-    """Одни и те же маршруты и имена параметров пути у datasets обучения и работы."""
+    """The same routes and path parameter names for training and serving datasets."""
     shape = {c: {(m, r.path.removeprefix(f"/v1/{c}/datasets")) for r in _routes() for m in r.methods
                  if r.path.startswith(f"/v1/{c}/datasets")} for c in CONTOUR_GROUPS}
     assert shape["training"] == shape["serving"]
@@ -111,7 +112,7 @@ def test_old_addresses_answer_404(client: TestClient) -> None:
 
 def _first_match(method: str, path: str) -> APIRoute:
     scope = {"type": "http", "method": method, "path": path, "root_path": ""}
-    for r in _routes():  # в порядке подключения: первый совпавший и обслужит запрос
+    for r in _routes():  # in inclusion order: the first match serves the request
         if r.matches(scope)[0] == Match.FULL:
             return r
     raise AssertionError(f"no route for {method} {path}")
@@ -142,7 +143,7 @@ def test_get_settings_mode_is_mode_route(client: TestClient) -> None:
 
 def test_get_settings_decision_config_is_config_route(client: TestClient) -> None:
     r = client.get("/v1/settings/decision-config", headers=DATA)
-    # без выпущенной модели — 404 маршрута конфигурации, а не «нет раздела» каталога
+    # without a released model: a 404 from the config route, not the catalogue's "no such section"
     assert r.status_code == 404 and "sections" not in r.json()
     assert "decision config" in r.json()["message"]
 
@@ -158,8 +159,8 @@ def test_get_settings_help_is_help_route(client: TestClient) -> None:
 
 
 def test_settings_router_is_last_and_audit_included() -> None:
-    """Раньше ``audit`` подключался после ``settings`` (или не был в списке): каталог мог перехватить
-    маршрут, а путь — не попасть в линтер."""
+    """Previously ``audit`` was included after ``settings`` (or was not in the list): the catalogue could
+    intercept the route, and the path could miss the linter."""
     from ti.api.routes import ROUTE_MODULES
 
     assert ROUTE_MODULES[-1] == "settings" and "audit" in ROUTE_MODULES

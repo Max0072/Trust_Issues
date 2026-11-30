@@ -92,16 +92,16 @@ def test_serve_export_commit_train(ready_client: TestClient, released: Settings,
     assert lab["fb_rejected_fraud"].label == "FRAUD"
     assert (lab["fb_executed"].label, lab["fb_executed"].source) == ("HONEST", LabelSource.MATURATION)
     assert (lab["fb_released"].label, lab["fb_released"].source) == ("HONEST", LabelSource.ANALYST)
-    assert lab["fb_released"].known_at == DAY0 + timedelta(hours=6, days=30)  # не раньше созревания
+    assert lab["fb_released"].known_at == DAY0 + timedelta(hours=6, days=30)  # not before maturity
     assert lab["fb_rejected"].label == "UNKNOWN" and lab["fb_cancelled"].label == "UNKNOWN"
-    silent = "HONEST" if applied["fb_silent"] in PASSED else "UNKNOWN"  # остановлен и без исхода → вне обучения
+    silent = "HONEST" if applied["fb_silent"] in PASSED else "UNKNOWN"  # stopped and no outcome -> out of training
     assert lab["fb_silent"].label == silent
     assert lab[hold_pid].label == "HONEST"
     pay = pd.read_parquet(tmp_path / "harvest" / "payments.parquet").set_index("payment_id")
     assert bool(pay.loc[hold_pid, "holdout"]) and pay.loc[hold_pid, "holdout_share"] > 0
     assert not bool(pay.loc["fb_executed", "holdout"])
 
-    # человек проверил и фиксирует как TRAINING; обучение — обычное
+    # a human reviewed it and commits it as TRAINING; training is the usual one
     rep = pipeline.run_commit(tmp_path / "harvest", released)
     assert read_dataset_manifest(paths.dataset_dir(rep.dataset_id, released.data_root)).purpose == DatasetPurpose.TRAINING
     assert "payments.holdout" not in rep.missing_optional_fields
@@ -121,7 +121,7 @@ def test_serve_export_commit_train(ready_client: TestClient, released: Settings,
     report = read_training_report(fraud_pkg)
     assert any("holdout rows weighted" in n for n in report.notes)
     assert read_model_manifest(fraud_pkg).params["holdout_weight_cap"] == 20.0
-    # новые выпуски ждут одобрения человека: ничего не стало действующим само
+    # new releases wait for human approval: nothing went live by itself
     assert pipeline.registry.active_release(pipeline._reg(released)).models.fraud != run.models["fraud"]
 
 
@@ -134,7 +134,7 @@ def test_harvest_route_creates_upload_to_review(ready_client: TestClient, releas
     body = r.json()
     assert body["purpose"] == "TRAINING" and body["export"]["cancelled_after_warning"] == "PROBABLE_FRAUD"
     st = ready_client.get(body["status_url"], headers=ADMIN).json()
-    assert {"payments", "labels", "sessions"} <= set(st["files"])  # файлы на месте, ничего не зафиксировано
+    assert {"payments", "labels", "sessions"} <= set(st["files"])  # files are in place, nothing committed
     r = ready_client.post(body["commit_url"] + "?wait=true", headers=ADMIN)
     assert r.status_code == 200 and r.json()["status"] == "COMMITTED", r.text
     assert ready_client.post("/v1/training/harvests", headers=ADMIN, json={"bogus": 1}).status_code == 422

@@ -51,7 +51,7 @@ def _check(report, check_id):
 
 
 # ---------------------------------------------------------------------------
-# Образцы tests/fixtures
+# Fixtures tests/fixtures
 # ---------------------------------------------------------------------------
 
 
@@ -63,12 +63,12 @@ def test_train_mule_on_fixture(tmp_path: Path) -> None:
     loaded = read_model_manifest(pkg, FEATURE_SET_VERSION)
     assert loaded == m
     report = read_training_report(pkg)
-    assert sum(s.rows for s in report.splits.values()) == 12  # только MULE / NOT_MULE
+    assert sum(s.rows for s in report.splits.values()) == 12  # only MULE / NOT_MULE
     assert {s.positives for s in report.splits.values()} <= {0, 1, 2, 3, 4}
     model = CatBoostClassifier()
     model.load_model(str(model_file_path(pkg)))
     assert list(model.feature_names_) == m.features
-    # в пакете только модель, manifest и отчёт: оценка — сырая вероятность CatBoost
+    # the package holds only the model, manifest and report: the score is the raw CatBoost probability
     assert sorted(f.name for f in pkg.iterdir()) == sorted([MANIFEST_FILE, MODEL_FILE, REPORT_FILE])
 
 
@@ -77,7 +77,7 @@ def test_train_fraud_on_fixture(tmp_path: Path) -> None:
     m = training.train_fraud(FT_PAYMENTS, pkg, version="fraud-0002", params=FAST,
                              champion_package_dir=CHAMPIONS / "fraud-0001")
     report = read_training_report(pkg)
-    # 15 HONEST + 5 зрелых FRAUD: 5 FRAUD моложе окна созревания и 6 без метки исключены
+    # 15 HONEST + 5 mature FRAUD: 5 FRAUD younger than the maturity window and 6 unlabelled are excluded
     assert sum(s.rows for s in report.splits.values()) == 20
     assert sum(s.positives for s in report.splits.values()) == 5
     assert any("maturity window" in n for n in report.notes)
@@ -86,7 +86,7 @@ def test_train_fraud_on_fixture(tmp_path: Path) -> None:
                    "leakage_without_feature"}
     assert report.comparison is not None and "log_loss" in report.comparison
     assert set(m.metrics) <= {"log_loss", "brier", "pr_auc"} and "log_loss" in m.metrics
-    # разбиение по времени
+    # time-based split
     tr, va, te = report.splits["train"], report.splits["valid"], report.splits["test"]
     assert tr.to <= va.from_ and va.to <= te.from_
 
@@ -101,7 +101,7 @@ def test_train_scam_type_on_fixture(tmp_path: Path) -> None:
     assert [str(c) for c in model.classes_] == m.classes
     report = read_training_report(pkg)
     assert any("no classes in train" in n for n in report.notes)
-    assert sum(s.rows for s in report.splits.values()) == 5  # зрелые FRAUD со scam_type
+    assert sum(s.rows for s in report.splits.values()) == 5  # mature FRAUD with scam_type
     absent = [c for c in m.classes if c not in report.splits["train"].class_counts]
     assert absent
     assert any("probability 0" in n for n in report.notes)
@@ -143,14 +143,14 @@ def test_mule_oof_on_fixture(tmp_path: Path) -> None:
     assert m.derived_from == "ft_0002" and m.extra_columns == ["reported_fraud_count", "mule_score"] and m.rows == 52
     _, df = read_feature_table(out_root / m.feature_table_id, FEATURE_SET_VERSION)
     first = df["as_of"] == df["as_of"].min()
-    assert df.loc[first, "mule_score"].isna().all()  # первый период — NaN
+    assert df.loc[first, "mule_score"].isna().all()  # first period: NaN
     later = df.loc[~first, "mule_score"]
-    # Часть без меток, известных до её начала (или только со своими счетами), остаётся NaN.
+    # A part without labels known before its start (or only with own accounts) stays NaN.
     assert later.notna().any() and later.dropna().between(0, 1).all()
 
 
 # ---------------------------------------------------------------------------
-# Синтетика (tmp_path)
+# Synthetic data (tmp_path)
 # ---------------------------------------------------------------------------
 
 
@@ -162,7 +162,7 @@ def test_synthetic_fraud_metrics_and_reliability(tmp_path: Path, payment_table: 
     test = report.metrics["test"]
     assert test.pr_auc is not None and test.pr_auc > 0.5
     assert 0 < test.brier < 0.25 and test.log_loss < 0.6
-    # «предсказано против фактического» — справка в отчёте, не проверка
+    # "predicted vs actual" is reference info in the report, not a check
     assert report.reliability_curve and sum(b.count for b in report.reliability_curve) == 800
     assert report.reliability_error is not None and 0 <= report.reliability_error <= 1
     assert {c.check_id for c in report.checks} == {"future_feature", "dominant_feature", "leakage_without_feature"}
@@ -172,8 +172,8 @@ def test_synthetic_fraud_metrics_and_reliability(tmp_path: Path, payment_table: 
 
 
 def test_scores_are_raw_catboost_probability(tmp_path: Path, payment_table: Path, monkeypatch) -> None:
-    """Между predict_proba CatBoost и метриками/справкой нет пост-обработки: среднее
-    mean_predicted корзин справки = среднее сырой P(1) на test."""
+    """There is no post-processing between CatBoost predict_proba and the metrics/reference: the mean
+    of the reference bins' mean_predicted = the mean raw P(1) on test."""
     from ti.training import _core
 
     seen: dict[int, np.ndarray] = {}
@@ -188,7 +188,7 @@ def test_scores_are_raw_catboost_probability(tmp_path: Path, payment_table: Path
     pkg = tmp_path / "fraud-0001"
     training.train_fraud(payment_table, pkg, version="fraud-0001", params=FAST)
     report = read_training_report(pkg)
-    raw_test = seen[2]  # порядок SPLITS: train, valid, test
+    raw_test = seen[2]  # SPLITS order: train, valid, test
     assert len(raw_test) == report.splits["test"].rows
     n = sum(b.count for b in report.reliability_curve)
     mean_pred = sum(b.mean_predicted * b.count for b in report.reliability_curve) / n
@@ -196,7 +196,7 @@ def test_scores_are_raw_catboost_probability(tmp_path: Path, payment_table: Path
 
 
 def test_training_params_fields() -> None:
-    """Параметров пост-обработки оценок нет; лишний параметр — ошибка, а не тихий пропуск."""
+    """There are no score post-processing parameters; an extra parameter is an error, not silently skipped."""
     assert set(TrainingParams.model_fields) == {
         "iterations", "depth", "learning_rate", "seed", "split_fractions", "maturation_days",
         "include_probable_fraud", "oof_folds", "dominant_feature_share", "holdout_weight_cap",
@@ -243,7 +243,7 @@ def test_scam_type_synthetic(tmp_path: Path, payment_table: Path) -> None:
     assert test.log_loss is not None and any(k.startswith("accuracy_") for k in test.extra)
     assert {"log_loss", "accuracy"} <= set(m.metrics)
     assert {k for k in report.splits["train"].class_counts} <= set(m.classes)
-    assert any("PURCHASE" in n or "OTHER" in n for n in report.notes)  # классов нет в данных
+    assert any("PURCHASE" in n or "OTHER" in n for n in report.notes)  # classes absent from the data
 
 
 def test_champion_comparison(tmp_path: Path, payment_table: Path) -> None:
@@ -297,7 +297,7 @@ def test_mule_oof_is_out_of_fold(tmp_path: Path, account_table: Path) -> None:
     assert s1.loc[order[: q - 5], "mule_score"].isna().all()
     assert s1.loc[order[q + 5 :], "mule_score"].notna().all()
 
-    # Метки последнего периода не влияют на оценки более ранних периодов.
+    # Labels of the last period do not affect scores of earlier periods.
     manifest, df = read_feature_table(account_table)
     late = order[3 * q + 5 :]
     df.loc[late, "label"] = df.loc[late, "label"].map({"MULE": "NOT_MULE", "NOT_MULE": "MULE"})
@@ -314,12 +314,12 @@ def test_train_mule_synthetic(tmp_path: Path, account_table: Path) -> None:
     rep = read_training_report(tmp_path / "mule-0001")
     assert sum(s.rows for s in rep.splits.values()) == pytest.approx(0.7 * 3000, rel=0.05)
     assert rep.metrics["test"].pr_auc and rep.metrics["test"].pr_auc > 0.5
-    assert not _check(rep, "leakage_without_feature")  # только модель 1
+    assert not _check(rep, "leakage_without_feature")  # model 1 only
     assert m.categorical_features == ["employment_status", "customer_type"]
 
 
 # ---------------------------------------------------------------------------
-# Вспомогательное
+# Helpers
 # ---------------------------------------------------------------------------
 
 
@@ -327,12 +327,12 @@ def test_split_by_time_respects_ties() -> None:
     t = pd.Series(pd.to_datetime(["2026-01-01"] * 10 + ["2026-01-02"] * 5 + ["2026-01-03"] * 5, utc=True))
     parts = split_by_time(t, [0.5, 0.25, 0.25]).parts
     assert [len(parts[s]) for s in ("train", "valid", "test")] == [10, 5, 5]
-    # граница не режет один момент: 0.6 → ближайшая смена момента
+    # a boundary does not split one timestamp: 0.6 → nearest timestamp change
     parts = split_by_time(t, [0.6, 0.2, 0.2]).parts
     for a, b in (("train", "valid"), ("valid", "test")):
         if len(parts[a]) and len(parts[b]):
             assert t.iloc[parts[a]].max() < t.iloc[parts[b]].min()
-    # два момента на три сплита — по позиции строки, все сплиты непусты
+    # two timestamps for three splits: by row position, all splits non-empty
     two = pd.Series(pd.to_datetime(["2026-01-01"] * 6 + ["2026-01-02"] * 6, utc=True))
     split = split_by_time(two, [0.6, 0.2, 0.2])
     assert all(len(split.parts[s]) > 0 for s in ("train", "valid", "test")) and split.notes

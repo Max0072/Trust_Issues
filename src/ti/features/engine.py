@@ -1,4 +1,4 @@
-"""Исполнение SQL-определений: один и тот же код для офлайн-таблицы и онлайн-снимка."""
+"""Execution of the SQL definitions: the same code for the offline table and the online snapshot."""
 
 from __future__ import annotations
 
@@ -31,7 +31,7 @@ FLAG_COLUMNS = ("_has_customer", "_has_account", "_has_device", "_has_session")
 
 @dataclass(frozen=True)
 class Flags:
-    """Есть ли в данных необязательные колонки, от которых зависят признаки."""
+    """Whether the data has the optional columns that features depend on."""
 
     has_remittance: bool = True
     has_trusted_contact: bool = True
@@ -41,7 +41,7 @@ class Flags:
     def from_present(cls, present: Mapping[str, set[str]]) -> "Flags":
         def has(entity: str, col: str) -> bool:
             cols = present.get(entity)
-            # Пустая/отсутствующая сущность: колонку считаем присланной (нечего терять).
+            # Empty/missing entity: treat the column as supplied (nothing to lose).
             return True if not cols else col in cols
 
         return cls(
@@ -57,14 +57,14 @@ def register_all(con: duckdb.DuckDBPyConnection, tables: Mapping[str, pa.Table])
 
 
 def compute_out_all(con: duckdb.DuckDBPyConnection) -> pa.Table:
-    """out_all по зарегистрированным сущностям."""
+    """out_all over the registered entities."""
     return con.sql(S.out_all_sql()).to_arrow_table()
 
 
 def compute_payment_frame(
     con: duckdb.DuckDBPyConnection, q: pa.Table | str, flags: Flags
 ) -> pd.DataFrame:
-    """Признаки и факты платежей. ``q`` — таблица запросов или SQL, дающий её."""
+    """Payment features and facts. ``q`` is the requests table or SQL that yields it."""
     if isinstance(q, str):
         con.execute(f"CREATE OR REPLACE TEMP VIEW q AS {q}")
     else:
@@ -76,7 +76,7 @@ def compute_payment_frame(
 
 
 def compute_payment_records(con: duckdb.DuckDBPyConnection, q: pa.Table, flags: Flags) -> list[dict[str, Any]]:
-    """То же, что compute_payment_frame, но строками Python (онлайн: без накладных расходов pandas)."""
+    """Same as compute_payment_frame, but as Python rows (online: no pandas overhead)."""
     con.register("q", q)
     cur = con.execute(
         S.payment_features_sql(has_remittance=flags.has_remittance, has_trusted_contact=flags.has_trusted_contact)
@@ -91,13 +91,13 @@ def compute_account_frame(con: duckdb.DuckDBPyConnection, qa: pa.Table | str, fl
     else:
         con.register("qa", qa)
     df = con.execute(S.account_features_sql(has_tx_remittance=flags.has_tx_remittance)).df()
-    for c in ACCOUNT_SIGNAL_COLUMNS:  # служебные числовые колонки (не признаки модели)
+    for c in ACCOUNT_SIGNAL_COLUMNS:  # auxiliary numeric columns (not model features)
         df[c] = pd.to_numeric(df[c], errors="coerce").astype("float64")
     return normalize_feature_columns(df, SubjectType.ACCOUNT)
 
 
 # ---------------------------------------------------------------------------
-# Типы колонок
+# Column types
 # ---------------------------------------------------------------------------
 
 
@@ -149,7 +149,7 @@ def account_columns() -> list[str]:
 
 
 # ---------------------------------------------------------------------------
-# Строка таблицы → FeatureVector / PaymentFacts
+# Table row → FeatureVector / PaymentFacts
 # ---------------------------------------------------------------------------
 
 

@@ -1,4 +1,4 @@
-"""Приём загрузки и commit: эквивалентность образцу ds_0001, IBAN, CSV, версии."""
+"""Upload intake and commit: equivalence to the ds_0001 sample, IBAN, CSV, versions."""
 
 from __future__ import annotations
 
@@ -73,7 +73,7 @@ def test_commit_fixture_matches_ds_0001(roots: dict[str, Path]) -> None:
         if entity == "labels":
             continue
         assert read_dataset_entity(out, entity).equals(read_dataset_entity(DS_0001, entity)), entity
-    # метки с созреванием совпадают как множество строк
+    # labels with maturation match as a set of rows
     assert _label_set(read_labels(out / "labels.parquet")) == _label_set(read_labels(DS_0001 / "labels.parquet"))
     assert got.control_cases_file == "control_cases.json"
     assert read_control_cases(out / "control_cases.json") == read_control_cases(DS_0001 / "control_cases.json")
@@ -93,7 +93,7 @@ def test_no_open_iban_in_dataset(roots: dict[str, Path]) -> None:
                 assert stored.column(country).to_pylist()[0] == raw_tab.column(raw).to_pylist()[0][:2]
             if bank:
                 assert all(":" in v for v in stored.column(bank).to_pylist())
-    # никакого открытого IBAN в байтах файлов версии
+    # no plain IBAN anywhere in the bytes of the version's files
     some_iban = read(UPLOAD / "payments.parquet").column("creditor_iban").to_pylist()[0]
     for f in out.glob("*"):
         assert some_iban.encode() not in f.read_bytes()
@@ -147,8 +147,8 @@ def test_versions_immutable_and_listed(roots: dict[str, Path]) -> None:
     assert datasets.latest_dataset(roots["datasets"]) is None
     r1 = _commit(UPLOAD, roots)
     before = {f.name: f.read_bytes() for f in (roots["datasets"] / r1.dataset_id).iterdir()}
-    assert _commit(UPLOAD, roots).dataset_id == r1.dataset_id  # то же содержимое — та же версия
-    r2 = _commit(UPLOAD, roots, maturation_days=7)  # другие параметры commit — другое содержимое версии
+    assert _commit(UPLOAD, roots).dataset_id == r1.dataset_id  # same content, same version
+    r2 = _commit(UPLOAD, roots, maturation_days=7)  # different commit parameters, different version content
     assert (r1.dataset_id, r2.dataset_id) == ("ds_0001", "ds_0002")
     after = {f.name: f.read_bytes() for f in (roots["datasets"] / r1.dataset_id).iterdir()}
     assert before == after
@@ -166,7 +166,7 @@ def test_commit_is_idempotent_and_upload_closed(roots: dict[str, Path]) -> None:
     assert r1 == r2 and len(datasets.list_datasets(roots["datasets"])) == 1
     with pytest.raises(ValueError):
         datasets.put_entity_file(up, "customers", UPLOAD / "customers.parquet")
-    # control_cases не прислан — в версии его нет
+    # control_cases not sent, so the version has none
     assert read_dataset_manifest(roots["datasets"] / r1.dataset_id).control_cases_file is None
 
 
@@ -181,7 +181,7 @@ def test_validate_upload_writes_nothing(roots: dict[str, Path]) -> None:
 
 
 def test_prehashed_iban_accepted(src: Path, roots: dict[str, Path]) -> None:
-    """Источник прислал уже хешированный IBAN (stored-форма): принимается как есть."""
+    """The source sent an already hashed IBAN (stored form): accepted as is."""
     df = pq.read_table(src / "payees.parquet").to_pandas()
     df["iban_hash"] = df.pop("iban").map(lambda v: hash_iban(v, KEY))
     buf = io.BytesIO()
@@ -191,11 +191,11 @@ def test_prehashed_iban_accepted(src: Path, roots: dict[str, Path]) -> None:
     assert rep.ok
     t = read_dataset_entity(roots["datasets"] / rep.dataset_id, "payees")
     assert t.column("iban_hash").to_pylist() == df["iban_hash"].tolist()
-    assert t.column("bank_code").null_count == t.num_rows  # из хеша код банка не восстановить
+    assert t.column("bank_code").null_count == t.num_rows  # the bank code cannot be recovered from the hash
 
 
 def test_upload_has_no_open_iban_after_commit(roots: dict[str, Path]) -> None:
-    """Ревью api №3: после commit открытые IBAN оставались в data/uploads/<up>/."""
+    """API review #3: after commit, plain IBANs stayed in data/uploads/<up>/."""
     rep = _commit(UPLOAD, roots)
     up = roots["uploads"] / rep.upload_id
     assert sorted(p.name for p in up.iterdir()) == ["report.json"]
@@ -203,10 +203,10 @@ def test_upload_has_no_open_iban_after_commit(roots: dict[str, Path]) -> None:
     for f in roots["uploads"].rglob("*"):
         if f.is_file():
             assert not any(i in f.read_bytes() for i in ibans)
-    # повторный commit той же загрузки — та же версия, хотя файлов уже нет
+    # a repeated commit of the same upload gives the same version, even though the files are gone
     again = datasets.commit_upload(up, roots["datasets"], iban_hash_key=KEY, now=NOW)
     assert again.dataset_id == rep.dataset_id
-    # отклонённая загрузка файлы сохраняет (их можно исправить)
+    # a rejected upload keeps its files (they can be fixed)
     up2 = roots["uploads"] / datasets.create_upload(roots["uploads"])
     datasets.put_entity_file(up2, "customers", b"customer_id,customer_type\ncust_x,ALIEN\n", fmt="csv")
     with pytest.raises(datasets.DatasetRejected):
@@ -214,14 +214,14 @@ def test_upload_has_no_open_iban_after_commit(roots: dict[str, Path]) -> None:
     assert (up2 / "customers.parquet").exists()
 
 
-# --- открытые IBAN в версии датасета и в образцах -----------------------------------
+# --- plain IBANs in the dataset version and in the fixtures -----------------------------
 
 IBAN_LIKE = re.compile(rb"(?<![A-Za-z0-9])[A-Z]{2}\d{2}(?: ?[A-Z0-9]){11,30}(?![A-Za-z0-9])")
 
 
 def _iban_like_strings(root: Path) -> dict[str, list[str]]:
-    """Строки, похожие на IBAN, во всех файлах каталога: Parquet — по значениям строковых
-    колонок, остальное — по байтам файла."""
+    """IBAN-like strings in all files of the directory: Parquet by the values of string
+    columns, everything else by the file's bytes."""
     found: dict[str, list[str]] = {}
     for f in sorted(root.rglob("*")):
         if not f.is_file():
@@ -239,20 +239,20 @@ def _iban_like_strings(root: Path) -> dict[str, list[str]]:
 
 
 def test_regex_finds_open_iban() -> None:
-    """Проверка сама по себе ловит IBAN: в upload-форме образца они есть."""
+    """The check itself catches IBANs: the sample's upload form contains them."""
     assert "control_cases.json" in _iban_like_strings(UPLOAD)
     assert "payments.parquet" in _iban_like_strings(UPLOAD)
 
 
 def test_fixture_data_has_no_open_iban() -> None:
-    """В образцах tests/fixtures/data (версия датасета, журнал решений, модели...) открытых IBAN нет.
-    Было: control_cases.json версии ds_0001 и журнал decisions/2026-11-26.jsonl."""
+    """The fixtures in tests/fixtures/data (dataset version, decision log, models...) contain no plain IBANs.
+    Previously: control_cases.json of version ds_0001 and the log decisions/2026-11-26.jsonl."""
     assert _iban_like_strings(FIXTURES / "data") == {}
 
 
 def test_fresh_dataset_version_has_no_open_iban(roots: dict[str, Path]) -> None:
-    """commit загрузки и сборка актуального датасета (merge с метками) — без открытых IBAN;
-    контрольные случаи хранятся с хешем тем же ключом и по-прежнему читаются."""
+    """Committing an upload and building the current dataset (merge with labels) leave no plain IBANs;
+    control cases are stored hashed with the same key and can still be read."""
     rep = _commit(UPLOAD, roots)
     ds = roots["datasets"] / rep.dataset_id
     datasets.append_labels(roots["labels"], read_labels(DS_0001 / "labels.parquet")[:1])

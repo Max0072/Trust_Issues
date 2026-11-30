@@ -1,1 +1,1 @@
-"""datalab: внешние датасеты и тестовые наборы для Trust Issues. Пакеты внутри независимы."""
+"""datalab: external datasets and test sets for Trust Issues. The packages inside are independent."""

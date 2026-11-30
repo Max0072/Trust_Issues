@@ -1,12 +1,12 @@
-"""Контрольные случаи завязаны на действующие настройки решений.
+"""Control cases are tied to the active decision settings.
 
-- черновик порогов, который создаёт обучение, наследует действующие настройки (надбавка
-  expected_unreported_fraud_share, полы и минимумы threshold_fit, ...) — подбираются только пороги;
-  контрольные случаи считаются на нём, в результате — версия настроек; при approve устаревший
-  черновик строится заново от действующих настроек;
-- PUT / PATCH / activate прогоняют контрольные случаи на новой конфигурации с CHAMPION: случай,
-  который проходил и перестаёт проходить, → 409 control_cases_failed; force + reason — проходит и
-  пишется в аудит; dry_run показывает результат; без моделей или без случаев — пропуск.
+- the threshold draft created by training inherits the active settings (the
+  expected_unreported_fraud_share allowance, threshold_fit floors and minimums, ...): only thresholds are
+  fitted; control cases are evaluated on it and the result records the settings version; on approve a stale
+  draft is rebuilt from the active settings;
+- PUT / PATCH / activate run the control cases on the new config with the CHAMPION: a case
+  that passed and stops passing → 409 control_cases_failed; force + reason goes through and
+  is written to the audit; dry_run shows the result; with no models or no cases the check is skipped.
 """
 
 from __future__ import annotations
@@ -29,15 +29,15 @@ from .conftest import ADMIN, ADMIN_KEY, DATA_KEY, FIX, IBAN_KEY
 FAST = TrainingParams(iterations=30, depth=4, learning_rate=0.2)
 MARIA = "maria_safe_account"
 SHARE = "segments[retail_payment].budgets.expected_unreported_fraud_share"
-# На маленьком образце сегменты меньше минимумов подбора: человек разрешает подбор на своих платежах
-# сегмента и задаёт надбавку на незаявленное мошенничество (смена бюджета → пороги пересчитываются) —
-# с этим Мария получает COOLING_OFF (с порогами dc-0001 образца — WARN).
+# On the small fixture the segments are below the fitting minimums: a human allows fitting on the segment's
+# own payments and sets the allowance for unreported fraud (a budget change → thresholds are refitted);
+# with this Maria gets COOLING_OFF (with the fixture's dc-0001 thresholds, WARN).
 FIT_SMALL = [{"path": "threshold_fit.min_segment_payments", "value": 0},
              {"path": "threshold_fit.min_segment_fraud", "value": 0},
              {"path": SHARE, "value": 0.01}]
 BREAK = [{"path": "threshold_fit.min_cooling_off_score", "value": 0.3}, {"path": SHARE, "value": 0.02}]
-"""Пол порога паузы выше оценки Марии: пороги пересчитываются, она получает CHALLENGE — случай ломается
-настройками, а не моделью."""
+"""The pause threshold floor is above Maria's score: thresholds are refitted and she gets CHALLENGE; the case is
+broken by settings, not by the model."""
 
 
 @pytest.fixture
@@ -67,7 +67,7 @@ def _active(s: Settings) -> str | None:
 
 
 # ---------------------------------------------------------------------------
-# Обучение и approve
+# Training and approve
 # ---------------------------------------------------------------------------
 
 
@@ -82,7 +82,7 @@ def test_training_draft_inherits_active_settings_and_case_passes(client: TestCli
     draft = pipeline.storage(released).decision_configs.get(run.decision_config_version)
     assert draft.based_on == active.version
     seg = {s.name: s for s in draft.segments}
-    assert seg["retail_payment"].budgets.expected_unreported_fraud_share == 0.01  # надбавка человека
+    assert seg["retail_payment"].budgets.expected_unreported_fraud_share == 0.01  # the human-set allowance
     assert draft.threshold_fit == active.threshold_fit
     assert [s.materiality_min_amount_eur for s in draft.segments] == \
         [s.materiality_min_amount_eur for s in active.segments]
@@ -97,8 +97,8 @@ def test_training_draft_inherits_active_settings_and_case_passes(client: TestCli
 
 
 def _maria_score_after_training(released: Settings, tmp_path: Path) -> float:
-    """Оценка Марии моделью, которую даст обучение на образце, — на отдельной копии данных (обучение
-    детерминировано)."""
+    """Maria's score from the model that training on the fixture will produce, computed on a separate copy of the
+    data (training is deterministic)."""
     probe = Settings(data_root=tmp_path / "probe", iban_hash_key=IBAN_KEY)
     shutil.copytree(released.data_root, probe.data_root)
     run = pipeline.run_training("ds_0001", probe, params=FAST)
@@ -108,12 +108,12 @@ def _maria_score_after_training(released: Settings, tmp_path: Path) -> float:
 
 def test_approve_rebuilds_stale_draft_from_active_settings(client: TestClient, released: Settings,
                                                            tmp_path: Path) -> None:
-    """Обучение на настройках, где Мария не проходит, потом человек правит действующие настройки:
-    approve строит черновик заново от них, и случай уже не требует force.
+    """Training on settings where Maria does not pass, then a human edits the active settings:
+    approve rebuilds the draft from them, and the case no longer needs force.
 
-    Настройки на момент обучения выбираются по фактической оценке Марии новой моделью (а не по
-    случайности крошечного образца): порог паузы действующих настроек строго выше её оценки. Сегменты
-    образца меньше минимумов подбора — черновик обучения берёт пороги действующих настроек как есть."""
+    The settings at training time are chosen from Maria's actual score under the new model (not from
+    the chance of a tiny fixture): the active settings' pause threshold is strictly above her score. The
+    fixture's segments are below the fitting minimums, so the training draft takes the active thresholds as is."""
     score = _maria_score_after_training(released, tmp_path)
     cool = round(score + 0.01, 6)
     assert cool < 1.0, score
@@ -121,7 +121,7 @@ def test_approve_rebuilds_stale_draft_from_active_settings(client: TestClient, r
     ladder = [{"min": round((cool + 1) / 2, 6), "action": "HOLD"}, {"min": cool, "action": "COOLING_OFF"},
               {"min": challenge, "action": "CHALLENGE"}, {"min": round(challenge / 2, 6), "action": "WARN"},
               {"min": 0, "action": "ALLOW"}]
-    # на действующей модели образца это может ломать другие случаи — не предмет теста
+    # on the fixture's active model this may break other cases; not what this test checks
     assert _patch(client, [{"path": "segments[*].thresholds", "value": ladder}], force=True,
                   reason="settings at training time").status_code == 200
 
@@ -135,7 +135,7 @@ def test_approve_rebuilds_stale_draft_from_active_settings(client: TestClient, r
 
     assert maria0.decision != "COOLING_OFF" and maria0.threshold == pytest.approx(cool)
 
-    # человек разрешает подбор на малом образце и задаёт надбавку: пороги подбираются заново
+    # a human allows fitting on the small fixture and sets the allowance: thresholds are fitted again
     assert _patch(client, FIT_SMALL, force=True, reason="other sample cases").status_code == 200
     active = _active(released)
     entry = pipeline.run_approve(fraud, released, actor="t", force=True, reason="other sample checks")
@@ -144,7 +144,7 @@ def test_approve_rebuilds_stale_draft_from_active_settings(client: TestClient, r
     assert draft.based_on == active and draft.version != run.decision_config_version
     assert f"control_case:{MARIA}" not in entry.forced_approval
     assert f"control_case:{MARIA}" not in rep.blocking_failures
-    # все три модели запуска — на новом черновике; повтор approve черновик не пересоздаёт
+    # all three models of the run are on the new draft; a repeated approve does not recreate the draft
     for v in run.models.values():
         assert read_training_report(paths.model_package_dir(v, released.data_root)).decision_config_version \
             == draft.version
@@ -157,7 +157,7 @@ def test_approve_rebuilds_stale_draft_from_active_settings(client: TestClient, r
 
 
 def test_patch_breaking_case_rejected_dry_run_shows_force_audited(client: TestClient, released: Settings) -> None:
-    assert _patch(client, FIT_SMALL).status_code == 200  # dc-0002: Мария проходит
+    assert _patch(client, FIT_SMALL).status_code == 200  # dc-0002: Maria passes
     good = _active(released)
 
     dry = _patch(client, BREAK, dry=True)
@@ -175,9 +175,9 @@ def test_patch_breaking_case_rejected_dry_run_shows_force_audited(client: TestCl
     body = r.json()
     assert body["error"] == "control_cases_failed" and MARIA in body["message"]
     assert "risk_score=" in body["message"] and MARIA in body["control_cases"]["regressions"]
-    assert _active(released) == good  # ничего не записано
+    assert _active(released) == good  # nothing was written
 
-    assert _patch(client, BREAK, force=True).status_code == 422  # force без reason
+    assert _patch(client, BREAK, force=True).status_code == 422  # force without reason
     r = _patch(client, BREAK, force=True, reason="committee decision: large amounts without pauses")
     assert r.status_code == 200, r.text
     cc = r.json()["control_cases"]
@@ -191,13 +191,13 @@ def test_patch_breaking_case_rejected_dry_run_shows_force_audited(client: TestCl
     audit = client.get("/v1/audit", headers=ADMIN, params={"event": "config", "subject": forced}).json()["items"]
     assert audit and "committee decision" in audit[-1]["detail"]["detail"]
 
-    # откат на версию, где Мария проходит, — без force; это откат и в аудите
+    # rolling back to a version where Maria passes needs no force; the audit records it as a rollback
     r = client.post(f"/v1/settings/decision-config/versions/{good}/activate", json={"comment": "restore"},
                     headers=ADMIN)
     assert r.status_code == 200, r.text
     assert r.json()["control_cases"]["status"] == "passed" and _active(released) == good
     assert client.get("/v1/audit", headers=ADMIN, params={"event": "config_rollback", "subject": good}).json()["items"]
-    # и обратно — регрессия: 409; dry_run ничего не меняет
+    # and back again is a regression: 409; dry_run changes nothing
     url = f"/v1/settings/decision-config/versions/{forced}/activate"
     assert client.post(url, json={"comment": "x"}, headers=ADMIN).status_code == 409
     r = client.post(url + "?dry_run=true", json={"comment": "x"}, headers=ADMIN)
@@ -208,7 +208,7 @@ def test_patch_breaking_case_rejected_dry_run_shows_force_audited(client: TestCl
 def test_put_breaking_case_rejected_then_forced(client: TestClient, released: Settings) -> None:
     assert _patch(client, FIT_SMALL).status_code == 200
     cfg = client.get("/v1/settings/decision-config", headers=ADMIN).json()
-    for seg in cfg["segments"]:  # пауза только с 0.9
+    for seg in cfg["segments"]:  # pause only from 0.9
         seg["thresholds"] = [{"min": 0.95, "action": "HOLD"}, {"min": 0.9, "action": "COOLING_OFF"},
                              {"min": 0, "action": "ALLOW"}]
     r = client.put("/v1/settings/decision-config", json=cfg, headers=ADMIN)
@@ -222,7 +222,7 @@ def test_put_breaking_case_rejected_then_forced(client: TestClient, released: Se
 
 
 def test_case_failing_before_does_not_block(client: TestClient) -> None:
-    """На порогах dc-0001 образца случаи не проходят и сейчас: правка их не ломает — не блокируется."""
+    """On the fixture's dc-0001 thresholds the cases already fail: an edit does not break them, so it is not blocked."""
     r = _patch(client, BREAK)
     assert r.status_code == 200, r.text
     cc = r.json()["control_cases"]

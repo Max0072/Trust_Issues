@@ -1,4 +1,4 @@
-"""guard.lifecycle: все переходы на подставных часах."""
+"""guard.lifecycle: every transition on a fake clock."""
 
 from __future__ import annotations
 
@@ -79,7 +79,7 @@ def test_warn_confirm_immediately() -> None:
     assert lc.status(p, T0) == S.WARNED and lc.can_confirm(p, T0)
     q = lc.confirm(p, T0)
     assert lc.status(q, T0) == S.CONFIRMED and q.final == FinalState.CONFIRMED and lc.needs_outcome(q)
-    assert lc.confirm(q, T0) is q  # повтор
+    assert lc.confirm(q, T0) is q  # repeat
 
 
 def test_challenge_waits_and_expires() -> None:
@@ -114,7 +114,7 @@ def test_alarming_answer_raises_to_hold() -> None:
     core = CoreDecision(decision=make_decision(REQ.payment_id, PA.HOLD), applied_action=PA.HOLD)
     q, raised = lc.apply_core_update(p, core, [], POLICY, T0)
     assert raised and lc.status(q, T0) == S.HOLD and q.expires_at is None
-    assert lc.status(q, T0 + timedelta(days=365)) == S.HOLD  # срока нет
+    assert lc.status(q, T0 + timedelta(days=365)) == S.HOLD  # no deadline
 
 
 def test_cooling_off_too_early_then_ok_then_deadline() -> None:
@@ -173,7 +173,7 @@ def test_mark_reported() -> None:
 
 
 def test_warn_has_deadline_and_expires() -> None:
-    """WARN не бессрочен: без подтверждения истекает через confirm_window_hours, исход уходит в ядро."""
+    """WARN is not open-ended: unconfirmed, it expires after confirm_window_hours; the outcome goes to the core."""
     p = opened(PA.WARN)
     assert p.expires_at == T0 + timedelta(hours=48)
     later = T0 + timedelta(hours=48)

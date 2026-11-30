@@ -1,7 +1,7 @@
 {
   "$defs": {
     "AccountAction": {
-      "description": "Рекомендация по счёту-дропу. Порядок: MONITOR < HOLD_INBOUND < RESTRICT_OUTBOUND < FREEZE_AND_REPORT.",
+      "description": "Recommendation for a mule account. Order: MONITOR < HOLD_INBOUND < RESTRICT_OUTBOUND < FREEZE_AND_REPORT.",
       "enum": [
         "MONITOR",
         "HOLD_INBOUND",
@@ -246,7 +246,7 @@
     },
     "MaterialityExceptions": {
       "additionalProperties": false,
-      "description": "Когда потолок существенности не действует (models-and-features.md, слой решений, п. 3).",
+      "description": "When the materiality cap does not apply (models-and-features.md, decision layer, item 3).",
       "properties": {
         "institution_types": {
           "description": "Institutions without cap — Payments to these institution types (for example crypto, EMI) get the full ladder at any amount. Adding a type is stricter for it; removing one caps its small payments at WARN.",
@@ -274,7 +274,7 @@
     },
     "ModelVersions": {
       "additionalProperties": false,
-      "description": "Версии трёх моделей, с которыми действует конфигурация решений.",
+      "description": "Versions of the three models the decision config is valid with.",
       "properties": {
         "fraud": {
           "title": "Fraud",
@@ -298,7 +298,7 @@
       "type": "object"
     },
     "PaymentAction": {
-      "description": "Решение по платежу. Порядок: ALLOW < WARN < CHALLENGE < COOLING_OFF < HOLD.",
+      "description": "Decision on a payment. Order: ALLOW < WARN < CHALLENGE < COOLING_OFF < HOLD.",
       "enum": [
         "ALLOW",
         "WARN",
@@ -355,7 +355,7 @@
       "type": "object"
     },
     "ScamType": {
-      "description": "Классы модели 2 (scam_type).",
+      "description": "Classes of model 2 (scam_type).",
       "enum": [
         "SAFE_ACCOUNT",
         "INVESTMENT",
@@ -469,7 +469,7 @@
     },
     "ThresholdFitBudget": {
       "additionalProperties": false,
-      "description": "Бюджеты сегмента, с которыми сравниваются доли: исходные, поправка, эффективные (1.2).",
+      "description": "Segment budgets the shares are compared with: original, adjustment, effective (1.2).",
       "properties": {
         "challenge_or_above": {
           "title": "Challenge Or Above",
@@ -521,7 +521,7 @@
     },
     "ThresholdFitLevel": {
       "additionalProperties": false,
-      "description": "Откуда взят порог одного действия при подборе (1.2).",
+      "description": "Where the threshold of one action came from during fitting (1.2).",
       "properties": {
         "action": {
           "$ref": "#/$defs/PaymentAction"
@@ -576,7 +576,7 @@
     },
     "ThresholdFitPolicy": {
       "additionalProperties": false,
-      "description": "Как подбор порогов обращается с хвостом почти нулевых оценок и малыми сегментами (1.2).",
+      "description": "How threshold fitting handles the tail of near-zero scores and small segments (1.2).",
       "properties": {
         "min_challenge_score": {
           "default": 0.02,
@@ -788,7 +788,7 @@
     }
   },
   "additionalProperties": false,
-  "description": "config/decision/<version>.json — бюджеты, пороги, правила, holdout, сценарии вопросов.",
+  "description": "config/decision/<version>.json: budgets, thresholds, rules, holdout, question flows.",
   "properties": {
     "schema_version": {
       "default": "1.2",

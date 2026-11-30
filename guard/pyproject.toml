@@ -16,7 +16,7 @@ dependencies = [
 guard = "guard.api.cli:main"
 
 [tool.uv.sources]
-# Из ядра используется только ti.contracts (проверяется tests/test_isolation.py).
+# Only ti.contracts is used from the core (checked by tests/test_isolation.py).
 ti = { path = "..", editable = true }
 
 [dependency-groups]

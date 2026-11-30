@@ -1,5 +1,5 @@
-"""Перезапуск и битые записи: атомарная запись запусков обучения, битый файл не роняет /v1/status и sweep,
-TI_SINGLE_INSTANCE — оборванное чужим процессом помечается FAILED сразу при старте."""
+"""Restart and corrupt records: atomic writes of training runs, a corrupt file does not bring down /v1/status or sweep,
+TI_SINGLE_INSTANCE - a run interrupted by another process is marked FAILED right at startup."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from ti.contracts import DatasetCommitState, DatasetCommitStatus, TrainingRun, T
 from ti.storage.files import FileTrainingRuns
 
 from .conftest import DATA
-from .test_progress_api import READ, T0, _app, _stuck, _upload, committed  # noqa: F401 - фикстура
+from .test_progress_api import READ, T0, _app, _stuck, _upload, committed  # noqa: F401 - fixture
 
 
 def _run(run_id: str, status: TrainingRunStatus = TrainingRunStatus.SUCCEEDED) -> TrainingRun:
@@ -34,7 +34,7 @@ def test_training_run_write_is_atomic(tmp_path, monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setattr("ti.storage._common.os.replace", boom)
     with pytest.raises(OSError):
         store.save(_run("tr_0001", TrainingRunStatus.FAILED))
-    assert target.read_text() == before  # прежняя запись цела, не пустая и не наполовину
+    assert target.read_text() == before  # the previous record is intact, not empty or half-written
     assert [p.name for p in store.dir.iterdir() if p.name.endswith(".tmp")] == []
 
 
@@ -42,7 +42,7 @@ def test_corrupt_run_file_skipped_in_list_and_page(tmp_path, caplog: pytest.LogC
     store = FileTrainingRuns(tmp_path)
     store.save(_run("tr_0001"))
     store.save(_run("tr_0003"))
-    paths.training_run_path("tr_0002", store.root).write_text("")  # убит посреди старой неатомарной записи
+    paths.training_run_path("tr_0002", store.root).write_text("")  # killed in the middle of the old non-atomic write
     paths.training_run_path("tr_0004", store.root).write_text('{"schema_version": "1.')
     assert [r.run_id for r in store.list()] == ["tr_0001", "tr_0003"]
     page = store.page(descending=True, limit=2)
@@ -57,7 +57,7 @@ def test_status_and_sweep_survive_corrupt_run_file(committed: Settings) -> None:
     _stuck(committed, "tr_0001", TrainingRunStatus.RUNNING, None, None)
     bad = paths.training_run_path("tr_0002", committed.data_root)
     bad.write_text("")
-    with _app(committed) as c:  # sweep при старте не падает на битом файле
+    with _app(committed) as c:  # sweep at startup does not fail on the corrupt file
         assert pipeline.storage(committed).training_runs.get("tr_0001").status == TrainingRunStatus.FAILED
         st = c.get("/v1/status", headers=READ)
         assert st.status_code == 200 and st.json()["last_training_run"]["run_id"] == "tr_0001"
@@ -69,18 +69,18 @@ def test_quality_trigger_not_allowed_when_run_unreadable(committed: Settings) ->
         svc = c.app.state.service
         now = datetime(2026, 11, 28, 12, 0, tzinfo=timezone.utc)
         lt = {"champion": "fraud-0001", "run_id": "tr_0042", "at": now.isoformat()}
-        assert R._quality_allowed(svc, lt, "fraud-0001", now) is True  # запуска нет → не состоялся
+        assert R._quality_allowed(svc, lt, "fraud-0001", now) is True  # no run -> did not happen
         bad = paths.training_run_path("tr_0042", committed.data_root)
         bad.parent.mkdir(parents=True, exist_ok=True)
         bad.write_text("")
-        assert R._quality_allowed(svc, lt, "fraud-0001", now) is False  # не прочитан → не запускаем
+        assert R._quality_allowed(svc, lt, "fraud-0001", now) is False  # unreadable -> do not start
 
 
 # ---------------------------------------------------------------------------
 # TI_SINGLE_INSTANCE
 # ---------------------------------------------------------------------------
 
-LIVE_OTHER = "old-container:1:x"  # другой hostname, пульс свежий — без настройки ждали бы STALE_AFTER_S
+LIVE_OTHER = "old-container:1:x"  # another hostname, fresh heartbeat - without the setting we would wait STALE_AFTER_S
 
 
 @pytest.mark.parametrize("single", [False, True])
@@ -98,7 +98,7 @@ def test_single_instance_fails_fresh_foreign_work_at_start(committed: Settings, 
                             owner=LIVE_OTHER)
     pipeline.storage(committed).state.set(progress.commit_key(up), st.model_dump(mode="json"))
 
-    with _app(committed) as c:  # новый контейнер
+    with _app(committed) as c:  # new container
         run = pipeline.storage(committed).training_runs.get("tr_0001")
         commit = c.get(f"/v1/training/datasets/{up}", headers=READ).json()
         code = c.post(f"/v1/training/datasets/{up}/commit", headers=DATA).status_code

@@ -1,4 +1,4 @@
-"""Изоляция datalab: из сервиса — только ti.contracts; пакеты datalab не импортируют друг друга."""
+"""datalab isolation: only ti.contracts is taken from the service; datalab packages do not import each other."""
 
 from __future__ import annotations
 

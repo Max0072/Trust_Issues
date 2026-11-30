@@ -1,5 +1,5 @@
-"""Реестр моделей: состояние RegistryState в хранилище ``RegistryStore`` (от слоя сборки) или,
-если передан путь, в одном JSON-файле с атомарной записью (прежнее поведение)."""
+"""Model registry: RegistryState kept in a ``RegistryStore`` (from the assembly layer) or,
+if a path is given, in a single JSON file with atomic writes (previous behaviour)."""
 
 from __future__ import annotations
 
@@ -30,7 +30,7 @@ from ti.contracts import (
 
 
 class RegistryError(Exception):
-    """Недопустимый переход статуса, неизвестная версия или блокирующие проверки не пройдены."""
+    """Invalid status transition, unknown version, or blocking checks not passed."""
 
 
 _LOCK = threading.RLock()
@@ -42,7 +42,7 @@ def _now() -> datetime:
 
 
 Registry = Path | RegistryStore
-"""Где лежит реестр: путь к registry.json или хранилище из ti.contracts.storage."""
+"""Where the registry lives: a path to registry.json or a store from ti.contracts.storage."""
 
 
 def _is_path(registry: Registry) -> bool:
@@ -59,7 +59,8 @@ def load_state(registry_path: Registry) -> RegistryState:
 
 
 def save_state(registry_path: Registry, state: RegistryState) -> None:
-    """Атомарная запись: временный файл в той же папке → fsync → os.replace (хранилище — транзакцией)."""
+    """Atomic write: temp file in the same folder → fsync → os.replace 
+    (a store — by transaction)."""
     if not _is_path(registry_path):
         with registry_path.transaction() as cur:  # type: ignore[union-attr]
             for name in RegistryState.model_fields:
@@ -86,7 +87,7 @@ _DEPTH = threading.local()
 
 @contextmanager
 def _file_lock(registry_path: Registry) -> Iterator[None]:
-    """Межпроцессная блокировка (fcntl.flock на ``registry.json.lock``); внутри потока — повторно входимая."""
+    """Inter-process lock (fcntl.flock on ``registry.json.lock``); reentrant within a thread."""
     depth = getattr(_DEPTH, "n", 0)
     if depth:
         _DEPTH.n = depth + 1
@@ -112,7 +113,7 @@ def _file_lock(registry_path: Registry) -> Iterator[None]:
 
 @contextmanager
 def _transaction(registry_path: Registry) -> Iterator[RegistryState]:
-    """Прочитать → изменить → записать под блокировкой потоков и процессов. При исключении файл не меняется."""
+    """Read → modify → write under a thread and process lock. On exception the file is unchanged."""
     if not _is_path(registry_path):
         with registry_path.transaction() as state:  # type: ignore[union-attr]
             yield state
@@ -215,7 +216,7 @@ def get_entry(registry_path: Registry, version: str) -> ModelEntry:
 
 
 def champion(registry_path: Registry, name: ModelName) -> ModelEntry | None:
-    """Текущая версия модели (CHAMPION) по имени; нет — None."""
+    """Current model version (CHAMPION) by name; none — None."""
     return _champion(load_state(registry_path), ModelName(name))
 
 
@@ -246,9 +247,10 @@ def approve(
 
 def set_active_decision_config(registry_path: Registry, decision_config_version: str, *, actor: str,
                                detail: str = "") -> RegistryState:
-    """Сделать конфигурацию решений активной без смены моделей (PUT /v1/settings/decision-config).
-    Совместимость конфигурации с CHAMPION проверяет вызывающий (check_config_models). ``detail`` —
-    дописывается к событию после ``from <прежняя>`` (например, принудительная смена вопреки контрольным случаям)."""
+    """Make a decision configuration active without changing models
+    (PUT /v1/settings/decision-config).
+    The caller checks configuration compatibility with CHAMPION (check_config_models). ``detail`` —
+    appended to the event after ``from <previous>`` (e.g. a forced change despite control cases)."""
     with _transaction(registry_path) as state:
         if _champion(state, ModelName.FRAUD) is None:
             raise RegistryError("no CHAMPION fraud model: the decision configuration is released by promote")
@@ -259,7 +261,7 @@ def set_active_decision_config(registry_path: Registry, decision_config_version:
 
 
 ReleaseCheck = Callable[[ActiveRelease], None]
-"""Проверка выпуска до записи реестра: бросает исключение — реестр не меняется."""
+"""Release check before the registry is written: raises an exception — the registry is unchanged."""
 
 
 def _release_of(state: RegistryState) -> ActiveRelease:
@@ -275,7 +277,7 @@ def _release_of(state: RegistryState) -> ActiveRelease:
 
 
 def _release_members(state: RegistryState, training_run_id: str | None, what: str) -> dict[ModelName, ModelEntry]:
-    """Три модели одного запуска обучения (последняя версия каждого имени)."""
+    """Three models of one training run (the latest version of each name)."""
     if training_run_id is None:
         raise RegistryError(f"{what}: no training_run_id — cannot determine the release (three models from one run)")
     found: dict[ModelName, ModelEntry] = {}
@@ -290,7 +292,8 @@ def _release_members(state: RegistryState, training_run_id: str | None, what: st
 def _activate(
     state: RegistryState, members: dict[ModelName, ModelEntry], *, actor: str, action: str, retire_detail: str
 ) -> None:
-    """Сделать ``members`` CHAMPION (прежние CHAMPION → RETIRED) и активной — конфигурацию их fraud."""
+    """Make ``members`` CHAMPION (previous CHAMPIONs → RETIRED) and make their fraud configuration
+    active."""
     fraud = members[ModelName.FRAUD]
     if not fraud.decision_config_version:
         raise RegistryError(f"{fraud.version}: no decision configuration is attached to the fraud model")
@@ -316,7 +319,7 @@ def promote(registry_path: Registry, version: str, *, actor: str, check: Release
         entry = _find(state, version)
         members = _release_members(state, entry.training_run_id, version)
         if all(m.status == ModelStatus.CHAMPION for m in members.values()):
-            return entry  # выпуск уже действует: ничего не меняем
+            return entry  # release already active: change nothing
         not_ready = [m.version for m in members.values() if m.status not in (ModelStatus.CHALLENGER, ModelStatus.CHAMPION)]
         if not_ready:
             raise RegistryError(
@@ -330,7 +333,8 @@ def promote(registry_path: Registry, version: str, *, actor: str, check: Release
 
 
 def _rollback_target(state: RegistryState, current: dict[ModelName, ModelEntry]) -> dict[ModelName, ModelEntry] | None:
-    """Последний по времени снятый выпуск (все три модели RETIRED), кроме снятых откатом и текущего."""
+    """The most recently retired release (all three models RETIRED), except those retired by a
+    rollback and the current one."""
     rolled_back = {
         ev.version for ev in state.history if ev.action == "retire" and ev.detail.startswith(_ROLLBACK_DETAIL)
     }

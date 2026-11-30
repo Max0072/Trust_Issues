@@ -17,7 +17,7 @@ dependencies = [
 dev = ["pytest>=8"]
 
 [tool.uv.sources]
-# Из сервиса берём только ti.contracts (правило проверяет tests/test_isolation.py).
+# Only ti.contracts is taken from the service (the rule is checked by tests/test_isolation.py).
 ti = { path = "..", editable = true }
 
 [build-system]

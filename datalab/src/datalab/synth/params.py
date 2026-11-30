@@ -1,19 +1,19 @@
-"""Все числа синтетического мира в одном месте.
+"""All numbers of the synthetic world in one place.
 
-Каждое поле — значение по умолчанию и пометка «откуда» (``src``), одна из:
+Each field has a default value and a "where from" note (``src``), one of:
 
-* ``факт <ключ> (<надёжность>)`` — значение из записи ``datalab/calibration/findings.json``
-  (Кипр или ЕС/еврозона, если ключ ``cy.*``/``eea.*``/``ea.*``/``eu.*``/``boc.*``/``ref.*``);
-* ``перенос UK <ключ> (<надёжность>)`` / ``перенос ЕС …`` — факт есть только по другой стране,
-  взят как форма распределения;
-* ``расчёт из <ключ>`` — посчитано нами из чисел факта (формула рядом);
-* ``data-spec`` — допущение спецификации docs/spec/data-spec.md, фактов нет;
-* ``допущение`` — наше, ничем не подтверждено;
-* ``ЗАВЫШЕНИЕ`` — намеренное отступление от реальной доли ради обучаемости (рядом реальная
-  величина); все такие поля собраны в отчёте генератора в раздел ``intentional_inflation``.
+* ``fact <key> (<reliability>)``: a value from a ``datalab/calibration/findings.json`` record
+  (Cyprus or EU/euro area, if the key is ``cy.*``/``eea.*``/``ea.*``/``eu.*``/``boc.*``/``ref.*``);
+* ``borrowed from UK <key> (<reliability>)`` / ``borrowed from EU …``: the fact exists only for another
+  country and is taken as the shape of the distribution;
+* ``computed from <key>``: computed by us from the fact's numbers (the formula is next to it);
+* ``data-spec``: an assumption of the docs/spec/data-spec.md specification, no facts;
+* ``assumption``: our own, not backed by anything;
+* ``INFLATED``: a deliberate deviation from the real share for the sake of learnability (the real
+  value is next to it); all such fields are collected in the generator report under ``intentional_inflation``.
 
-``--params <json>`` переопределяет любое поле (вложенным словарём или ключами через точку),
-``--profile`` выбирает именованный набор.
+``--params <json>`` overrides any field (as a nested dict or as dotted keys),
+``--profile`` selects a named set.
 """
 
 from __future__ import annotations
@@ -27,19 +27,19 @@ from typing import Any
 
 
 def P(default: Any, src: str) -> Any:
-    """Поле параметра с пометкой происхождения."""
+    """A parameter field with a provenance note."""
     if isinstance(default, (dict, list)):
         return field(default_factory=lambda d=default: json.loads(json.dumps(d)), metadata={"src": src})
     return field(default=default, metadata={"src": src})
 
 
 def S(cls: type) -> Any:
-    """Вложенная группа параметров."""
+    """A nested group of parameters."""
     return field(default_factory=cls, metadata={"src": "group"})
 
 
 # ---------------------------------------------------------------------------
-# Период и население
+# Period and population
 # ---------------------------------------------------------------------------
 
 
@@ -109,7 +109,7 @@ class Population:
     trusted_contact_share_elderly: float = P(0.12, "assumption: trusted person among 70+")
     household_shared_device_share: float = P(0.04, "assumption: customers with a shared family tablet/PC")
     kyc_shares: dict[str, float] = P({"LOW": 0.80, "MEDIUM": 0.17, "HIGH": 0.03}, "assumption")
-    # Доходы
+    # Incomes
     wage_gross_cy: tuple[float, float] = P(
         (2145.0, 2625.0), "fact cy.earnings.gross_monthly_employees 2025 (high): median/mean for Cypriots; "
         "lognormal, sigma = sqrt(2·ln(mean/median))")
@@ -128,7 +128,7 @@ class Population:
 
 
 # ---------------------------------------------------------------------------
-# Честное поведение
+# Honest behaviour
 # ---------------------------------------------------------------------------
 
 
@@ -232,20 +232,20 @@ class BankScore:
 
 
 # ---------------------------------------------------------------------------
-# Мошенничество
+# Fraud
 # ---------------------------------------------------------------------------
 
 
 @dataclass
 class Scheme:
-    """Параметры одной схемы. Вероятности — у отдельного платежа или случая; ``src`` — откуда поля."""
+    """Parameters of one scheme. Probabilities are per payment or case; ``src`` says where fields come from."""
 
     share_of_cases: float = 0.1
     min_cases_per_1000: float = 0.0
     victim_weights: dict[str, float] = field(default_factory=dict)
-    invoice_factor: tuple[float, float] = (0.8, 1.4)  # INVOICE: сумма = типичный платёж поставщику × множитель
-    invoice_pick_large: bool = False  # INVOICE: поставщика выбирают с весом по типичной сумме (подменяют крупные счета)
-    wealth_weight: float = 0.0  # допущение: во сколько раз чаще жертва — клиент со сбережениями (вес ×(1+w)); 0 — не учитывать
+    invoice_factor: tuple[float, float] = (0.8, 1.4)  # INVOICE: amount = typical payment to the supplier × multiplier
+    invoice_pick_large: bool = False  # INVOICE: supplier picked weighted by typical amount (large invoices get swapped)
+    wealth_weight: float = 0.0  # assumption: how much more often the victim has savings (weight ×(1+w)); 0 = ignore
     payments: tuple[int, int] = (1, 1)
     span_days: tuple[float, float] = (0.0, 0.0)
     amount: tuple[float, float] = (100.0, 1000.0)
@@ -274,7 +274,7 @@ class Scheme:
     src: dict[str, str] = field(default_factory=dict)
 
 
-# Общие пометки для полей схем.
+# Shared notes for scheme fields.
 _INSTANT = ("computed from cy.fraud.instant_credit_transfer.h2_2025 and cy.fraud.credit_transfer.h2_2025 (high): "
             "instant fraud rate by value is twice the regular one with instant at 9% of value → ~16.5% of fraud value; "
             "with an average fraudulent instant of €3,400 and an average fraudulent transfer of €6,300 this is ~30% by count")
@@ -408,7 +408,7 @@ class Fraud:
 
 
 def scheme_rates(fp: Fraud) -> dict[str, float]:
-    """Случаев на 1000 клиентов по схемам: общая частота × доля схемы, не ниже пола схемы."""
+    """Cases per 1000 customers by scheme: overall rate × scheme share, no lower than the scheme floor."""
     tot = sum(s.share_of_cases for s in fp.schemes.values()) or 1.0
     return {k: max(fp.cases_per_1000_customers * s.share_of_cases / tot, s.min_cases_per_1000)
             for k, s in fp.schemes.items()}
@@ -475,7 +475,7 @@ class Sdk:
 
 @dataclass
 class Refdata:
-    """Справочник учреждений по коду банка в IBAN; у каждой записи своя пометка ``src``."""
+    """Institution directory by the bank code in the IBAN; each record has its own ``src`` note."""
 
     banks: list[dict[str, Any]] = P(
         [
@@ -556,7 +556,7 @@ class Refdata:
 
 
 # ---------------------------------------------------------------------------
-# Корень
+# Root
 # ---------------------------------------------------------------------------
 
 
@@ -573,7 +573,7 @@ class WorldParams:
 
 
 # ---------------------------------------------------------------------------
-# Переопределения, профили, отчёт
+# Overrides, profiles, report
 # ---------------------------------------------------------------------------
 
 
@@ -611,10 +611,10 @@ def _set_path(obj: Any, path: list[str], value: Any) -> None:
 
 
 def apply_overrides(params: Any, overrides: dict[str, Any]) -> Any:
-    """Переопределить поля: вложенный словарь или ключи через точку (``fraud.schemes.ROMANCE.on_call``)."""
+    """Override fields: a nested dict or dotted keys (``fraud.schemes.ROMANCE.on_call``)."""
     for key, value in overrides.items():
         if key.startswith("_"):
-            continue  # комментарии в json
+            continue  # comments in the json
         path = key.split(".")
         if len(path) == 1 and isinstance(value, dict) and dataclasses.is_dataclass(params):
             cur = getattr(params, key, None)
@@ -625,14 +625,14 @@ def apply_overrides(params: Any, overrides: dict[str, Any]) -> Any:
     return params
 
 
-# Профили сдвига — отклонение от откалиброванной базы в правдоподобную сторону, не поломка.
+# Shift profiles: a deviation from the calibrated base in a plausible direction, not a breakage.
 PROFILES: dict[str, dict[str, Any]] = {
     "base": {},
-    # Сдвиг 1 — «другая страна / другой год»: смесь схем ближе к Кипру и ЕС (мало покупок через
-    # перевод, больше дорогих impersonation и инвестиций: средний фрод-перевод на Кипре €5,5–8 тыс.,
-    # cy.fraud.credit_transfer.h2_2025; investment +55% за год, uk.app.h1_2025.totals), мошенники
-    # подстроились (слабее признаки, VoP у подмены чаще MATCH), фрод-системы банка нет; дропы —
-    # чаще старые завербованные счета, медленнее вывод, старше (FCA: 40–59 лет +61% к 2023).
+    # Shift 1, "another country / another year": a scheme mix closer to Cyprus and the EU (few purchases via
+    # transfer, more expensive impersonation and investment: the average fraudulent transfer in Cyprus is €5.5–8k,
+    # cy.fraud.credit_transfer.h2_2025; investment +55% year on year, uk.app.h1_2025.totals), fraudsters have
+    # adapted (weaker indicators, VoP on impersonation is more often MATCH), no bank fraud system; mules are
+    # more often old recruited accounts, cash out slower, are older (FCA: ages 40–59 +61% by 2023).
     "shift_schemes": {
         "fraud.weak_signal_scale": 0.5,
         "fraud.schemes.PURCHASE.share_of_cases": 0.40,
@@ -653,10 +653,10 @@ PROFILES: dict[str, dict[str, Any]] = {
         "mules.age_band_shares": {"18-25": 0.25, "26-39": 0.38, "40-49": 0.20, "50-60": 0.13, "61-95": 0.04},
         "mules.shared_device_share": 0.15,
     },
-    # Сдвиг 2 — «другой банк / регион через пару лет»: старше клиенты и больше иностранцев (Пафос:
-    # 40% иностранцев, cy.census2021.foreign_share_by_district), пожилые чаще в цифровом банке,
-    # VoP на раннем этапе (eu.vop.outcome_shares_launch_worldline: close 25%), SDK реже, больше
-    # честных «похожих на фрод» платежей.
+    # Shift 2, "another bank / region in a couple of years": older customers and more foreigners (Paphos:
+    # 40% foreigners, cy.census2021.foreign_share_by_district), the elderly use digital banking more often,
+    # VoP at an early stage (eu.vop.outcome_shares_launch_worldline: close 25%), less SDK, more
+    # honest "fraud-like" payments.
     "shift_demography": {
         "population.persona_shares": {
             "pensioner": 0.25, "business_owner": 0.07, "employee": 0.42, "student": 0.06, "sme": 0.20,
@@ -703,7 +703,7 @@ def load_overrides(path: Path | None) -> dict[str, Any]:
 
 
 def params_report(p: Any) -> Any:
-    """Все параметры со значениями и пометкой «откуда» (для generator_report.json)."""
+    """All parameters with their values and "where from" notes (for generator_report.json)."""
     if dataclasses.is_dataclass(p):
         out: dict[str, Any] = {}
         for f in dataclasses.fields(p):

@@ -1,4 +1,4 @@
-"""Ход commit (CommitProgressCallback) и файлы загрузки для статуса GET /v1/training/datasets/{upload_id}."""
+"""Commit progress (CommitProgressCallback) and upload files for the status of GET /v1/training/datasets/{upload_id}."""
 
 from __future__ import annotations
 
@@ -48,7 +48,7 @@ def test_upload_files_and_progress(src: Path, roots: dict[str, Path]) -> None:
     assert phases.index("references") > phases.index("entities") and phases[-1] == "write"
     last = seen[-1]
     assert last.entities_done == len(entities) and last.rows_done == sum(files[e].rows or 0 for e in entities)
-    # после commit файлов в загрузке нет; файлы — в версии датасета
+    # after commit there are no files in the upload; the files are in the dataset version
     assert datasets.upload_files(up) == {}
     assert datasets.read_upload_report(up) == rep
     ds_files = datasets.dataset_files(roots["datasets"] / rep.dataset_id)

@@ -1,9 +1,9 @@
-"""Пакетная оценка таблицы признаков пакетом модели сервиса (model.cbm, пакет 2.0 без калибратора).
+"""Batch scoring of a feature table with a service model package (model.cbm, package 2.0 without a calibrator).
 
-У сервиса нет команды/маршрута «оценить таблицу признаков другого датасета моделью N»
-(`models.score_feature_table` есть только внутри процесса). Поэтому пакет читается как
-артефакт: признаки и категориальные — из manifest.json, оценка — сырая вероятность. Совпадение с
-исполнением сервиса проверяется сверкой с risk_score из журнала решений (`self_check`).
+The service has no command/route "score another dataset's feature table with model N"
+(`models.score_feature_table` exists only inside the process). So the package is read as an
+artifact: features and categorical ones come from manifest.json, the score is the raw probability. Agreement with
+the service's execution is checked against risk_score from the decision journal (`self_check`).
 """
 
 from __future__ import annotations
@@ -25,7 +25,7 @@ from ti.contracts import (
 
 
 class PackageScorer:
-    """Бинарный пакет модели сервиса → вероятность класса 1."""
+    """Binary service model package → probability of class 1."""
 
     def __init__(self, package_dir: Path) -> None:
         self.manifest = read_model_manifest(Path(package_dir))
@@ -39,7 +39,7 @@ class PackageScorer:
         self.version = self.manifest.version
 
     def frame(self, df: pd.DataFrame) -> pd.DataFrame:
-        """Вход CatBoost как в сервисе: категории — строки (пропуск → CAT_MISSING), числа — float64/NaN."""
+        """CatBoost input as in the service: categories are strings (missing → CAT_MISSING), numbers are float64/NaN."""
         cols: dict[str, pd.Series] = {}
         for f in self.features:
             if f not in df.columns:
@@ -58,11 +58,11 @@ class PackageScorer:
         x = self.frame(df)
         idx = [i for i, f in enumerate(self.features) if f in self.cats]
         raw = np.asarray(self.model.predict_proba(Pool(x, cat_features=idx)), float)[:, 1]
-        return np.clip(raw, 0.0, 1.0)  # пакет 2.0: калибровки нет, оценка = сырая вероятность
+        return np.clip(raw, 0.0, 1.0)  # package 2.0: no calibration, score = raw probability
 
 
 def iter_table(table_dir: Path, columns: list[str], batch_rows: int = 500_000) -> Iterator[pd.DataFrame]:
-    """Таблица признаков сервиса (data.parquet) по частям и только нужные колонки — для больших наборов."""
+    """The service's feature table (data.parquet) in chunks and only the needed columns, for large sets."""
     f = pq.ParquetFile(Path(table_dir) / "data.parquet")
     have = set(f.schema_arrow.names)
     cols = [c for c in dict.fromkeys(columns) if c in have]
@@ -71,7 +71,7 @@ def iter_table(table_dir: Path, columns: list[str], batch_rows: int = 500_000) -
 
 
 def score_account_table(table_dir: Path, scorer: PackageScorer, keep: list[str]) -> pd.DataFrame:
-    """Оценки модели 3 по всем снимкам таблицы счетов: ``keep`` + mule_score."""
+    """Model 3 scores over all snapshots of the accounts table: ``keep`` + mule_score."""
     parts = []
     for chunk in iter_table(table_dir, [*keep, *scorer.features]):
         out = chunk[[c for c in keep if c in chunk.columns]].copy()

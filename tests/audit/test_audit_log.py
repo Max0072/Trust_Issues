@@ -1,4 +1,4 @@
-"""ti.audit: цепочка хешей и её порча, выборка, кто; обёртки хранилищ (аудит в транзакции реестра)."""
+"""ti.audit: the hash chain and its tampering, querying, actor; store wrappers (audit in the registry transaction)."""
 
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ T0 = datetime(2026, 11, 28, 10, 0, tzinfo=timezone.utc)
 
 
 class MemAudit:
-    """AuditStore в памяти: те же правила, что у реализаций ti.storage (prev_hash = hash последней)."""
+    """In-memory AuditStore: the same rules as the ti.storage implementations (prev_hash = hash of the last one)."""
 
     def __init__(self) -> None:
         self.events: list[AuditEvent] = []
@@ -79,7 +79,7 @@ def fill(log: audit.AuditLog, n: int = 5) -> list[AuditEvent]:
                        detail={"i": i, "x": 0.1 * i}, at=T0 + timedelta(minutes=i)) for i in range(n)]
 
 
-# --- цепочка ------------------------------------------------------------------------------
+# --- chain --------------------------------------------------------------------------------
 
 
 def test_each_record_links_previous_hash(log: audit.AuditLog) -> None:
@@ -111,7 +111,7 @@ def test_deleted_record_breaks_link(log: audit.AuditLog, store: MemAudit) -> Non
 
 
 def test_rehashed_forgery_still_breaks_next_link(log: audit.AuditLog, store: MemAudit) -> None:
-    """Подделка записи с пересчётом её хеша рвёт связку со следующей."""
+    """Forging a record and recomputing its hash breaks the link to the next one."""
     fill(log)
     forged = store.events[1].model_copy(update={"actor": "admin:mallory"})
     store.events[1] = forged.model_copy(update={"hash": audit.event_hash(forged)})
@@ -120,7 +120,7 @@ def test_rehashed_forgery_still_breaks_next_link(log: audit.AuditLog, store: Mem
 
 
 def test_retry_when_chain_moved(log: audit.AuditLog, store: MemAudit) -> None:
-    """Другой процесс дописал запись между last() и append(): запись повторяется с новым концом."""
+    """Another process appended a record between last() and append(): the append is retried on the new tail."""
     fill(log, 1)
     real_last = store.last
     calls = {"n": 0}
@@ -152,7 +152,7 @@ def test_detail_is_short_and_json(log: audit.AuditLog) -> None:
     assert log.verify().ok
 
 
-# --- выборка ------------------------------------------------------------------------------
+# --- querying -----------------------------------------------------------------------------
 
 
 def test_query_filters_and_pages(log: audit.AuditLog) -> None:
@@ -191,7 +191,7 @@ def test_query_by_actor_prefix(log: audit.AuditLog) -> None:
     assert [e.actor for e in log.query(actor="admin:alice").items] == ["admin:alice"]
 
 
-# --- обёртки хранилищ ---------------------------------------------------------------------
+# --- store wrappers -----------------------------------------------------------------------
 
 
 class MemRegistry:
@@ -223,7 +223,7 @@ def test_registry_changes_audited_inside_transaction(log: audit.AuditLog, store:
     reg = audit.AuditedRegistryStore(MemRegistry(), emit_for(log))
     with reg.transaction() as st:
         st.history.append(_ev("approve", "fraud-0002", actor="alice"))
-        with reg.transaction() as inner:  # вложенный вызов — та же транзакция, аудит один раз
+        with reg.transaction() as inner:  # nested call: same transaction, audited once
             inner.history.append(_ev("promote", "fraud-0002"))
     assert [(e.action, e.subject, e.actor) for e in store.events] == [
         ("approve", "fraud-0002", "admin:alice"), ("promote", "fraud-0002", "admin")]
@@ -237,7 +237,7 @@ def test_registry_change_rejected_when_audit_fails(log: audit.AuditLog, store: M
     with pytest.raises(audit.AuditUnavailable):
         with reg.transaction() as st:
             st.history.append(_ev("approve", "fraud-0002"))
-    assert inner.state.history == []  # реестр не изменён
+    assert inner.state.history == []  # registry unchanged
 
 
 def test_registry_config_rollback_name() -> None:
@@ -277,7 +277,7 @@ def test_watchlist_audited_without_subject_value(log: audit.AuditLog, store: Mem
                        created_at=T0, created_by="GUARD")
     wl.add(e)
     wl.remove(e.entry_id, at=T0, by="alice")
-    wl.remove(e.entry_id, at=T0, by="alice")  # уже снята — без записи
+    wl.remove(e.entry_id, at=T0, by="alice")  # already removed: no record
     assert [(x.action, x.detail["op"], x.actor) for x in store.events] == [
         ("watchlist", "add", "data:GUARD"), ("watchlist", "remove", "admin:alice")]
     assert "acc_secret" not in str([x.model_dump() for x in store.events])
@@ -309,7 +309,7 @@ def test_state_watched_key_audited_before_write(log: audit.AuditLog, store: MemA
     st = audit.AuditedStateStore(inner, emit_for(log), {"policy": "retraining_policy"})
     st.set("other", {"a": 1})
     st.set("policy", {"min_new_labels": 10, "nested": {"x": 1}})
-    st.set("policy", {"min_new_labels": 10, "nested": {"x": 1}})  # то же значение — без записи
+    st.set("policy", {"min_new_labels": 10, "nested": {"x": 1}})  # same value: no record
     assert [(e.action, e.detail) for e in store.events] == [("retraining_policy", {"min_new_labels": 10})]
     store.fail = OSError("x")
     with pytest.raises(audit.AuditUnavailable):
@@ -341,7 +341,7 @@ def test_decision_audit_failure_does_not_fail_append(log: audit.AuditLog, store:
     dl = audit.AuditedDecisionLog(inner, emit_for(log, calls))
     store.fail = OSError("x")
 
-    class Rec:  # достаточно полей для decision_detail
+    class Rec:  # enough fields for decision_detail
         decision_id = "dec_1"
         event_type = "DECISION"
         decision_config_version = "dc-0001"
@@ -357,10 +357,10 @@ def test_decision_audit_failure_does_not_fail_append(log: audit.AuditLog, store:
     dl.append([Rec()])  # type: ignore[list-item]
     assert store.events[0].subject == "dec_1" and store.events[0].detail["decision"] == "HOLD"
     assert set(store.events[0].detail) == {"event_type", "decision", "applied_action", "mode",
-                                           "decision_config_version"}  # degraded удалён
+                                           "decision_config_version"}  # degraded removed
 
 
-# --- находки ревью ----------------------------------------------------------------------
+# --- review findings ----------------------------------------------------------------------
 
 
 class _FailingCommit(MemRegistry):
@@ -368,11 +368,11 @@ class _FailingCommit(MemRegistry):
     def transaction(self) -> Iterator[RegistryState]:
         cur = self.state.model_copy(deep=True)
         yield cur
-        raise OSError("registry write failed")  # фиксация упала после событий аудита
+        raise OSError("registry write failed")  # the commit failed after the audit events
 
 
 def test_registry_commit_failure_gets_compensating_event(log: audit.AuditLog, store: MemAudit) -> None:
-    """Раньше в аудите оставалось «approve», хотя реестр не изменился."""
+    """Previously "approve" stayed in the audit even though the registry did not change."""
     reg = audit.AuditedRegistryStore(_FailingCommit(), emit_for(log))
     with pytest.raises(OSError):
         with reg.transaction() as st:
@@ -390,14 +390,14 @@ def test_watchlist_existing_entry_not_audited_as_add(log: audit.AuditLog, store:
         wl.add(e)
     assert store.events[0].detail["key"] == "admin" and store.events[0].detail["source"] == "GUARD_OPERATOR"
     with pytest.raises(StorageConflict):
-        wl.add(e)  # уже есть: события «add» нет
+        wl.add(e)  # already present: no "add" event
     assert len(store.events) == 1
 
 
 def test_watchlist_race_leaves_add_rejected(log: audit.AuditLog, store: MemAudit) -> None:
     class Racy(MemWatchlist):
         def get(self, entry_id: str) -> WatchlistEntry:
-            raise NotFound(entry_id)  # проверка не видит запись, параллельный запрос её уже внёс
+            raise NotFound(entry_id)  # the check does not see the entry, a concurrent request has already added it
 
         def add(self, entry: WatchlistEntry) -> None:
             raise StorageConflict(entry.entry_id)

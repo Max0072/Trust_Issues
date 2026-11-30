@@ -1,4 +1,4 @@
-"""Отчёт о дрейфе и политика переобучения (чистые функции: входы — объекты, выход — модели)."""
+"""Drift report and retraining policy (pure functions: inputs are objects, output is models)."""
 
 from __future__ import annotations
 
@@ -24,36 +24,37 @@ PA = PaymentAction
 N_BINS = 10
 
 FALLBACK_NUMERIC = ("amount_eur_log",)
-"""Поля запроса для дрейфа, если в журнале нет векторов признаков (числовые)."""
+"""Request fields for drift when the journal has no feature vectors (numeric)."""
 FALLBACK_CATEGORICAL = ("payment_type", "channel", "vop_result", "currency")
 
 
 REMOVED_POLICY_FIELDS = frozenset({"max_calibration_error", "min_calibration_labels", "calibration_window_days"})
-"""Поля прежней политики, которые при чтении отбрасываются."""
+"""Fields of the previous policy that are dropped on read."""
 
 
 class RetrainPolicy(BaseModel):
-    """Политика автозапуска обучения (хранится в состоянии сервиса)."""
+    """Automatic training policy (stored in the service state)."""
 
     model_config = ConfigDict(extra="forbid")
 
     enabled: bool = True
-    """False — проверка считается и пишется, но обучение не запускается."""
+    """False: the check is computed and recorded, but training is not started."""
     min_new_labels: int = Field(200, ge=1)
-    """Новых меток контура обучения — не меньше → запуск. Новые — метки TRAINING-версий, загруженных
-    после обучения выпуска (или прошлого автозапуска), которых не было в датасете его обучения.
-    Метки из работы (POST /v1/serving/labels, решения оператора) сюда не входят, пока человек не перенёс их
-    (``ti datasets export-serving`` → commit TRAINING): после этого они — метки TRAINING-версии и считаются."""
+    """At least this many new training-loop labels → run. New labels are labels of TRAINING
+    versions uploaded after the release was trained (or after the last automatic run) that were not
+    in its training dataset. Serving labels (POST /v1/serving/labels, operator decisions) do not
+    count until a person moves them over (``ti datasets export-serving`` → commit TRAINING): after
+    that they are TRAINING-version labels and count."""
     max_feature_psi: float = Field(0.25, gt=0)
-    """PSI хотя бы одного признака выше → запуск."""
+    """PSI of at least one feature above this → run."""
     max_score_psi: float = Field(0.25, gt=0)
-    """PSI оценок fraud (недавнее окно против предыдущего такого же) выше → запуск."""
+    """PSI of fraud scores (recent window vs. the previous one of equal length) above this → run."""
     min_drift_decisions: int = Field(50, ge=1)
-    """Меньше решений в окне — дрейф не оценивается (мало данных)."""
+    """Fewer decisions in the window: drift is not assessed (too little data)."""
     check_interval_minutes: int = Field(60, ge=1)
-    """Проверка не чаще (GET /v1/monitoring); POST /v1/monitoring/check — принудительно."""
+    """Check no more often than this (GET /v1/monitoring); POST /v1/monitoring/check forces it."""
     window_days: int = Field(7, ge=1, le=365)
-    """Окно недавних решений для дрейфа."""
+    """Window of recent decisions for drift."""
     cancelled_after_warning: CancelledAfterWarning = CancelledAfterWarning.EXCLUDE
     """Feedback rule of ``ti datasets export-serving``: a payment the customer cancelled after a warning or
     pause, with no confirmed fraud label, is left out of training (EXCLUDE) or exported as PROBABLE_FRAUD.
@@ -62,13 +63,13 @@ class RetrainPolicy(BaseModel):
     @model_validator(mode="before")
     @classmethod
     def _drop_removed(cls, data: Any) -> Any:
-        # поля проверки на свежих метках удалены; сохранённая политика с ними читается, значения отбрасываются
+        # fresh-label check fields were removed; a stored policy with them still reads, values are dropped
         if isinstance(data, dict) and REMOVED_POLICY_FIELDS & data.keys():
             data = {k: v for k, v in data.items() if k not in REMOVED_POLICY_FIELDS}
         return data
 
     def lookback(self) -> timedelta:
-        """Сколько журнала нужно отчёту: два окна дрейфа (оценки — недавнее против предыдущего)."""
+        """How much journal the report needs: two drift windows (scores: recent vs. previous)."""
         return timedelta(days=2 * self.window_days)
 
 
@@ -82,7 +83,7 @@ class FeatureDrift(BaseModel):
 
 
 class ScoreDrift(BaseModel):
-    """Оценки fraud (probability): недавнее окно против предыдущего окна той же длины."""
+    """Fraud scores (probability): recent window vs. the previous window of the same length."""
 
     recent_count: int
     reference_count: int
@@ -103,7 +104,7 @@ class SegmentShare(BaseModel):
 
 
 class ActionShares(BaseModel):
-    """Доли действий в окне (по ``decision.decision``, LIVE и SHADOW вместе) и бюджеты сегментов."""
+    """Action shares in the window (by ``decision.decision``, LIVE and SHADOW together) and segment budgets."""
 
     decisions: int
     by_action: dict[str, float]
@@ -115,52 +116,52 @@ class DriftReport(BaseModel):
     window_from: datetime
     window_to: datetime
     model_version: str | None = None
-    """fraud-версия выпуска, с обучением которой сравниваем."""
+    """The release's fraud version whose training data we compare against."""
     feature_set_version: str | None = None
     reference_feature_table: str | None = None
     source: Literal["features", "request"]
-    """features — векторы признаков решений против таблицы обучения; request — запасной вариант
-    (полей признаков в журнале нет): поля запроса, недавнее окно против предыдущего."""
+    """features: decision feature vectors vs. the training table; request: the fallback (no feature
+    fields in the journal): request fields, recent window vs. the previous one."""
     missing_journal_fields: list[str] = Field(default_factory=list)
-    """Какие поля нужно добавить в запись журнала решений для полного расчёта."""
+    """Fields to add to the decision journal record for a full computation."""
     recent_decisions: int
     drift_evaluated: bool
     features: list[FeatureDrift] = Field(default_factory=list)
-    """По убыванию PSI."""
+    """By descending PSI."""
     max_feature_psi: float | None = None
     drifted_features: list[str] = Field(default_factory=list)
     scores: ScoreDrift
     label_delay_days: dict[str, float] = Field(default_factory=dict)
     actions: ActionShares
     new_labels: int = 0
-    """Новые метки контура обучения (TRAINING-версии после ``new_labels_since``); метки работы не считаются."""
+    """New training-loop labels (TRAINING versions after ``new_labels_since``); serving labels do not count."""
     new_labels_since: datetime | None = None
     notes: list[str] = Field(default_factory=list)
 
 
 class RetrainCheck(BaseModel):
-    """Итог одной проверки политики."""
+    """Result of one policy check."""
 
     checked_at: datetime
     forced: bool = False
     reasons: list[str] = Field(default_factory=list)
-    """Что сработало (пусто — политика не сработала)."""
+    """What fired (empty: the policy did not fire)."""
     triggered: bool = False
     run_id: str | None = None
     skipped: str | None = None
-    """Почему обучение не запущено, хотя проверка выполнена (нет выпуска, уже идёт, выключено)."""
+    """Why training was not started although the check ran (no release, already running, disabled)."""
 
 
 # ---------------------------------------------------------------------------
 
 
 def due(last_check_at: datetime | None, policy: RetrainPolicy, now: datetime) -> bool:
-    """Пора ли проверять: прошлой проверки не было или прошло не меньше интервала."""
+    """Whether a check is due: there was no previous check or at least the interval has passed."""
     return last_check_at is None or now - last_check_at >= timedelta(minutes=policy.check_interval_minutes)
 
 
 def count_new_labels(labels: Sequence[LabelRow], since: datetime | None) -> int:
-    """Уникальные метки (субъект, метка, known_at), известные позже ``since``."""
+    """Unique labels (subject, label, known_at) known later than ``since``."""
     keys = {
         (r.subject_type, r.subject_id, r.label, r.known_at)
         for r in labels
@@ -249,17 +250,18 @@ def drift_report(
     new_labels_since: datetime | None = None,
     now: datetime,
 ) -> DriftReport:
-    """Отчёт: PSI признаков (таблица обучения ``reference`` против векторов недавних решений),
-    оценки, задержка меток, доли действий против бюджета.
+    """Report: feature PSI (training table ``reference`` vs. recent decision vectors),
+    scores, label delay, action shares vs. budget.
 
-    ``labels`` — метки для наблюдения (задержка меток; в том числе метки работы). ``training_labels`` —
-    новые метки контура обучения (TRAINING-версии, загруженные после ``new_labels_since``; отбирает
-    вызывающий): только они дают ``new_labels`` и запуск по числу меток. Метки работы обучение не запускают.
+    ``labels``: labels for observation (label delay; serving labels included). ``training_labels``:
+    new training-loop labels (TRAINING versions uploaded after ``new_labels_since``; selected by the
+    caller): only they give ``new_labels`` and the label-count trigger. Serving labels never start
+    training.
 
-    Решения — DECISION-записи (с заменой ответами), без пропусков данных о клиенте (``degraded``: часть
-    признаков NaN), с той же ``feature_set_version``.
-    Если у недавних решений нет векторов признаков (или нет ``reference``) — дрейф по полям
-    запроса, недавнее окно против предыдущего; в ``missing_journal_fields`` — чего не хватает."""
+    Decisions are DECISION records (with answer replacement), without missing customer data
+    (``degraded``: some features NaN), with the same ``feature_set_version``.
+    If recent decisions have no feature vectors (or there is no ``reference``) — drift over request
+    fields, recent window vs. the previous one; ``missing_journal_fields`` lists what is missing."""
     policy = policy or RetrainPolicy()
     win = timedelta(days=policy.window_days)
     notes: list[str] = []
@@ -324,8 +326,8 @@ def drift_report(
 
 
 def retrain_reasons(report: DriftReport, policy: RetrainPolicy, *, quality: bool = True) -> list[str]:
-    """Сработавшие условия политики. ``quality=False`` — дрейф не учитывается
-    (по нему уже был автозапуск для этого выпуска), только число новых меток."""
+    """Policy conditions that fired. ``quality=False``: drift is not considered
+    (it already triggered an automatic run for this release), only the number of new labels."""
     reasons: list[str] = []
     if report.new_labels >= policy.min_new_labels:
         reasons.append(f"new labels {report.new_labels} ≥ {policy.min_new_labels}")

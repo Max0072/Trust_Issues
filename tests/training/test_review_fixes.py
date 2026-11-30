@@ -1,4 +1,4 @@
-"""Регрессии по ревью training (находки №1, №2): признак без сигнала не должен «разделять» классы."""
+"""Regressions from the training review (findings #1, #2): a feature with no signal must not "separate" classes."""
 
 from __future__ import annotations
 
@@ -28,8 +28,8 @@ def _no_signal_table(
     out: Path, *, n_accounts: int = 40, days: int = 40, label_day: int = 39, seed: int = 0,
     table_id: str = "ft_0200",
 ) -> Path:
-    """Сценарий ревью: n счетов × days ежедневных снимков; единственный признак — age, постоянный
-    у счёта и не связанный с меткой; метки (половина MULE) известны на label_day-й день."""
+    """Review scenario: n accounts × days daily snapshots; the only feature is age, constant per
+    account and unrelated to the label; labels (half MULE) become known on day label_day."""
     rng = np.random.default_rng(seed)
     manifest, base = read_feature_table(FT_ACCOUNTS)
     rows = []
@@ -45,7 +45,7 @@ def _no_signal_table(
         if spec.name == "age":
             continue
         df[spec.name] = None if spec.kind == FeatureKind.CATEGORY else np.nan
-    for c in manifest.extra_columns:  # служебные колонки таблицы счетов (reported_fraud_count)
+    for c in manifest.extra_columns:  # auxiliary columns of the account table (reported_fraud_count)
         df[c] = 0.0
     df["as_of"] = df["as_of"].astype("datetime64[us, UTC]")
     known = (START + pd.Timedelta(days=label_day, hours=1))
@@ -71,10 +71,10 @@ def _class_gap(df: pd.DataFrame) -> float:
 
 @pytest.mark.parametrize("label_day", [39, 0])
 def test_oof_no_signal_does_not_separate(tmp_path: Path, label_day: int) -> None:
-    """Было: MULE mean 0.944, NOT_MULE 0.080 — модель запоминала счёт и его будущую метку.
+    """Before: MULE mean 0.944, NOT_MULE 0.080 — the model memorised the account and its future label.
 
-    label_day=39: на момент частей меток нет → оценок нет. label_day=0: метки известны, но счета
-    части есть в истории → в обучение не входят, запоминать нечего.
+    label_day=39: no labels exist at the split times → no scores. label_day=0: labels are known, but the
+    split's accounts are in the history → they are excluded from training, nothing to memorise.
     """
     table = _no_signal_table(tmp_path / "ft", label_day=label_day)
     m = training.mule_oof_scores(table, tmp_path / "oof", params=FAST)
@@ -85,7 +85,7 @@ def test_oof_no_signal_does_not_separate(tmp_path: Path, label_day: int) -> None
 
 
 def test_oof_uses_labels_known_before_part(tmp_path: Path) -> None:
-    """Счета разные во времени, метка известна сразу, есть настоящий сигнал → оценки есть и разделяют."""
+    """Accounts differ over time, the label is known at once, there is a real signal → scores exist and separate."""
     rng = np.random.default_rng(3)
     manifest, _ = read_feature_table(FT_ACCOUNTS)
     n = 1200
@@ -113,7 +113,7 @@ def test_oof_uses_labels_known_before_part(tmp_path: Path) -> None:
 
 
 def test_train_mule_test_accounts_unseen_and_no_fake_quality(tmp_path: Path) -> None:
-    """Было: train/valid/test PR-AUC 1.0, 40 из 40 счетов test есть в train."""
+    """Before: train/valid/test PR-AUC 1.0, 40 of 40 test accounts were in train."""
     table = _no_signal_table(tmp_path / "ft", n_accounts=120, label_day=39, seed=7)
     training.train_mule(table, tmp_path / "mule-0001", version="mule-0001", params=FAST)
     rep = read_training_report(tmp_path / "mule-0001")
@@ -132,14 +132,14 @@ def test_train_mule_test_accounts_unseen_and_no_fake_quality(tmp_path: Path) -> 
 
 
 def test_group_split_orders_by_label_time() -> None:
-    """test — счета, чья метка стала известна позже всех; строки одного счёта не делятся."""
+    """test holds the accounts whose labels became known last; rows of one account are not split."""
     from ti.training._data import group_time_split
 
     rows = []
     for i in range(10):
         for d in range(3):
             rows.append({"account_id": f"a{i}", "as_of": START + pd.Timedelta(days=d),
-                         "label_known_at": START + pd.Timedelta(days=10 - i)})  # a9 — раньше всех
+                         "label_known_at": START + pd.Timedelta(days=10 - i)})  # a9 is the earliest
     df = pd.DataFrame(rows).sort_values(["as_of", "account_id"]).reset_index(drop=True)
     y = pd.Series([i % 2 for i in range(len(df))], index=df.index)
     y[:] = [int(a[1:]) % 2 for a in df["account_id"]]
@@ -148,4 +148,4 @@ def test_group_split_orders_by_label_time() -> None:
     assert acc["test"] == {"a0", "a1"} and acc["valid"] == {"a2", "a3"}
     assert sum(len(v) for v in split.parts.values()) == len(df)
     for v in split.parts.values():
-        assert (np.diff(v) > 0).all()  # порядок по времени внутри части сохранён
+        assert (np.diff(v) > 0).all()  # time order within a split is preserved

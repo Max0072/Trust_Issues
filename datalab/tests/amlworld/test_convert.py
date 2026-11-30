@@ -1,4 +1,4 @@
-"""Адаптер AMLworld на мини-образце в формате исходных CSV."""
+"""The AMLworld adapter on a mini sample in the source CSV format."""
 
 from __future__ import annotations
 
@@ -12,12 +12,12 @@ from ti.contracts.entities import ENTITY_NAMES, iban_bank_code, read_entity
 
 HEADER = "Timestamp,From Bank,Account,To Bank,Account,Amount Received,Receiving Currency,Amount Paid,Payment Currency,Payment Format,Is Laundering\n"
 ROWS = [
-    # банк 10 — свой (больше всего счетов), 20 и 30 — внешние
-    "2022/09/01 00:10,010,A1,010,A1,100.00,Euro,100.00,Euro,Reinvestment,0",  # самому себе — отбрасывается
-    "2022/09/01 08:00,020,V1,010,M1,5000.00,Euro,5000.00,Euro,ACH,1",  # жертва → дроп
+    # bank 10 is ours (the most accounts), 20 and 30 are external
+    "2022/09/01 00:10,010,A1,010,A1,100.00,Euro,100.00,Euro,Reinvestment,0",  # to itself: dropped
+    "2022/09/01 08:00,020,V1,010,M1,5000.00,Euro,5000.00,Euro,ACH,1",  # victim → mule
     "2022/09/01 09:00,020,V2,010,M1,3000.00,US Dollar,3000.00,US Dollar,Wire,1",
-    "2022/09/01 10:00,010,M1,030,X1,7500.00,Euro,7500.00,Euro,ACH,1",  # дроп выводит
-    "2022/09/02 12:00,010,A1,010,A2,250.00,Euro,250.00,Euro,ACH,0",  # между своими
+    "2022/09/01 10:00,010,M1,030,X1,7500.00,Euro,7500.00,Euro,ACH,1",  # mule cashes out
+    "2022/09/02 12:00,010,A1,010,A2,250.00,Euro,250.00,Euro,ACH,0",  # between own accounts
     "2022/09/02 13:00,010,A2,020,V1,40.00,Euro,40.00,Euro,Cash,0",
     "2022/09/03 09:30,010,A3,030,X1,10.00,UK Pound,10.00,UK Pound,Credit Card,0",
 ]
@@ -53,7 +53,7 @@ def test_transactions_and_balances(converted: tuple[Path, dict]) -> None:
     out, report = converted
     tx = read_entity(out / "transactions.parquet", "transactions", stored=False).to_pandas()
     assert report["source_rows"]["self_transfers_dropped"] == 1
-    assert len(tx) == 7  # 6 проводок, одна между своими даёт две строки
+    assert len(tx) == 7  # 6 postings; the one between own accounts gives two rows
     assert (tx["balance_after"] >= 0).all()
     assert (tx["known_at"] >= tx["event_time"]).all()
 
@@ -87,7 +87,7 @@ def test_accounts_customers_labels(converted: tuple[Path, dict]) -> None:
         "acc_10_A1": "NOT_MULE", "acc_10_A2": "NOT_MULE", "acc_10_A3": "NOT_MULE", "acc_10_M1": "MULE",
     }
     assert report["labels"] == {"MULE": 1, "NOT_MULE": 3, "accounts_in_laundering_any_side": 1, "unlabelled": 0}
-    # метка известна только через label_delay_days после последней проводки схемы
+    # the label becomes known only label_delay_days after the scheme's last posting
     assert (by.loc["acc_10_M1", "known_at"] - by.loc["acc_10_M1", "event_time"]).days == 14
     assert (labels["known_at"] > accounts["known_at"].max()).all()
 

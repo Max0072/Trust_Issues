@@ -1,4 +1,4 @@
-"""Фикстуры тестов guard."""
+"""guard test fixtures."""
 
 from __future__ import annotations
 

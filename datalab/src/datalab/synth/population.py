@@ -1,4 +1,4 @@
-"""Население мира: клиенты, счета, демо-персонажи, общие контрагенты."""
+"""World population: customers, accounts, demo personas, shared counterparties."""
 
 from __future__ import annotations
 
@@ -33,7 +33,7 @@ class World:
     t1: int
     parties: Parties
     n: int = 0
-    # клиенты
+    # customers
     cid: list[str] = field(default_factory=list)
     persona: np.ndarray = field(default_factory=lambda: np.zeros(0, object))
     demo: np.ndarray = field(default_factory=lambda: np.zeros(0, object))
@@ -65,7 +65,7 @@ class World:
     is_mule: np.ndarray = field(default_factory=lambda: np.zeros(0, bool))
     cur_acc: np.ndarray = field(default_factory=lambda: np.zeros(0, np.int64))
     sav_acc: np.ndarray = field(default_factory=lambda: np.zeros(0, np.int64))
-    # счета
+    # accounts
     aid: list[str] = field(default_factory=list)
     acc_cust: list[int] = field(default_factory=list)
     acc_type: list[str] = field(default_factory=list)
@@ -74,16 +74,16 @@ class World:
     acc_limit: list[float] = field(default_factory=list)
     acc_init: list[float] = field(default_factory=list)
     acc_limit_changed: dict[int, int] = field(default_factory=dict)
-    # общие контрагенты
+    # shared counterparties
     shared: dict[str, np.ndarray] = field(default_factory=dict)
     supplier_pool: np.ndarray = field(default_factory=lambda: np.zeros(0, np.int64))
 
-    # --- удобства ---------------------------------------------------------
+    # --- helpers ----------------------------------------------------------
     def idx(self, key: str) -> int:
         return self.cid.index(DEMO_PERSONAS[key].customer_id)
 
     def random_pool(self) -> np.ndarray:
-        """Клиенты, которых случайные процессы могут трогать (без демо-персонажей)."""
+        """Customers that random processes may touch (excluding demo personas)."""
         return np.flatnonzero(self.demo == "")
 
 
@@ -125,7 +125,7 @@ def build_population(params: WorldParams, n: int, seed: int) -> World:
     age[is_["employee"]] = sample_ages(rng, bands, 22, 64, int(is_["employee"].sum()))
     age[is_["student"]] = sample_ages(rng, bands, 18, 24, int(is_["student"].sum()))
     age[is_["business_owner"]] = sample_ages(rng, bands, 28, 67, int(is_["business_owner"].sum()))
-    age[is_["sme"]] = rng.integers(30, 66, is_["sme"].sum())  # возраст владельца SME — допущение
+    age[is_["sme"]] = rng.integers(30, 66, is_["sme"].sum())  # SME owner age is an assumption
     w.age = age
     w.female = rng.random(n) < 0.5
     emp = np.empty(n, dtype=object)
@@ -135,33 +135,33 @@ def build_population(params: WorldParams, n: int, seed: int) -> World:
     emp[w.unemployed] = "UNEMPLOYED"
     emp[is_["student"]] = "STUDENT"
     w.employment = emp
-    # экспаты нужны до доходов: у них медиана зарплаты не-киприотов
+    # expats are needed before incomes: they get the non-Cypriot median salary
     w.expat = is_["employee"] & (rng.random(n) < p.expat_share_of_employees)
     gross = np.zeros(n)
     for key in ("pensioner", "employee", "student", "business_owner", "sme"):
         m = is_[key] & ~w.unemployed
         b = rng.choice(4, m.sum(), p=BAND_P[key])
         gross[m] = rng.uniform([BAND_RANGE[x][0] for x in b], [BAND_RANGE[x][1] for x in b]) if m.any() else 0.0
-    # сотрудники: логнормаль по медиане и среднему CYSTAT (киприоты / не-киприоты)
+    # employees: lognormal from the CYSTAT median and mean (Cypriots / non-Cypriots)
     emp_m = is_["employee"] & ~w.unemployed
     for mask, (med, mean) in ((emp_m & ~w.expat, p.wage_gross_cy), (emp_m & w.expat, p.wage_gross_foreign)):
         sig = float(np.sqrt(2 * np.log(mean / med)))
         gross[mask] = np.maximum(p.wage_floor_gross, med * np.exp(rng.normal(0, sig, int(mask.sum()))))
-    # пенсионеры: средняя пенсия соцстраха по полу, не ниже социальной пенсии
+    # pensioners: average social insurance pension by sex, no lower than the social pension
     for mask, mean in ((pens & w.female, p.pension_mean_by_sex["female"]), (pens & ~w.female, p.pension_mean_by_sex["male"])):
         sig = 0.35
         gross[mask] = np.maximum(p.pension_floor, mean * np.exp(rng.normal(-sig * sig / 2, sig, int(mask.sum()))))
     gross[w.unemployed] = rng.uniform(400, 700, w.unemployed.sum())
     band = np.digitize(gross, [1000.0, 2500.0, 5000.0]).astype(np.int64)
     w.band = band
-    # на счёт приходит нетто: у сотрудников — доля брутто, у остальных доход как есть
+    # the account receives net pay: for employees a share of gross, for others the income as is
     w.income = np.where(emp_m, gross * p.net_share_of_gross, gross)
     rev = np.zeros(n)
     rev[is_["business_owner"]] = lograndom(rng, 8000, 60000, is_["business_owner"].sum())
     rev[is_["sme"]] = lograndom(rng, 15000, 250000, is_["sme"].sum())
     w.revenue = rev
 
-    # Каналы и цифровой банк
+    # Channels and digital banking
     dig_p = digital_by_age(p.digital_share_by_age, age)
     dig_p[is_["sme"]] = p.digital_share_sme
     w.digital = rng.random(n) < dig_p
@@ -174,7 +174,7 @@ def build_population(params: WorldParams, n: int, seed: int) -> World:
     w.channel = ch
     w.web_user = w.digital & ((rng.random(n) < p.web_user_share) | (ch == "WEB") | is_["sme"])
 
-    # Возраст клиента в банке; часть — новые клиенты внутри периода
+    # Customer tenure at the bank; some are new customers within the period
     years = rng.uniform(0.5, 25, n)
     w.since_t = (t0 - years * 365 * DAY).astype(np.int64)
     new = rng.random(n) < p.new_customer_share
@@ -205,7 +205,7 @@ def build_population(params: WorldParams, n: int, seed: int) -> World:
     w.renter = rng.random(n) < np.array([p.renter_share[x] for x in persona])
     w.is_mule = np.zeros(n, bool)
 
-    # Имена
+    # Names
     persons = person_names_for(rng, w)
     w.name = persons
 
@@ -221,7 +221,7 @@ def _band_bounds(key: str) -> tuple[int, int]:
 
 
 def sample_ages(rng: np.random.Generator, bands: dict[str, float], lo: int, hi: int, k: int) -> np.ndarray:
-    """Возраст в [lo, hi] по весам полос населения (внутри полосы — равномерно)."""
+    """Age in [lo, hi] by population band weights (uniform within a band)."""
     if k == 0:
         return np.zeros(0, np.int64)
     ages = np.arange(lo, hi + 1)
@@ -236,7 +236,7 @@ def sample_ages(rng: np.random.Generator, bands: dict[str, float], lo: int, hi: 
 
 
 def digital_by_age(shares: dict[str, float], age: np.ndarray) -> np.ndarray:
-    """Доля пользователей цифрового банка по возрастной полосе."""
+    """Share of digital banking users by age band."""
     out = np.full(len(age), np.nan)
     for key, v in shares.items():
         a, b = _band_bounds(key)
@@ -261,10 +261,10 @@ def person_names_for(rng: np.random.Generator, w: World) -> list[str]:
 
 
 def _demo_overrides(w: World, rng: np.random.Generator) -> None:
-    """Демо-персонажи: data-spec «Персоны», BUILD.md «Контрольные случаи», докстринг генератора."""
+    """Demo personas: data-spec "Personas", BUILD.md "Control cases", the generator's docstring."""
     t1 = w.t1
     m, a, s = 0, 1, 2
-    # Мария, 78: пенсионерка, клиентка отделения, в приложении полгода.
+    # Maria, 78: pensioner, branch customer, using the app for half a year.
     w.age[m], w.female[m], w.employment[m], w.band[m] = 78, True, "RETIRED", 0
     w.income[m] = 950.0
     w.channel[m], w.digital[m], w.web_user[m] = "BRANCH", True, False
@@ -274,7 +274,7 @@ def _demo_overrides(w: World, rng: np.random.Generator) -> None:
     w.self_declared[m], w.prev_victim[m], w.renter[m], w.expat[m] = False, False, False, False
     w.trusted_contact[m] = None
     w.name[m] = "Maria Georgiou"
-    # Андреас, 41: RETAIL, самозанятый, мобильный, постоянные поставщики.
+    # Andreas, 41: RETAIL, self-employed, mobile, regular suppliers.
     w.age[a], w.female[a], w.employment[a], w.band[a] = 41, False, "SELF_EMPLOYED", 3
     w.income[a], w.revenue[a] = 7000.0, 95000.0
     w.channel[a], w.digital[a], w.web_user[a] = "MOBILE", True, False
@@ -284,7 +284,7 @@ def _demo_overrides(w: World, rng: np.random.Generator) -> None:
     w.self_declared[a], w.prev_victim[a], w.renter[a], w.expat[a] = False, False, False, False
     w.trusted_contact[a] = None
     w.name[a] = "Andreas Constantinou"
-    # Студент, 20: счёт открыт за 9 дней до платежа Марии (requested_at = конец истории + 14:05).
+    # Student, 20: account opened 9 days before Maria's payment (requested_at = end of history + 14:05).
     opened = t1 + 14 * HOUR - 9 * DAY
     opened -= opened % DAY
     w.age[s], w.female[s], w.employment[s], w.band[s] = 20, False, "STUDENT", 0
@@ -359,7 +359,7 @@ def _add_account(w: World, i: int, a_id: str, acc_type: str, init: float, limit:
 
 
 def _shared_parties(w: World) -> None:
-    """Общие внешние контрагенты: коммуналка, аптеки, работодатели, учреждения, биржи, EMI."""
+    """Shared external counterparties: utilities, pharmacies, employers, institutions, exchanges, EMIs."""
     P = w.parties
     rng = stream(w.seed, "shared-parties")
     cy_banks = [i for i, b in enumerate(P.banks) if b.country == "CY" and b.type == "BANK" and b.weight > 0]

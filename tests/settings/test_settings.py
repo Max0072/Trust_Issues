@@ -1,4 +1,4 @@
-"""ti.settings на образце конфигурации: описания полей, полнота каталога, правка и её проверки."""
+"""ti.settings on the sample configuration: field descriptions, catalogue completeness, edits and their checks."""
 
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ CYRILLIC = re.compile("[а-яА-ЯёЁ]")
 
 
 def _texts_only(o):
-    """Ответ каталога без значений настроек: тексты вопросов клиенту (default/current) — данные, не подписи."""
+    """Catalogue response without setting values: customer question texts (default/current) are data, not labels."""
     if isinstance(o, dict):
         return {k: _texts_only(v) for k, v in o.items() if k not in ("default", "current")}
     if isinstance(o, list):
@@ -30,7 +30,7 @@ SETTING_TYPES: list[type[BaseModel]] = [
     A.DecisionConfig, A.SegmentPolicy, A.SegmentMatch, A.Budgets, A.Threshold, A.MaterialityExceptions,
     A.WatchlistRule, A.ChallengePolicy, A.Question, A.AnswerOption, A.AccountPolicy, A.AccountThreshold,
 ]
-"""DecisionConfig и все вложенные типы настроек (ModelVersions и ThresholdFitReport — служебные целиком)."""
+"""DecisionConfig and all nested settings types (ModelVersions and ThresholdFitReport are internal as a whole)."""
 
 
 @pytest.fixture
@@ -39,7 +39,7 @@ def cfg() -> DecisionConfig:
 
 
 def _defaults() -> DecisionConfig:
-    from ti.decision import default_config  # тест не модуль: собирает стартовую конфигурацию для каталога
+    from ti.decision import default_config  # the test is not a module: it builds the default config for the catalogue
 
     return default_config(ModelVersions(fraud="none", scam_type="none", mule="none"), version="dc-0000")
 

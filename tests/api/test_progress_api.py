@@ -1,4 +1,4 @@
-"""Ход работы с данными и моделями: commit в фоне и статус загрузки, шаги и итерации обучения,
+"""Progress of data and model work: background commit and upload status, training steps and iterations,
 GET /v1/training/runs, GET /v1/status."""
 
 from __future__ import annotations
@@ -50,7 +50,7 @@ def _upload(c: TestClient) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Commit в фоне
+# Background commit
 # ---------------------------------------------------------------------------
 
 
@@ -69,8 +69,8 @@ def test_commit_in_background_and_status(settings: Settings) -> None:
         st = c.get(f"/v1/training/datasets/{up}", headers=READ).json()
         assert st["status"] == "COMMITTED" and st["dataset_id"] == "ds_0001" and st["progress"] is None
         assert st["report"]["status"] == "COMMITTED" and st["started_at"] and st["finished_at"]
-        assert st["files"]["payments"]["rows"] > 0  # файлы версии датасета
-        # повторный commit той же загрузки — та же версия, синхронно — прежний ответ
+        assert st["files"]["payments"]["rows"] > 0  # dataset version files
+        # repeated commit of the same upload: same version; synchronously: the previous response
         r = c.post(f"/v1/training/datasets/{up}/commit?wait=true", headers=DATA)
         assert r.status_code == 200 and r.json()["dataset_id"] == "ds_0001"
         assert c.get("/v1/training/datasets/up_9999", headers=READ).status_code == 404
@@ -151,12 +151,12 @@ def test_commit_interrupted_by_restart_is_failed(settings: Settings, owner: str)
     st = DatasetCommitState(upload_id=up, status=DatasetCommitStatus.COMMITTING, started_at=at, updated_at=at,
                             owner=who)
     pipeline.storage(settings).state.set(progress.commit_key(up), st.model_dump(mode="json"))
-    with _app(settings) as c:  # новый старт сервиса
+    with _app(settings) as c:  # new service start
         view = c.get(f"/v1/training/datasets/{up}", headers=READ).json()
         assert view["status"] == "FAILED" and "interrupted" in view["error"] and view["dataset_id"] is None
         raw = pipeline.storage(settings).state.get(progress.commit_key(up))
-        assert raw["status"] == "FAILED"  # переписано при старте, а не только при показе
-        # можно повторить
+        assert raw["status"] == "FAILED"  # rewritten at start, not only when shown
+        # can be retried
         assert c.post(f"/v1/training/datasets/{up}/commit?wait=true", headers=DATA).status_code == 200
         assert c.get(f"/v1/training/datasets/{up}", headers=READ).json()["status"] == "COMMITTED"
 
@@ -173,7 +173,7 @@ def test_live_commit_of_other_host_is_not_failed(settings: Settings) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Обучение: шаги, итерации, ETA
+# Training: steps, iterations, ETA
 # ---------------------------------------------------------------------------
 
 
@@ -197,7 +197,7 @@ def test_run_progress_eta_only_on_model_steps_and_throttled() -> None:
         clock.t += 1.5
     p = rp.run.progress
     assert p.steps_done[0].step == TrainingStep.ACCOUNT_FEATURES and p.steps_done[0].duration_s == 1.5
-    with rp.step(TrainingStep.THRESHOLDS):  # не шаг обучения модели: итерации без ETA
+    with rp.step(TrainingStep.THRESHOLDS):  # not a model training step: iterations without ETA
         rp.fit("fit", 1, 10)
         clock.t += 1
         for i in range(2, 9):
@@ -206,17 +206,17 @@ def test_run_progress_eta_only_on_model_steps_and_throttled() -> None:
     n0 = len(saved)
     with rp.step(TrainingStep.MULE):
         rp.fit("fit", 1, 101)
-        assert p.eta_seconds is None  # скорость ещё не известна
+        assert p.eta_seconds is None  # speed not known yet
         for i in range(2, 102):
-            clock.t += 0.1  # 0,1 с на итерацию
+            clock.t += 0.1  # 0.1 s per iteration
             rp.fit("fit", i, 101)
             if i == 51:
                 assert p.fit and p.fit.iteration == 51 and p.fit.iterations == 101
                 assert p.eta_seconds == pytest.approx(5.0, abs=0.01)
-        # новая фаза — новый отсчёт скорости
+        # new phase: speed measured afresh
         rp.fit("without:payee_mule_score", 1, 20)
         assert p.fit.phase == "without:payee_mule_score" and p.eta_seconds is None
-    # 10 с итераций → не больше 10/2 + 1 записей хода, плюс начало и конец шага
+    # 10 s of iterations → at most 10/2 + 1 progress records, plus step start and end
     assert len(saved) - n0 <= 2 + 6
     assert p.fit is None and p.eta_seconds is None
     assert [d.step for d in p.steps_done] == [TrainingStep.ACCOUNT_FEATURES, TrainingStep.THRESHOLDS, TrainingStep.MULE]
@@ -280,7 +280,7 @@ def test_failed_training_names_step_and_short_error(committed: Settings, monkeyp
 
 
 # ---------------------------------------------------------------------------
-# GET /v1/training/runs и GET /v1/status
+# GET /v1/training/runs and GET /v1/status
 # ---------------------------------------------------------------------------
 
 
@@ -288,7 +288,7 @@ def _save_runs(s: Settings) -> None:
     store = pipeline.storage(s).training_runs
     for i, status in ((1, TrainingRunStatus.FAILED), (2, TrainingRunStatus.SUCCEEDED), (3, TrainingRunStatus.RUNNING)):
         r = TrainingRun(run_id=f"tr_{i:04d}", status=status, dataset_id="ds_0001", created_at=T0 + timedelta(hours=i))
-        if status == TrainingRunStatus.RUNNING:  # ведёт этот процесс — не оборван
+        if status == TrainingRunStatus.RUNNING:  # run by this process: not aborted
             r.progress.step, r.progress.step_number, r.progress.eta_seconds = TrainingStep.FRAUD, 5, 42.0
             r.owner, r.heartbeat_at = progress.owner(), datetime.now(timezone.utc)
         else:
@@ -345,11 +345,11 @@ def test_training_interrupted_by_restart_is_failed(committed: Settings, owner: s
         "dead_pid": (f"{progress.HOST}:{_dead_pid()}:abc", now),
         "same_pid_new_process": (f"{progress.HOST}:{os.getpid()}:previous", now),
         "other_host_stale": ("other-host:1:x", now - timedelta(seconds=progress.STALE_AFTER_S + 5)),
-        "no_owner": (None, None),  # запись до 1.3 (как tr_0002 на стенде)
+        "no_owner": (None, None),  # record from before 1.3 (like tr_0002 on the test bench)
     }[owner]
     _stuck(committed, "tr_0001", TrainingRunStatus.RUNNING, who, at)
-    with _app(committed) as c:  # новый старт сервиса
-        raw = pipeline.storage(committed).training_runs.get("tr_0001")  # переписано при старте
+    with _app(committed) as c:  # new service start
+        raw = pipeline.storage(committed).training_runs.get("tr_0001")  # rewritten at start
         assert raw.status == TrainingRunStatus.FAILED and raw.failed_step == TrainingStep.MULE
         assert raw.error == progress.TRAINING_INTERRUPTED and raw.finished_at and raw.finished_at >= now
         b = c.get("/v1/status", headers=READ).json()
@@ -370,7 +370,7 @@ def test_live_training_of_other_host_is_not_failed(committed: Settings) -> None:
 
 
 def test_training_of_other_replica_failed_lazily_on_read(committed: Settings) -> None:
-    """Реплика остановилась после нашего старта: запуск переводится в FAILED при чтении, без перезапуска."""
+    """A replica stopped after our start: the run is set to FAILED on read, without a restart."""
     stale = datetime.now(timezone.utc) - timedelta(seconds=progress.STALE_AFTER_S + 5)
     with _app(committed) as c:
         for rid in ("tr_0001", "tr_0002", "tr_0003"):
@@ -382,7 +382,7 @@ def test_training_of_other_replica_failed_lazily_on_read(committed: Settings) ->
         b = c.get("/v1/status", headers=READ).json()
         assert b["running"]["training"] == [] and b["last_training_run"]["run_id"] == "tr_0003"
         assert all(r.status == TrainingRunStatus.FAILED for r in pipeline.storage(committed).training_runs.list())
-        # запись без владельца при чтении не трогается (только при старте)
+        # a record without an owner is not touched on read (only at start)
         _stuck(committed, "tr_0004", TrainingRunStatus.RUNNING, None, None)
         assert c.get("/v1/training/runs/tr_0004", headers=READ).json()["status"] == "RUNNING"
 
@@ -408,13 +408,13 @@ def test_run_progress_heartbeat_while_step_is_silent() -> None:
     rp.start_heartbeat(interval=0.05)
     with rp.step(TrainingStep.ACCOUNT_FEATURES):
         n = len(saved)
-        time.sleep(0.4)  # шаг без итераций — пульс всё равно пишет
+        time.sleep(0.4)  # step without iterations: the heartbeat still writes
         assert len(saved) - n >= 3
         assert saved[-1].heartbeat_at and saved[-1].heartbeat_at > saved[n - 1].heartbeat_at
     rp.finish()
     n = len(saved)
     time.sleep(0.15)
-    assert len(saved) == n  # после конца пульса нет
+    assert len(saved) == n  # no heartbeat after the end
 
 
 def test_status_with_release(ready_client: TestClient) -> None:

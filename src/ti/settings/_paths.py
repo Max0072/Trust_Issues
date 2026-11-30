@@ -1,7 +1,8 @@
-"""Пути настроек: ``segments[retail_payment].budgets.challenge_or_above``.
+"""Settings paths: ``segments[retail_payment].budgets.challenge_or_above``.
 
-Путь — имена полей через точку; ``[ключ]`` после списка сегментов — имя сегмента (``*`` — все
-сегменты, только в правке), после словаря — ключ, после прочих списков — номер элемента.
+A path is field names joined by dots; ``[key]`` after the segments list is a segment name
+(``*`` — all segments, only when editing), after a dict — a key, after other lists — an element
+index.
 """
 
 from __future__ import annotations
@@ -13,7 +14,7 @@ _PATH = re.compile(r"^[A-Za-z_]\w*(\[[^\[\]]+\])*(\.[A-Za-z_]\w*(\[[^\[\]]+\])*)
 _PART = re.compile(r"([A-Za-z_]\w*)|\[([^\[\]]+)\]")
 
 Token = tuple[str, str]
-"""("field", имя) или ("key", ключ)."""
+"""("field", name) or ("key", key)."""
 
 MISSING = object()
 
@@ -36,7 +37,7 @@ def format_path(tokens: list[Token]) -> str:
 
 
 def segment_pattern(path: str) -> str:
-    """``segments[x].a`` → ``segments[*].a`` (шаблон пути без имени сегмента)."""
+    """``segments[x].a`` → ``segments[*].a`` (path template without the segment name)."""
     return re.sub(r"^segments\[[^\]]+\]", "segments[*]", path)
 
 
@@ -64,7 +65,7 @@ def get_path(data: Any, tokens: list[Token]) -> Any:
 
 
 def set_path(data: Any, tokens: list[Token], value: Any) -> None:
-    """Записать значение по пути в JSON-представлении (все промежуточные узлы должны быть)."""
+    """Write a value at a path in the JSON representation (all intermediate nodes must exist)."""
     parent = get_path(data, tokens[:-1])
     kind, key = tokens[-1]
     if kind == "field" and isinstance(parent, dict) and key in parent:
@@ -80,7 +81,7 @@ def set_path(data: Any, tokens: list[Token], value: Any) -> None:
 
 
 def loc_to_path(loc: tuple[Any, ...], data: Any) -> str:
-    """loc ошибки pydantic → путь каталога (номер сегмента → его имя)."""
+    """pydantic error loc → catalog path (segment index → its name)."""
     tokens: list[Token] = []
     node = data
     for part in loc:

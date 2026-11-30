@@ -1,4 +1,4 @@
-"""Синтетические таблицы признаков для тестов обучения (форма — как у образцов ft_0002 / ft_0004)."""
+"""Synthetic feature tables for training tests (shaped like the samples ft_0002 / ft_0004)."""
 
 from __future__ import annotations
 
@@ -40,9 +40,9 @@ def make_table(
     young_days: int = 0,
     table_id: str = "ft_0100",
 ) -> Path:
-    """Таблица из n строк: признаки случайные + сигнал, метки по логистической модели.
+    """A table of n rows: random features + signal, labels from a logistic model.
 
-    young_days > 0 — последние young_days дней периода моложе окна созревания (labels_cutoff = конец периода).
+    young_days > 0 - the period's last young_days days are younger than the maturity window (labels_cutoff = period end).
     """
     rng = np.random.default_rng(seed)
     src = FT_PAYMENTS if subject == SubjectType.PAYMENT else FT_ACCOUNTS
@@ -77,7 +77,7 @@ def make_table(
     if subject == SubjectType.PAYMENT:
         df["label"] = pd.Series(np.where(y, "FRAUD", "HONEST"), dtype=object).where(labeled, None)
         scam = np.array([s.value for s in ScamType], dtype=object)
-        # тип схемы зависит от категории remittance_keywords
+        # the scheme type depends on the remittance_keywords category
         cls = np.where(df["remittance_keywords"].to_numpy() == "A", 0,
                        np.where(df["remittance_keywords"].to_numpy() == "B", 1, rng.integers(2, 5, n)))
         df["scam_type"] = pd.Series(scam[cls], dtype=object).where(df["label"] == "FRAUD", None)

@@ -1,4 +1,4 @@
-"""Признаки поставщика (модель 1): привычный поставщик, новый IBAN, known_at, онлайн = офлайн."""
+"""Supplier features (model 1): familiar supplier, new IBAN, known_at, online = offline."""
 
 from __future__ import annotations
 
@@ -36,7 +36,7 @@ SUPPLIER_FEATURES = (
     "iban_new_for_known_supplier",
     "supplier_iban_changed_days_ago",
 )
-NEW_IBAN = "CY91005001280000000000000999"  # ни разу не встречался в образце
+NEW_IBAN = "CY91005001280000000000000999"  # never seen in the sample
 
 
 @pytest.fixture(scope="module")
@@ -74,18 +74,18 @@ def test_registry_and_reason() -> None:
 
 
 def test_offline_values(offline: pd.DataFrame) -> None:
-    # pmt_0030: Андреас → Olive Supplies (TIN в справочнике), до него 4 проводки этому поставщику
+    # pmt_0030: Andreas → Olive Supplies (TIN in the payee directory), preceded by 4 transactions to this supplier
     usual = offline.loc["pmt_0030"]
     assert usual["supplier_known"] == 1.0 and usual["supplier_prior_payments_count"] == 4.0
     assert usual["supplier_distinct_ibans_count"] == 1.0 and usual["iban_new_for_known_supplier"] == 0.0
     assert math.isnan(usual["supplier_iban_changed_days_ago"])
     assert usual["supplier_days_since_first_payment"] == pytest.approx(70.0)
-    # pmt_0032: тот же поставщик (TIN в поручении), новый IBAN
+    # pmt_0032: same supplier (TIN in the order), new IBAN
     new = offline.loc["pmt_0032"]
     assert new["supplier_known"] == 1.0 and new["iban_new_for_known_supplier"] == 1.0
     assert new["supplier_prior_payments_count"] == 5.0 and new["supplier_distinct_ibans_count"] == 1.0
     assert new["payee_is_new"] == 1.0
-    # Неизвестный поставщик: 0, а не NaN (ключ есть, истории нет); дней с первого платежа — NaN
+    # Unknown supplier: 0, not NaN (there is a key, no history); days since the first payment is NaN
     first = offline.loc["pmt_0001"]
     assert first["supplier_known"] == 0.0 and first["supplier_prior_payments_count"] == 0.0
     assert first["iban_new_for_known_supplier"] == 0.0 and math.isnan(first["supplier_days_since_first_payment"])
@@ -99,7 +99,7 @@ def test_online_matches_offline(store: InMemoryOnlineStore, offline: pd.DataFram
 
 
 def test_online_as_of_matches_offline(offline: pd.DataFrame) -> None:
-    """Хранилище на момент платежа с новым IBAN даёт те же признаки, что офлайн-строка."""
+    """The store at the moment of a payment to a new IBAN gives the same features as the offline row."""
     req = request_from_upload("pmt_0032")
     early = build_online_store(DATASET, iban_hash_key=IBAN_KEY, as_of=req.requested_at)
     snap = early.snapshot(req)
@@ -108,20 +108,20 @@ def test_online_as_of_matches_offline(offline: pd.DataFrame) -> None:
 
 def test_control_cases(store: InMemoryOnlineStore) -> None:
     cases = _cases()
-    # Реквизитов в запросе нет: поставщик узнан по TIN из справочника (свой IBAN) и по имени (новый IBAN)
+    # No identifiers in the request: supplier recognised by directory TIN (its IBAN) and by name (new IBAN)
     usual = store.snapshot(cases["andreas_usual_supplier"]).features
     assert usual["supplier_known"] == 1.0 and usual["iban_new_for_known_supplier"] == 0.0
     new = store.snapshot(cases["andreas_new_iban"]).features
     assert new["supplier_known"] == 1.0 and new["iban_new_for_known_supplier"] == 1.0
-    # у Olive к этому моменту два IBAN: старый и исполненный pmt_0032
+    # by this moment Olive has two IBANs: the old one and the executed pmt_0032
     assert new["supplier_distinct_ibans_count"] == 2.0
-    # самый новый из прошлых IBAN — первый платёж pmt_0032 (12.11 09:00)
+    # the newest of the past IBANs: first payment pmt_0032 (12.11 09:00)
     since_change = cases["andreas_new_iban"].requested_at - ts("2026-11-12T09:00:00Z")
     assert new["supplier_iban_changed_days_ago"] == pytest.approx(since_change.total_seconds() / 86400)
 
 
 def test_name_fallback_and_normalization(store: InMemoryOnlineStore) -> None:
-    """Nicosia Logistics без реквизитов: ключ — имя без правовой формы, регистра и пробелов."""
+    """Nicosia Logistics without identifiers: the key is the name without legal form, case and spaces."""
     base = request_from_upload("pmt_0031")
     req = base.model_copy(update={"payment_id": "t_nicosia", "creditor_iban": NEW_IBAN,
                                   "creditor_name": "NICOSIA  logistics LTD."})
@@ -131,7 +131,7 @@ def test_name_fallback_and_normalization(store: InMemoryOnlineStore) -> None:
 
 
 def test_vat_with_spaces_matches(store: InMemoryOnlineStore) -> None:
-    """VAT в справочнике записан с пробелами; в запросе — слитно и другим именем: тот же поставщик."""
+    """VAT written with spaces in the directory; unspaced and under another name in the request: same supplier."""
     base = request_from_upload("pmt_0031")
     req = base.model_copy(update={"payment_id": "t_vat", "creditor_iban": NEW_IBAN,
                                   "creditor_name": "LP Packaging Cyprus", "supplier_vat": "cy10047733k"})
@@ -140,7 +140,7 @@ def test_vat_with_spaces_matches(store: InMemoryOnlineStore) -> None:
 
 
 def test_other_tin_same_name_is_other_supplier(store: InMemoryOnlineStore) -> None:
-    """Реквизиты есть у обеих сторон и различаются — это другой поставщик, имя не спасает."""
+    """Both sides have identifiers and they differ: a different supplier, the name does not help."""
     base = request_from_upload("pmt_0030")
     req = base.model_copy(update={"payment_id": "t_tin", "creditor_iban": NEW_IBAN, "supplier_tin": "CY99999999Z"})
     f = store.snapshot(req).features
@@ -148,7 +148,7 @@ def test_other_tin_same_name_is_other_supplier(store: InMemoryOnlineStore) -> No
 
 
 def test_no_supplier_key_is_nan(store: InMemoryOnlineStore) -> None:
-    """Ни реквизитов, ни имени (одна правовая форма), получателя нет в справочнике → NaN, не 0."""
+    """No identifiers, no name (only a legal form), payee not in the directory → NaN, not 0."""
     base = request_from_upload("pmt_0030")
     req = base.model_copy(update={"payment_id": "t_nokey", "creditor_iban": NEW_IBAN, "creditor_name": "Ltd"})
     f = store.snapshot(req).features
@@ -156,7 +156,7 @@ def test_no_supplier_key_is_nan(store: InMemoryOnlineStore) -> None:
 
 
 def test_late_known_payment_not_counted(dataset_copy: Callable[..., Path], offline: pd.DataFrame) -> None:
-    """pmt_0030 стал известен позже pmt_0032 — в его признаки не входит (known_at)."""
+    """pmt_0030 became known after pmt_0032, so it is not part of its features (known_at)."""
     def late(df: pd.DataFrame) -> pd.DataFrame:
         df.loc[df["payment_id"] == "pmt_0030", "known_at"] = ts("2026-11-20T00:00:00Z")
         return df
@@ -170,25 +170,25 @@ def test_late_known_payment_not_counted(dataset_copy: Callable[..., Path], offli
 
 
 def test_only_executed_payments_count(dataset_copy: Callable[..., Path], offline: pd.DataFrame) -> None:
-    """IBAN привычен только после исполненного платежа: HELD-поручение не считается."""
+    """An IBAN is familiar only after an executed payment: a HELD order does not count."""
     def held(df: pd.DataFrame) -> pd.DataFrame:
         df.loc[df["payment_id"] == "pmt_0032", "outcome"] = "HELD"
         return df
 
     ds = dataset_copy({"payments": held})
     feats = _features(ds)
-    assert feats.loc["pmt_0032", "supplier_known"] == 1.0  # сам платёж по-прежнему считается
+    assert feats.loc["pmt_0032", "supplier_known"] == 1.0  # the payment itself is still counted
     store = build_online_store(ds, iban_hash_key=IBAN_KEY)
     f = store.snapshot(_cases()["andreas_new_iban"]).features
     assert f["supplier_distinct_ibans_count"] == 1.0 and math.isnan(f["supplier_iban_changed_days_ago"])
-    # Тот же IBAN, что у удержанного pmt_0032, всё ещё новый для поставщика
+    # The same IBAN as the held pmt_0032 is still new for the supplier
     again = request_from_upload("pmt_0032").model_copy(
         update={"payment_id": "t_again", "requested_at": _cases()["andreas_new_iban"].requested_at})
     assert store.snapshot(again).features["iban_new_for_known_supplier"] == 1.0
 
 
 def test_online_history_after_decisions() -> None:
-    """ALLOW сразу делает IBAN привычным; CHALLENGE — только после confirm_execution."""
+    """ALLOW makes the IBAN familiar at once; CHALLENGE only after confirm_execution."""
     store = build_online_store(DATASET, iban_hash_key=IBAN_KEY)
     first = _cases()["andreas_new_iban"]
     assert store.snapshot(first).features["iban_new_for_known_supplier"] == 1.0
@@ -204,7 +204,7 @@ def test_online_history_after_decisions() -> None:
 
 
 def test_b2b_payments_without_device_and_session(dataset_copy: Callable[..., Path]) -> None:
-    """B2B: в payments нет device_id и session_id — признаки устройства и сессии NaN, остальное считается."""
+    """B2B: payments has no device_id or session_id; device and session features are NaN, the rest are computed."""
     ds = dataset_copy({"payments": lambda df: df.drop(columns=["device_id", "session_id"])})
     feats = _features(ds)
     for f in ("device_age_hours", "device_is_trusted", "minutes_since_login", "on_active_call", "payee_added_in_session"):

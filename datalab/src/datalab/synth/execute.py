@@ -1,4 +1,4 @@
-"""Исполнение операций по времени (остаток не уходит в минус) и сборка сущностей upload-формы."""
+"""Executing operations in time order (the balance never goes negative) and building the upload-form entities."""
 
 from __future__ import annotations
 
@@ -58,7 +58,7 @@ def _filter(w: World, f: dict[str, np.ndarray], plan: MulePlan) -> np.ndarray:
     keep &= (s < 0) | (t >= opened[np.maximum(s, 0)])
     keep &= (d < 0) | (t >= opened[np.maximum(d, 0)])
     keep &= (s >= 0) | (d >= 0)
-    # счёт дропа заморожен после подтверждения: исходящих больше нет
+    # the mule account is frozen after confirmation: no more outgoing operations
     if len(plan.acc):
         frozen = np.full(len(w.aid), np.inf)
         frozen[plan.acc] = plan.detect_t
@@ -68,7 +68,7 @@ def _filter(w: World, f: dict[str, np.ndarray], plan: MulePlan) -> np.ndarray:
 
 def execute(w: World, f: dict[str, np.ndarray], d: Devices, plan: MulePlan) -> Executed:
     rng = stream(w.seed, "execute")
-    rq = stream(w.seed, "request-fields")  # отдельный seed для полей запроса (VoP, сессия) — data-spec
+    rq = stream(w.seed, "request-fields")  # a separate seed for request fields (VoP, session), per data-spec
     hp = w.params.honest
     bs = w.params.bank_score
     P = w.parties
@@ -85,13 +85,13 @@ def execute(w: World, f: dict[str, np.ndarray], d: Devices, plan: MulePlan) -> E
     dig = f["digital"] & (s >= 0)
     f["digital"] = dig
 
-    # тип платежа «авто»: по получателю
+    # "auto" payment type: decided by the payee
     auto = f["ptype"] == -2
     instant = rq.random(n) < hp.instant_share
     for i in np.flatnonzero(auto):
         f["ptype"][i] = ptype_for(w, int(f["dst_party"][i]), bool(instant[i]))
 
-    # канал и устройство цифровых поручений
+    # channel and device of digital orders
     is_sme = w.persona[np.maximum(cust, 0)] == "sme"
     web_p = np.where(is_sme, 0.6, np.where(w.web_user[np.maximum(cust, 0)], 0.3, 0.0))
     want_web = rq.random(n) < web_p
@@ -116,7 +116,7 @@ def execute(w: World, f: dict[str, np.ndarray], d: Devices, plan: MulePlan) -> E
     no_dev = dig & (dev < 0)
     f["digital"] = dig = dig & ~no_dev
 
-    # честный шум: звонки, удалённый доступ, VoP, фрод-скор банка, отмены
+    # honest noise: calls, remote access, VoP, the bank's fraud score, cancellations
     honest = dig & (f["scheme"] < 0)
     own = f["cat"] == CT["OWN_TRANSFER"]
     mobile = f["channel"] == CH["MOBILE"]
@@ -129,11 +129,11 @@ def execute(w: World, f: dict[str, np.ndarray], d: Devices, plan: MulePlan) -> E
     internal = party_acc[np.maximum(f["dst_party"], 0)] >= 0
     euro = np.isin(country, list(P.euro)) | internal
     auto_vop = dig & (f["vop"] < 0)
-    # результат VoP — свойство пары (клиент, получатель): имя в справочнике одно и то же
+    # the VoP result is a property of the (customer, payee) pair: the name in the payee list stays the same
     pair_key = cust.astype(np.int64) * (len(P.name) + 1) + f["dst_party"]
     uniq, inv = np.unique(pair_key, return_inverse=True)
     u = rq.random(len(uniq))[inv]
-    # честные несовпадения VoP: у бизнес-плательщиков (SME, счета BUSINESS) чаще, чем в рознице
+    # honest VoP mismatches: more frequent for business payers (SME, BUSINESS accounts) than in retail
     acc_type = np.array(w.acc_type, object)
     biz_payer = (s >= 0) & (acc_type[np.maximum(s, 0)] == "BUSINESS")
     no_p = np.where(biz_payer, hp.vop_business["NO_MATCH"], hp.vop_retail["NO_MATCH"])
@@ -143,7 +143,7 @@ def execute(w: World, f: dict[str, np.ndarray], d: Devices, plan: MulePlan) -> E
     vop = np.where(euro, vop, VO["NOT_AVAILABLE"])
     f["vop"] = np.where(auto_vop, vop, f["vop"])
     mismatch = auto_vop & np.isin(f["vop"], [VO["CLOSE_MATCH"], VO["NO_MATCH"]])
-    # решает клиент только на первом платеже пары; дальше получатель знаком — подтверждает
+    # the customer decides only on the pair's first payment; after that the payee is known, so they confirm
     first_mm = np.zeros(n, bool)
     seen_pairs: set[int] = set()
     for i in np.lexsort((np.arange(n), f["t"]))[mismatch[np.lexsort((np.arange(n), f["t"]))]]:
@@ -162,7 +162,7 @@ def execute(w: World, f: dict[str, np.ndarray], d: Devices, plan: MulePlan) -> E
                   np.where(u < bs.honest_noise_share + bs.honest_tail_share, rq.uniform(0.1, 0.6, n), 0.0))
     f["bank_score"] = np.where(need_score & avail, np.round(hs, 4), f["bank_score"])
 
-    # исполнение по времени
+    # execution in time order
     order = np.lexsort((np.arange(n), f["t"]))
     status = np.full(n, DROPPED, np.int64)
     amount = np.full(n, np.nan)
@@ -221,14 +221,14 @@ def execute(w: World, f: dict[str, np.ndarray], d: Devices, plan: MulePlan) -> E
     amount = np.array(amt_l, float)
     bal_src = np.array(bs_l, float)
     bal_dst = np.array(bd_l, float)
-    # не-цифровые неисполненные операции не оставляют следа
+    # non-digital unexecuted operations leave no trace
     gone = (status == DROPPED) | (~dig & (status != EXECUTED))
     status[gone] = DROPPED
 
-    # моменты: поручение за 2 с до проводки
+    # moments: the order is 2 s before the posting
     req_t = f["t"] - 2
 
-    # сессии
+    # sessions
     is_pay = dig & (status != DROPPED)
     pay_idx = np.flatnonzero(is_pay)
     keys: dict[tuple[int, int], int] = {}
@@ -250,7 +250,7 @@ def execute(w: World, f: dict[str, np.ndarray], d: Devices, plan: MulePlan) -> E
     ses_cust[session_of[pay_idx]] = cust[pay_idx]
     ses_dev[session_of[pay_idx]] = dev[pay_idx]
 
-    # справочник получателей: пары клиент–IBAN по исходящим переводам (вкл. неисполненные)
+    # payee list: customer–IBAN pairs from outgoing transfers (incl. unexecuted ones)
     payable = (s >= 0) & (status != DROPPED) & (f["ptype"] != PT["CARD"]) & ~np.isin(f["cat"], list(NON_PAYEE_CATS))
     own_dst = (f["dst"] >= 0) & (acc_cust[np.maximum(f["dst"], 0)] == cust)
     payable &= ~own_dst
@@ -286,10 +286,10 @@ def execute(w: World, f: dict[str, np.ndarray], d: Devices, plan: MulePlan) -> E
               np.where(mode == PAYEE_NEW_EARLIER, earlier,
                        np.where(in_ses_honest & digital_first, in_session_t, earlier_h))))
     created = np.minimum(created, t_first)
-    # Часть пар платят без записи в справочнике получателей: IBAN набран или вставлен в форму
-    # «разовый перевод», получатель не сохранён. Тогда все платежи пары — и первый, и повторные —
-    # идут без записи payees (признак minutes_since_payee_added пуст). Отдельный поток случайности:
-    # остальной мир от этого не меняется.
+    # Some pairs pay without a record in the payee list: the IBAN is typed or pasted into the
+    # "one-off transfer" form and the payee is not saved. Then all of the pair's payments, both first and repeat,
+    # go without a payees record (the minutes_since_payee_added feature is empty). A separate random stream:
+    # the rest of the world does not change because of it.
     fp = w.params.fraud
     p_no_record = np.where(mode == PAYEE_ESTABLISHED, hp.no_payee_record_established,
                   np.where(mode == PAYEE_NEW_HONEST, hp.no_payee_record_new, fp.no_payee_record_share))
@@ -303,15 +303,16 @@ def execute(w: World, f: dict[str, np.ndarray], d: Devices, plan: MulePlan) -> E
     honest_paste = (f["pasted"] < 0) & new_pair & (rng.random(n) < hp.iban_pasted_new_payee)
     pasted_truth |= honest_paste
     pasted_truth &= first_of_pair | (f["pasted"] == 1) & f["mule_out"]
-    for i, c_t in zip(payees["first"].tolist(), payees["created"].tolist()):  # без записи — ничего не добавлено
+    for i, c_t in zip(payees["first"].tolist(), payees["created"].tolist()):  # no record means nothing was added
         if session_of[i] >= 0 and c_t >= login[session_of[i]]:
             added_in_session[session_of[i]] = True
 
-    # наблюдаемые сигналы сессии: SDK есть не везде, «неизвестно» = null
+    # observed session signals: the SDK is not everywhere, "unknown" = null
     plat = np.array(d.platform, object)
     sdk = np.array(d.sdk, bool)
     s_mobile = plat[ses_dev] != "WEB"
-    # где SDK видит звонок, удалённый доступ и показ экрана: Android с SDK; с sdk.ios_signals — и iOS с SDK
+    # where the SDK sees a call, remote access and screen sharing: Android with the SDK; with sdk.ios_signals also iOS
+    # with the SDK
     s_android = (s_mobile if w.params.sdk.ios_signals else plat[ses_dev] == "ANDROID") & sdk[ses_dev]
     s_paste_known = (s_mobile & sdk[ses_dev]) | (~s_mobile & (rq.random(ns) < w.params.sdk.web_paste_known_share))
 
@@ -327,7 +328,7 @@ def execute(w: World, f: dict[str, np.ndarray], d: Devices, plan: MulePlan) -> E
     }
     sessions = {"cust": ses_cust, "dev": ses_dev, "login": login}
 
-    # идентификаторы
+    # identifiers
     idr = stream(w.seed, "ids")
     payment_id = np.full(n, None, object)
     payment_id[pay_idx] = random_ids(idr, "pmt_", len(pay_idx))
@@ -346,7 +347,7 @@ def execute(w: World, f: dict[str, np.ndarray], d: Devices, plan: MulePlan) -> E
 
 
 # ---------------------------------------------------------------------------
-# Сущности
+# Entities
 # ---------------------------------------------------------------------------
 
 
@@ -412,7 +413,7 @@ def build_entities(w: World, ex: Executed, d: Devices, remits: list[str]) -> dic
         "event_time": _ts(w.since_t), "known_at": _ts(w.since_t),
     }), "customer_id")
 
-    # accounts: снимок на конец периода (как в образце); остаток — на known_at
+    # accounts: a snapshot at the end of the period (as in the sample); balance as of known_at
     lim = np.array([w.acc_limit_changed.get(a, np.nan) for a in range(len(w.aid))], float)
     lim = np.where(lim < w.t1, lim, np.nan)
     opened = np.asarray(w.acc_opened_t, np.int64)
@@ -458,11 +459,11 @@ def build_entities(w: World, ex: Executed, d: Devices, remits: list[str]) -> dic
         "event_time": _ts(ss["login"]), "known_at": _ts(ss["login"]),
     }), "session_id")
 
-    # payees: снимок на known_at = created_at (тогда платежей ещё не было)
+    # payees: a snapshot at known_at = created_at (there were no payments yet at that time)
     pe = ex.payees
-    # свои счета клиента — тоже получатели с is_own_account (data-spec «payees»); создаются с открытием
-    # второго счёта. Без них переводы себе выглядят как «получатель без записи» — признак честности, которого
-    # нет в онлайне (новый IBAN из сессии тоже без записи)
+    # the customer's own accounts are also payees, with is_own_account (data-spec "payees"); they are created when
+    # the second account is opened. Without them, transfers to oneself look like "payee without a record", an
+    # honesty signal that does not exist online (a new IBAN from the session has no record either)
     acc_cust_a = np.asarray(w.acc_cust, np.int64)
     by_cust: dict[int, list[int]] = {}
     for a in range(len(w.aid)):
@@ -489,7 +490,7 @@ def build_entities(w: World, ex: Executed, d: Devices, remits: list[str]) -> dic
         "name_type": p_ntype[pparty], "event_time": _ts(pcreated), "known_at": _ts(pcreated),
     }), "payee_id")
 
-    # transactions: проводка на каждую сторону-счёт BoC
+    # transactions: a posting for each side that is a BoC account
     exe = ex.status == EXECUTED
     fraud_lab = _fraud_labels(f, ex.mule_after)
     rows_d = np.flatnonzero(exe & (f["src"] >= 0))
@@ -526,7 +527,7 @@ def build_entities(w: World, ex: Executed, d: Devices, remits: list[str]) -> dic
     tx_cols["known_at"] = _ts(tt)
     out["transactions"] = _sorted(table("transactions", tx_cols), "transaction_id")
 
-    # payments: цифровые поручения, включая отменённые и отклонённые
+    # payments: digital orders, including cancelled and rejected ones
     pr = np.flatnonzero(ex.session_of >= 0)
     outcome = np.array(["REJECTED", "EXECUTED", "CANCELLED_BY_CUSTOMER", None], object)[ex.status[pr]]
     vops = np.array(VOPS, object)

@@ -1,4 +1,4 @@
-"""Настройки guard из окружения. Ключи не логируются."""
+"""guard settings from the environment. Keys are never logged."""
 
 from __future__ import annotations
 
@@ -23,9 +23,9 @@ class GuardSettings:
     core_url: str = "http://localhost:8000"
     core_key: str | None = field(default=None, repr=False)
     core_timeout_s: float = 5.0
-    """Таймаут одного вызова ядра: банк не ждёт дольше; нет ответа — как ядро недоступно."""
+    """Timeout of one core call: the bank does not wait longer; no answer counts as core unavailable."""
     fail_mode: FailMode = FailMode.OPEN
-    """Решения ядра нет: open — платёж пропускается без проверки (PASSED_UNSCREENED), closed — 503."""
+    """No core decision: open — the payment passes unscreened (PASSED_UNSCREENED), closed — 503."""
     bank_key: str | None = field(default=None, repr=False)
     operator_key: str | None = field(default=None, repr=False)
     allow_no_auth: bool = False

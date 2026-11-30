@@ -1,7 +1,7 @@
 {
   "$defs": {
     "AccountAction": {
-      "description": "Рекомендация по счёту-дропу. Порядок: MONITOR < HOLD_INBOUND < RESTRICT_OUTBOUND < FREEZE_AND_REPORT.",
+      "description": "Recommendation for a mule account. Order: MONITOR < HOLD_INBOUND < RESTRICT_OUTBOUND < FREEZE_AND_REPORT.",
       "enum": [
         "MONITOR",
         "HOLD_INBOUND",
@@ -22,7 +22,7 @@
     },
     "Reason": {
       "additionalProperties": false,
-      "description": "Причина решения: код из справочника, вклад TreeSHAP (или 1.0 для правила), текст.",
+      "description": "A reason for the decision: code from the reason catalogue, TreeSHAP contribution (or 1.0 for a rule), text.",
       "properties": {
         "code": {
           "$ref": "#/$defs/ReasonCode"
@@ -86,7 +86,7 @@
     }
   },
   "additionalProperties": false,
-  "description": "Кейс по счёту для аналитика (data-spec.md, MuleAlert). data/mule/alerts.jsonl.",
+  "description": "An account case for an analyst (data-spec.md, MuleAlert). data/mule/alerts.jsonl.",
   "properties": {
     "alert_id": {
       "title": "Alert Id",

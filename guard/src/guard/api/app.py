@@ -1,13 +1,13 @@
-"""FastAPI guard: сборка lifecycle, cases, support, storage и core_client.
+"""FastAPI guard: assembles lifecycle, cases, support, storage and core_client.
 
-Маршруты банка (X-API-Key = GUARD_BANK_KEY): /v1/payments...
-Маршруты оператора (X-API-Key = GUARD_OPERATOR_KEY, X-Operator = имя): /v1/cases..., /v1/operator-log,
+Bank routes (X-API-Key = GUARD_BANK_KEY): /v1/payments...
+Operator routes (X-API-Key = GUARD_OPERATOR_KEY, X-Operator = name): /v1/cases..., /v1/operator-log,
 POST /v1/payments/expire-due, GET /v1/payments/unscreened.
 
-Ядро не дало решения по новому платежу (недоступно, таймаут, 5xx, 503 not_ready): при
-GUARD_FAIL_MODE=open (по умолчанию) платёж пропускается без проверки — PASSED_UNSCREENED, запись
-UnscreenedPayment, строка журнала ``unscreened``; при closed — 503. Уже остановленные платежи отказ
-ядра не ослабляет: их правила и сроки действуют как раньше.
+The core gave no decision on a new payment (unavailable, timeout, 5xx, 503 not_ready): with
+GUARD_FAIL_MODE=open (the default) the payment passes unscreened — PASSED_UNSCREENED, an
+UnscreenedPayment record, an ``unscreened`` log line; with closed — 503. A core failure does not
+loosen payments that are already stopped: their rules and deadlines apply as before.
 """
 
 
@@ -74,19 +74,19 @@ log = logging.getLogger("guard.api")
 
 _ID = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
 _OPERATOR = re.compile(r"[^\x00-\x1f\x7f]{1,100}")
-"""Проверяются через fullmatch: ``$`` пропустил бы перевод строки в конце."""
+"""Checked with fullmatch: ``$`` would let a trailing newline through."""
 
 LogAction = Literal["create", "assign", "resolve", "takeover", "close", "expire_due", "core_rejected", "unscreened"]
 RESERVED_PAYMENT_IDS = frozenset({"expire-due", "unscreened"})
-"""Заняты маршрутами оператора под /v1/payments/: такой payment_id был бы недоступен."""
+"""Taken by operator routes under /v1/payments/: such a payment_id would be unreachable."""
 
 Clock = Callable[[], datetime]
 Probe = Callable[[], tuple[str, str]]
-"""Короткая проба готовности ядра: (состояние CoreLink, ошибка). См. HttpCoreClient.probe_ready."""
+"""Quick core readiness probe: (CoreLink state, error). See HttpCoreClient.probe_ready."""
 
 PROBE_TIMEOUT_S = 0.5
 PROBE_TTL_S = 3.0
-"""/healthz guard пробует ядро не чаще раза в PROBE_TTL_S; сама проба — не дольше PROBE_TIMEOUT_S."""
+"""guard's /healthz probes the core at most once per PROBE_TTL_S; the probe itself takes at most PROBE_TIMEOUT_S."""
 
 
 def utc_now() -> datetime:
@@ -100,7 +100,7 @@ class Runtime:
     core: CoreClient
     clock: Clock = field(default=utc_now)
     probe: Probe | None = None
-    """Проба ядра для /healthz; None — состояние связи только по вызовам ядра."""
+    """Core probe for /healthz; None means the link state comes from core calls only."""
 
     @classmethod
     def from_settings(cls, settings: GuardSettings) -> "Runtime":
@@ -111,7 +111,7 @@ class Runtime:
 
 
 # ---------------------------------------------------------------------------
-# Тела и ответы
+# Bodies and responses
 # ---------------------------------------------------------------------------
 
 
@@ -131,7 +131,7 @@ class NewCaseBody(_Body):
 
 class AssignBody(_Body):
     assignee: str | None = Field(default=None, max_length=100)
-    """По умолчанию — оператор из X-Operator."""
+    """Defaults to the operator from X-Operator."""
 
 
 class ResolveBody(_Body):
@@ -139,19 +139,19 @@ class ResolveBody(_Body):
     comment: str = Field(default="", max_length=2000)
     scam_type: str | None = None
     takeover: bool = False
-    """Решить кейс, назначенный на другого оператора; пишется в журнал (action=takeover)."""
+    """Resolve a case assigned to another operator; recorded in the log (action=takeover)."""
 
 
 class ClientReason(BaseModel):
-    """Причина для клиента: код из справочника ядра и текст ядра как есть. Язык интерфейс
-    выбирает сам по коду; вес модели клиенту не показывается."""
+    """Reason for the customer: a code from the core's catalogue and the core's text as is. The UI picks
+    the language by code; the model weight is not shown to the customer."""
 
     code: str
     text: str
 
 
 class ClientDisplay(BaseModel):
-    """Что показать клиенту. Тексты ядра — как есть; интерфейс переводит по кодам
+    """What to show the customer. Core texts are passed as is; the UI translates by codes
     (``reasons[].code``, ``questions[].question_id``, ``questions[].options``)."""
 
     warning: bool
@@ -159,24 +159,24 @@ class ClientDisplay(BaseModel):
     flow_id: FlowId | None = None
     questions: list[ClientQuestion] = Field(default_factory=list)
     confirm_from: datetime | None = None
-    """Пауза: подтвердить можно с этого момента."""
+    """Cooling-off pause: confirmation is allowed from this moment."""
     expires_at: datetime | None = None
 
 
 class PaymentView(BaseModel):
     payment_id: str
     decision_id: str | None
-    """None — решения ядра нет (PASSED_UNSCREENED)."""
+    """None means there is no core decision (PASSED_UNSCREENED)."""
     status: PaymentStatus
     decision: PaymentAction | None
-    """Что решило ядро; None — решения нет."""
+    """What the core decided; None means there is no decision."""
     applied_action: PaymentAction | None
-    """Что применяется; None — решения нет, платёж пропущен без проверки."""
+    """What is being applied; None means there is no decision and the payment passed unscreened."""
     mode: str | None
     passes: bool
-    """Платёж можно исполнять: ALLOW, подтверждён клиентом или пропущен без проверки (fail-open)."""
+    """The payment may be executed: ALLOW, confirmed by the customer, or passed unscreened (fail-open)."""
     unscreened_reason: UnscreenedReason | None = None
-    """Только PASSED_UNSCREENED: core_unavailable / core_not_ready / core_timeout."""
+    """PASSED_UNSCREENED only: core_unavailable / core_not_ready / core_timeout."""
     can_confirm: bool = False
     can_answer: bool = False
     can_request_review: bool = False
@@ -186,15 +186,15 @@ class PaymentView(BaseModel):
     final_at: datetime | None = None
     outcome_reported: bool | None = None
     outcome_error: str | None = None
-    """Ядро отклонило исход (4xx): исход не доставлен и не повторяется."""
+    """The core rejected the outcome (4xx): the outcome was not delivered and is not retried."""
     undelivered: list[dict[str, str]] = Field(default_factory=list)
-    """Что ещё не дошло до ядра и будет повторено: ``[{"what": "outcome", "message"}]``."""
+    """What has not reached the core yet and will be retried: ``[{"what": "outcome", "message"}]``."""
     outcome_not_sent: str | None = None
-    """Только PASSED_UNSCREENED: исход в ядро не шлётся — ядро платежа не видело или решения по нему нет."""
+    """PASSED_UNSCREENED only: no outcome is sent to the core — it never saw the payment or has no decision on it."""
 
 
 class UnscreenedItem(BaseModel):
-    """Строка списка «пропущено без проверки» для оператора. Открытого IBAN нет."""
+    """A row of the operator's "passed unscreened" list. No plain IBAN."""
 
     payment_id: str
     customer_id: str
@@ -209,15 +209,15 @@ class UnscreenedItem(BaseModel):
     outcome_reported: bool
     outcome_error: str | None = None
     undelivered: bool
-    """Исход EXECUTED ещё не доставлен в ядро (повтор при обращении или POST /v1/payments/expire-due)."""
+    """The EXECUTED outcome has not reached the core yet (retried on access or by POST /v1/payments/expire-due)."""
     outcome_not_sent: str | None = None
-    """Исход в ядро не шлётся: ядро платежа не видело или решения по нему нет (не ошибка, без повтора)."""
+    """No outcome is sent to the core: it never saw the payment or has no decision on it (not an error, no retry)."""
 
 
 NOT_SENT_NEVER_SAW = "not sent: core never saw this payment"
 NOT_SENT_NO_DECISION = "not sent: core has no decision for this payment"
 _NEVER_SAW = frozenset({"core_unavailable", "core_not_ready"})
-"""Причины, при которых запрос решения до ядра не дошёл или ядро его не приняло: исход слать некуда."""
+"""Reasons the decision request never reached the core or the core did not accept it: no one to send the outcome to."""
 
 _OUTCOME_PENDING = "EXECUTED outcome not delivered to core: retried on the next access to the payment or POST /v1/payments/expire-due"
 
@@ -244,7 +244,7 @@ def _unscreened_item(u: UnscreenedPayment) -> UnscreenedItem:
 
 
 class PaymentCard(BaseModel):
-    """Платёж в карточке оператора (GET /v1/cases/{id}): структурированные поля, без открытого IBAN."""
+    """Payment on the operator's case card (GET /v1/cases/{id}): structured fields, no plain IBAN."""
 
     payment_id: str
     decision_id: str
@@ -256,7 +256,7 @@ class PaymentCard(BaseModel):
     creditor_name: str | None = None
     creditor_country: str | None = None
     creditor_iban_masked: str | None = None
-    """«•••• 1234», только если ядро вернуло последние 4 символа IBAN."""
+    """Masked as "•••• 1234", only if the core returned the last 4 IBAN characters."""
     status: PaymentStatus
     core_decision: PaymentAction
     applied_action: PaymentAction
@@ -264,7 +264,7 @@ class PaymentCard(BaseModel):
     risk_score: float
     scam_type_guess: ScamTypeGuess
     reasons: list[Reason] = Field(default_factory=list)
-    """Причины ядра: код, вес, текст."""
+    """Core reasons: code, weight, text."""
     flow_id: FlowId | None = None
     questions: list[ClientQuestion] = Field(default_factory=list)
     answers: list[ChallengeAnswer] = Field(default_factory=list)
@@ -272,7 +272,7 @@ class PaymentCard(BaseModel):
     expires_at: datetime | None = None
     released_by_operator: bool = False
     notify_trusted_contact: bool = False
-    """Ядро рекомендует связаться с доверенным лицом клиента; guard сам никого не уведомляет."""
+    """The core recommends contacting the customer's trusted person; guard itself notifies no one."""
     history: list[PaymentEvent] = Field(default_factory=list)
     final_at: datetime | None = None
     outcome_reported: bool | None = None
@@ -317,31 +317,31 @@ def _view(p: StoppedPayment, now: datetime) -> PaymentView:
 
 
 # ---------------------------------------------------------------------------
-# Связь с ядром
+# Link to the core
 # ---------------------------------------------------------------------------
 
 
 @dataclass
 class CoreLink:
-    """Состояние связи с ядром (в памяти процесса) для /healthz: по последнему вызову ядра и по пробе
-    GET /readyz из /healthz (не чаще раза в PROBE_TTL_S)."""
+    """Core link state (in process memory) for /healthz: from the latest core call and from the
+    GET /readyz probe made by /healthz (at most once per PROBE_TTL_S)."""
 
     state: Literal["unknown", "ok", "core_unavailable", "core_not_ready", "core_timeout"] = "unknown"
     at: datetime | None = None
     since: datetime | None = None
-    """С какого момента держится текущее состояние."""
+    """Since when the current state has held."""
     error: str = ""
 
 
 class _TrackedCore:
-    """Клиент ядра, который отмечает исход каждого вызова в CoreLink. 4xx — ядро ответило: связь есть."""
+    """Core client that records the result of each call in CoreLink. 4xx means the core answered: the link is up."""
 
     def __init__(self, core: CoreClient, link: CoreLink, clock: Clock) -> None:
         self._core, self._link, self._clock = core, link, clock
 
     def mark(self, state: str, error: str = "", decides: bool = True) -> None:
         if state == "ok" and not decides and self._link.state == "core_not_ready":
-            return  # ядро отвечает, но решений по-прежнему не принимает: это знает только решение
+            return  # the core answers but still does not take decisions: only the decision knows that
         now = self._clock()
         if state != self._link.state:
             self._link.since = now
@@ -375,11 +375,11 @@ class _TrackedCore:
         self._run(False, self._core.add_watchlist, entry)
 
     def challenge_info(self, flow_id: FlowId) -> Any:
-        return self._core.challenge_info(flow_id)  # ошибки не поднимает: состояние связи не меняет
+        return self._core.challenge_info(flow_id)  # raises no errors: does not change the link state
 
 
 # ---------------------------------------------------------------------------
-# Сервис: операции поверх пакетов
+# Service: operations on top of the packages
 # ---------------------------------------------------------------------------
 
 
@@ -394,17 +394,17 @@ class GuardService:
         self._probed_at: datetime | None = None
         self.policy = rt.settings.policy
         self.unscreened_since_start = 0
-        """Сколько платежей пропущено без проверки с момента старта процесса."""
+        """How many payments passed unscreened since the process started."""
         self.last_mode: str | None = None
-        """Режим (SHADOW/LIVE) последнего решения ядра, которое видел guard; в памяти процесса."""
+        """Mode (SHADOW/LIVE) of the latest core decision guard has seen; in process memory."""
         self.last_mode_at: datetime | None = None
 
     def now(self) -> datetime:
         return self.rt.clock()
 
     def probe_core(self) -> None:
-        """Проба ядра для /healthz: не чаще раза в PROBE_TTL_S, без блокировки хранилища. Пока идёт
-        чужая проба, отдаётся последнее известное состояние (запрос не ждёт)."""
+        """Core probe for /healthz: at most once per PROBE_TTL_S, without locking the store. While another
+        probe is running, the last known state is returned (the request does not wait)."""
         probe = self.rt.probe
         if probe is None:
             return
@@ -417,24 +417,24 @@ class GuardService:
             self._probed_at = now
             try:
                 state, error = probe()
-            except Exception as e:  # проба не должна ронять /healthz
+            except Exception as e:  # the probe must not bring down /healthz
                 state, error = "core_unavailable", f"core probe: {e.__class__.__name__}"
-            self._tracked.mark(state, error)  # readyz 200 — ядро решения принимает: снимает core_not_ready
+            self._tracked.mark(state, error)  # readyz 200 — the core takes decisions: clears core_not_ready
         finally:
             self._probe_lock.release()
 
     def _saw_mode(self, mode: str) -> None:
         self.last_mode, self.last_mode_at = mode, self.now()
 
-    # --- платёж: загрузка с ленивым истечением и досылкой исхода -------------
+    # --- payment: loading with lazy expiry and outcome redelivery -------------
     #
-    # Хранилище — один процесс, transaction() без отката (README, «Хранилище»). Поэтому порядок записей:
-    #   * платёж пишется раньше своего кейса (номер кейса заранее в case_ids): сбой между записями даёт
-    #     платёж со ссылкой на несуществующий кейс, а не кейс без платежа; _settle при следующем обращении
-    #     (или POST /v1/payments/expire-due) создаёт кейс с этим номером;
-    #   * resolve: ядро → решение закреплено в кейсе (sent.decision) → платёж (событие с case_id) →
-    #     кейс HOLD, если нужен → журнал → кейс RESOLVED. Повтор после сбоя видит по case_id в истории
-    #     платежа, что решение уже применено, и доделывает остальное.
+    # The store is single-process, transaction() has no rollback (README, "Storage"). Hence the write order:
+    #   * a payment is written before its case (case number reserved in case_ids): a failure between writes
+    #     leaves a payment referencing a missing case, not a case without a payment; _settle on the next access
+    #     (or POST /v1/payments/expire-due) creates the case with that number;
+    #   * resolve: core → decision pinned to the case (sent.decision) → payment (event with case_id) →
+    #     case HOLD if needed → log → case RESOLVED. A retry after a failure sees from the case_id in the
+    #     payment history that the decision is already applied, and finishes the rest.
 
     def _load(self, payment_id: str) -> StoppedPayment:
         p = self.store.get_payment(payment_id)
@@ -446,7 +446,7 @@ class GuardService:
         return self._settle(p)
 
     def _settle(self, p: StoppedPayment) -> StoppedPayment:
-        """Истечение срока, закрытие кейсов отменённого или истёкшего платежа, кейс для HOLD, досылка исхода."""
+        """Deadline expiry, closing cases of a cancelled or expired payment, a case for HOLD, outcome redelivery."""
         p, changed = lifecycle.expire_if_due(p, self.now())
         if changed:
             log.info("payment %s: expired", p.payment_id)
@@ -457,8 +457,8 @@ class GuardService:
         return self._report(p)
 
     def _report(self, p: StoppedPayment) -> StoppedPayment:
-        """Сообщить ядру исход завершённого платежа. Ядро недоступно — повтор при следующем обращении
-        или POST /v1/payments/expire-due. Ядро отклонило (4xx) — отдельное состояние и запись в журнал."""
+        """Report a finished payment's outcome to the core. Core unavailable → retried on the next access
+        or by POST /v1/payments/expire-due. Core rejected it (4xx) → a separate state and a log entry."""
         if not lifecycle.needs_outcome(p):
             return p
         assert p.final is not None and p.final_at is not None
@@ -480,14 +480,14 @@ class GuardService:
         return p
 
     def _report_unscreened(self, u: UnscreenedPayment) -> UnscreenedPayment:
-        """Исход EXECUTED пропущенного без проверки платежа — в ядро, только после таймаута (ядро могло
-        принять решение): при core_unavailable / core_not_ready ядро платежа не видело и исход не шлётся
-        (``outcome_not_sent``). Ядро всё ещё недоступно — отметка остаётся (``undelivered``), повтор при
-        следующем обращении или expire-due; 404 — у ядра решения нет, исход не шлётся, это не ошибка;
-        прочие 4xx — как у остановленных: ``outcome_rejected`` и запись core_rejected в журнале, без повтора."""
+        """EXECUTED outcome of an unscreened payment goes to the core only after a timeout (the core may have
+        taken a decision): on core_unavailable / core_not_ready the core never saw the payment and no outcome is sent
+        (``outcome_not_sent``). Core still unavailable → the mark stays (``undelivered``), retried on the
+        next access or expire-due; 404 → the core has no decision, no outcome is sent, this is not an error;
+        other 4xx → as for stopped payments: ``outcome_rejected`` and a core_rejected log entry, no retry."""
         if not u.outcome_pending:
             return u
-        if u.unscreened_reason in _NEVER_SAW:  # записи до этой правки: исход тогда ещё пытались слать
+        if u.unscreened_reason in _NEVER_SAW:  # records from before this change: back then the outcome was still sent
             u = u.model_copy(update={"outcome_not_sent": NOT_SENT_NEVER_SAW})
             self.store.put_unscreened(u)
             return u
@@ -515,9 +515,9 @@ class GuardService:
         return u
 
     def _pass_unscreened(self, req: PaymentRequest, fp: str, e: CoreUnavailable) -> PaymentView:
-        """Fail-open: ядро не дало решения — платёж проходит без проверки. Запись, журнал, счётчик;
-        кейса нет. Ядро платежа не видело (core_unavailable, core_not_ready) — исход не шлётся вовсе;
-        после таймаута — позже (банк уже ждал GUARD_CORE_TIMEOUT_S): ядро могло успеть решить."""
+        """Fail-open: the core gave no decision, so the payment passes unscreened. Record, log, counter;
+        no case. The core never saw the payment (core_unavailable, core_not_ready) → no outcome is ever sent;
+        after a timeout → sent later (the bank already waited GUARD_CORE_TIMEOUT_S): the core may have decided."""
         now = self.now()
         u = UnscreenedPayment(
             payment_id=req.payment_id, customer_id=req.customer_id, debtor_account_id=req.debtor_account_id,
@@ -541,8 +541,8 @@ class GuardService:
                     "undelivered": len(self.store.undelivered_unscreened())}
 
     def _open_case(self, kind: CaseKind, p: StoppedPayment) -> StoppedPayment:
-        """Новый кейс по платежу: сначала платёж с номером кейса, затем кейс. Номер из case_ids, по
-        которому кейса нет (сбой между записями), используется повторно."""
+        """New case for a payment: first the payment with the case number, then the case. A number from case_ids
+        with no case behind it (failure between writes) is reused."""
         missing = next((cid for cid in p.case_ids if cid != p.review_case_id and self.store.get_case(cid) is None),
                        None)
         cid = missing or self.store.next_case_id()
@@ -555,9 +555,9 @@ class GuardService:
 
     def _ensure_hold_case(self, p: StoppedPayment, exclude: str | None = None,
                           kind: CaseKind | None = None) -> StoppedPayment:
-        """Платёж в HOLD всегда в очереди: есть открытый кейс PAYMENT_HOLD или ALARMING_ANSWER (кроме
-        ``exclude`` — кейса, который сейчас решается). Нет — создаётся (``kind``, иначе по последнему
-        событию: тревожный ответ → ALARMING_ANSWER, остальное → PAYMENT_HOLD)."""
+        """A HOLD payment is always queued: it has an open PAYMENT_HOLD or ALARMING_ANSWER case (other than
+        ``exclude`` — the case being resolved right now). If not, one is created (``kind``, otherwise by the last
+        event: alarming answer → ALARMING_ANSWER, anything else → PAYMENT_HOLD)."""
         if p.final is not None or p.action != PaymentAction.HOLD:
             return p
         hold_kinds = (CaseKind.PAYMENT_HOLD, CaseKind.ALARMING_ANSWER)
@@ -581,13 +581,13 @@ class GuardService:
             log.info("case %s closed: %s", c.case_id, reason)
 
     def _fingerprint(self, req: PaymentRequest) -> str:
-        """Отпечаток тела запроса банка. HMAC (ключ — ключ банка), чтобы по отпечатку на диске нельзя
-        было перебором восстановить IBAN."""
+        """Fingerprint of the bank's request body. HMAC (keyed with the bank key), so the IBAN cannot be
+        brute-forced back from the fingerprint on disk."""
         body = json.dumps(req.model_dump(mode="json"), sort_keys=True, separators=(",", ":"), ensure_ascii=False)
         key = (self.rt.settings.bank_key or "guard-no-auth").encode()
         return hmac.new(key, body.encode(), hashlib.sha256).hexdigest()
 
-    # --- банк ------------------------------------------------------------------
+    # --- bank ------------------------------------------------------------------
     def create_payment(self, req: PaymentRequest) -> PaymentView | dict[str, Any]:
         with self.store.transaction():
             fp = self._fingerprint(req)
@@ -598,7 +598,7 @@ class GuardService:
                 if prev.request_fingerprint is not None and not hmac.compare_digest(prev.request_fingerprint, fp):
                     raise Conflict(f"payment_id {req.payment_id} already used with a different request body: "
                                    "account details, amount or other fields differ; a new payment needs a new payment_id")
-                if unscreened is not None:  # уже пропущен и исполняется банком: повтор отдаёт то же
+                if unscreened is not None:  # already passed and being executed by the bank: a retry returns the same
                     return _unscreened_view(self._report_unscreened(unscreened))
                 p = self._load(req.payment_id)
                 return _view(p, self.now())
@@ -612,7 +612,7 @@ class GuardService:
                 return self._pass_unscreened(req, fp, e)
             d = core.decision
             self._saw_mode(d.mode.value)
-            # Запасной путь: вопросы и срок из конфигурации решений, если их нет в ответе ядра
+            # Fallback: questions and deadline from the decision config if the core response lacks them
             no_ttl = core.applied_action == PaymentAction.CHALLENGE and core.expires_at is None \
                 and core.expires_after_minutes is None
             need_info = d.action.flow_id is not None and lifecycle.is_stopping(core.applied_action) \
@@ -628,7 +628,7 @@ class GuardService:
                     "passes": True, "show": {"warning": False, "reasons": [], "questions": []},
                 }
             p = p.model_copy(update={"request_fingerprint": fp})
-            p = self._ensure_hold_case(p)  # HOLD: платёж с номером кейса, затем кейс
+            p = self._ensure_hold_case(p)  # HOLD: the payment with the case number, then the case
             self.store.put_payment(p)
             log.info("payment %s: %s", p.payment_id, p.action.value)
             return _view(p, now)
@@ -671,7 +671,7 @@ class GuardService:
             p = self._load(payment_id)
             p = lifecycle.cancel(p, self.now())
             self.store.put_payment(p)
-            p = self._settle(p)  # закрыть кейсы платежа и сообщить исход
+            p = self._settle(p)  # close the payment's cases and report the outcome
             return _view(p, self.now())
 
     def review_request(self, payment_id: str) -> dict[str, Any]:
@@ -689,12 +689,12 @@ class GuardService:
             if created:
                 ids = p.case_ids if case.case_id in p.case_ids else [*p.case_ids, case.case_id]
                 p = p.model_copy(update={"review_case_id": case.case_id, "case_ids": ids, "updated_at": now})
-                self.store.put_payment(p)  # сначала платёж, затем кейс
+                self.store.put_payment(p)  # payment first, then the case
                 self.store.put_case(case)
                 log.info("case %s: customer asks to speed up the pause %s", case.case_id, payment_id)
             return {"case_id": case.case_id, "created": created, "payment": _view(p, now)}
 
-    # --- оператор ----------------------------------------------------------------
+    # --- operator ----------------------------------------------------------------
     def _case(self, case_id: str) -> Case:
         c = self.store.get_case(case_id)
         if c is None:
@@ -713,7 +713,7 @@ class GuardService:
             payment = card = None
             if c.payment_id is not None and self.store.get_payment(c.payment_id) is not None:
                 p = self._load(c.payment_id)
-                c = self._case(case_id)  # _load мог закрыть кейс (платёж отменён или истёк)
+                c = self._case(case_id)  # _load may have closed the case (payment cancelled or expired)
                 payment, card = _view(p, self.now()), _card(p, self.now())
             return {"case": c, "payment": payment, "card": card}
 
@@ -735,8 +735,8 @@ class GuardService:
             return c
 
     def expire_due(self, operator: str) -> dict[str, Any]:
-        """Маршрут оператора (или планировщика снаружи): зафиксировать истёкшие сроки, закрыть их кейсы,
-        создать недостающие кейсы HOLD и дослать недоставленные исходы. Фоновых потоков нет."""
+        """Operator route (or an external scheduler): record expired deadlines, close their cases,
+        create missing HOLD cases and redeliver undelivered outcomes. There are no background threads."""
         with self.store.transaction():
             out: dict[str, list[str]] = {"expired": [], "reported": [], "rejected": [], "pending": [],
                                          "not_sent": [], "cases_opened": []}
@@ -771,9 +771,10 @@ class GuardService:
             return out
 
     def _send(self, case: Case, fx: ResolutionEffects, decision: OperatorDecision, now: datetime) -> Case:
-        """Метка и запись watchlist в ядро, каждая не больше одного раза на кейс: после каждой
-        доставки кейс сохраняется с отметкой (``case.sent``), повтор после сбоя шлёт только недошедшее.
-        Метка ушла, а watchlist ядро отклонило (4xx) — отказ записывается в кейс и журнал, кейс решается."""
+        """Label and watchlist entry to the core, each at most once per case: after each
+        delivery the case is saved with a mark (``case.sent``), so a retry after a failure sends only what is missing.
+        Label sent but the core rejected the watchlist entry (4xx) → the rejection is recorded in the case and
+        the log, and the case is resolved."""
         sent = case.sent
         if sent.decision is not None and sent.decision != decision:
             raise Conflict(f"decision {sent.decision.value} has already been sent to core for case {case.case_id}; "
@@ -788,7 +789,7 @@ class GuardService:
                 self.core.add_watchlist(fx.watchlist)
             except CoreRejected as e:
                 if sent.label_at is None:
-                    raise  # ничего не ушло: оператор может выбрать другое решение
+                    raise  # nothing was sent: the operator may choose another decision
                 sent = sent.model_copy(update={"decision": decision, "watchlist_rejected": str(e)[:500],
                                                "watchlist_rejected_at": now})
                 case = case.model_copy(update={"sent": sent})
@@ -804,7 +805,7 @@ class GuardService:
 
     @staticmethod
     def _check_same_state(case: Case, payment: StoppedPayment) -> None:
-        """Решение кейса применяется только к тому состоянию платежа, в котором кейс открыт."""
+        """A case decision applies only to the payment state in which the case was opened."""
         if case.payment_action is None or payment.action == case.payment_action:
             return
         others = [c for c in payment.case_ids if c != case.case_id]
@@ -821,7 +822,7 @@ class GuardService:
             payment: StoppedPayment | None = None
             if case.payment_id is not None and self.store.get_payment(case.payment_id) is not None:
                 payment = self._load(case.payment_id)
-                case = self._case(case_id)  # _load мог закрыть кейс
+                case = self._case(case_id)  # _load may have closed the case
             now = self.now()
             fx = case_ops.effects(case, body.decision, now, body.scam_type)
             takeover_from = case_ops.check_operator(case, operator, body.takeover)
@@ -837,8 +838,8 @@ class GuardService:
                     self._check_same_state(case, payment)
                     new_payment = lifecycle.apply_operator(payment, fx.payment_op, self.policy, now, operator,
                                                            case_id)
-            # Сначала ядро: если оно недоступно, кейс и платёж не меняются и оператор повторит.
-            # Ошибка не выходит из transaction(): отметки о доставленном должны сохраниться.
+            # Core first: if it is unavailable, the case and payment stay unchanged and the operator retries.
+            # The error does not leave transaction(): the delivered marks must be saved.
             try:
                 case = self._send(case, fx, body.decision, now)
             except (CoreUnavailable, CoreRejected) as e:
@@ -853,7 +854,7 @@ class GuardService:
                         payment: StoppedPayment | None, new_payment: StoppedPayment | None,
                         fx: ResolutionEffects, now: datetime) -> dict[str, Any]:
         case_id = case.case_id
-        if case.sent.decision is None:  # решение закреплено за кейсом до изменения платежа
+        if case.sent.decision is None:  # the decision is pinned to the case before the payment changes
             case = case.model_copy(update={"sent": case.sent.model_copy(update={"decision": body.decision})})
             self.store.put_case(case)
         if new_payment is not None:
@@ -882,7 +883,7 @@ class GuardService:
 
 
 # ---------------------------------------------------------------------------
-# Приложение
+# Application
 # ---------------------------------------------------------------------------
 
 
@@ -897,8 +898,8 @@ def _check_id(value: str, what: str) -> str:
 
 
 def create_app(runtime: Runtime | None = None) -> FastAPI:
-    """Без ``runtime`` настройки читаются из окружения при старте (без ключей и без
-    GUARD_ALLOW_NO_AUTH=1 — RuntimeError, процесс не стартует)."""
+    """Without ``runtime``, settings are read from the environment at startup (without keys and without
+    GUARD_ALLOW_NO_AUTH=1 → RuntimeError, the process does not start)."""
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -956,7 +957,7 @@ def create_app(runtime: Runtime | None = None) -> FastAPI:
 
     @app.exception_handler(RequestValidationError)
     async def _validation(_: Request, exc: RequestValidationError) -> JSONResponse:
-        # Без значений полей: в теле платежа есть IBAN
+        # No field values: the payment body contains an IBAN
         details = [{"loc": list(e.get("loc", [])), "msg": e.get("msg", "")} for e in exc.errors()]
         return JSONResponse(status_code=422, content={"error": "validation", "message": "request body does not match the schema",
                                                       "details": details})
@@ -985,7 +986,7 @@ def create_app(runtime: Runtime | None = None) -> FastAPI:
                 if link is not None else None,
                 "unscreened_since_start": svc.unscreened_since_start if svc is not None else 0}
 
-    # --- банк ----------------------------------------------------------------
+    # --- bank ----------------------------------------------------------------
     @app.post("/v1/payments")
     def create_payment(req: PaymentRequest, svc: Bank) -> Any:
         _check_id(req.payment_id, "payment_id")
@@ -995,7 +996,7 @@ def create_app(runtime: Runtime | None = None) -> FastAPI:
 
     @app.post("/v1/payments/expire-due")
     def expire_due(svc: Op, who: OpName) -> dict[str, Any]:
-        """Оператор: зафиксировать истёкшие сроки и дослать исходы (вызывать по расписанию снаружи)."""
+        """Operator: record expired deadlines and redeliver outcomes (call on an external schedule)."""
         return svc.expire_due(who)
 
     @app.get("/v1/payments/unscreened")
@@ -1004,8 +1005,8 @@ def create_app(runtime: Runtime | None = None) -> FastAPI:
         offset: Annotated[int, Query(ge=0)] = 0,
         limit: Annotated[int, Query(ge=1, le=200)] = 50,
     ) -> dict[str, Any]:
-        """Оператор: платежи, пропущенные без проверки (ядро не ответило), новые первыми. ``total`` —
-        всего в хранилище, ``since_start`` — с момента старта процесса, ``undelivered`` — исход ещё не в ядре."""
+        """Operator: payments that passed unscreened (the core did not answer), newest first. ``total`` —
+        all in the store, ``since_start`` — since the process started, ``undelivered`` — outcome not yet in the core."""
         return svc.list_unscreened(offset, limit)
 
     @app.get("/v1/payments/{payment_id}", response_model=PaymentView)
@@ -1028,7 +1029,7 @@ def create_app(runtime: Runtime | None = None) -> FastAPI:
     def review_request(payment_id: str, svc: Bank) -> dict[str, Any]:
         return svc.review_request(_check_id(payment_id, "payment_id"))
 
-    # --- оператор --------------------------------------------------------------
+    # --- operator --------------------------------------------------------------
     @app.get("/v1/cases", response_model=Page[Case])
     def list_cases(
         svc: Op,

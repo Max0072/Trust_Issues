@@ -1,4 +1,4 @@
-# Trust Issues — образ ядра (ti). Данных и моделей в образе нет: они в томе TI_DATA_DIR.
+# Trust Issues core (ti) image. The image holds no data or models: they live in the TI_DATA_DIR volume.
 FROM python:3.12-slim
 
 COPY --from=ghcr.io/astral-sh/uv:0.9 /uv /usr/local/bin/uv
@@ -14,11 +14,11 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-# Зависимости строго по uv.lock (слой кешируется, пока lock не меняется)
+# Dependencies strictly from uv.lock (the layer is cached until the lock changes)
 COPY pyproject.toml uv.lock ./
 RUN uv sync --frozen --no-dev --no-install-project
 
-# Код (contracts/ — JSON Schema, README.md — readme пакета)
+# Code (contracts/ is the JSON Schema, README.md is the package readme)
 COPY src ./src
 COPY contracts ./contracts
 COPY README.md ./README.md
@@ -27,9 +27,9 @@ RUN uv sync --frozen --no-dev \
     && mkdir -p /data && chown ti:ti /data
 
 ENV PATH="/app/.venv/bin:$PATH"
-# По умолчанию — от ti. Том /data часто принадлежит root: если каталог недоступен
-# для записи, entrypoint пишет понятную причину и выходит с кодом 78. Запущенный от root,
-# entrypoint делает chown /data и понижает права до ti.
+# Runs as ti by default. The /data volume is often owned by root: if the directory is not
+# writable, the entrypoint prints a clear reason and exits with code 78. When started as root,
+# the entrypoint chowns /data and drops privileges to ti.
 USER ti
 EXPOSE 8000
 

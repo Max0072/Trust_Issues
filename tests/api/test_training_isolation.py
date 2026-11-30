@@ -1,8 +1,8 @@
-"""Из работы в обучение автоматически ничего не идёт.
+"""Nothing flows from serving into training automatically.
 
-Метки (POST /v1/serving/labels) и исходы платежей (POST /v1/serving/payments/{id}/outcome) из работы попадают только в
-историю движка (SERVING), но не в актуальный датасет обучения и не в счёт «новых меток» автозапуска.
-Перенос — человеком: `ti datasets export-serving` → проверка → commit как TRAINING.
+Labels (POST /v1/serving/labels) and payment outcomes (POST /v1/serving/payments/{id}/outcome) from serving go only
+into the engine history (SERVING), not into the current training dataset and not into the auto-run's "new labels" count.
+The transfer is done by a human: `ti datasets export-serving` → review → commit as TRAINING.
 """
 
 from __future__ import annotations
@@ -47,7 +47,7 @@ def _training_view(s: Settings) -> tuple[str, dict[str, int], set[tuple[Any, ...
 
 
 def _work_label(s: Settings) -> LabelRow:
-    """Метка FRAUD по платежу обучающих данных, которой там нет."""
+    """A FRAUD label for a training-data payment that is not present there."""
     ds = pipeline.current_dataset_id(s)
     d = paths.dataset_dir(ds, s.data_root)
     labelled = {r.subject_id for r in read_labels(d / "labels.parquet") if r.source != LabelSource.MATURATION}
@@ -69,14 +69,14 @@ def test_work_labels_and_outcomes_do_not_reach_training(ready_client: TestClient
     r = ready_client.post(f"/v1/serving/payments/{body['payment_id']}/outcome", headers=DATA,
                           json={"outcome": "EXECUTED", "occurred_at": body["requested_at"]})
     assert r.status_code == 200, r.text
-    assert list(paths.events_dir(released.data_root).rglob("*.parquet"))  # исход записан в хранилище событий
+    assert list(paths.events_dir(released.data_root).rglob("*.parquet"))  # the outcome is written to the event store
 
     after = _training_view(released)
-    assert after == before  # та же версия, те же строки и метки
+    assert after == before  # the same version, the same rows and labels
     key = (label.subject_type, label.subject_id, label.label, label.known_at)
     assert key not in after[2]
 
-    # история движка (SERVING) метку и исход видит
+    # the engine history (SERVING) sees the label and the outcome
     serving = pipeline.serving_dataset_id(released)
     assert serving is not None and serving != serving_before
     sd = paths.dataset_dir(serving, released.data_root)
@@ -102,7 +102,7 @@ def test_retrain_counts_only_training_versions(ready_client: TestClient, release
     assert ready_client.put("/v1/settings/retraining-policy", json={"min_new_labels": 1},
                             headers=ADMIN).status_code == 200
 
-    # метка из работы: не новая метка обучения, автозапуска нет
+    # a serving label is not a new training label; no auto-run
     label = _work_label(released)
     assert ready_client.post("/v1/serving/labels", headers=DATA,
                              json={"labels": [label.model_dump(mode="json")]}).status_code == 201
@@ -110,7 +110,7 @@ def test_retrain_counts_only_training_versions(ready_client: TestClient, release
     assert svc.storage.state.get(STATE_KEY)["last_report"]["new_labels"] == 0
     assert not any("labels" in x for x in chk.reasons) and calls == []
 
-    # человек переносит проверенные данные работы в обучение: export-serving → commit TRAINING
+    # a human moves reviewed serving data into training: export-serving → commit TRAINING
     out = tmp_path / "reviewed"
     exp = export_serving(released, out)
     assert exp.rows.get("labels", 0) > 0 and (out / "payments.parquet").exists()
@@ -119,7 +119,7 @@ def test_retrain_counts_only_training_versions(ready_client: TestClient, release
     assert read_dataset_manifest(paths.dataset_dir(ds, released.data_root)).purpose == DatasetPurpose.TRAINING
 
     key = (label.subject_type, label.subject_id, label.label, label.known_at)
-    assert key in _training_view(released)[2]  # теперь метка — в обучающих данных
+    assert key in _training_view(released)[2]  # now the label is in the training data
     chk, calls = _check(svc, monkeypatch)
     assert svc.storage.state.get(STATE_KEY)["last_report"]["new_labels"] >= 1
     assert any("labels" in x for x in chk.reasons) and calls == ["monitoring"]

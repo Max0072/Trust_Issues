@@ -1,4 +1,4 @@
-"""Дропы и схемы мошенничества (data-spec «Сценарии мошенничества», «Признаки дропа»)."""
+"""Mules and fraud schemes (data-spec "Fraud scenarios", "Mule indicators")."""
 
 from __future__ import annotations
 
@@ -23,8 +23,8 @@ class MulePlan:
     a0: np.ndarray
     a1: np.ndarray
     new_account: np.ndarray
-    aml_t: np.ndarray  # момент алерта AML (inf — AML не заметит)
-    scenario: np.ndarray = field(default_factory=lambda: np.zeros(0, object))  # возраст счёта при вербовке
+    aml_t: np.ndarray  # AML alert moment (inf means AML will not notice)
+    scenario: np.ndarray = field(default_factory=lambda: np.zeros(0, object))  # account age at recruitment
     detect_t: np.ndarray = field(default_factory=lambda: np.zeros(0))
     review_lag: np.ndarray = field(default_factory=lambda: np.zeros(0))
     by_aml: np.ndarray = field(default_factory=lambda: np.zeros(0, bool))
@@ -44,16 +44,16 @@ class Case:
     last_t: int = 0
 
 
-# --- Дропы --------------------------------------------------------------------
+# --- Mules --------------------------------------------------------------------
 
 
-TENURE_DAYS = {  # сценарий → (мин, макс) дней от открытия счёта до начала активности дропа
+TENURE_DAYS = {  # scenario → (min, max) days from account opening to the start of mule activity
     "recent_3_6m": (90, 180), "recent_6_12m": (180, 365), "old_1_2y": (365, 730), "old_2y_plus": (730, 365 * 12),
 }
 
 
 def mule_weights(w: World, idx: np.ndarray) -> np.ndarray:
-    """Вес клиента в выборе дропа: доля его возрастной полосы среди дропов / её доля в пуле (×студент)."""
+    """Customer weight when picking mules: their age band's share among mules / its share in the pool (×student)."""
     mp = w.params.mules
     age = w.age[idx]
     band = np.full(len(idx), -1)
@@ -65,13 +65,13 @@ def mule_weights(w: World, idx: np.ndarray) -> np.ndarray:
     wt = np.zeros(len(idx))
     for j, key in enumerate(keys):
         m = band == j
-        if m.any():  # множитель студентов — только внутри полосы, доля полосы сохраняется
+        if m.any():  # the student multiplier applies only within the band; the band's share is preserved
             wt[m] = mp.age_band_shares[key] * mult[m] / mult[m].sum()
     return wt
 
 
 def plan_mules(w: World) -> MulePlan:
-    """Выбрать дропов, окна активности и возраст счёта. Вызывается до честных операций: меняет даты открытия."""
+    """Pick mules, activity windows and account age. Called before honest operations: it changes opening dates."""
     mp = w.params.mules
     rng = stream(w.seed, "mules")
     pool = w.random_pool()
@@ -91,7 +91,7 @@ def plan_mules(w: World) -> MulePlan:
         c = int(cust[j])
         acc = int(w.cur_acc[c])
         if new[j]:
-            # счёт открыт под схему: клиент новый, денег на счёте почти нет
+            # account opened for the scheme: a new customer, almost no money in the account
             lead = int(rng.uniform(*mp.new_account_lead_days) * DAY)
             since = a0[j] - lead
             since -= since % DAY
@@ -106,13 +106,13 @@ def plan_mules(w: World) -> MulePlan:
                 w.acc_opened_t[int(w.sav_acc[c])] = int(since)
                 w.acc_init[int(w.sav_acc[c])] = 0.0
             continue
-        # существующий счёт, завербованный позже: возраст счёта на момент вербовки — по сценарию
+        # an existing account recruited later: account age at recruitment follows the scenario
         lo, hi = TENURE_DAYS[str(scen[j])]
         opened = int(a0[j] - rng.uniform(lo, hi) * DAY)
         opened -= opened % DAY
         w.acc_opened_t[acc] = opened
         if opened >= w.t0 or opened < w.since_t[c] or w.since_t[c] >= w.t0:
-            w.since_t[c] = opened  # клиент пришёл вместе с этим счётом
+            w.since_t[c] = opened  # the customer joined together with this account
         if w.sav_acc[c] >= 0 and w.acc_opened_t[int(w.sav_acc[c])] < w.since_t[c]:
             w.acc_opened_t[int(w.sav_acc[c])] = int(w.since_t[c])
         w.start_t[c] = max(int(w.since_t[c]), w.t0)
@@ -130,7 +130,7 @@ def plan_mules(w: World) -> MulePlan:
 
 
 def mule_devices(w: World, d: Devices, plan: MulePlan) -> None:
-    """Устройство, с которого выводят деньги: своё, новое или общее у кластера (дроповод)."""
+    """The device used to cash out: own, new, or shared within the cluster (mule herder)."""
     mp = w.params.mules
     rng = stream(w.seed, "mule-devices")
     k = len(plan.cust)
@@ -164,11 +164,11 @@ def mule_devices(w: World, d: Devices, plan: MulePlan) -> None:
     plan.device = dev
 
 
-# --- Схемы ----------------------------------------------------------------------
+# --- Schemes --------------------------------------------------------------------
 
 
 class Dest:
-    """Куда уходят деньги жертв: дропы BoC, внешние дропы, EMI, биржи, «брокеры»."""
+    """Where victims' money goes: BoC mules, external mules, EMIs, exchanges, "brokers"."""
 
     def __init__(self, w: World, plan: MulePlan, rng: np.random.Generator) -> None:
         self.w, self.plan, self.rng = w, plan, rng
@@ -193,7 +193,7 @@ class Dest:
         return -1
 
     def party(self, kind: str, t: int, name: str | None = None) -> tuple[int, int]:
-        """(контрагент, номер дропа BoC или -1)."""
+        """(counterparty, BoC mule index or -1)."""
         P, rng = self.w.parties, self.rng
         if kind == "boc_mule":
             act = self.active_mules(t)
@@ -287,7 +287,7 @@ def generate_fraud(w: World, ops: Ops, d: Devices, plan: MulePlan, supplier_link
         sp: Scheme = fp.schemes[sname]
         wt = np.array([sp.victim_weights.get(x, 0.0) for x in w.persona[pool]], float)
         wt = wt * np.where(w.prev_victim[pool], fp.previous_victim_multiplier, 1.0)
-        if sp.wealth_weight > 0:  # жертвы схем с крупными потерями — чаще люди со сбережениями
+        if sp.wealth_weight > 0:  # victims of high-loss schemes are more often people with savings
             wt = wt * np.where(np.asarray(w.sav_acc)[pool] >= 0, 1.0 + sp.wealth_weight, 1.0)
         if sname == "INVOICE":
             wt = wt * np.array([1.0 if supplier_links.get(int(c)) else 0.0 for c in pool])
@@ -322,7 +322,7 @@ def _case_ops(w: World, ops: Ops, d: Devices, dest: Dest, rng: np.random.Generat
     cur = int(w.cur_acc[v])
     sav = int(w.sav_acc[v])
     sname = case.scheme
-    # моменты платежей
+    # payment moments
     k = int(rng.integers(sp.payments[0], sp.payments[1] + 1))
     split = sname == "SAFE_ACCOUNT" and rng.random() < fp.split_share
     if split:
@@ -334,7 +334,7 @@ def _case_ops(w: World, ops: Ops, d: Devices, dest: Dest, rng: np.random.Generat
     else:
         span = rng.uniform(*sp.span_days) * DAY
         times = np.sort(t_c + np.concatenate([[0], rng.random(k - 1) * span])).astype(np.int64)
-    # часы: переносим момент в типичные для схемы часы
+    # hours: move the moment into the hours typical for the scheme
     lo_h, hi_h = sp.hours
     hrs = rng.uniform(lo_h, hi_h, k)
     if not split:
@@ -345,7 +345,7 @@ def _case_ops(w: World, ops: Ops, d: Devices, dest: Dest, rng: np.random.Generat
     if len(times) == 0:
         return
     k = len(times)
-    # суммы
+    # amounts
     amount = np.full(k, np.nan)
     share = np.full(k, np.nan)
     if sname == "SAFE_ACCOUNT":
@@ -369,7 +369,7 @@ def _case_ops(w: World, ops: Ops, d: Devices, dest: Dest, rng: np.random.Generat
         amount[:] = a0 * g ** np.arange(k) * rng.uniform(0.85, 1.15, k)
     rnd = rng.random(k) < sp.round_amount
     amount = np.where(rnd & ~np.isnan(amount), np.maximum(50, np.round(amount / 50) * 50), np.round(amount, 2))
-    # получатель
+    # payee
     dkind = pick(rng, sp.dest, 1)[0]
     payees = np.zeros(k, np.int64)
     mule_idx = np.full(k, -1, np.int64)
@@ -389,7 +389,7 @@ def _case_ops(w: World, ops: Ops, d: Devices, dest: Dest, rng: np.random.Generat
                 payees[j], mule_idx[j] = dest.party(dk, int(times[j]))
     case.mule_targets = sorted({int(x) for x in mule_idx if x >= 0})
     case.last_t = int(times[-1])
-    # канал, устройство, сессии
+    # channel, device, sessions
     web = (rng.random() < sp.web_share) and d.has_kind(v, WEB)
     channel = CH["WEB"] if web else CH["MOBILE"]
     dev = -1
@@ -405,7 +405,7 @@ def _case_ops(w: World, ops: Ops, d: Devices, dest: Dest, rng: np.random.Generat
     payee_mode = np.where(in_session, PAYEE_NEW_IN_SESSION, PAYEE_NEW_EARLIER)
     pasted = np.where(first_of_payee, (rng.random(k) < sp.iban_pasted).astype(int), 0)
     vop = np.array([vop_for(w, int(p), sp.vop, rng) for p in payees], np.int64)
-    # одно несовпадение VoP на получателя: дальше имя уже сохранено и совпадает
+    # one VoP mismatch per payee: after that the name is saved and matches
     for j in range(k):
         if not first_of_payee[j] and vop[j] in (VO["CLOSE_MATCH"], VO["NO_MATCH"]):
             vop[j] = VO["MATCH"]
@@ -414,12 +414,12 @@ def _case_ops(w: World, ops: Ops, d: Devices, dest: Dest, rng: np.random.Generat
     remote = (rng.random(k) < _p(sp.remote_access, scale)).astype(int)
     screen = (rng.random(k) < _p(sp.screen_sharing, scale)).astype(int)
     cancel = rng.random(k) < sp.cancel_by_victim
-    # фрод-скор банка: фрод-система ищет чужого в аккаунте и обманутого владельца почти не видит
+    # the bank's fraud score: the fraud system looks for a stranger in the account and barely sees a deceived owner
     avail = rng.random(k) < bs.available_share
     score = np.where(rng.random(k) < bs.fraud_zero_share, 0.0, rng.uniform(*bs.fraud_range, k))
     score = np.where(avail, np.round(score, 4), np.nan)
     login_lead = rng.uniform(2, 25, k) * MIN
-    # ключевые слова в назначении
+    # keywords in the payment reference
     kw = rng.random(k) < _p(sp.keyword, scale)
     remit: list[str | None] = []
     for j in range(k):
@@ -430,7 +430,7 @@ def _case_ops(w: World, ops: Ops, d: Devices, dest: Dest, rng: np.random.Generat
         else:
             opts = REMIT_PLAIN[sname]
             remit.append(opts[int(rng.integers(0, len(opts)))])
-    # подготовка: перевод сбережений, кредит, повышение лимита
+    # preparation: moving savings, a loan, raising the limit
     if sav >= 0 and rng.random() < _p(sp.savings_move, scale):
         j_big = int(np.nanargmax(np.where(np.isnan(amount), 1.0, amount)))
         tm = int(times[j_big] - rng.uniform(5 * MIN, 2 * DAY))
@@ -459,11 +459,11 @@ def _case_ops(w: World, ops: Ops, d: Devices, dest: Dest, rng: np.random.Generat
             cancel=cancel, bank_score=score, scheme=SC[sname], case=case.case_no, mule_idx=mule_idx)
 
 
-# --- Притоки и вывод у дропов ---------------------------------------------------------
+# --- Mule inflows and cash-outs -------------------------------------------------------
 
 
 def finalize_mule_detection(w: World, plan: MulePlan, cases: list[Case]) -> None:
-    """Когда дроп замечен: алерт AML или жалоба жертвы, заплатившей на него (по плановым моментам)."""
+    """When a mule is noticed: an AML alert or a complaint from a victim who paid to it (by the planned moments)."""
     mp = w.params.mules
     rng = stream(w.seed, "mule-detect")
     det = plan.aml_t.astype(float).copy()
@@ -482,9 +482,9 @@ def finalize_mule_detection(w: World, plan: MulePlan, cases: list[Case]) -> None
 
 
 def mule_flows(w: World, ops: Ops, d: Devices, plan: MulePlan, victim_inflows: list[tuple[int, int]]) -> None:
-    """Входящие от жертв других банков и быстрый вывод после каждого притока.
+    """Inflows from victims at other banks and a fast cash-out after each inflow.
 
-    victim_inflows — (номер дропа, момент) платежей жертв-клиентов BoC на дропа.
+    victim_inflows: (mule index, moment) of payments from BoC customer victims to the mule.
     """
     mp = w.params.mules
     rng = stream(w.seed, "mule-flows")
@@ -516,7 +516,7 @@ def mule_flows(w: World, ops: Ops, d: Devices, plan: MulePlan, victim_inflows: l
         ops.add("mule_ext_in", t=tt, src_party=senders, dst=int(plan.acc[m]), amount=amt, ptype=PT["SEPA_CT"],
                 cat=CT["TRANSFER"], remit=ops.remit(remit), ext_scheme=ext_s, mule_idx=m)
         inflows += [(m, int(x)) for x in tt]
-    # вывод: для каждого притока — через dwell минут большая часть остатка уходит дальше
+    # cash-out: for each inflow, after dwell minutes most of the balance moves on
     vasp = w.shared["vasp"]
     taken_chain: list[tuple[int, int]] = []
     queue = sorted(inflows, key=lambda x: (x[1], x[0]))
@@ -536,7 +536,7 @@ def mule_flows(w: World, ops: Ops, d: Devices, plan: MulePlan, victim_inflows: l
         dev = int(plan.device[m])
         share = float(rng.uniform(*mp.passthrough_share))
         if kind == "card":
-            # дебетовая карта: покупки (подарочные карты, крипта, товары) в течение часа
+            # debit card: purchases (gift cards, crypto, goods) within an hour
             n_c = int(rng.integers(1, 4))
             tw = t_out + np.cumsum(rng.uniform(2, 25, n_c) * MIN).astype(np.int64)
             ops.add("mule_card", t=tw, src=acc, dst_party=w.shared["acquirer"][int(rng.integers(0, 3))],

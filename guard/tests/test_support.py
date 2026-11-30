@@ -1,4 +1,4 @@
-"""guard.support: запрос «ускорить паузу» — только кейс, ничего не снимает."""
+"""guard.support: the "speed up the pause" request only creates a case and lifts nothing."""
 
 from __future__ import annotations
 

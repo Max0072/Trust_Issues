@@ -1,7 +1,7 @@
-"""Метрики готовых оценок модели на чужой таблице признаков (внешняя проверка, `ti models score`).
+"""Metrics of ready model scores on a foreign feature table (external check, `ti models score`).
 
-Оценки считает ti.models (слой сборки передаёт их сюда); здесь — только цель по тем же правилам,
-что в обучении (select_rows: созревание, label_event_time для модели 3), и метрики.
+Scores are computed by ti.models (the assembly layer passes them here); here only the target, by
+the same rules as in training (select_rows: maturity, label_event_time for model 3), and metrics.
 """
 
 from __future__ import annotations
@@ -19,10 +19,10 @@ from ti.training._metrics import binary_metrics, multiclass_metrics
 def evaluate_scores(
     table_dir: Path, name: ModelName, scored: pd.DataFrame, params: TrainingParams | None = None
 ) -> tuple[Metrics | None, int, list[str]]:
-    """``scored`` — выход ti.models.score_feature_table по той же таблице (тот же порядок строк):
-    BINARY — колонка ``probability``, MULTICLASS — ``proba_<class>``.
+    """``scored`` is the output of ti.models.score_feature_table on the same table (same row order):
+    BINARY — column ``probability``, MULTICLASS — ``proba_<class>``.
 
-    Возвращает (метрики или None, число строк с целью, заметки). Нет меток → (None, 0, причина).
+    Returns (metrics or None, number of rows with a target, notes). No labels → (None, 0, reason).
     """
     params = params or TrainingParams()
     manifest, df = read_feature_table(Path(table_dir))

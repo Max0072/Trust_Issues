@@ -1,14 +1,14 @@
-"""Watchlist: подтверждённые дропы и внешние IBAN, по которым слой решений ставит HOLD.
+"""Watchlist: confirmed mules and external IBANs for which the decision layer sets HOLD.
 
-Запись — хеш IBAN (``ih_…``) или счёт BoC; для сборных счетов бирж и EMI — связка
-«IBAN + reference» (правило срабатывает только на платёж с этим reference в назначении).
-Открытый IBAN хешируется при приёме и нигде не хранится.
+An entry is an IBAN hash (``ih_…``) or a BoC account; for pooled accounts of exchanges and EMIs,
+an "IBAN + reference" pair (the rule fires only on a payment with that reference in its
+description). A plain IBAN is hashed on intake and never stored.
 
-Модуль работает поверх ``WatchlistStore`` (ti.contracts.storage), который ему передаёт слой
-сборки; для записей по ``payment_id`` / ``decision_id`` хеш IBAN получателя берётся из журнала
-решений (``DecisionLogStore``) — guard открытый IBAN не хранит.
+The module works on top of ``WatchlistStore`` (ti.contracts.storage), passed in by the assembly
+layer; for entries by ``payment_id`` / ``decision_id`` the payee's IBAN hash is taken from the
+decision journal (``DecisionLogStore``) — guard does not store plain IBANs.
 
-Импортирует только ti.contracts.
+Imports only ti.contracts.
 """
 
 from __future__ import annotations
@@ -39,7 +39,7 @@ CASE_MARK = "case_id="
 
 
 class WatchlistError(ValueError):
-    """Запрос не может быть выполнен (нет решения по платежу, неверный хеш …): HTTP 400/404."""
+    """The request cannot be fulfilled (no decision for the payment, invalid hash …): HTTP 400/404."""
 
     def __init__(self, message: str, *, status: int = 400) -> None:
         super().__init__(message)
@@ -47,16 +47,16 @@ class WatchlistError(ValueError):
 
 
 class WatchlistAdd(BaseModel):
-    """Тело POST /v1/serving/watchlist: ровно один из субъектов и необязательные поля."""
+    """Body of POST /v1/serving/watchlist: exactly one of the subjects plus optional fields."""
 
     model_config = ConfigDict(extra="forbid")
 
     account_id: str | None = Field(default=None, max_length=128)
     iban: str | None = Field(default=None, max_length=64, repr=False)
-    """Открытый IBAN: хешируется при приёме, не хранится и не пишется в журнал."""
+    """Plain IBAN: hashed on intake, never stored or written to the log."""
     iban_hash: str | None = None
     payment_id: str | None = Field(default=None, max_length=128)
-    """Получатель решения по этому платежу (хеш IBAN — из журнала решений)."""
+    """The payee of the decision for this payment (IBAN hash taken from the decision journal)."""
     decision_id: str | None = Field(default=None, max_length=128)
     reference: str | None = Field(default=None, max_length=140)
     source: str = Field(default="api", max_length=64)
@@ -81,7 +81,7 @@ class WatchlistAdd(BaseModel):
 
 
 def normalize_reference(ref: str | None) -> str:
-    """Reference для сравнения: без пробелов по краям и лишних внутри, в верхнем регистре."""
+    """Reference for comparison: trimmed, inner whitespace collapsed, upper case."""
     return " ".join((ref or "").split()).upper()
 
 
@@ -92,7 +92,7 @@ def _now() -> datetime:
 def resolve_subject(
     body: WatchlistAdd, *, iban_hash_key: bytes, journal: DecisionLogStore | None
 ) -> tuple[Literal["IBAN_HASH", "ACCOUNT"], str]:
-    """(subject_type, subject_id) записи. payment_id / decision_id → хеш IBAN получателя из журнала."""
+    """(subject_type, subject_id) of the entry. payment_id / decision_id → payee IBAN hash from the journal."""
     if body.account_id:
         return "ACCOUNT", body.account_id
     if body.iban_hash:
@@ -125,7 +125,7 @@ def _note(reason: str | None, case_id: str | None) -> str | None:
 
 
 def case_id_of(entry: WatchlistEntry) -> str | None:
-    """case_id, сохранённый в note (у WatchlistEntry нет отдельного поля)."""
+    """case_id stored in note (WatchlistEntry has no separate field)."""
     for part in (entry.note or "").split("; "):
         if part.startswith(CASE_MARK):
             return part[len(CASE_MARK):]
@@ -136,7 +136,7 @@ def case_id_of(entry: WatchlistEntry) -> str | None:
 class AddResult:
     entry: WatchlistEntry
     created: bool
-    """False — такая действующая запись уже была (повтор идемпотентен)."""
+    """False: such an active entry already existed (a repeat is idempotent)."""
 
 
 def add(
@@ -148,10 +148,10 @@ def add(
     actor: str = "api",
     now: datetime | None = None,
 ) -> AddResult:
-    """Внести запись. Та же (субъект, reference), уже действующая, → прежняя запись, created=False.
-    Снятую запись можно внести снова: это новая запись с новым entry_id. ``entry_id`` выводится из
-    исходного значения, поэтому повтор после удаления субъекта находит его обезличенную запись
-    (она действует: :class:`WatchlistIndex` ищет и по псевдониму)."""
+    """Add an entry. The same (subject, reference), already active, → the existing entry,
+    created=False. A removed entry can be added again: it is a new entry with a new entry_id.
+    ``entry_id`` is derived from the original value, so a repeat after the subject's deletion finds
+    its anonymised entry (it is active: :class:`WatchlistIndex` also searches by alias)."""
     subject_type, subject_id = resolve_subject(body, iban_hash_key=iban_hash_key, journal=journal)
     ref = body.reference
     for n in range(1, 1000):
@@ -163,7 +163,7 @@ def add(
         if old is not None:
             if old.removed_at is None:
                 return AddResult(old, created=False)
-            continue  # снята — следующий номер
+            continue  # removed — next number
         entry = WatchlistEntry(
             entry_id=eid, subject_type=subject_type, subject_id=subject_id, reference=ref,
             source=body.source, note=_note(body.reason, body.case_id),
@@ -171,7 +171,7 @@ def add(
         )
         try:
             store.add(entry)
-        except StorageConflict:  # гонка: ту же запись внёс параллельный запрос
+        except StorageConflict:  # race: a concurrent request added the same entry
             got = store.get(eid)
             if got.removed_at is None:
                 return AddResult(got, created=False)
@@ -181,7 +181,7 @@ def add(
 
 
 def remove(store: WatchlistStore, entry_id: str, *, actor: str, now: datetime | None = None) -> WatchlistEntry:
-    """Снять запись; нет — NotFound; уже снята — без изменений."""
+    """Remove an entry; missing → NotFound; already removed → no change."""
     return store.remove(entry_id, at=now or _now(), by=actor)
 
 
@@ -196,15 +196,15 @@ def iter_entries(store: WatchlistStore, *, include_removed: bool = False) -> Ite
 
 
 Alias = Callable[[str], str]
-"""Псевдоним идентификатора (тот же, которым удаление субъекта заменяет его в записях watchlist)."""
+"""Identifier alias (the same one subject deletion substitutes for it in watchlist entries)."""
 
 
 class WatchlistIndex:
-    """Действующие записи для проверки платежа: по счёту BoC и по хешу IBAN (с reference или без).
+    """Active entries for checking a payment: by BoC account and by IBAN hash (with or without reference).
 
-    ``alias`` — псевдоним идентификатора: после удаления субъекта (``ti.audit``) его записи watchlist
-    остаются, а ``subject_id`` в них заменён псевдонимом. Платёж проверяется и по самому значению,
-    и по его псевдониму, поэтому такие записи продолжают срабатывать."""
+    ``alias`` is the identifier alias: after a subject is deleted (``ti.audit``) its watchlist
+    entries remain, with ``subject_id`` replaced by the alias. A payment is checked both by the value
+    itself and by its alias, so such entries keep firing."""
 
     def __init__(self, entries: Iterable[WatchlistEntry], *, alias: Alias | None = None) -> None:
         self.alias = alias
@@ -227,9 +227,9 @@ class WatchlistIndex:
     def match(
         self, *, iban_hash: str | None, account_id: str | None, remittance_info: str | None = None
     ) -> WatchlistEntry | None:
-        """Запись, под которую попадает платёж; None — нет. Запись «IBAN + reference» срабатывает,
-        только если reference есть в назначении платежа (без учёта регистра и лишних пробелов).
-        Каждое значение ищется как есть, затем по псевдониму (``alias``)."""
+        """The entry the payment matches; None if none. An "IBAN + reference" entry fires only if
+        the reference is in the payment description (ignoring case and extra whitespace).
+        Each value is looked up as is, then by alias (``alias``)."""
         hit = self._match(iban_hash, account_id, remittance_info)
         if hit is None and self.alias is not None and (iban_hash or account_id):
             hit = self._match(self.alias(iban_hash) if iban_hash else None,
@@ -251,8 +251,8 @@ class WatchlistIndex:
 
 
 class WatchlistCache:
-    """Индекс в памяти процесса: перечитывается после записи через этот процесс (``invalidate``)
-    и не реже чем раз в ``ttl_s`` секунд (запись другим процессом в то же хранилище)."""
+    """In-process index: reloaded after a write through this process (``invalidate``)
+    and at least every ``ttl_s`` seconds (writes by another process to the same store)."""
 
     def __init__(self, store: WatchlistStore, *, ttl_s: float = 15.0, alias: Alias | None = None) -> None:
         self.store = store

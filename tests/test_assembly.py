@@ -1,4 +1,4 @@
-"""Слой сборки импортируется, команды и точки входа на месте; генератора в CLI нет."""
+"""The assembly layer imports; commands and entry points are in place; there is no generator in the CLI."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from ti.cli import app as cli_app
 
 
 def route_paths(app) -> set[str]:  # noqa: ANN001
-    """Пути маршрутов, включая подключённые роутеры (FastAPI ≥ 0.16x оборачивает их в _IncludedRouter)."""
+    """Route paths, including mounted routers (FastAPI >= 0.16x wraps them in _IncludedRouter)."""
     out: set[str] = set()
     stack = list(app.routes)
     while stack:
@@ -43,7 +43,7 @@ def test_cli_commands_registered() -> None:
         assert cmd in out
     for gone in ("generate", "demo"):
         assert f" {gone} " not in out
-    plain = {"NO_COLOR": "1", "TERM": "dumb", "FORCE_COLOR": None}  # справка сравнивается как текст
+    plain = {"NO_COLOR": "1", "TERM": "dumb", "FORCE_COLOR": None}  # help output is compared as text
     assert "--force" in CliRunner(env=plain).invoke(cli_app, ["models", "approve", "--help"]).output
 
 

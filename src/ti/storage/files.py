@@ -1,14 +1,14 @@
-"""Хранилища на файлах в TI_DATA_DIR. Формат прежний (тот, что писали модули и слой сборки):
+"""File storages in TI_DATA_DIR. The existing format (the one the modules and the assembly layer wrote):
 
-| Хранилище | Файлы |
+| Storage | Files |
 | --- | --- |
-| состояние сервиса | ``state/service_state.json`` (новый файл) |
-| реестр | ``registry/registry.json`` (+ ``registry.json.lock``, та же блокировка, что у ti.registry) |
-| конфигурации решений | ``config/decision/<dc-NNNN>.json`` |
-| журнал решений | ``decisions/<YYYY-MM-DD>.jsonl`` |
-| запуски обучения | ``training_runs/<tr_NNNN>.json`` |
-| watchlist | ``watchlist/entries.json`` (новый файл) |
-| аудит | ``audit/audit.jsonl`` (новый файл) |
+| service state | ``state/service_state.json`` (new file) |
+| registry | ``registry/registry.json`` (+ ``registry.json.lock``, the same lock as ti.registry) |
+| decision configurations | ``config/decision/<dc-NNNN>.json`` |
+| decision journal | ``decisions/<YYYY-MM-DD>.jsonl`` |
+| training runs | ``training_runs/<tr_NNNN>.json`` |
+| watchlist | ``watchlist/entries.json`` (new file) |
+| audit | ``audit/audit.jsonl`` (new file) |
 """
 
 from __future__ import annotations
@@ -59,7 +59,7 @@ def _offset(cursor: str | None) -> int:
 
 
 # ---------------------------------------------------------------------------
-# Состояние сервиса
+# Service state
 # ---------------------------------------------------------------------------
 
 
@@ -82,7 +82,7 @@ class FileServiceState:
         return self._read().get(key)
 
     def set(self, key: str, value: Any) -> None:
-        json.dumps(value)  # не JSON → TypeError до записи
+        json.dumps(value)  # not JSON → TypeError before the write
         with file_lock(self._lock_path):
             values = self._read()
             values[key] = value
@@ -102,12 +102,12 @@ class FileServiceState:
 
 
 # ---------------------------------------------------------------------------
-# Реестр
+# Registry
 # ---------------------------------------------------------------------------
 
 
 class FileRegistryStore:
-    """``registry/registry.json`` в формате RegistryState; запись атомарная, под flock."""
+    """``registry/registry.json`` in RegistryState format; atomic write, under flock."""
 
     def __init__(self, root: Path) -> None:
         self.path = paths.registry_path(root)
@@ -122,7 +122,7 @@ class FileRegistryStore:
     @contextmanager
     def transaction(self) -> Iterator[RegistryState]:
         current = getattr(self._local, "state", None)
-        if current is not None:  # вложенный вызов — та же транзакция
+        if current is not None:  # nested call — the same transaction
             yield current
             return
         with file_lock(self._lock_path):
@@ -136,7 +136,7 @@ class FileRegistryStore:
 
 
 # ---------------------------------------------------------------------------
-# Конфигурации решений
+# Decision configurations
 # ---------------------------------------------------------------------------
 
 
@@ -168,7 +168,7 @@ class FileDecisionConfigStore:
 
 
 # ---------------------------------------------------------------------------
-# Журнал решений
+# Decision journal
 # ---------------------------------------------------------------------------
 
 _IDS_RE = re.compile(r'"decision_id":"([^"]+)","payment_id":"([^"]+)"')
@@ -176,19 +176,19 @@ _DAY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
 class FileDecisionLog:
-    """``decisions/<YYYY-MM-DD>.jsonl``, только дописывание.
+    """``decisions/<YYYY-MM-DD>.jsonl``, append only.
 
-    Поиск по decision_id / payment_id — по индексу в памяти: payment_id → decision_id и
-    decision_id → (файл, смещение, длина) последней строки этого решения. Индекс строится один раз
-    (O(размер журнала)), дальше дочитывается инкрементально: для каждого файла помнится inode и
-    сколько байт проиндексировано, и читаются только дописанные байты (свои записи индексируются
-    при записи, чужие — записал другой процесс, например CLI — при следующем обращении).
-    Поэтому промах (новый payment_id — обычный случай) стоит O(1), а не чтения всего журнала.
+    Lookup by decision_id / payment_id uses an in-memory index: payment_id → decision_id and
+    decision_id → (file, offset, length) of the last line of that decision. The index is built once
+    (O(journal size)), then read incrementally: for each file the inode and the number of indexed
+    bytes are remembered, and only appended bytes are read (own records are indexed
+    on write, others — written by another process, e.g. the CLI — on the next access).
+    So a miss (a new payment_id — the usual case) costs O(1) rather than reading the whole journal.
 
-    Какие файлы сверять: при каждом обращении — два последних (сегодня и вчера: дописывают только
-    в файл дня ``created_at``); все — когда изменилась сама папка (новый файл или атомарная замена
-    файла при удалении субъекта). Файл заменён (другой inode) или стал короче — индекс строится
-    заново. Строка по смещению не та (файл переписан на месте) — тоже.
+    Which files to check: on every access, the last two (today and yesterday: records are only appended
+    to the file of their ``created_at`` day); all of them when the folder itself changed (a new file or an atomic replacement
+    of a file during subject erasure). A file replaced (different inode) or shorter — the index is rebuilt
+    from scratch. The line at the offset is not the expected one (file rewritten in place) — likewise.
     """
 
     _TAIL_FILES = 2
@@ -199,13 +199,13 @@ class FileDecisionLog:
         self.reset_index()
 
     def reset_index(self) -> None:
-        """Забыть индекс (после переписывания файлов: удаление субъекта); построится при обращении."""
+        """Forget the index (after files were rewritten: subject erasure); it is rebuilt on access."""
         with self._lock:
             self._built = False
             self._by_payment: dict[str, str] = {}
             self._pos: dict[str, tuple[str, int, int]] = {}
             self._state: dict[str, tuple[int, int]] = {}
-            """Имя файла → (inode, проиндексировано байт: до конца последней целой строки)."""
+            """File name → (inode, bytes indexed: up to the end of the last complete line)."""
             self._dir_mtime: int | None = None
             self._names: list[str] = []
 
@@ -229,12 +229,12 @@ class FileDecisionLog:
             self._pos[did] = (name, offset, length)
 
     def _scan(self, name: str, ino: int, start: int) -> None:
-        """Проиндексировать целые строки файла начиная с байта ``start``."""
+        """Index the complete lines of a file starting at byte ``start``."""
         pos = start
-        with (self.dir / name).open("rb") as fh:  # построчно: память — одна строка, не весь файл
+        with (self.dir / name).open("rb") as fh:  # line by line: memory holds one line, not the whole file
             fh.seek(start)
             for raw in fh:
-                if not raw.endswith(b"\n"):  # оборванная последняя строка (запись идёт) — в следующий раз
+                if not raw.endswith(b"\n"):  # truncated last line (a write is in progress) — next time
                     break
                 line = raw[:-1]
                 if line.strip():
@@ -245,7 +245,7 @@ class FileDecisionLog:
         self._state[name] = (ino, pos)
 
     def _refresh(self) -> None:
-        """Дочитать индекс до текущего состояния файлов (под ``self._lock``)."""
+        """Bring the index up to the current state of the files (under ``self._lock``)."""
         try:
             dir_mtime = self.dir.stat().st_mtime_ns
         except FileNotFoundError:
@@ -265,7 +265,7 @@ class FileDecisionLog:
             if known is None:
                 self._scan(name, st.st_ino, 0)
             elif known[0] != st.st_ino or st.st_size < known[1]:
-                self._rebuild()  # файл переписан: прежние смещения и id в нём недействительны
+                self._rebuild()  # file rewritten: earlier offsets and ids in it are invalid
                 return
             elif st.st_size > known[1]:
                 self._scan(name, st.st_ino, known[1])
@@ -279,7 +279,7 @@ class FileDecisionLog:
         with self._lock, file_lock(self.dir / ".lock"):
             self.dir.mkdir(parents=True, exist_ok=True)
             if self._built:
-                self._refresh()  # под файловой блокировкой: чужие записи до нашей уже в индексе
+                self._refresh()  # under the file lock: others' records written before ours are already indexed
             for r in records:
                 path = decision_log_file(self.dir, r.created_at)
                 line = (r.model_dump_json(by_alias=True) + "\n").encode("utf-8")
@@ -294,12 +294,12 @@ class FileDecisionLog:
                 if known is None and offset == 0 or known is not None and known == (ino, offset):
                     self._note(path.name, offset, len(line) - 1, r.decision_id, r.payment_id)
                     self._state[path.name] = (ino, offset + len(line))
-                    if path.name not in self._names:  # новый файл дня: папка сверится при обращении
+                    if path.name not in self._names:  # a new day file: the folder is checked on access
                         self._names = sorted([*self._names, path.name])
             return len(records)
 
     def _read_at(self, decision_id: str) -> DecisionRecord | None:
-        """Последняя запись решения по индексу; None — в индексе нет. Строка по смещению не та → KeyError."""
+        """The last record of a decision from the index; None — not in the index. Wrong line at the offset → KeyError."""
         at = self._pos.get(decision_id)
         if at is None:
             return None
@@ -324,14 +324,14 @@ class FileDecisionLog:
         with self._lock:
             self._refresh()
             decision_id = self._by_payment.get(payment_id)
-            if decision_id is None:  # индекс полон: такого платежа в журнале нет
+            if decision_id is None:  # the index is complete: no such payment in the journal
                 return None
         return self.get(decision_id)
 
     def query(
         self, query: DecisionLogQuery | None = None, *, cursor: str | None = None, limit: int = DEFAULT_PAGE_LIMIT
     ) -> Page[DecisionRecord]:
-        """Курсор — ``<YYYY-MM-DD>:<номер строки>`` последней выданной записи."""
+        """Cursor — ``<YYYY-MM-DD>:<line number>`` of the last returned record."""
         q = query or DecisionLogQuery()
         limit = check_limit(limit)
         after: tuple[str, int] | None = None
@@ -373,14 +373,14 @@ class FileDecisionLog:
 
 
 # ---------------------------------------------------------------------------
-# Запуски обучения
+# Training runs
 # ---------------------------------------------------------------------------
 
 
 class FileTrainingRuns:
-    """``training_runs/<tr_NNNN>.json``. Запись атомарная (ход пишется каждые 2–10 с, читатель не должен видеть
-    полузаписанный файл). Битый или пустой файл (сбой старой неатомарной записи, ручная правка) в
-    :meth:`list` / :meth:`page` пропускается с предупреждением; :meth:`get` по такому id — ошибка чтения."""
+    """``training_runs/<tr_NNNN>.json``. Atomic write (progress is written every 2–10 s, a reader must not see
+    a half-written file). A corrupt or empty file (a crash of an old non-atomic write, a manual edit) is
+    skipped with a warning in :meth:`list` / :meth:`page`; :meth:`get` for such an id is a read error."""
 
     def __init__(self, root: Path) -> None:
         self.root = paths.data_dir(root)
@@ -411,12 +411,12 @@ class FileTrainingRuns:
         return read_json(p, TrainingRun, TRAINING_RUN_SCHEMA_VERSION, "training_run")
 
     def _load(self, p: Path) -> TrainingRun | None:
-        """Запуск из файла; битый/пустой/исчезнувший — None (предупреждение один раз на файл)."""
+        """A run from a file; corrupt/empty/vanished — None (warning once per file)."""
         try:
             return self.get(p.stem)
         except NotFound:
             return None
-        except Exception as exc:  # noqa: BLE001 - один битый файл не должен ронять список и статус
+        except Exception as exc:  # noqa: BLE001 - one corrupt file must not break the listing and the status
             if p.name not in self._warned:
                 self._warned.add(p.name)
                 log.warning("training run %s is unreadable and skipped: %s: %s", p.stem, type(exc).__name__, exc)
@@ -433,7 +433,7 @@ class FileTrainingRuns:
     def page(
         self, *, descending: bool = True, cursor: str | None = None, limit: int = DEFAULT_PAGE_LIMIT
     ) -> Page[TrainingRun]:
-        """Курсор — число просмотренных файлов; битые файлы занимают место в странице, но не выдаются."""
+        """Cursor — the number of files viewed; corrupt files take space in the page but are not returned."""
         limit = check_limit(limit)
         files = self._files()
         if descending:
@@ -492,7 +492,7 @@ class FileWatchlist:
     def list(
         self, *, include_removed: bool = False, cursor: str | None = None, limit: int = DEFAULT_PAGE_LIMIT
     ) -> Page[WatchlistEntry]:
-        """Курсор — число записей файла, уже просмотренных."""
+        """Cursor — the number of file records already viewed."""
         limit = check_limit(limit)
         entries = self._read()
         start = _offset(cursor)
@@ -508,12 +508,12 @@ class FileWatchlist:
 
 
 # ---------------------------------------------------------------------------
-# Аудит
+# Audit
 # ---------------------------------------------------------------------------
 
 
 def _complete_end(path: Path) -> int:
-    """Длина файла без оборванной последней строки (запись прервана сбоем: нет перевода строки в конце)."""
+    """File length without a truncated last line (a write interrupted by a crash: no newline at the end)."""
     with path.open("rb") as fh:
         fh.seek(0, 2)
         end = fh.tell()
@@ -530,7 +530,7 @@ def _complete_end(path: Path) -> int:
 
 
 def _last_line(path: Path) -> str | None:
-    """Последняя целая строка (оборванный хвост без перевода строки не считается)."""
+    """The last complete line (a truncated tail without a newline does not count)."""
     if not path.exists():
         return None
     end = _complete_end(path)
@@ -549,7 +549,7 @@ def _last_line(path: Path) -> str | None:
 
 
 class FileAudit:
-    """``audit/audit.jsonl``, только добавление; проверка prev_hash и запись — под flock."""
+    """``audit/audit.jsonl``, append only; the prev_hash check and the write happen under flock."""
 
     def __init__(self, root: Path) -> None:
         self.path = paths.data_dir(root) / "audit" / "audit.jsonl"
@@ -560,8 +560,8 @@ class FileAudit:
         return AuditEvent.model_validate_json(line) if line is not None else None
 
     def append(self, event: AuditEvent) -> None:
-        """Под блокировкой: оборванный хвост (сбой прошлой записи, её никто не подтвердил) отрезается —
-        иначе каждое следующее действие упиралось бы в нечитаемую последнюю строку."""
+        """Under the lock: a truncated tail (a crash of the previous write, which nobody acknowledged) is cut off —
+        otherwise every following action would hit an unreadable last line."""
         with file_lock(self._lock_path):
             last = self.last()
             expected = last.hash if last is not None else None
@@ -584,7 +584,7 @@ class FileAudit:
         cursor: str | None = None,
         limit: int = DEFAULT_PAGE_LIMIT,
     ) -> Page[AuditEvent]:
-        """Курсор — номер строки, с которой продолжать."""
+        """Cursor — the line number to continue from."""
         limit = check_limit(limit)
         if not self.path.exists():
             return Page[AuditEvent](items=[])
@@ -592,7 +592,7 @@ class FileAudit:
         out: list[AuditEvent] = []
         text = self.path.read_text(encoding="utf-8")
         if text and not text.endswith("\n"):
-            text = text[: text.rfind("\n") + 1]  # оборванная последняя строка — не запись
+            text = text[: text.rfind("\n") + 1]  # a truncated last line is not a record
         lines = [ln for ln in text.splitlines() if ln.strip()]
         for i in range(start, len(lines)):
             e = AuditEvent.model_validate_json(lines[i])

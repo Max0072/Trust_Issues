@@ -1,4 +1,4 @@
-"""Чтение файлов загрузки (Parquet/CSV) и приведение колонок к типам контракта."""
+"""Reading upload files (Parquet/CSV) and coercing columns to the contract types."""
 
 from __future__ import annotations
 
@@ -30,7 +30,7 @@ _FALSE = {"false", "f", "0", "no", "n"}
 
 
 # ---------------------------------------------------------------------------
-# Чтение источника
+# Reading the source
 # ---------------------------------------------------------------------------
 
 
@@ -50,7 +50,7 @@ def detect_format(source: Path | bytes, fmt: Fmt | None) -> Fmt:
 
 
 def read_source(source: Path | bytes, fmt: Fmt) -> pa.Table:
-    """Прочитать файл в таблицу Arrow. CSV читается целиком строками (пусто → null)."""
+    """Read a file into an Arrow table. CSV is read entirely as strings (empty → null)."""
     data = bytes(source) if isinstance(source, (bytes, bytearray)) else Path(source).read_bytes()
     try:
         if fmt == "parquet":
@@ -70,9 +70,9 @@ def read_source(source: Path | bytes, fmt: Fmt) -> pa.Table:
 
 
 def atomic_write_new(final: Path, write) -> bool:  # type: ignore[no-untyped-def]
-    """Записать файл через временный и жёсткую ссылку: существующий файл не перезаписывается.
+    """Write a file via a temporary file and a hard link: an existing file is never overwritten.
 
-    ``write(tmp_path)`` пишет содержимое. Возвращает False, если ``final`` уже существует.
+    ``write(tmp_path)`` writes the content. Returns False if ``final`` already exists.
     """
     final.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=".tmp_", dir=final.parent)
@@ -90,7 +90,7 @@ def atomic_write_new(final: Path, write) -> bool:  # type: ignore[no-untyped-def
 
 
 # ---------------------------------------------------------------------------
-# Приведение типов
+# Type coercion
 # ---------------------------------------------------------------------------
 
 
@@ -98,7 +98,7 @@ def atomic_write_new(final: Path, write) -> bool:  # type: ignore[no-untyped-def
 class Coerced:
     array: pa.Array
     bad: int = 0
-    """Сколько непустых значений не удалось привести (стали null)."""
+    """How many non-empty values could not be coerced (became null)."""
     bad_examples: list[str] = field(default_factory=list)
 
 
@@ -119,7 +119,7 @@ def _all_bad(arr: pa.Array, target: pa.DataType) -> Coerced:
 
 
 def _from_series(original: pa.Array, parsed: pd.Series, target: pa.DataType) -> Coerced:
-    """parsed — результат разбора (NaN/NaT/None там, где не разобралось)."""
+    """parsed is the parse result (NaN/NaT/None where parsing failed)."""
     orig_null = np.asarray(original.is_null().to_numpy(zero_copy_only=False), dtype=bool)
     new_null = np.asarray(parsed.isna().to_numpy(), dtype=bool)
     bad_mask = new_null & ~orig_null
@@ -129,7 +129,7 @@ def _from_series(original: pa.Array, parsed: pd.Series, target: pa.DataType) -> 
 
 
 def coerce(col: pa.ChunkedArray | pa.Array, ctype: ColumnType) -> Coerced:
-    """Привести колонку к типу контракта. Непригодные значения → null и счётчик ``bad``."""
+    """Coerce a column to the contract type. Unusable values → null and the ``bad`` counter."""
     arr = col.combine_chunks() if isinstance(col, pa.ChunkedArray) else col
     if pa.types.is_dictionary(arr.type):
         arr = arr.dictionary_decode()

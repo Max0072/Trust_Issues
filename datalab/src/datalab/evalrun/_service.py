@@ -1,6 +1,6 @@
-"""Сервис как процесс: `uv run --project <корень> ti ...` и `ti serve` на свободном порту.
+"""The service as a process: `uv run --project <root> ti ...` and `ti serve` on a free port.
 
-Модули сервиса не импортируются; читаем только то, что он пишет в TI_DATA_DIR.
+Service modules are not imported; we read only what it writes to TI_DATA_DIR.
 """
 
 from __future__ import annotations
@@ -17,18 +17,18 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterator, Sequence
 
-# src/datalab/evalrun/_service.py → корень репозитория
+# src/datalab/evalrun/_service.py → repository root
 REPO_ROOT = Path(__file__).resolve().parents[4]
 IBAN_KEY = "datalab-dev-key"
 
 
 class ServiceError(RuntimeError):
-    """Команда сервиса завершилась ошибкой (текст — stderr)."""
+    """A service command failed (the text is stderr)."""
 
 
 @dataclass
 class Ti:
-    """Один TI_DATA_DIR и команды сервиса над ним."""
+    """One TI_DATA_DIR and the service commands run over it."""
 
     data_dir: Path
     project: Path = field(default_factory=lambda: Path(os.environ.get("DATALAB_TI_PROJECT", REPO_ROOT)))
@@ -37,14 +37,14 @@ class Ti:
     def env(self) -> dict[str, str]:
         env = {k: v for k, v in os.environ.items() if not k.startswith("TI_") or k.startswith("TI_DUCKDB_")}
         env.update(TI_DATA_DIR=str(self.data_dir), TI_IBAN_HASH_KEY=IBAN_KEY, TI_ALLOW_NO_AUTH="1")
-        env.pop("VIRTUAL_ENV", None)  # uv --project сам выберет окружение корня
+        env.pop("VIRTUAL_ENV", None)  # uv --project picks the root environment itself
         return env
 
     def cmd(self, *args: str) -> list[str]:
         return ["uv", "run", "--quiet", "--project", str(self.project), "ti", *args]
 
     def run(self, *args: str, ok: Sequence[int] = (0,), timeout: float | None = None) -> tuple[int, Any, str]:
-        """Запустить `ti <args>`; stdout разобрать как JSON (если получится). Возвращает (код, json|текст, stderr)."""
+        """Run `ti <args>`; parse stdout as JSON (if possible). Returns (code, json|text, stderr)."""
         t0 = time.perf_counter()
         p = subprocess.run(self.cmd(*args), env=self.env(), capture_output=True, text=True, timeout=timeout)
         dt = round(time.perf_counter() - t0, 3)
@@ -57,9 +57,9 @@ class Ti:
             raise ServiceError(f"ti {' '.join(args)} → exit code {p.returncode}: {p.stderr.strip()[-2000:]}")
         return p.returncode, out, p.stderr
 
-    # --- шаги ---------------------------------------------------------------
+    # --- steps --------------------------------------------------------------
     def commit(self, upload_dir: Path, purpose: str = "serving") -> dict[str, Any]:
-        """Тестовый набор — история клиентов движка решений (контур работы, SERVING)."""
+        """The test set becomes the decision engine's customer history (the serving circuit, SERVING)."""
         _, rep, _ = self.run("datasets", "commit", str(upload_dir), "--purpose", purpose)
         return rep
 
@@ -69,10 +69,10 @@ class Ti:
 
 
 def copy_release(train_dir: Path, eval_dir: Path) -> None:
-    """Выпуск обучения (реестр, пакеты моделей, конфигурации решений) → новый TI_DATA_DIR без данных train.
+    """The training release (registry, model packages, decision configs) → a new TI_DATA_DIR without train data.
 
-    Датасеты, признаки, метки и журнал train не копируются: онлайн-хранилище сервиса в
-    eval_dir строится только из тестового набора.
+    Train datasets, features, labels and journal are not copied: the service's online store in
+    eval_dir is built from the test set only.
     """
     if eval_dir.exists():
         shutil.rmtree(eval_dir)
@@ -90,7 +90,7 @@ def _free_port() -> int:
 
 
 class Client:
-    """HTTP к ti serve: одно keep-alive соединение."""
+    """HTTP to ti serve: a single keep-alive connection."""
 
     def __init__(self, port: int, timeout: float = 120.0) -> None:
         self.port, self.timeout = port, timeout
@@ -121,7 +121,7 @@ class Client:
 
 @contextmanager
 def serve(ti: Ti, *, start_timeout: float = 1800.0) -> Iterator[tuple[Client, dict[str, Any]]]:
-    """`ti serve` на свободном порту; ждём /healthz со status=ok. Отдаёт (клиент, healthz)."""
+    """`ti serve` on a free port; waits for /healthz with status=ok. Returns (client, healthz)."""
     port = _free_port()
     log_path = ti.data_dir.parent / f"{ti.data_dir.name}.serve.log"
     with open(log_path, "w", encoding="utf-8") as logf:
@@ -156,7 +156,7 @@ def serve(ti: Ti, *, start_timeout: float = 1800.0) -> Iterator[tuple[Client, di
 
 
 def replay(client: Client, requests: Sequence[dict[str, Any]]) -> dict[str, Any]:
-    """POST /v1/serving/decisions по каждому запросу по порядку; ответы и ошибки."""
+    """POST /v1/serving/decisions for each request in order; responses and errors."""
     t0 = time.perf_counter()
     ok: dict[str, dict[str, Any]] = {}
     errors: list[dict[str, Any]] = []

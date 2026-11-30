@@ -1,10 +1,10 @@
-"""Хранилища в Postgres (psycopg 3, пул соединений, без ORM). Схема создаётся миграциями
-(:data:`MIGRATIONS`) при открытии; применённые версии — в ``ti_schema_migrations``,
-одновременный старт нескольких процессов разводится advisory-блокировкой.
+"""Postgres storages (psycopg 3, connection pool, no ORM). The schema is created by migrations
+(:data:`MIGRATIONS`) on open; applied versions are kept in ``ti_schema_migrations``,
+and several processes starting at once are serialised by an advisory lock.
 
-Документы (RegistryState, DecisionConfig, TrainingRun, WatchlistEntry, AuditEvent) лежат в
-jsonb; запись журнала решений — текстом JSON как в файле (байт в байт), рядом — колонки для
-фильтров и индексы.
+Documents (RegistryState, DecisionConfig, TrainingRun, WatchlistEntry, AuditEvent) are stored as
+jsonb; a decision-journal record is stored as JSON text exactly as in the file (byte for byte), alongside columns for
+filters and indexes.
 """
 
 from __future__ import annotations
@@ -40,8 +40,8 @@ from ti.contracts import (
 )
 from ti.storage._common import check_limit, parse_decision_line
 
-_MIGRATION_LOCK = 0x7469_0001  # pg_advisory_xact_lock: миграции
-_AUDIT_LOCK = 0x7469_0002  # pg_advisory_xact_lock: добавление в аудит
+_MIGRATION_LOCK = 0x7469_0001  # pg_advisory_xact_lock: migrations
+_AUDIT_LOCK = 0x7469_0002  # pg_advisory_xact_lock: appending to the audit log
 _SCHEMA_RE = re.compile(r"^[a-z_][a-z0-9_]{0,62}$")
 
 MIGRATIONS: list[tuple[int, str]] = [
@@ -108,7 +108,7 @@ MIGRATIONS: list[tuple[int, str]] = [
         """,
     ),
 ]
-"""Миграции схемы: (версия, SQL). Только дописывать в конец; применённые не менять."""
+"""Schema migrations: (version, SQL). Append only; never change applied ones."""
 
 
 def _num(identifier: str, prefix: str) -> int:
@@ -127,7 +127,7 @@ def _seq_cursor(cursor: str | None) -> int:
 
 
 def migrate(conn: Connection) -> list[int]:
-    """Применить недостающие миграции (в одной транзакции под advisory-блокировкой)."""
+    """Apply the missing migrations (in one transaction under an advisory lock)."""
     applied: list[int] = []
     with conn.transaction():
         conn.execute("SELECT pg_advisory_xact_lock(%s)", (_MIGRATION_LOCK,))
@@ -146,7 +146,7 @@ def migrate(conn: Connection) -> list[int]:
 
 
 class PostgresDatabase:
-    """Пул соединений к одной схеме. ``schema`` — для изоляции тестов (по умолчанию search_path сервера)."""
+    """Connection pool to one schema. ``schema`` is for test isolation (default: the server search_path)."""
 
     def __init__(self, url: str, *, schema: str | None = None, max_size: int = 8) -> None:
         kwargs: dict[str, Any] = {"autocommit": True}
@@ -171,7 +171,7 @@ class PostgresDatabase:
     def close(self) -> None:
         self.pool.close()
 
-    def __repr__(self) -> str:  # адрес базы с паролем не попадает в журнал
+    def __repr__(self) -> str:  # the database URL with its password never reaches the log
         return f"PostgresDatabase(schema={self.schema!r})"
 
 
@@ -206,7 +206,7 @@ class PgServiceState:
 
 
 class PgRegistryStore:
-    """Одна строка ``ti_registry`` (id = 1); транзакция — SELECT … FOR UPDATE."""
+    """A single ``ti_registry`` row (id = 1); transaction — SELECT … FOR UPDATE."""
 
     def __init__(self, db: PostgresDatabase) -> None:
         self.db = db
@@ -278,13 +278,13 @@ class PgDecisionConfigStore:
 
 
 class PgDecisionLog:
-    """``ti_decisions``: порядок — (day, seq), как файлы по дням и строки в них."""
+    """``ti_decisions``: order is (day, seq), like the per-day files and the lines in them."""
 
     def __init__(self, db: PostgresDatabase) -> None:
         self.db = db
 
     def append(self, records: Sequence[DecisionRecord]) -> int:
-        """Повтор той же записи (байт в байт) не дублируется — так перенос из файлов повторяем."""
+        """A repeat of the same record (byte for byte) is not duplicated, so migrating from files can be repeated."""
         n = 0
         with self.db.tx() as c:
             for r in records:
@@ -319,7 +319,7 @@ class PgDecisionLog:
     def query(
         self, query: DecisionLogQuery | None = None, *, cursor: str | None = None, limit: int = DEFAULT_PAGE_LIMIT
     ) -> Page[DecisionRecord]:
-        """Курсор — ``<YYYY-MM-DD>:<seq>`` последней выданной записи."""
+        """Cursor — ``<YYYY-MM-DD>:<seq>`` of the last returned record."""
         q = query or DecisionLogQuery()
         limit = check_limit(limit)
         where: list[sql.Composable] = []
@@ -450,7 +450,7 @@ class PgWatchlist:
     def list(
         self, *, include_removed: bool = False, cursor: str | None = None, limit: int = DEFAULT_PAGE_LIMIT
     ) -> Page[WatchlistEntry]:
-        """Курсор — seq последней выданной записи."""
+        """Cursor — seq of the last returned record."""
         limit = check_limit(limit)
         cond = "" if include_removed else " AND NOT removed"
         with self.db.tx() as c:
@@ -493,7 +493,7 @@ class PgAudit:
         cursor: str | None = None,
         limit: int = DEFAULT_PAGE_LIMIT,
     ) -> Page[AuditEvent]:
-        """Курсор — seq последней выданной записи."""
+        """Cursor — seq of the last returned record."""
         limit = check_limit(limit)
         cond, args = ["seq > %s"], [_seq_cursor(cursor)]
         if since is not None:

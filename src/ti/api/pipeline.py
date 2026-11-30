@@ -1,7 +1,7 @@
-"""Слой сборки: связывает модули в цепочки BUILD.md. Общий для ti.cli и ti.api.
+"""Assembly layer: wires the modules into the BUILD.md chains. Shared by ti.cli and ti.api.
 
-Только здесь (и в ti.cli / ti.api) разрешено импортировать несколько модулей сразу.
-Модули получают пути к артефактам и загруженные объекты аргументами.
+Only here (and in ti.cli / ti.api) is it allowed to import several modules at once.
+Modules receive artifact paths and loaded objects as arguments.
 """
 
 from __future__ import annotations
@@ -101,17 +101,17 @@ def _now() -> datetime:
 
 @dataclass(frozen=True)
 class Settings:
-    """Настройки процесса. Секреты берутся только из окружения и не логируются."""
+    """Process settings. Secrets are taken only from the environment and are not logged."""
 
     data_root: Path
     iban_hash_key: bytes
     allow_empty_iban_key: bool = False
-    """Пустой TI_IBAN_HASH_KEY допустим только явно (разработка): TI_ALLOW_EMPTY_IBAN_KEY=1."""
+    """An empty TI_IBAN_HASH_KEY is allowed only explicitly (development): TI_ALLOW_EMPTY_IBAN_KEY=1."""
     max_upload_bytes: int = DEFAULT_MAX_UPLOAD_MB * 1024 * 1024
-    """Предел размера одного файла загрузки (TI_MAX_UPLOAD_MB, по умолчанию 200)."""
+    """Size limit of a single upload file (TI_MAX_UPLOAD_MB, default 200)."""
     database_url: str | None = field(default=None, repr=False)
-    """TI_DATABASE_URL: задан — реестр, конфигурации, журнал решений, запуски обучения, состояние
-    сервиса, watchlist и аудит в Postgres; иначе файлы в data_root. В repr не попадает (пароль)."""
+    """TI_DATABASE_URL: if set, the registry, configurations, decision log, training runs, service
+    state, watchlist and audit are in Postgres; otherwise files in data_root. Not included in repr (password)."""
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -129,7 +129,7 @@ class Settings:
         )
 
     def validate(self) -> None:
-        """Проверка перед стартом сервиса: без ключа HMAC псевдонимизации IBAN нет."""
+        """Check before the service starts: there is no IBAN pseudonymisation without the HMAC key."""
         if not self.iban_hash_key and not self.allow_empty_iban_key:
             raise RuntimeError(
                 f"{paths.IBAN_KEY_ENV} not set: without a key anyone can recompute the IBAN hash. "
@@ -138,8 +138,8 @@ class Settings:
 
     @property
     def registry(self) -> Path:
-        """Путь registry.json файловой реализации (для тестов и CLI на файлах); слой сборки
-        работает с реестром через :func:`storage` (``storage(s).registry``)."""
+        """Path of registry.json in the file implementation (for tests and the CLI on files); the assembly
+        layer works with the registry through :func:`storage` (``storage(s).registry``)."""
         return paths.registry_path(self.data_root)
 
 
@@ -148,8 +148,8 @@ _STORAGES_LOCK = threading.Lock()
 
 
 def storage(s: Settings) -> Storage:
-    """Хранилища процесса для настроек ``s`` (одни на (data_root, database_url)):
-    TI_DATABASE_URL задан → Postgres (миграции при первом открытии), иначе файлы."""
+    """Process stores for settings ``s`` (one set per (data_root, database_url)):
+    TI_DATABASE_URL set → Postgres (migrations on first open), otherwise files."""
     key = _storage_key(s)
     with _STORAGES_LOCK:
         st = _STORAGES.get(key)
@@ -173,13 +173,13 @@ def _storage_key(s: Settings) -> tuple[str, str | None]:
 
 
 # ---------------------------------------------------------------------------
-# Аудит (ti.audit): одна функция записи для всего слоя сборки
+# Audit (ti.audit): one write function for the whole assembly layer
 # ---------------------------------------------------------------------------
 
 _AUDITS: dict[tuple[str, str | None], audit_pkg.AuditLog] = {}
 
 AUDITED_STATE_KEYS: dict[str, str] = {monitoring.POLICY_KEY: "retraining_policy"}
-"""Ключи состояния сервиса, запись которых — событие аудита (до записи)."""
+"""Service state keys whose writes are audit events (before the write)."""
 
 
 def _emit(audit_log_: audit_pkg.AuditLog, action: str, *, actor: str | None = None, subject: str | None = None,
@@ -196,8 +196,8 @@ def _emit(audit_log_: audit_pkg.AuditLog, action: str, *, actor: str | None = No
 
 
 def _with_audit(st: Storage, key: tuple[str, str | None]) -> Storage:
-    """Хранилища, изменения которых пишутся в аудит: реестр (в той же транзакции), watchlist,
-    политика переобучения в состоянии сервиса, журнал решений. Сам аудит — исходный ``st.audit``."""
+    """Stores whose changes are written to the audit: the registry (in the same transaction), watchlist,
+    the retraining policy in service state, the decision log. The audit itself is the original ``st.audit``."""
     audit_log_ = _AUDITS[key] = audit_pkg.AuditLog(st.audit)
 
     def emit(action: str, **kw: Any) -> Any:
@@ -213,15 +213,15 @@ def _with_audit(st: Storage, key: tuple[str, str | None]) -> Storage:
 
 
 def audit_log(s: Settings) -> audit_pkg.AuditLog:
-    """Журнал аудита процесса (поверх ``storage(s).audit``)."""
+    """The process's audit log (on top of ``storage(s).audit``)."""
     storage(s)
     return _AUDITS[_storage_key(s)]
 
 
 def audit_event(s: Settings, action: str, *, actor: str | None = None, subject: str | None = None,
                 detail: dict[str, Any] | None = None, strict: bool = True, role: str | None = None) -> Any:
-    """Записать событие аудита. ``strict`` (административные действия): сбой → AuditUnavailable
-    (HTTP 503), действие отклоняется; иначе сбой только в журнале процесса (решение по платежу)."""
+    """Write an audit event. ``strict`` (administrative actions): failure → AuditUnavailable
+    (HTTP 503), the action is rejected; otherwise a failure goes only to the process log (payment decision)."""
     return _emit(audit_log(s), action, actor=actor, subject=subject, detail=detail, strict=strict, role=role)
 
 
@@ -239,14 +239,14 @@ def _timed(timings: dict[str, float], step: str) -> Iterator[None]:
 
 
 # ---------------------------------------------------------------------------
-# Данные: загрузки, commit, метки, актуальный датасет
+# Data: uploads, commit, labels, the current dataset
 # ---------------------------------------------------------------------------
 
 
 def run_commit(src_dir: Path, s: Settings, *, source: str | None = None,
                purpose: DatasetPurpose | str = DatasetPurpose.TRAINING) -> ValidationReport:
-    """`ti datasets commit <dir> --purpose training|serving`: файлы каталога → загрузка → проверка → версия датасета.
-    В версию входят только файлы каталога: метки работы (POST /v1/serving/labels) в неё не подмешиваются."""
+    """`ti datasets commit <dir> --purpose training|serving`: directory files → upload → validation → dataset version.
+    The version contains only the directory's files: operational labels (POST /v1/serving/labels) are not mixed in."""
     return _audited_commit(s, None, lambda: datasets.commit_directory(
         src_dir,
         paths.uploads_root(s.data_root),
@@ -258,10 +258,10 @@ def run_commit(src_dir: Path, s: Settings, *, source: str | None = None,
 
 
 def _audited_commit(s: Settings, upload_id: str | None, commit: Callable[[], ValidationReport]) -> ValidationReport:
-    """Commit с аудитом: аудит недоступен → commit не выполняется; итог (версия или отказ) — в аудит."""
+    """Commit with audit: audit unavailable → the commit is not performed; the outcome (version or refusal) goes to audit."""
     audit_log(s).ready()
     try:
-        with _ERASE_LOCK:  # во время удаления субъекта версия датасета не создаётся
+        with _ERASE_LOCK:  # no dataset version is created while a subject is being erased
             report = commit()
     except datasets.DatasetRejected as exc:
         audit_event(s, "commit", subject=upload_id, strict=False,
@@ -301,8 +301,8 @@ def upload_put(
 
 def upload_commit(upload_id: str, s: Settings, *, source: str | None = None,
                   progress: Callable[[Any], None] | None = None) -> ValidationReport:
-    """Commit загрузки; ``progress`` — ход проверки (ti.contracts.CommitProgressCallback).
-    В версию входят только файлы загрузки: метки работы (POST /v1/serving/labels) в неё не подмешиваются."""
+    """Commit of an upload; ``progress`` is the validation progress (ti.contracts.CommitProgressCallback).
+    The version contains only the upload's files: operational labels (POST /v1/serving/labels) are not mixed in."""
     d = _existing_upload(upload_id, s)
     return _audited_commit(s, upload_id, lambda: datasets.commit_upload(
         d,
@@ -319,20 +319,20 @@ def run_append_labels(rows: Sequence[LabelRow], s: Settings) -> Path:
         k = f"{getattr(r.subject_type, 'value', r.subject_type)}:{getattr(r.label, 'value', r.label)}"
         counts[k] = counts.get(k, 0) + 1
     audit_event(s, "labels", detail={"rows": len(rows), "by_label": counts})
-    with _ERASE_LOCK:  # во время удаления субъекта метки не дописываются
+    with _ERASE_LOCK:  # labels are not appended while a subject is being erased
         return datasets.append_labels(paths.labels_dir(s.data_root), rows)
 
 
 def current_dataset_id(s: Settings) -> str | None:
-    """«Актуальный датасет» для обучения: только TRAINING-версии (их метки и дельты между ними,
-    datasets.current_dataset). Хранилища меток и событий работы (POST /v1/serving/labels, решения оператора,
-    исходы, платежи) и SERVING-версии сюда не входят: из работы в обучение автоматически ничего не идёт;
-    перенос — `ti datasets export-serving` → проверка человеком → commit как TRAINING. Если объединение не
-    удалось — последняя TRAINING-версия, с предупреждением в журнале процесса."""
+    """The "current dataset" for training: TRAINING versions only (their labels and the deltas between them,
+    datasets.current_dataset). The operational label and event stores (POST /v1/serving/labels, operator decisions,
+    outcomes, payments) and SERVING versions are not included: nothing flows from operations into training automatically;
+    the transfer is `ti datasets export-serving` → human review → commit as TRAINING. If the merge
+    fails, the latest TRAINING version is used, with a warning in the process log."""
     root = paths.datasets_root(s.data_root)
     try:
         m = datasets.current_dataset(root, iban_hash_key=s.iban_hash_key)
-    except Exception as exc:  # noqa: BLE001 - деградация: берём последнюю версию
+    except Exception as exc:  # noqa: BLE001 - degradation: take the latest version
         log.warning("current dataset not built (%s: %s); using the latest version", type(exc).__name__, exc)
         bases = datasets.base_datasets(root, [DatasetPurpose.TRAINING])
         m = bases[-1] if bases else None
@@ -340,27 +340,27 @@ def current_dataset_id(s: Settings) -> str | None:
 
 
 BANK_SOURCE_PREFIX = "bank:"
-"""``source`` SERVING-версии из базы банка (``ti.api.routes.sources_bank``): каждая следующая такая версия
-заменяет прежнюю (база банка — целиком, не дописка). Остальные SERVING-версии (BoC, загрузки через API)
-дописываются, как раньше."""
+"""``source`` of SERVING versions from the bank database (``ti.api.routes.sources_bank``): each next such version
+replaces the previous one (the bank database is complete, not an append). Other SERVING versions (BoC, uploads via the API)
+are appended, as before."""
 REPLACING_SERVING_SOURCES = (BANK_SOURCE_PREFIX,)
 
 
 def serving_bases(s: Settings) -> list[datasets.DatasetManifest]:
-    """SERVING-версии, из которых собирается история (по возрастанию): из версий базы банка — только последняя."""
+    """SERVING versions the history is built from (ascending): of the bank database versions, only the latest."""
     return datasets.latest_per_source(
         datasets.base_datasets(paths.datasets_root(s.data_root), [DatasetPurpose.SERVING]), REPLACING_SERVING_SOURCES)
 
 
 def serving_dataset_ids(s: Settings) -> list[str]:
-    """SERVING-версии истории (по возрастанию, :func:`serving_bases`): по ним движок решает, пора ли пересобраться."""
+    """SERVING versions of the history (ascending, :func:`serving_bases`): the engine uses them to decide whether to rebuild."""
     return [m.dataset_id for m in serving_bases(s)]
 
 
 def serving_dataset_id(s: Settings) -> str | None:
-    """История движка решений: только SERVING-версии + хранилища меток и событий. TRAINING-версии сюда
-    не входят (контуры независимы). SERVING-версий нет — None: история пуста, решения считаются как
-    для клиентов без истории. Объединение не удалось — последняя SERVING-версия, с предупреждением."""
+    """History of the decision engine: SERVING versions only + the label and event stores. TRAINING versions are
+    not included (the two circuits are independent). No SERVING versions → None: the history is empty, decisions are made
+    as for customers without history. If the merge fails, the latest SERVING version, with a warning."""
     ids = serving_dataset_ids(s)
     if not ids:
         return None
@@ -368,7 +368,7 @@ def serving_dataset_id(s: Settings) -> str | None:
         m = datasets.current_dataset(paths.datasets_root(s.data_root), labels_store_dir=paths.labels_dir(s.data_root),
                                      events_store_dir=paths.events_dir(s.data_root), iban_hash_key=s.iban_hash_key,
                                      purposes=(DatasetPurpose.SERVING,), replacing_sources=REPLACING_SERVING_SOURCES)
-    except Exception as exc:  # noqa: BLE001 - деградация: последняя SERVING-версия
+    except Exception as exc:  # noqa: BLE001 - degradation: the latest SERVING version
         log.warning("decision history not built (%s: %s); using the latest SERVING version %s",
                     type(exc).__name__, exc, ids[-1])
         return ids[-1]
@@ -376,7 +376,7 @@ def serving_dataset_id(s: Settings) -> str | None:
 
 
 def history_customers(dataset_id: str | None, s: Settings) -> set[str]:
-    """customer_id истории движка ``dataset_id`` (None — пустая история)."""
+    """customer_id values of the engine history ``dataset_id`` (None: empty history)."""
     if dataset_id is None:
         return set()
     f = dataset_entity_path(paths.dataset_dir(dataset_id, s.data_root), "customers")
@@ -392,7 +392,7 @@ def run_features(dataset_id: str, subject: SubjectType, s: Settings):
 
 
 # ---------------------------------------------------------------------------
-# train: 3 → 1 → 2, пороги, контрольные случаи
+# train: 3 → 1 → 2, thresholds, control cases
 # ---------------------------------------------------------------------------
 
 
@@ -402,11 +402,11 @@ def _champion_dir(s: Settings, name: ModelName) -> Path | None:
 
 
 def new_training_run(dataset_id: str, s: Settings, *, trigger: str | None = None) -> TrainingRun:
-    """Выдать run_id и записать запуск со статусом QUEUED (для фонового обучения).
+    """Issue a run_id and record the run with status QUEUED (for background training).
 
-    Номер занимается условной записью (``TrainingRunStore.create``): если другой процесс (CLI, вторая
-    реплика) взял тот же номер, берётся следующий — чужой запуск не затирается. ``trigger`` — кто
-    запустил (``monitoring`` — автозапуск по политике), пишется в аудит."""
+    The number is taken by a conditional write (``TrainingRunStore.create``): if another process (the CLI, a second
+    replica) took the same number, the next one is taken, so another's run is not overwritten. ``trigger`` is who
+    started it (``monitoring``: an automatic start by policy); it is written to the audit."""
     if not (paths.dataset_dir(dataset_id, s.data_root) / "manifest.json").exists():
         raise FileNotFoundError(f"dataset version {dataset_id} not found")
     purpose = read_dataset_manifest(paths.dataset_dir(dataset_id, s.data_root)).purpose
@@ -429,23 +429,23 @@ def new_training_run(dataset_id: str, s: Settings, *, trigger: str | None = None
                 pass
             else:
                 continue
-            audit_event(s, "training_run", subject=run_id, detail=detail)  # сбой — запуска нет
+            audit_event(s, "training_run", subject=run_id, detail=detail)  # failure → no run
             try:
                 runs.create(run)
-            except StorageConflict:  # номер занял другой процесс между проверкой и записью
+            except StorageConflict:  # another process took the number between the check and the write
                 continue
             return run
     raise StorageConflict("could not reserve a training run number: concurrent runs in progress")
 
 
 def read_training_run(run_id: str, s: Settings) -> TrainingRun:
-    """Запуск (нет → NotFound); QUEUED/RUNNING без живого владельца переписывается FAILED (ti.api.progress)."""
+    """The run (missing → NotFound); QUEUED/RUNNING without a live owner is rewritten as FAILED (ti.api.progress)."""
     store = storage(s).training_runs
     return progress_pkg.resolve_run(store, store.get(run_id))
 
 
 def list_training_runs(s: Settings, *, cursor: str | None = None, limit: int = 100):  # type: ignore[no-untyped-def]
-    """Страница запусков обучения, новые сверху (GET /v1/training/runs); оборванные — FAILED, как в
+    """A page of training runs, newest first (GET /v1/training/runs); interrupted ones are FAILED, as in
     :func:`read_training_run`."""
     store = storage(s).training_runs
     page = store.page(descending=True, cursor=cursor, limit=limit)
@@ -454,8 +454,8 @@ def list_training_runs(s: Settings, *, cursor: str | None = None, limit: int = 1
 
 
 def sweep_training_runs(s: Settings) -> list[str]:
-    """При старте сервиса: оборванные запуски обучения (процесс остановился в QUEUED/RUNNING, записи без
-    владельца) → FAILED. Сбой не мешает старту."""
+    """At service startup: interrupted training runs (the process stopped in QUEUED/RUNNING, records without an
+    owner) → FAILED. A failure does not prevent startup."""
     try:
         fixed = progress_pkg.sweep_interrupted_runs(storage(s).training_runs)
     except Exception:  # noqa: BLE001
@@ -483,11 +483,11 @@ def run_training(
     params: TrainingParams | None = None,
     run_id: str | None = None,
 ) -> TrainingRun:
-    """Полный запуск обучения. Пишет TrainingRun в data/training_runs/<run_id>.json по ходу:
-    текущий шаг (TrainingStep), пройденные шаги, итерации CatBoost и ETA (``progress``, ti.api.progress).
+    """Full training run. Writes the TrainingRun to data/training_runs/<run_id>.json as it goes:
+    current step (TrainingStep), completed steps, CatBoost iterations and ETA (``progress``, ti.api.progress).
 
-    При ошибке запуск получает status=FAILED, ``failed_step`` и краткий ``error`` (без IBAN и
-    секретов), исключение пробрасывается дальше (CLI печатает его без трассировки).
+    On error the run gets status=FAILED, ``failed_step`` and a short ``error`` (without IBANs or
+    secrets); the exception is re-raised (the CLI prints it without a traceback).
     """
     params = params or TrainingParams()
     root = s.data_root
@@ -516,7 +516,7 @@ def run_training(
         run.feature_tables.update(payments=pay.feature_table_id)
         save_run()
 
-        # Модель 3
+        # Model 3
         mule_v = registry.next_model_version(_reg(s), paths.models_root(root), ModelName.MULE)
         with step(TrainingStep.MULE):
             training.train_mule(
@@ -532,7 +532,7 @@ def run_training(
         run.models[ModelName.MULE] = mule_v
         save_run()
 
-        # mule_score без утечки → таблица платежей
+        # mule_score without leakage → payments table
         with step(TrainingStep.MULE_SCORES):
             oof = training.mule_oof_scores(paths.feature_table_dir(acct.feature_table_id, root), ft_root,
                                            params=params, progress=fit_cb)
@@ -544,7 +544,7 @@ def run_training(
         run.feature_tables.update(accounts_scored=oof.feature_table_id, payments_with_mule=pay_mule.feature_table_id)
         pay_dir = paths.feature_table_dir(pay_mule.feature_table_id, root)
 
-        # Модель 1, затем 2
+        # Model 1, then 2
         for name, fn, st in ((ModelName.FRAUD, training.train_fraud, TrainingStep.FRAUD),
                              (ModelName.SCAM_TYPE, training.train_scam_type, TrainingStep.SCAM_TYPE)):
             v = registry.next_model_version(_reg(s), paths.models_root(root), name)
@@ -588,7 +588,7 @@ def run_training(
                 run.warnings.append(f"control case {r.case_id} failed: {r.detail}")
         run.control_cases_passed = all(r.passed for r in results) if results else None
         run.status = TrainingRunStatus.SUCCEEDED
-    except Exception as exc:  # noqa: BLE001 - запуск фиксирует любую ошибку в статусе
+    except Exception as exc:  # noqa: BLE001 - the run records any error in its status
         run.status = TrainingRunStatus.FAILED
         run.error = progress_pkg.short_error(exc)
         if isinstance(exc, training.TrainingDataError):
@@ -602,7 +602,7 @@ def run_training(
 
 
 def _fraud_scores(fraud_version: str, s: Settings) -> tuple[Path, pd.DataFrame]:
-    """Таблица признаков, на которой обучена модель fraud, и её оценки по этой таблице."""
+    """The feature table the fraud model was trained on, and its scores on that table."""
     pkg = paths.model_package_dir(fraud_version, s.data_root)
     runner = models_load(pkg)
     table_dir = paths.feature_table_dir(read_model_manifest(pkg).feature_table_id, s.data_root)
@@ -610,7 +610,7 @@ def _fraud_scores(fraud_version: str, s: Settings) -> tuple[Path, pd.DataFrame]:
 
 
 def run_fit_thresholds(fraud_version: str, s: Settings, *, models: ModelVersions | None = None) -> DecisionConfig:
-    """`ti thresholds fit --model <version>`: черновик порогов под модель, привязка в реестре."""
+    """`ti thresholds fit --model <version>`: a draft of thresholds for the model, linked in the registry."""
     if models is None:
         entry = registry.get_entry(_reg(s), fraud_version)
         if entry.training_run_id is None:
@@ -642,8 +642,8 @@ def models_score(runner: ModelRunner, table_dir: Path) -> pd.DataFrame:
 
 
 def control_case_sets(s: Settings, dataset_id: str | None = None) -> list[ControlCaseSet]:
-    """Контрольные случаи всех загруженных версий (TRAINING и SERVING), сгруппированные по as_of; случай
-    с тем же case_id из более поздней версии заменяет прежний. Нет ни одного — случаи ``dataset_id``."""
+    """Control cases of all uploaded versions (TRAINING and SERVING), grouped by as_of; a case
+    with the same case_id from a later version replaces the earlier one. If there are none, the cases of ``dataset_id``."""
     root = s.data_root
     files = [paths.dataset_dir(m.dataset_id, root) / m.control_cases_file
              for m in datasets.base_datasets(paths.datasets_root(root)) if m.control_cases_file]
@@ -654,7 +654,7 @@ def control_case_sets(s: Settings, dataset_id: str | None = None) -> list[Contro
     for f in files:
         cs = read_control_cases(f)
         for c in cs.cases:
-            latest.pop(c.case_id, None)  # порядок — по последнему появлению
+            latest.pop(c.case_id, None)  # order is by last appearance
             latest[c.case_id] = (cs.as_of, c)
     groups: dict[datetime, list[Any]] = {}
     for as_of, c in latest.values():
@@ -664,11 +664,11 @@ def control_case_sets(s: Settings, dataset_id: str | None = None) -> list[Contro
 
 def run_control_cases(dataset_id: str, mv: ModelVersions, cfg: DecisionConfig, s: Settings, *,
                       skipped: list[str] | None = None) -> list[ControlCaseResult]:
-    """Контрольные случаи всех версий (TRAINING и SERVING, :func:`control_case_sets`) на моделях ``mv`` с
-    конфигурацией ``cfg`` (журнал не пишется). История — та же, что у движка решений: только SERVING
-    (:func:`serving_dataset_id`). Случай, чьего клиента в этой истории нет, не считается: он пропускается,
-    предупреждение — в ``skipped`` и в журнал процесса. ``dataset_id`` — обучающая версия (её случаи
-    берутся, если других нет)."""
+    """Control cases of all versions (TRAINING and SERVING, :func:`control_case_sets`) on models ``mv`` with
+    configuration ``cfg`` (the log is not written). The history is the same as the decision engine's: SERVING only
+    (:func:`serving_dataset_id`). A case whose customer is not in this history is not evaluated: it is skipped,
+    with a warning in ``skipped`` and in the process log. ``dataset_id`` is the training version (its cases
+    are taken if there are no others)."""
     sets = control_case_sets(s, dataset_id)
     if not sets:
         return []
@@ -699,11 +699,11 @@ def run_control_cases(dataset_id: str, mv: ModelVersions, cfg: DecisionConfig, s
 
 
 def refresh_release_draft(version: str, s: Settings) -> DecisionConfig | None:
-    """Черновик порогов запуска обучения ``version`` наследует действующие настройки. Если после
-    обучения действующие настройки сменились (черновик построен не от них), строится новый черновик
-    от действующих — пороги заново под модели запуска (:func:`run_fit_thresholds`) — и контрольные
-    случаи пересчитываются на нём в отчётах всех трёх моделей запуска. Возвращает новый черновик
-    (None — черновик и так от действующих настроек или действующих нет)."""
+    """The threshold draft of training run ``version`` inherits the active settings. If the active settings
+    changed after training (the draft was not built from them), a new draft is built
+    from the active ones (thresholds refit for the run's models, :func:`run_fit_thresholds`) and the control
+    cases are recomputed on it in the reports of all three models of the run. Returns the new draft
+    (None: the draft is already based on the active settings, or there are no active settings)."""
     active = active_decision_config(s)
     entry = registry.get_entry(_reg(s), version)
     if active is None or entry.training_run_id is None:
@@ -718,7 +718,7 @@ def refresh_release_draft(version: str, s: Settings) -> DecisionConfig | None:
     cfg = run_fit_thresholds(models.fraud, s, models=models)
     try:
         dataset_id = read_training_run(entry.training_run_id, s).dataset_id
-    except Exception:  # noqa: BLE001 - запуск не читается: случаи всех версий всё равно берутся
+    except Exception:  # noqa: BLE001 - the run cannot be read: cases of all versions are taken anyway
         dataset_id = None
     results = run_control_cases(dataset_id, models, cfg, s)  # type: ignore[arg-type]
     for v in models.as_dict().values():
@@ -734,11 +734,11 @@ def refresh_release_draft(version: str, s: Settings) -> DecisionConfig | None:
 
 
 def run_approve(version: str, s: Settings, *, actor: str, force: bool = False, reason: str = "") -> ModelEntry:
-    """CANDIDATE → CHALLENGER. Провалы проверок и контрольных случаев блокируют одобрение;
-    ``force`` одобряет вопреки им, и это записывается в реестр (forced_approval, history).
-    Действующие настройки сменились после обучения — черновик порогов и контрольные случаи сначала
-    пересчитываются от них (:func:`refresh_release_draft`)."""
-    entry = registry.get_entry(_reg(s), version)  # нет версии → RegistryError раньше чтения файлов
+    """CANDIDATE → CHALLENGER. Failed checks and control cases block approval;
+    ``force`` approves despite them, and this is recorded in the registry (forced_approval, history).
+    If the active settings changed after training, the threshold draft and control cases are first
+    recomputed from them (:func:`refresh_release_draft`)."""
+    entry = registry.get_entry(_reg(s), version)  # no such version → RegistryError before reading files
     if entry.status.value == "CANDIDATE":
         refresh_release_draft(version, s)
     report = read_training_report(paths.model_package_dir(version, s.data_root))
@@ -749,25 +749,25 @@ def run_approve(version: str, s: Settings, *, actor: str, force: bool = False, r
 
 
 class ReleaseNotLoadable(registry.RegistryError):
-    """Новый выпуск не загружается (модели не собираются в движок): реестр не изменён, работающий движок не подменён."""
+    """The new release does not load (the models do not build into an engine): the registry is unchanged, the running engine is not replaced."""
 
 
 @dataclass
 class ReleaseChange:
-    """Итог promote/rollback: запись реестра и проверенный движок нового выпуска
-    (None — выпуск уже действовал, ничего не менялось)."""
+    """Result of promote/rollback: the registry entry and the verified engine of the new release
+    (None: the release was already active, nothing changed)."""
 
     entry: ModelEntry
     engine: "DecisionEngine | None"
 
 
 def _full_mode_check(s: Settings, memory: "DecisionMemory | None", out: list["DecisionEngine"]):  # type: ignore[no-untyped-def]
-    """registry check: собрать движок выпуска до записи реестра; не собрался → ReleaseNotLoadable."""
+    """registry check: build the release's engine before writing the registry; if it fails → ReleaseNotLoadable."""
 
     def check(rel: ActiveRelease) -> None:
         try:
             engine = DecisionEngine.from_release(s, rel, memory=memory)
-        except Exception as exc:  # noqa: BLE001 - любая причина отменяет выпуск
+        except Exception as exc:  # noqa: BLE001 - any cause cancels the release
             what = (f"{format_release(rel)}" if rel.models is not None else "release")
             raise ReleaseNotLoadable(
                 f"{what} does not load ({type(exc).__name__}: {exc}); registry unchanged"
@@ -783,17 +783,17 @@ def format_release(rel: ActiveRelease) -> str:
 
 
 def run_promote(version: str, s: Settings, *, actor: str, memory: "DecisionMemory | None" = None) -> ReleaseChange:
-    """Выпуск ``version`` целиком (три модели запуска + конфигурация) → CHAMPION одной транзакцией.
-    Перед записью реестра движок нового выпуска собирается; не собрался →
-    ReleaseNotLoadable (HTTP 409, CLI код 1), реестр не меняется."""
+    """The whole release ``version`` (the run's three models + configuration) → CHAMPION in one transaction.
+    Before the registry is written, the new release's engine is built; if it fails →
+    ReleaseNotLoadable (HTTP 409, CLI exit code 1), the registry is not changed."""
     built: list[DecisionEngine] = []
-    current_service_mode(s, persist=True)  # до первого выпуска: новая установка остаётся в SHADOW
+    current_service_mode(s, persist=True)  # before the first release: a new installation stays in SHADOW
     entry = registry.promote(_reg(s), version, actor=actor, check=_full_mode_check(s, memory, built))
     return ReleaseChange(entry=entry, engine=built[0] if built else None)
 
 
 def run_rollback(name: ModelName, s: Settings, *, actor: str, memory: "DecisionMemory | None" = None) -> ReleaseChange:
-    """Откат выпуска целиком к прежнему; проверка полного режима — как в :func:`run_promote`."""
+    """Roll the whole release back to the previous one; the full-mode check is as in :func:`run_promote`."""
     built: list[DecisionEngine] = []
     entry = registry.rollback(_reg(s), name, actor=actor, check=_full_mode_check(s, memory, built))
     return ReleaseChange(entry=entry, engine=built[0] if built else None)
@@ -807,7 +807,7 @@ def active_decision_config(s: Settings) -> DecisionConfig | None:
 
 
 class ConfigVersionConflict(StorageConflict):
-    """Активная конфигурация уже не та, от которой считалась правка (HTTP 409 ``version_conflict``)."""
+    """The active configuration is no longer the one the edit was based on (HTTP 409 ``version_conflict``)."""
 
     def __init__(self, expected: str | None, active: str | None) -> None:
         super().__init__(f"edit was based on {expected}, active is {active}")
@@ -817,16 +817,16 @@ class ConfigVersionConflict(StorageConflict):
 def run_put_decision_config(
     cfg: DecisionConfig, s: Settings, *, actor: str, base_version: str | None = None, audit_detail: str = ""
 ) -> DecisionConfig:
-    """PUT/PATCH /v1/settings/decision-config: новая версия конфигурации для текущих CHAMPION, сразу активна.
+    """PUT/PATCH /v1/settings/decision-config: a new configuration version for the current CHAMPIONs, active immediately.
 
-    Версию выдаёт сервис (следующий dc-NNNN), based_on = прежняя активная. Модели
-    конфигурации должны совпасть с CHAMPION (иначе ContractMismatch).
+    The version is issued by the service (the next dc-NNNN), based_on = the previous active one. The configuration's
+    models must match the CHAMPIONs (otherwise ContractMismatch).
 
-    ``base_version`` — условная запись: активной должна быть эта версия. Сверка и смена активной
-    версии — одна транзакция реестра (файлы: flock, Postgres: ``SELECT … FOR UPDATE``), поэтому и на
-    нескольких процессах одна из одновременных правок получает :class:`ConfigVersionConflict` (409),
-    а не теряется молча. Новая версия при конфликте остаётся в списке версий неактивной.
-    ``audit_detail`` — в событие реестра и аудита (смена вопреки контрольным случаям, ti.api.config_guard).
+    ``base_version`` is a conditional write: this version must be the active one. The check and the switch of the active
+    version are one registry transaction (files: flock, Postgres: ``SELECT … FOR UPDATE``), so even across
+    several processes one of the concurrent edits gets :class:`ConfigVersionConflict` (409)
+    instead of being silently lost. On a conflict the new version stays in the version list as inactive.
+    ``audit_detail`` goes to the registry and audit event (a change despite control cases, ti.api.config_guard).
     """
     rel = registry.active_release(_reg(s))
     if rel.models is None:
@@ -840,17 +840,17 @@ def run_put_decision_config(
         new = cfg.model_copy(
             update={"version": version, "created_at": _now(), "based_on": rel.decision_config_version or cfg.based_on}
         )
-        configs.add(new)  # версия уже занята другим процессом → StorageConflict (409)
+        configs.add(new)  # version already taken by another process → StorageConflict (409)
     reg = _reg(s)
     with reg.transaction() as state:
         if base_version is not None and state.active_decision_config != base_version:
             raise ConfigVersionConflict(base_version, state.active_decision_config)
-        registry.set_active_decision_config(reg, version, actor=actor, detail=audit_detail)  # та же транзакция
+        registry.set_active_decision_config(reg, version, actor=actor, detail=audit_detail)  # same transaction
     return new
 
 
 def run_simulate(config: DecisionConfig | None, s: Settings) -> ThresholdFitReport:
-    """POST /v1/settings/decision-config/simulate: конфигурация (по умолчанию активная) на истории модели fraud."""
+    """POST /v1/settings/decision-config/simulate: a configuration (the active one by default) on the fraud model's history."""
     rel = registry.active_release(_reg(s))
     if rel.models is None:
         raise registry.RegistryError("no CHAMPION: nothing to simulate on")
@@ -863,18 +863,18 @@ def run_simulate(config: DecisionConfig | None, s: Settings) -> ThresholdFitRepo
 
 
 # ---------------------------------------------------------------------------
-# Путь решения
+# Decision path
 # ---------------------------------------------------------------------------
 
 
 ScoredHook = Callable[[Path], None]
-"""Вызывается с каталогом оценённой таблицы счетов (пока он существует): алерты по дропам."""
+"""Called with the directory of the scored accounts table (while it exists): mule alerts."""
 
 
 def _compute_mule_scores(
     dataset_dir: Path, mule_runner: ModelRunner, grid: datetime, on_scored: ScoredHook | None = None
 ) -> dict[str, float]:
-    """Снимок признаков счетов на момент сетки ``grid`` → модель 3 → account_id → mule_score."""
+    """Account feature snapshot at grid time ``grid`` → model 3 → account_id → mule_score."""
     with tempfile.TemporaryDirectory() as tmp:
         snap = features.build_feature_table(
             dataset_dir, SubjectType.ACCOUNT, Path(tmp), as_of=grid, with_labels=False
@@ -884,7 +884,7 @@ def _compute_mule_scores(
         if on_scored is not None:
             try:
                 on_scored(scored_dir)
-            except Exception:  # noqa: BLE001 - алерты не мешают оценкам и решениям
+            except Exception:  # noqa: BLE001 - alerts do not interfere with scores and decisions
                 log.exception("mule alerts not built")
         return dict(mule.latest_scores(scored_dir))
 
@@ -893,8 +893,8 @@ def _load_mule_scores(
     store: OnlineStore, dataset_dir: Path, mule_runner: ModelRunner, as_of: datetime | None,
     on_scored: ScoredHook | None = None,
 ) -> datetime:
-    """Оценки модели 3 на момент сетки (полночь UTC ≤ as_of) → онлайн-хранилище с этим моментом
-    (та же сетка, что у офлайн-таблицы счетов). Возвращает момент сетки."""
+    """Model 3 scores at grid time (midnight UTC ≤ as_of) → the online store with that timestamp
+    (the same grid as the offline accounts table). Returns the grid time."""
     grid = features.mule_grid_moment(as_of or _now())
     scores = (_compute_mule_scores(dataset_dir, mule_runner, grid, on_scored) if on_scored is not None
               else _compute_mule_scores(dataset_dir, mule_runner, grid))
@@ -903,15 +903,15 @@ def _load_mule_scores(
 
 
 # ---------------------------------------------------------------------------
-# Метки, алерты по дропам, watchlist
+# Labels, mule alerts, watchlist
 # ---------------------------------------------------------------------------
 
 _ALERTS_LOCK = threading.Lock()
 
 
 def all_labels(s: Settings, dataset_id: str | None = None) -> list[LabelRow]:
-    """Метки истории движка (SERVING, или ``dataset_id``) и хранилища POST /v1/serving/labels (дубли не
-    мешают: действующую метку выбирает потребитель по known_at)."""
+    """Labels of the engine history (SERVING, or ``dataset_id``) and of the POST /v1/serving/labels store (duplicates do no
+    harm: the consumer picks the effective label by known_at)."""
     out: list[LabelRow] = []
     ds = dataset_id or serving_dataset_id(s)
     if ds is not None:
@@ -928,9 +928,9 @@ def run_mule_alerts(
     s: Settings, scored_dir: Path, runner: ModelRunner, policy: AccountPolicy, *,
     dataset_id: str | None = None, now: datetime | None = None,
 ) -> list[MuleAlert]:
-    """Новые алерты по оценённой таблице счетов → ``mule/alerts.jsonl``. Метка NOT_MULE по счёту
-    (как и отклонённый алерт) подавляет алерты на ``policy.dismissed_suppress_days`` дней —
-    счёт не выше MONITOR, пока нет новой жалобы (mule.build_alerts)."""
+    """New alerts from the scored accounts table → ``mule/alerts.jsonl``. A NOT_MULE label on an account
+    (like a dismissed alert) suppresses alerts for ``policy.dismissed_suppress_days`` days:
+    the account is not above MONITOR until there is a new complaint (mule.build_alerts)."""
     path = paths.mule_alerts_path(s.data_root)
     with _ALERTS_LOCK:
         existing = effective_alerts(mule.read_alerts(path), all_labels(s, dataset_id))
@@ -945,8 +945,8 @@ def run_mule_alerts(
 
 
 def effective_alerts(alerts: Sequence[MuleAlert], labels: Sequence[LabelRow]) -> list[MuleAlert]:
-    """Статус алерта с учётом меток после его создания: OPEN + метка счёта NOT_MULE → DISMISSED,
-    MULE → CONFIRMED (итог кейса приходит меткой, файл алертов только дописывается)."""
+    """Alert status taking into account labels after its creation: OPEN + account label NOT_MULE → DISMISSED,
+    MULE → CONFIRMED (the case outcome arrives as a label; the alerts file is only appended to)."""
     latest: dict[str, LabelRow] = {}
     for row in labels:
         if row.subject_type != SubjectType.ACCOUNT:
@@ -968,9 +968,9 @@ def effective_alerts(alerts: Sequence[MuleAlert], labels: Sequence[LabelRow]) ->
 def apply_watchlist(
     snap: OnlineSnapshot, request: PaymentRequest, index: "watchlist_pkg.WatchlistIndex", iban_hash_key: bytes
 ) -> OnlineSnapshot:
-    """Записи watchlist (POST /v1/serving/watchlist) → факт ``payee_on_watchlist`` для правила watchlist
-    слоя решений. Метка MULE онлайн-хранилища действует как прежде. Давность получателя для
-    записи watchlist не известна (нет момента первого платежа) — считается недавним: HOLD."""
+    """Watchlist entries (POST /v1/serving/watchlist) → the ``payee_on_watchlist`` fact for the decision layer's
+    watchlist rule. The online store's MULE label works as before. The payee's age for a
+    watchlist entry is unknown (no first payment time), so it is treated as recent: HOLD."""
     facts = snap.facts
     if facts.is_own_account or facts.payee_on_watchlist:
         return snap
@@ -992,10 +992,10 @@ def _check_fingerprint(dataset_id: str, s: Settings) -> None:
 
 
 class NotReady(Exception):
-    """Решения не принимаются (HTTP 503 ``not_ready``): выпущенные модели не загружены — нет CHAMPION,
-    пакет не загрузился, несовместимая версия — или модель упала на этом запросе. Ничего не пишется
-    в журнал решений. ``reason`` — короткая причина без подробностей (её видно и без ключа),
-    ``detail`` — текст ошибки (только с ключом)."""
+    """Decisions are not being made (HTTP 503 ``not_ready``): the released models are not loaded (no CHAMPION,
+    the package failed to load, incompatible version), or a model crashed on this request. Nothing is written
+    to the decision log. ``reason`` is a short reason without details (visible even without a key),
+    ``detail`` is the error text (only with a key)."""
 
     NO_RELEASE = "no released models (CHAMPION)"
     LOAD_FAILED = "released models failed to load"
@@ -1008,7 +1008,7 @@ class NotReady(Exception):
 
 
 class EngineStatus(BaseModel):
-    """Что сейчас принимает решения (для /healthz и журнала процесса). Движок без моделей не бывает."""
+    """What is making decisions right now (for /healthz and the process log). There is no engine without models."""
 
     models: ModelVersions | None = None
     decision_config_version: str | None = None
@@ -1016,21 +1016,21 @@ class EngineStatus(BaseModel):
     loaded_at: datetime
     load_seconds: float | None = None
     mule_scores_as_of: datetime | None = None
-    """Момент сетки (полночь UTC), на который загружены оценки модели 3."""
+    """Grid time (midnight UTC) for which model 3 scores are loaded."""
     serving_datasets: list[str] = Field(default_factory=list)
-    """SERVING-версии в истории движка; появилась новая — движок пересобирается без переобучения."""
+    """SERVING versions in the engine history; when a new one appears, the engine is rebuilt without retraining."""
     history_empty: bool = True
-    """История движка пуста (нет SERVING-версий): решения — как для клиентов без истории."""
+    """The engine history is empty (no SERVING versions): decisions are made as for customers without history."""
     history_customers: int = 0
     history_accounts: int = 0
-    """Клиентов и счетов в истории движка (``dataset_id``)."""
+    """Customers and accounts in the engine history (``dataset_id``)."""
 
 
 class DecisionMemory:
-    """Решения процесса по decision_id и payment_id. Одна на Service: переживает перезагрузку
-    движка (promote, rollback, PUT конфигурации). Чего нет в памяти, ищется в журнале решений
-    (``journal``, DecisionLogStore), так что ответы на вопросы и повтор /v1/serving/decisions работают и
-    после рестарта процесса. В памяти — последние ``limit`` записей.
+    """The process's decisions by decision_id and payment_id. One per Service: survives an engine
+    reload (promote, rollback, configuration PUT). Anything not in memory is looked up in the decision log
+    (``journal``, DecisionLogStore), so answers to questions and repeated /v1/serving/decisions work even
+    after a process restart. Memory holds the last ``limit`` records.
     """
 
     def __init__(self, journal: DecisionLogStore | None, *, limit: int = 1_000) -> None:
@@ -1068,23 +1068,23 @@ class DecisionMemory:
                 self._records.popitem(last=False)
 
     def forget_all(self) -> None:
-        """После удаления субъекта: записи в памяти устарели (журнал обезличен), читать заново из журнала."""
+        """After a subject is erased: the in-memory records are stale (the log is anonymised); re-read from the log."""
         with self.lock:
             self._records.clear()
             self._by_payment.clear()
 
 
 class DecisionEngine:
-    """Онлайн-признаки → predict → слой решений → журнал. Один на процесс; вызовы сериализуются.
+    """Online features → predict → decision layer → log. One per process; calls are serialised.
 
-    Всегда с моделями выпуска: режима «решения без моделей» нет. Не собрался — :class:`NotReady`
-    (сервис отвечает 503 на решения, остальное работает)."""
+    Always with the release models: there is no "decisions without models" mode. If it does not build, :class:`NotReady`
+    (the service answers 503 to decisions, everything else works)."""
 
     RECENT_LIMIT = 1_000
-    """Решений в памяти процесса (~26 КБ каждое: признаки и запрос). Старше — из журнала решений: поиск
-    там по индексу (файлы: смещение строки; Postgres: индекс по decision_id / payment_id), не сканом."""
+    """Decisions kept in process memory (~26 KB each: features and the request). Older ones come from the decision log: lookup
+    there is by index (files: line offset; Postgres: index on decision_id / payment_id), not by scan."""
     MULE_RETRY_SECONDS = 600
-    """Пересчёт оценок модели 3 не удался — повторная попытка для той же полуночи не раньше чем через столько."""
+    """Recomputing model 3 scores failed: the next attempt for the same midnight is no sooner than this."""
 
     def __init__(
         self,
@@ -1112,7 +1112,7 @@ class DecisionEngine:
         self.runners = runners
         self.config = config
         self.journal = journal
-        """Журнал решений; None — решения не пишутся (контрольные случаи)."""
+        """Decision log; None: decisions are not written (control cases)."""
         self.status = EngineStatus(
             models=config.models,
             decision_config_version=config.version,
@@ -1122,21 +1122,21 @@ class DecisionEngine:
         self._lock = threading.Lock()
         self.memory = memory if memory is not None else DecisionMemory(journal, limit=self.RECENT_LIMIT)
         self.service_mode: Callable[[], DecisionMode] | None = None
-        """Режим сервиса (SHADOW/LIVE) на момент решения; None — не учитывается (контрольные случаи)."""
+        """Service mode (SHADOW/LIVE) at decision time; None: not taken into account (control cases)."""
         self.iban_hash_key = iban_hash_key
         self.clock = _now
-        """Текущее время для смены суток оценок модели 3 (в тестах подставляется)."""
+        """Current time for the model 3 score day rollover (substituted in tests)."""
         self._mule_source: tuple[Path, ModelRunner] | None = None
         self._mule_grid: datetime | None = None
         self._mule_lock = threading.Lock()
         self._mule_thread: threading.Thread | None = None
         self._mule_failed: tuple[datetime, datetime] | None = None
         self._on_scored: ScoredHook | None = None
-        """Живой движок: после оценки счетов строятся алерты по дропам (run_mule_alerts)."""
+        """Live engine: after the accounts are scored, mule alerts are built (run_mule_alerts)."""
         self.watchlist: Callable[[], watchlist_pkg.WatchlistIndex] | None = None
-        """Действующие записи watchlist (хранилище); None — только метки MULE онлайн-хранилища."""
+        """Active watchlist entries (store); None: only the online store's MULE labels."""
         self.serving_key: tuple[str, ...] = ()
-        """SERVING-версии, которые были на момент сборки (Service сверяет их и пересобирает движок)."""
+        """SERVING versions present at build time (Service checks them and rebuilds the engine)."""
 
     @classmethod
     def build(
@@ -1150,8 +1150,8 @@ class DecisionEngine:
         log: bool = True,
         memory: DecisionMemory | None = None,
     ) -> "DecisionEngine":
-        """``dataset_id`` — история движка (SERVING); None — пустая история: онлайн-хранилище без
-        клиентов, оценок модели 3 нет, решения — как для клиентов без истории."""
+        """``dataset_id`` is the engine history (SERVING); None: empty history: an online store without
+        customers, no model 3 scores, decisions as for customers without history."""
         root = s.data_root
         runners = {ModelName(n): models_load(paths.model_package_dir(v, root)) for n, v in models_versions.as_dict().items()}
         if dataset_id is None:
@@ -1163,7 +1163,7 @@ class DecisionEngine:
         _check_fingerprint(dataset_id, s)
         store = features.build_online_store(ds_dir, iban_hash_key=s.iban_hash_key, as_of=as_of)
         on_scored: ScoredHook | None = None
-        if as_of is None and log:  # живой движок: алерты по дропам на каждой полуночи сетки
+        if as_of is None and log:  # live engine: mule alerts at every grid midnight
             mule_runner, policy = runners[ModelName.MULE], config.account_policy
 
             def on_scored(scored_dir: Path) -> None:
@@ -1178,27 +1178,27 @@ class DecisionEngine:
         engine.status.history_empty = False
         engine.status.history_customers = rows["customers"].rows if "customers" in rows else 0
         engine.status.history_accounts = rows["accounts"].rows if "accounts" in rows else 0
-        if as_of is None:  # живой движок: оценки пересчитываются при смене суток
+        if as_of is None:  # live engine: scores are recomputed at the day rollover
             engine._mule_source = (ds_dir, runners[ModelName.MULE])
         return engine
 
     @classmethod
     def from_registry(cls, s: Settings, *, memory: DecisionMemory | None = None) -> "DecisionEngine":
-        """Текущий выпуск: CHAMPION всех трёх моделей + активная конфигурация + история движка (только
-        SERVING-версии; нет их или хешированы другим ключом — пустая история)."""
+        """Current release: CHAMPION of all three models + the active configuration + the engine history (SERVING
+        versions only; if there are none or they were hashed with a different key, the history is empty)."""
         return cls.from_release(s, registry.active_release(_reg(s)), memory=memory)
 
     @classmethod
     def from_release(cls, s: Settings, rel: ActiveRelease, *, memory: DecisionMemory | None = None) -> "DecisionEngine":
-        """Движок выпуска ``rel`` (не читает реестр: так promote проверяет выпуск
-        до записи). Не собирается → исключение."""
+        """Engine of release ``rel`` (does not read the registry: this is how promote checks a release
+        before writing). If it does not build → exception."""
         if rel.models is None or rel.decision_config_version is None:
             raise RuntimeError("no released model: run `ti bootstrap <directory>` or approve/promote")
         root = s.data_root
         cfg = storage(s).decision_configs.get(rel.decision_config_version)
         check_config_models(cfg, rel.models)
         serving = serving_dataset_ids(s)
-        dataset_id = serving_dataset_id(s)  # история: только SERVING; None — пустая
+        dataset_id = serving_dataset_id(s)  # history: SERVING only; None means empty
         if dataset_id is None:
             log.warning("engine history is empty: no SERVING versions; decisions as for customers without history "
                         "(upload customer data: POST /v1/serving/datasets)")
@@ -1218,33 +1218,33 @@ class DecisionEngine:
     def load(
         cls, s: Settings, *, log_decisions: bool = True, memory: DecisionMemory | None = None
     ) -> "DecisionEngine":
-        """Текущий выпуск. Нет CHAMPION или выпуск не собрался → :class:`NotReady` (решения не
-        принимаются; сервис отвечает 503, остальное работает)."""
+        """Current release. No CHAMPION or the release failed to build → :class:`NotReady` (decisions are not
+        made; the service answers 503, everything else works)."""
         t0 = time.perf_counter()
         rel = registry.active_release(_reg(s))
         if rel.models is None or rel.decision_config_version is None:
             raise NotReady(NotReady.NO_RELEASE, "run `ti bootstrap <directory>` or approve/promote")
         try:
             engine = cls.from_registry(s, memory=memory)
-        except Exception as exc:  # noqa: BLE001 - любая причина: решения не принимаются
+        except Exception as exc:  # noqa: BLE001 - any cause: decisions are not made
             log.exception("release %s failed to load: decisions not accepted", format_release(rel))
             raise NotReady(NotReady.LOAD_FAILED, f"{format_release(rel)}: {type(exc).__name__}: {exc}") from exc
-        if not log_decisions:  # без журнала — и без алертов по дропам
+        if not log_decisions:  # no log means no mule alerts either
             engine.journal = None
             engine._on_scored = None
         engine.status.load_seconds = round(time.perf_counter() - t0, 3)
-        mode = current_service_mode(s).mode  # CLI: режим на момент запуска; Service подставляет свой
+        mode = current_service_mode(s).mode  # CLI: mode at startup; Service substitutes its own
         engine.service_mode = lambda: mode
-        engine.watchlist = watchlist_pkg.WatchlistCache(  # Service подставляет общий
+        engine.watchlist = watchlist_pkg.WatchlistCache(  # Service substitutes the shared one
             storage(s).watchlist, alias=audit_pkg.Pseudonymizer(s.iban_hash_key)).index
         log.info("release loaded: %s @ %s", engine.status.models, engine.status.decision_config_version)
         return engine
 
-    # ------------------------------------------------------------------ оценки модели 3
+    # ------------------------------------------------------------------ model 3 scores
     def _maybe_refresh_mule(self) -> None:
-        """Ленивая проверка при решении: если текущая полночь сетки новее загруженной — пересчёт
-        оценок модели 3 в фоновом потоке (один одновременно). Решения не ждут: до конца пересчёта
-        действуют прежние оценки, пока они в окне 24 ч (иначе payee/sender_mule_score = NaN)."""
+        """Lazy check at decision time: if the current grid midnight is newer than the loaded one, model 3
+        scores are recomputed in a background thread (one at a time). Decisions do not wait: until the recompute ends
+        the previous scores apply while they are within the 24 h window (otherwise payee/sender_mule_score = NaN)."""
         if self._mule_source is None:
             return
         now = self.clock()
@@ -1270,15 +1270,15 @@ class DecisionEngine:
             hook = self._on_scored
             scores = (_compute_mule_scores(dataset_dir, runner, grid, hook) if hook is not None
                       else _compute_mule_scores(dataset_dir, runner, grid))
-        except Exception:  # noqa: BLE001 - решения продолжаются на прежних оценках
+        except Exception:  # noqa: BLE001 - decisions continue on the previous scores
             log.exception("recomputing model 3 scores at %s failed", grid.isoformat())
             with self._mule_lock:
                 self._mule_failed = (grid, self.clock())
             return
-        with self._lock:  # короткая запись в хранилище между решениями
+        with self._lock:  # a short store write between decisions
             self.store.load_mule_scores(scores, as_of=grid)
             drop = getattr(self.store, "drop_mule_scores_before", None)
-            if drop is not None:  # оценки старше прошлой полуночи в снимки «сейчас» уже не попадут
+            if drop is not None:  # scores older than the previous midnight no longer get into "now" snapshots
                 drop(grid - timedelta(days=1))
         with self._mule_lock:
             self._mule_grid = max(self._mule_grid, grid) if self._mule_grid is not None else grid
@@ -1288,20 +1288,20 @@ class DecisionEngine:
                  time.perf_counter() - t0)
 
     def wait_mule_refresh(self, timeout: float | None = None) -> None:
-        """Дождаться фонового пересчёта оценок модели 3, если он идёт (тесты, остановка)."""
+        """Wait for the background recompute of model 3 scores, if one is running (tests, shutdown)."""
         th = self._mule_thread
         if th is not None:
             th.join(timeout)
 
-    # ------------------------------------------------------------------ решения
+    # ------------------------------------------------------------------ decisions
     def decide_record(self, request: PaymentRequest) -> DecisionRecord:
-        """Решение по запросу. Идемпотентно по payment_id: повтор (в том числе после перезагрузки
-        движка или рестарта процесса) возвращает прежнюю запись и не пишет в журнал второй раз.
-        В журнал и в память запрос идёт без открытого IBAN (redact_decision_record).
+        """Decision on a request. Idempotent by payment_id: a repeat (including after an engine reload
+        or a process restart) returns the earlier record and does not write to the log a second time.
+        The request goes to the log and to memory without the plain IBAN (redact_decision_record).
 
-        ``latency_ms`` ответа — всё время запроса в движке: ожидание очереди решений, проверка повтора,
-        признаки, модели, слой решений, запись в журнал и аудит, обновление истории. В журнале — то же
-        время на момент записи (без самой записи и обновления истории)."""
+        ``latency_ms`` of the response is the whole request time in the engine: waiting in the decision queue, the repeat check,
+        features, models, decision layer, log and audit writes, history update. The log holds the
+        time as of the write (without the write itself and the history update)."""
         t0 = time.perf_counter()
         self._maybe_refresh_mule()
         with self.memory.lock, self._lock:
@@ -1316,24 +1316,24 @@ class DecisionEngine:
                 try:
                     fraud = self.runners[ModelName.FRAUD].predict(snap.features)
                     scam = self.runners[ModelName.SCAM_TYPE].predict(snap.features)
-                except Exception as exc:  # noqa: BLE001 - не тихий ALLOW: решение не принято, журнал не пишется
+                except Exception as exc:  # noqa: BLE001 - no silent ALLOW: no decision is made, the log is not written
                     log.exception("model did not respond on payment %s", request.payment_id)
                     raise NotReady(NotReady.MODEL_FAILED, f"{type(exc).__name__}: {exc}") from exc
             record = decision.decide(request, snap, fraud, scam, self.config)
             final = record.decision.mode
             if self.service_mode is not None and self.service_mode() == DecisionMode.SHADOW:
-                final = DecisionMode.SHADOW  # SHADOW, если он в режиме сервиса, конфигурации или запросе
+                final = DecisionMode.SHADOW  # SHADOW if it is in the service mode, the configuration or the request
             record.decision = with_mode(record.decision, final)
             record = redact_decision_record(record, self.iban_hash_key)
             record.decision.latency_ms = int((time.perf_counter() - t0) * 1000)
             if self.journal is not None:
                 self.journal.append([record])
-            # история клиента и получателя следует тому, что банк применил: в SHADOW (applied_action =
-            # ALLOW) платёж исполняется сразу и входит в историю как ALLOW; в журнале — оба поля
+            # the customer's and payee's history follows what the bank applied: in SHADOW (applied_action =
+            # ALLOW) the payment is executed immediately and enters the history as ALLOW; the log has both fields
             self.store.record_decision(request, applied_decision(record.decision))
             out = record.model_copy(update={"decision": record.decision.model_copy(
                 update={"latency_ms": int((time.perf_counter() - t0) * 1000)})})
-            self.memory.remember(out)  # повтор платежа отвечает тем же, что и первый ответ
+            self.memory.remember(out)  # a repeated payment gets the same answer as the first one
             return out
 
     def _with_watchlist(self, snap: OnlineSnapshot, request: PaymentRequest) -> OnlineSnapshot:
@@ -1341,7 +1341,7 @@ class DecisionEngine:
             return snap
         try:
             index = self.watchlist()
-        except Exception:  # noqa: BLE001 - хранилище недоступно: остаются метки MULE онлайн-хранилища
+        except Exception:  # noqa: BLE001 - store unavailable: the online store's MULE labels remain
             log.exception("watchlist not read; decision without watchlist entries")
             return snap
         return apply_watchlist(snap, request, index, self.iban_hash_key)
@@ -1350,13 +1350,13 @@ class DecisionEngine:
         return self.decide_record(request).decision
 
     def answer(self, decision_id: str, answers: Sequence[ChallengeAnswer]) -> Decision:
-        """Ответы клиента на вопросы (только повышают решение); запись CHALLENGE_ANSWERED в журнал."""
+        """The customer's answers to questions (they can only raise the decision); writes CHALLENGE_ANSWERED to the log."""
         with self.memory.lock, self._lock:
             rec = self.memory.get(decision_id)
             if rec is None:
                 raise FileNotFoundError(f"decision {decision_id} not found in process memory or in the decision journal")
             new = redact_decision_record(decision.apply_challenge_answers(rec, answers, self.config), self.iban_hash_key)
-            new.decision = with_mode(new.decision, rec.decision.mode)  # режим — тот, в котором принято решение
+            new.decision = with_mode(new.decision, rec.decision.mode)  # the mode is the one the decision was made in
             if self.journal is not None:
                 self.journal.append([new])
             self.memory.remember(new)
@@ -1369,15 +1369,15 @@ class DecisionEngine:
     def record_outcome(
         self, payment_id: str, outcome: "OutcomeKind", occurred_at: datetime, *, events_dir: Path, outcomes: "OutcomeLog"
     ) -> "OutcomeResult":
-        """Исход поручения, по которому движок принимал решение (см. :func:`record_outcome`)."""
-        with self.memory.lock, self._lock:  # тот же порядок блокировок, что в decide_record
+        """Outcome of the payment order the engine decided on (see :func:`record_outcome`)."""
+        with self.memory.lock, self._lock:  # same lock order as in decide_record
             return record_outcome(payment_id, outcome, occurred_at, memory=self.memory, store=self.store,
                                   iban_hash_key=self.iban_hash_key, events_dir=events_dir, outcomes=outcomes)
 
 
 def applied_decision(d: Decision) -> Decision:
-    """Decision для онлайн-хранилища: ``decision`` = ``applied_action`` (что банк применил на деле).
-    В SHADOW остановленный сервисом платёж исполняется сразу — в истории он как ALLOW."""
+    """Decision for the online store: ``decision`` = ``applied_action`` (what the bank actually applied).
+    In SHADOW a payment stopped by the service is executed immediately, so in the history it is ALLOW."""
     if d.decision == d.applied_action:
         return d
     return d.model_copy(update={"decision": d.applied_action})
@@ -1387,16 +1387,16 @@ def record_outcome(
     payment_id: str, outcome: "OutcomeKind", occurred_at: datetime, *, memory: DecisionMemory,
     store: OnlineStore | None, iban_hash_key: bytes, events_dir: Path, outcomes: "OutcomeLog",
 ) -> "OutcomeResult":
-    """Исход поручения (POST /v1/serving/payments/{id}/outcome).
+    """Payment order outcome (POST /v1/serving/payments/{id}/outcome).
 
-    Строка поручения с исходом (и его сессия) дописывается в хранилище событий — так её видит
-    актуальный датасет и офлайн-расчёт признаков. known_at строки — когда платёж вошёл в историю
-    онлайн. Это определяет ``applied_action`` (что банк применил), а не ``decision``: ALLOW / WARN, а в
-    SHADOW — любое решение, — requested_at (вошёл сразу); остановленные — ``occurred_at``.
-    Затем онлайн-хранилище (``store``; None — модели не загружены, пишутся только события):
-    EXECUTED → confirm_execution(known_at); CANCELLED / REJECTED → cancel_payment (офлайн такие
-    исходы исключены, EXCLUDED_OUTCOMES). Повтор того же исхода ничего не пишет; другой исход для
-    того же платежа → OutcomeConflict.
+    The payment order row with the outcome (and its session) is appended to the event store, so that the
+    current dataset and the offline feature computation see it. The row's known_at is when the payment entered the history
+    online. This is determined by ``applied_action`` (what the bank applied), not ``decision``: ALLOW / WARN, and in
+    SHADOW any decision, → requested_at (entered immediately); stopped ones → ``occurred_at``.
+    Then the online store (``store``; None: models not loaded, only events are written):
+    EXECUTED → confirm_execution(known_at); CANCELLED / REJECTED → cancel_payment (offline such
+    outcomes are excluded, EXCLUDED_OUTCOMES). Repeating the same outcome writes nothing; a different outcome for
+    the same payment → OutcomeConflict.
     """
     stored_outcome = OUTCOME_TO_PAYMENT[outcome]
     with memory.lock:
@@ -1427,7 +1427,7 @@ def record_outcome(
         elif outcome == "EXECUTED":
             history = "added" if store.confirm_execution(payment_id, executed_at=known_at, request=request) \
                 else "unchanged"
-        else:  # остановленный платёж в истории не был — снимается только ожидание
+        else:  # a stopped payment was not in the history: only the pending state is removed
             removed = store.cancel_payment(payment_id)
             history = "removed" if removed and not stopped else "unchanged"
         log.info("outcome %s of payment %s (decision %s): history %s", outcome, payment_id, action.value, history)
@@ -1436,7 +1436,7 @@ def record_outcome(
 
 
 # ---------------------------------------------------------------------------
-# Исход поручения (POST /v1/serving/payments/{payment_id}/outcome)
+# Payment order outcome (POST /v1/serving/payments/{payment_id}/outcome)
 # ---------------------------------------------------------------------------
 
 OutcomeKind = Literal["EXECUTED", "CANCELLED", "REJECTED"]
@@ -1448,7 +1448,7 @@ OUTCOME_TO_PAYMENT: dict[str, PaymentOutcome] = {
 
 
 class OutcomeConflict(Exception):
-    """Для платежа уже записан другой исход (HTTP 409)."""
+    """A different outcome has already been recorded for the payment (HTTP 409)."""
 
 
 class OutcomeResult(BaseModel):
@@ -1458,10 +1458,10 @@ class OutcomeResult(BaseModel):
     outcome: OutcomeKind
     occurred_at: datetime
     history: Literal["added", "removed", "unchanged"]
-    """Что стало с историей клиента и получателя онлайн: added — платёж вошёл (подтверждено
-    исполнение остановленного), removed — исключён (неисполненный исход), unchanged — без изменений."""
+    """What happened to the customer's and payee's online history: added = the payment entered (execution
+    of a stopped one confirmed), removed = excluded (non-executed outcome), unchanged = no changes."""
     repeated: bool = False
-    """Тот же исход уже был записан: ничего не изменилось."""
+    """The same outcome was already recorded: nothing changed."""
 
 
 def to_aware(t: datetime) -> datetime:
@@ -1469,8 +1469,8 @@ def to_aware(t: datetime) -> datetime:
 
 
 class OutcomeLog:
-    """Записанные исходы: payment_id → PaymentOutcome. При первом обращении восстанавливается из
-    хранилища событий (``events/payments/*.parquet``), так что повтор идемпотентен и после рестарта."""
+    """Recorded outcomes: payment_id → PaymentOutcome. On first access it is restored from the
+    event store (``events/payments/*.parquet``), so a repeat is idempotent even after a restart."""
 
     def __init__(self, events_dir: Path) -> None:
         self.events_dir = events_dir
@@ -1499,7 +1499,7 @@ class OutcomeLog:
             self._load()[payment_id] = outcome
 
     def reset(self) -> None:
-        """После удаления субъекта: восстановить из хранилища событий заново."""
+        """After a subject is erased: restore from the event store again."""
         with self.lock:
             self._map = None
 
@@ -1519,9 +1519,9 @@ def write_outcome_events(
     amount_eur: float | None,
     iban_hash_key: bytes,
 ) -> None:
-    """Строка поручения с исходом и строка его сессии → хранилище событий (stored-форма, без
-    открытого IBAN). Сессия нужна для ссылки payments.session_id в актуальном датасете; её
-    known_at = requested_at, как у сессии запроса онлайн."""
+    """The payment order row with the outcome and its session row → event store (stored form, without
+    the plain IBAN). The session is needed for the payments.session_id reference in the current dataset; its
+    known_at = requested_at, as for the online request session."""
     session_row, payment_row = payment_event_rows(request, outcome, known_at=known_at, amount_eur=amount_eur,
                                                   iban_hash_key=iban_hash_key)
     for entity, row in (("sessions", session_row), ("payments", payment_row)):
@@ -1539,7 +1539,7 @@ def payment_event_rows(
     amount_eur: float | None,
     iban_hash_key: bytes,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """(строка сессии, строка поручения) запроса в stored-форме; ``outcome`` None — исход не сообщён."""
+    """(session row, payment order row) of a request in stored form; ``outcome`` None: no outcome reported."""
     req = redact_payment_request(request, iban_hash_key)
     t = to_aware(req.requested_at)
     if amount_eur is None:
@@ -1568,8 +1568,8 @@ def payment_event_rows(
         "session_id": sess.session_id, "requested_at": t, "mode": req.mode.value if req.mode else None,
         "bank_fraud_score": req.bank_fraud_score, "outcome": outcome.value if outcome is not None else None,
         "transaction_id": None,
-        # реквизиты поставщика — только хеши (как в журнале решений): офлайн-признаки supplier_* видят
-        # того же поставщика, что онлайн
+        # supplier details are hashes only (as in the decision log): the offline supplier_* features see
+        # the same supplier as online
         "supplier_id_hash": req.supplier_id_hash, "supplier_name_hash": req.supplier_name_hash,
         "event_time": t, "known_at": max(to_aware(known_at), t),
     }
@@ -1577,19 +1577,19 @@ def payment_event_rows(
 
 
 # ---------------------------------------------------------------------------
-# Режим сервиса SHADOW / LIVE (GET/PUT /v1/settings/mode)
+# Service mode SHADOW / LIVE (GET/PUT /v1/settings/mode)
 # ---------------------------------------------------------------------------
 
 
 class ModeConflict(Exception):
-    """Перейти в LIVE нельзя (HTTP 409): нет выпущенных моделей или они не загружены."""
+    """Switching to LIVE is not possible (HTTP 409): there are no released models or they are not loaded."""
 
 
 def _initial_mode(s: Settings, ready: bool) -> ServiceModeState:
-    """Режима в хранилище ещё нет. Новая установка (нет CHAMPION) — SHADOW. Установка, где выпуск
-    уже действовал до появления режима сервиса и загружается (``ready``), сохраняет прежнее
-    поведение — LIVE; выпуск есть, но не загрузился (например, реестр перенесён в Postgres, а пакетов
-    моделей в TI_DATA_DIR нет) — SHADOW."""
+    """There is no mode in the store yet. A new installation (no CHAMPION): SHADOW. An installation where a release
+    was already active before the service mode existed and loads (``ready``) keeps the previous
+    behaviour: LIVE; a release exists but did not load (e.g. the registry was moved to Postgres, but the model
+    packages are not in TI_DATA_DIR): SHADOW."""
     rel = registry.active_release(_reg(s))
     if rel.models is not None and ready:
         return ServiceModeState(mode=DecisionMode.LIVE, changed_at=_now(), changed_by="system",
@@ -1607,14 +1607,14 @@ SHADOW_MODE_NOTICE = ("SHADOW mode: decisions are computed and written to the jo
 
 
 def mode_notice(mode: DecisionMode | ServiceModeState) -> str | None:
-    """Предупреждение для людей, когда режим SHADOW (None — LIVE)."""
+    """A warning for people when the mode is SHADOW (None: LIVE)."""
     m = mode.mode if isinstance(mode, ServiceModeState) else DecisionMode(mode)
     return SHADOW_MODE_NOTICE if m == DecisionMode.SHADOW else None
 
 
 def current_service_mode(s: Settings, *, persist: bool = False, ready: bool = True) -> ServiceModeState:
-    """Режим из хранилища состояния; нет — начальный (:func:`_initial_mode`; ``ready`` — загружены ли
-    модели выпуска), с ``persist`` он записывается."""
+    """Mode from the state store; if absent, the initial one (:func:`_initial_mode`; ``ready``: whether the release
+    models are loaded); with ``persist`` it is written."""
     st = storage(s).state
     raw = st.get(SERVICE_MODE_KEY)
     if raw is not None:
@@ -1627,7 +1627,7 @@ def current_service_mode(s: Settings, *, persist: bool = False, ready: bool = Tr
 
 
 def live_blockers(s: Settings, not_ready: "NotReady | None" = None) -> list[str]:
-    """Почему нельзя в LIVE (пусто — можно). ``not_ready`` — почему модели процесса не загружены."""
+    """Why LIVE is not allowed (empty: it is allowed). ``not_ready``: why the process's models are not loaded."""
     out: list[str] = []
     if registry.active_release(_reg(s)).models is None:
         out.append("no released models (CHAMPION): run approve/promote or `ti bootstrap`")
@@ -1639,14 +1639,14 @@ def live_blockers(s: Settings, not_ready: "NotReady | None" = None) -> list[str]
 def set_service_mode(
     s: Settings, mode: DecisionMode, *, actor: str, reason: str = "", not_ready: "NotReady | None" = None
 ) -> ServiceModeState:
-    """Записать режим сервиса. LIVE при :func:`live_blockers` → ModeConflict, режим не меняется."""
+    """Write the service mode. LIVE with :func:`live_blockers` → ModeConflict, the mode is not changed."""
     if mode == DecisionMode.LIVE:
         blockers = live_blockers(s, not_ready)
         if blockers:
             raise ModeConflict("; ".join(blockers))
     new = ServiceModeState(mode=mode, changed_at=_now(), changed_by=actor[:100], reason=reason[:500])
     before = current_service_mode(s).mode
-    # аудит до записи: сбой аудита → AuditUnavailable, режим не меняется
+    # audit before the write: audit failure → AuditUnavailable, the mode is not changed
     audit_event(s, "mode", actor=actor, subject=mode.value, detail={"from": before.value, "to": mode.value,
                                                                      "reason": new.reason})
     storage(s).state.set(SERVICE_MODE_KEY, new.model_dump(mode="json"))
@@ -1655,14 +1655,14 @@ def set_service_mode(
 
 
 READINESS_KEY = "service.readiness"
-"""Состояние сервиса: принимаются ли решения ({ready, reason, detail, mode, at, since}). Пишет
-:func:`record_readiness` при смене; читает GET /v1/monitoring."""
+"""Service state: whether decisions are being made ({ready, reason, detail, mode, at, since}). Written by
+:func:`record_readiness` on change; read by GET /v1/monitoring."""
 
 
 def record_readiness(s: Settings, not_ready: "NotReady | None") -> dict[str, Any]:
-    """Готовность процесса после загрузки движка → состояние сервиса и аудит (событие ``readiness``,
-    роль ``system``), только при смене. Сервис в LIVE, а модели не загрузились (после перезапуска,
-    битый пакет) — режим остаётся записанным, решения отвечают 503, здесь — след этого."""
+    """Process readiness after the engine loads → service state and audit (event ``readiness``,
+    role ``system``), only on change. If the service is in LIVE but the models did not load (after a restart,
+    a broken package), the mode stays recorded, decisions answer 503, and this is the trace of it."""
     st = storage(s).state
     prev = st.get(READINESS_KEY) or {}
     mode = current_service_mode(s).mode.value
@@ -1676,7 +1676,7 @@ def record_readiness(s: Settings, not_ready: "NotReady | None") -> dict[str, Any
     else:
         cur["since"] = prev.get("since") or now
     cur["at"] = now
-    if prev or not_ready is not None:  # первая запись «готов» без прежней истории — не событие
+    if prev or not_ready is not None:  # the first "ready" record without prior history is not an event
         audit_event(s, "readiness", role="system", strict=False,
                     detail={"ready": cur["ready"], "reason": cur["reason"], "mode": mode,
                             "live_without_models": mode == DecisionMode.LIVE.value and not_ready is not None})
@@ -1684,13 +1684,13 @@ def record_readiness(s: Settings, not_ready: "NotReady | None") -> dict[str, Any
         log.error("service in LIVE but models not loaded (%s): decisions return 503", not_ready)
     try:
         st.set(READINESS_KEY, cur)
-    except Exception:  # noqa: BLE001 - след готовности не мешает старту
+    except Exception:  # noqa: BLE001 - the readiness trace does not interfere with startup
         log.exception("readiness not written to service state")
     return cur
 
 
 # ---------------------------------------------------------------------------
-# Мониторинг
+# Monitoring
 # ---------------------------------------------------------------------------
 
 
@@ -1719,7 +1719,7 @@ def run_monitor(s: Settings) -> MonitoringSummary:
 
 
 # ---------------------------------------------------------------------------
-# bootstrap: каталог загрузки → выпуск одной командой
+# bootstrap: upload directory → release in one command
 # ---------------------------------------------------------------------------
 
 
@@ -1731,12 +1731,12 @@ class ApprovalResult(BaseModel):
 
 
 class BootstrapResult(BaseModel):
-    """Итог `ti bootstrap`: что сделано, сколько заняло, почему остановилось."""
+    """Result of `ti bootstrap`: what was done, how long it took, why it stopped."""
 
     dataset_id: str | None = None
-    """TRAINING-версия каталога (на ней обучение)."""
+    """TRAINING version of the directory (training runs on it)."""
     serving_dataset_id: str | None = None
-    """SERVING-версия того же каталога (история движка решений)."""
+    """SERVING version of the same directory (decision engine history)."""
     dataset_warnings: int = 0
     run: TrainingRun | None = None
     control_cases: list[ControlCaseResult] = Field(default_factory=list)
@@ -1744,16 +1744,16 @@ class BootstrapResult(BaseModel):
     promoted: bool = False
     release: ActiveRelease | None = None
     stopped: str | None = None
-    """Почему цепочка остановилась до promote (None — дошла до конца)."""
+    """Why the chain stopped before promote (None: it reached the end)."""
     service_mode: DecisionMode | None = None
-    """Режим сервиса после bootstrap (новая установка — SHADOW: решения не применяются)."""
+    """Service mode after bootstrap (a new installation is SHADOW: decisions are not applied)."""
     reused: list[str] = Field(default_factory=list)
-    """Версии, которые уже были загружены с тем же содержимым (повторный bootstrap того же каталога):
-    вторая копия истории не создаётся."""
+    """Versions that were already uploaded with the same content (a repeated bootstrap of the same directory):
+    a second copy of the history is not created."""
     already_bootstrapped: bool = False
-    """Каталог уже загружен и действующий выпуск обучен на нём: ничего не делалось."""
+    """The directory is already uploaded and the active release was trained on it: nothing was done."""
     notes: list[str] = Field(default_factory=list)
-    """Пояснения для человека (печатает `ti bootstrap`)."""
+    """Notes for a human (printed by `ti bootstrap`)."""
     timings_s: dict[str, float] = Field(default_factory=dict)
 
 
@@ -1766,15 +1766,15 @@ def run_bootstrap(
     params: TrainingParams | None = None,
     serving: bool = True,
 ) -> BootstrapResult:
-    """datasets commit (дважды: TRAINING и SERVING — контуры независимы, а после bootstrap сервис должен
-    сразу решать по клиентам каталога на их истории) → признаки → обучение 3 → 1 → 2 (out-of-fold
-    mule_score) → пороги из бюджетов → контрольные случаи (на SERVING-истории) → approve → promote.
-    ``serving=False`` — только TRAINING: история клиентов придёт отдельно (база банка, ``ti sources bank init``);
-    контрольные случаи без истории их клиентов пропускаются.
+    """datasets commit (twice: TRAINING and SERVING, since the circuits are independent and after bootstrap the service must
+    decide right away on the directory's customers using their history) → features → training 3 → 1 → 2 (out-of-fold
+    mule_score) → thresholds from budgets → control cases (on the SERVING history) → approve → promote.
+    ``serving=False``: TRAINING only; the customers' history will come separately (bank database, ``ti sources bank init``);
+    control cases without their customers' history are skipped.
 
-    Если у любой модели есть блокирующие провалы (проверки обучения, контрольные случаи),
-    без ``force`` ничего не одобряется: результат с ``stopped``. С ``force`` одобрение
-    записывается в реестр как принудительное.
+    If any model has blocking failures (training checks, control cases),
+    nothing is approved without ``force``: the result has ``stopped``. With ``force`` the approval
+    is recorded in the registry as forced.
     """
     res = BootstrapResult()
     t = res.timings_s
@@ -1843,20 +1843,20 @@ def run_bootstrap(
 
 
 # ---------------------------------------------------------------------------
-# Удаление по запросу субъекта (POST /v1/serving/subjects/{customer_id}/erase)
+# Erasure at the subject's request (POST /v1/serving/subjects/{customer_id}/erase)
 # ---------------------------------------------------------------------------
 
 ERASURES_KEY = "audit.erasures"
-"""Состояние сервиса: псевдоним субъекта → [{erasure_id, at}] (повторное удаление идемпотентно)."""
+"""Service state: subject pseudonym → [{erasure_id, at}] (repeated erasure is idempotent)."""
 DATASET_ERASURES_KEY = "audit.dataset_erasures"
-"""Состояние сервиса: dataset_id → [erasure_id] (отметка есть и в manifest.json: report, check=subject_erased)."""
+"""Service state: dataset_id → [erasure_id] (the mark is also in manifest.json: report, check=subject_erased)."""
 RETRAIN_REQUIRED_KEY = "audit.retrain_required"
-"""Состояние сервиса: версия модели → {erasures, datasets, feature_tables, at} — «требует переобучения»
-(в ModelEntry такого поля нет)."""
+"""Service state: model version → {erasures, datasets, feature_tables, at}: "requires retraining"
+(ModelEntry has no such field)."""
 ERASE_PENDING_KEY = "audit.erase_pending"
-"""Состояние сервиса: псевдоним субъекта → {erasure_id, started_at, ids} — начатое и не законченное
-удаление. Идентификаторы открытым текстом нужны для повтора; запись снимается по завершении и самим
-удалением не обезличивается."""
+"""Service state: subject pseudonym → {erasure_id, started_at, ids}: an erasure that was started and not finished.
+The identifiers in plain text are needed for a retry; the record is removed on completion and is not
+anonymised by the erasure itself."""
 ERASED_CHECK = "subject_erased"
 
 _DISCOVER_COLUMNS = ("customer_id", "account_id", "debtor_account_id", "payment_id", "session_id", "payee_id",
@@ -1864,11 +1864,11 @@ _DISCOVER_COLUMNS = ("customer_id", "account_id", "debtor_account_id", "payment_
 _COLLECT = {"account_id": "accounts", "debtor_account_id": "accounts", "payment_id": "payments",
             "session_id": "sessions", "payee_id": "payees", "transaction_id": "transactions"}
 _ERASE_LOCK = threading.RLock()
-"""Удаление субъекта и запись данных (commit, метки) в одном процессе не идут одновременно."""
+"""Erasing a subject and writing data (commit, labels) do not run concurrently in one process."""
 
 
 def _release_trained_on(s: Settings, dataset_id: str | None) -> bool:
-    """Действующий выпуск есть и все три модели обучены на ``dataset_id``."""
+    """There is an active release and all three models were trained on ``dataset_id``."""
     rel = registry.active_release(_reg(s))
     if rel.models is None or dataset_id is None:
         return False
@@ -1879,7 +1879,7 @@ def _release_trained_on(s: Settings, dataset_id: str | None) -> bool:
         try:
             if read_training_run(entry.training_run_id, s).dataset_id != dataset_id:
                 return False
-        except Exception:  # noqa: BLE001 - запуска нет или не читается: считаем, что не на этих данных
+        except Exception:  # noqa: BLE001 - no run or it cannot be read: assume it was not on this data
             return False
     return True
 
@@ -1923,7 +1923,7 @@ def _write_table(path: Path, table: pa.Table) -> None:
 
 def _scrub_table_file(path: Path, ctx: "audit_pkg.ErasureContext", res: "audit_pkg.OwnerResult", *,
                       drop_owned: bool = True) -> tuple[int, int, int | None]:
-    """Файл таблицы владельца: удалить строки субъекта, заменить его идентификаторы. → (удалено, заменено, строк после)."""
+    """An owner's table file: delete the subject's rows, replace its identifiers. → (deleted, replaced, rows after)."""
     table = _read_table(path)
     new, deleted, replaced = ctx.scrub.table(table, drop_owned=drop_owned)
     if deleted or replaced:
@@ -1937,7 +1937,7 @@ def _scrub_table_file(path: Path, ctx: "audit_pkg.ErasureContext", res: "audit_p
 
 def _scrub_json_file(path: Path, ctx: "audit_pkg.ErasureContext", res: "audit_pkg.OwnerResult", *,
                      drop_owned: bool = False) -> bool:
-    """JSON / JSONL: элементы субъекта (drop_owned) удаляются, идентификаторы заменяются псевдонимами."""
+    """JSON / JSONL: the subject's items (drop_owned) are deleted, identifiers are replaced with pseudonyms."""
     text = path.read_text(encoding="utf-8")
     if not ctx.scrub.mentions(text):
         return False
@@ -1974,8 +1974,8 @@ def _raw_roots(s: Settings) -> list[Path]:
 
 
 def _discover_in_tables(files: Sequence[Path], ids: "audit_pkg.SubjectIds") -> dict[str, set[str]]:
-    """Строки субъекта (customer_id или его счёт) → его счета, платежи, сессии, получатели, проводки,
-    хеши IBAN его счетов; устройства — только те, что не встречаются у других клиентов."""
+    """The subject's rows (customer_id or its account) → its accounts, payments, sessions, payees, ledger entries,
+    IBAN hashes of its accounts; devices only those that do not appear for other customers."""
     found: dict[str, set[str]] = {}
     mine_devices: set[str] = set()
     other_devices: set[str] = set()
@@ -1983,7 +1983,7 @@ def _discover_in_tables(files: Sequence[Path], ids: "audit_pkg.SubjectIds") -> d
     for f in files:
         try:
             names = pq.read_schema(f).names if f.suffix == ".parquet" else list(pd.read_csv(f, nrows=0).columns)
-        except Exception:  # noqa: BLE001 - не таблица
+        except Exception:  # noqa: BLE001 - not a table
             continue
         cols = [c for c in _DISCOVER_COLUMNS if c in names]
         if not cols or not ({"customer_id", "account_id", "debtor_account_id"} & set(cols)):
@@ -2001,7 +2001,7 @@ def _discover_in_tables(files: Sequence[Path], ids: "audit_pkg.SubjectIds") -> d
                 v = row.get(col)
                 if isinstance(v, str) and v:
                     if col == "account_id" and not by_customer:
-                        continue  # проводка по счёту: счёт уже известен
+                        continue  # a ledger entry on an account: the account is already known
                     found.setdefault(cat, set()).add(v)
             if by_customer and "account_id" in row and isinstance(row.get("iban_hash"), str):
                 found.setdefault("iban_hashes", set()).add(row["iban_hash"])
@@ -2013,8 +2013,8 @@ def _discover_in_tables(files: Sequence[Path], ids: "audit_pkg.SubjectIds") -> d
 
 
 def _eraser_datasets(s: Settings) -> "audit_pkg.Eraser":
-    """Сырое хранилище (загрузки, метки, события) и версии датасета: строки субъекта удаляются,
-    в manifest.json затронутой версии — число строк и отметка ``subject_erased``."""
+    """Raw storage (uploads, labels, events) and dataset versions: the subject's rows are deleted;
+    the manifest.json of an affected version gets the row count and the ``subject_erased`` mark."""
 
     def tables() -> list[Path]:
         return [f for r in _raw_roots(s) for f in _files_under(r, (".parquet", ".csv"))]
@@ -2037,8 +2037,8 @@ def _eraser_datasets(s: Settings) -> "audit_pkg.Eraser":
         for root in _raw_roots(s):
             for f in _files_under(root, (".json", ".jsonl")):
                 if f.name == "manifest.json" and f.parent.parent == ds_root:
-                    continue  # ниже, вместе с отметкой
-                # контрольные случаи субъекта удаляются целиком, прочее — замена идентификаторов
+                    continue  # below, together with the mark
+                # the subject's control cases are deleted entirely; everything else gets identifier replacement
                 if _scrub_json_file(f, ctx, res, drop_owned=f.name == CONTROL_CASES_FILE) and f.parent.parent == ds_root:
                     per_dataset.setdefault(f.parent.name, {})
         for ds_id, changed in sorted(per_dataset.items()):
@@ -2058,7 +2058,7 @@ def _eraser_datasets(s: Settings) -> "audit_pkg.Eraser":
 
 
 def _mark_dataset(ds_dir: Path, changed: dict[str, tuple[int, int]], ctx: "audit_pkg.ErasureContext") -> None:
-    """manifest.json: строки сущностей после удаления, отметка ``subject_erased`` (count, expected=erasure_id)."""
+    """manifest.json: entity rows after the erasure, the ``subject_erased`` mark (count, expected=erasure_id)."""
     from ti.contracts import CheckIssue, write_dataset_manifest
 
     m = read_dataset_manifest(ds_dir)
@@ -2076,7 +2076,7 @@ def _mark_dataset(ds_dir: Path, changed: dict[str, tuple[int, int]], ctx: "audit
             if deleted:
                 rep.warnings.append(CheckIssue(check=ERASED_CHECK, count=deleted, expected=ctx.erasure_id))
                 marked = True
-    if not marked:  # затронуты только контрольные случаи или замены — отметка на первой сущности
+    if not marked:  # only control cases or replacements were affected: mark on the first entity
         first = next(iter(m.report.entities.values()), None)
         if first is not None:
             first.warnings.append(CheckIssue(check=ERASED_CHECK, count=0, expected=ctx.erasure_id))
@@ -2101,7 +2101,7 @@ def _eraser_features(s: Settings) -> "audit_pkg.Eraser":
 
 
 def _pseudonymize_decision(raw: dict[str, Any], ctx: "audit_pkg.ErasureContext") -> dict[str, Any]:
-    """Запись журнала решений субъекта: идентификаторы → псевдонимы, поля с личными данными очищены."""
+    """The subject's decision log record: identifiers → pseudonyms, fields with personal data cleared."""
     req = raw.get("request")
     if isinstance(req, dict):
         for k in ("customer_id", "debtor_account_id", "device_id"):
@@ -2132,8 +2132,8 @@ def _is_subject_record(raw: dict[str, Any], ids: "audit_pkg.SubjectIds") -> bool
 
 
 def _eraser_decisions(s: Settings) -> "audit_pkg.Eraser":
-    """Журнал решений: записи субъекта обезличиваются (не удаляются: журнал — основа мониторинга и
-    отчётности), в чужих записях его идентификаторы заменяются псевдонимами."""
+    """Decision log: the subject's records are anonymised (not deleted: the log is the basis of monitoring and
+    reporting); in other records its identifiers are replaced with pseudonyms."""
     from ti.storage._common import parse_decision_line
 
     def store() -> Any:
@@ -2177,7 +2177,7 @@ def _eraser_decisions(s: Settings) -> "audit_pkg.Eraser":
                         continue
                     new, mine, n = rewrite(json.loads(line), ctx)
                     new_line = json.dumps(new, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
-                    parse_decision_line(new_line, f.name)  # запись остаётся читаемой
+                    parse_decision_line(new_line, f.name)  # the record stays readable
                     res.records_pseudonymized += int(mine)
                     res.values_pseudonymized += n
                     changed = changed or new_line != line
@@ -2187,14 +2187,14 @@ def _eraser_decisions(s: Settings) -> "audit_pkg.Eraser":
                     if not ctx.dry_run:
                         _atomic_text(f, "".join(x + "\n" for x in out if x.strip()))
             if not ctx.dry_run and res.files and hasattr(st, "reset_index"):
-                st.reset_index()  # индекс журнала строится заново
+                st.reset_index()  # the log index is rebuilt
         return res
 
     return audit_pkg.Eraser(owner="decisions", erase=erase, discover=discover)
 
 
 def _journal_docs(st: Any, ids: "audit_pkg.SubjectIds") -> Iterator[dict[str, Any]]:
-    """Записи журнала, где упоминается customer_id субъекта (для поиска его платежей)."""
+    """Log records that mention the subject's customer_id (to find its payments)."""
     cid = ids.customer_id
     if hasattr(st, "db"):
         with st.db.tx() as c:
@@ -2251,9 +2251,9 @@ def _eraser_mule(s: Settings) -> "audit_pkg.Eraser":
 
 
 def _eraser_watchlist(s: Settings) -> "audit_pkg.Eraser":
-    """Записи watchlist остаются (защита от мошенничества), идентификатор субъекта → псевдоним.
-    Срабатывать они продолжают: индекс watchlist ищет платёж и по псевдониму счёта / хеша IBAN
-    (``WatchlistCache(alias=Pseudonymizer(ключ))``), повторное внесение находит ту же запись."""
+    """Watchlist entries stay (fraud protection); the subject's identifier → pseudonym.
+    They keep firing: the watchlist index also looks up a payment by the pseudonym of the account / IBAN hash
+    (``WatchlistCache(alias=Pseudonymizer(key))``); re-adding finds the same entry."""
 
     def erase(ctx: "audit_pkg.ErasureContext") -> "audit_pkg.OwnerResult":
         res = audit_pkg.OwnerResult(owner="watchlist")
@@ -2281,8 +2281,8 @@ def _eraser_watchlist(s: Settings) -> "audit_pkg.Eraser":
 
 
 def _eraser_models(s: Settings) -> "audit_pkg.Eraser":
-    """Пакеты моделей: идентификаторы в отчётах (контрольные случаи) → псевдонимы. Модели, обученные на
-    затронутых версиях датасета или таблицах признаков, — «требует переобучения» (состояние сервиса)."""
+    """Model packages: identifiers in reports (control cases) → pseudonyms. Models trained on
+    affected dataset versions or feature tables are marked "requires retraining" (service state)."""
 
     def erase(ctx: "audit_pkg.ErasureContext") -> "audit_pkg.OwnerResult":
         res = audit_pkg.OwnerResult(owner="models")
@@ -2296,7 +2296,7 @@ def _eraser_models(s: Settings) -> "audit_pkg.Eraser":
             for pkg in sorted(p for p in root.iterdir() if p.is_dir()):
                 try:
                     m = read_model_manifest(pkg)
-                except Exception:  # noqa: BLE001 - не пакет модели
+                except Exception:  # noqa: BLE001 - not a model package
                     continue
                 ds_hit = m.dataset_id in datasets_hit
                 ft_hit = getattr(m, "feature_table_id", None) in tables_hit
@@ -2323,14 +2323,14 @@ def _eraser_models(s: Settings) -> "audit_pkg.Eraser":
 
 
 def _eraser_service_state(s: Settings) -> "audit_pkg.Eraser":
-    """Состояние сервиса и запуски обучения (через протоколы хранилищ: файлы и Postgres одинаково)."""
+    """Service state and training runs (through the store protocols: files and Postgres alike)."""
 
     def erase(ctx: "audit_pkg.ErasureContext") -> "audit_pkg.OwnerResult":
         res = audit_pkg.OwnerResult(owner="service_state")
         st = storage(s)
         state = getattr(st.state, "inner", st.state)
         for key, value in state.items().items():
-            if key == ERASE_PENDING_KEY:  # список идентификаторов для повтора; снимается по завершении
+            if key == ERASE_PENDING_KEY:  # list of identifiers for a retry; removed on completion
                 continue
             new, _, n = ctx.scrub.json(value)
             if n:
@@ -2351,7 +2351,7 @@ def _eraser_service_state(s: Settings) -> "audit_pkg.Eraser":
 
 
 def _eraser_other_files(s: Settings) -> "audit_pkg.Eraser":
-    """Прочие файлы TI_DATA_DIR вне папок владельцев выше (кроме аудита): замена идентификаторов."""
+    """Other files in TI_DATA_DIR outside the owner folders above (except the audit): identifier replacement."""
 
     def erase(ctx: "audit_pkg.ErasureContext") -> "audit_pkg.OwnerResult":
         res = audit_pkg.OwnerResult(owner="other_files")
@@ -2372,14 +2372,14 @@ def _eraser_other_files(s: Settings) -> "audit_pkg.Eraser":
 
 
 def subject_erasers(s: Settings) -> list["audit_pkg.Eraser"]:
-    """«Удалить субъекта» каждого владельца данных; порядок важен: датасеты и признаки — до реестра моделей."""
+    """The "erase subject" step of each data owner; order matters: datasets and features before the model registry."""
     return [_eraser_datasets(s), _eraser_features(s), _eraser_decisions(s), _eraser_mule(s),
             _eraser_watchlist(s), _eraser_models(s), _eraser_service_state(s), _eraser_other_files(s)]
 
 
 EraseFinalize = Callable[[Callable[[], "audit_pkg.OwnerResult"]], None]
-"""Последний шаг удаления от Service: получает «дочистить журнал решений» и вызывает его под короткой
-блокировкой решений вместе со сбросом памяти и подменой движка."""
+"""The last erasure step from the Service: receives "finish cleaning the decision log" and calls it under a short
+decision lock together with the memory reset and the engine swap."""
 
 
 def _pending_ids(customer_id: str, raw: dict[str, Any]) -> "audit_pkg.SubjectIds":
@@ -2393,15 +2393,15 @@ def _pending_ids(customer_id: str, raw: dict[str, Any]) -> "audit_pkg.SubjectIds
 def run_erase(
     s: Settings, customer_id: str, *, actor: str, dry_run: bool = False, finalize: EraseFinalize | None = None
 ) -> "audit_pkg.ErasureReport":
-    """Удалить субъекта у всех владельцев данных (``ti.audit.erase_subject``).
+    """Erase the subject from all data owners (``ti.audit.erase_subject``).
 
-    - Список идентификаторов субъекта сохраняется в состоянии сервиса (:data:`ERASE_PENDING_KEY`) до
-      первого изменения; повтор после сбоя посередине берёт сохранённый список и прежний erasure_id
-      (``resumed``), иначе часть идентификаторов уже не найти. По завершении запись снимается.
-    - Аудит: план — до изменений (сбой → AuditUnavailable, ничего не меняется), итог — после (``phase``).
-    - Загрузка данных (commit, метки) ждёт конца удаления (:data:`_ERASE_LOCK`): новая версия датасета
-      не появится с ещё не удалёнными строками. Решения по платежам не ждут: журнал решений
-      дочищается в ``finalize`` (Service: короткая блокировка решений, сброс памяти, подмена движка).
+    - The subject's identifier list is saved in service state (:data:`ERASE_PENDING_KEY`) before the
+      first change; a retry after a failure midway takes the saved list and the previous erasure_id
+      (``resumed``), otherwise some identifiers could no longer be found. On completion the record is removed.
+    - Audit: the plan before the changes (failure → AuditUnavailable, nothing changes), the result after (``phase``).
+    - Data loading (commit, labels) waits for the erasure to finish (:data:`_ERASE_LOCK`): a new dataset version
+      will not appear with rows not yet erased. Payment decisions do not wait: the decision log
+      is finished in ``finalize`` (Service: a short decision lock, memory reset, engine swap).
     """
     pseudo = audit_pkg.Pseudonymizer(s.iban_hash_key)
     st = storage(s).state
@@ -2430,7 +2430,7 @@ def run_erase(
         extra: list[audit_pkg.OwnerResult] = []
 
         def rerun_journal() -> "audit_pkg.OwnerResult":
-            r = journal_eraser.erase(ctx)  # записи, добавленные за время удаления
+            r = journal_eraser.erase(ctx)  # records added while the erasure was running
             extra.append(r)
             return r
 
@@ -2462,12 +2462,12 @@ def run_erase(
 
 
 def retrain_required(s: Settings) -> dict[str, Any]:
-    """Модели с отметкой «требует переобучения» после удаления данных (версия → причина)."""
+    """Models marked "requires retraining" after data erasure (version → reason)."""
     return dict(storage(s).state.get(RETRAIN_REQUIRED_KEY) or {})
 
 
 def dump(obj: Any) -> Any:
-    """JSON-совместимое представление (для CLI и API)."""
+    """JSON-compatible representation (for the CLI and API)."""
     if isinstance(obj, BaseModel):
         return obj.model_dump(mode="json", by_alias=True)
     if isinstance(obj, list):

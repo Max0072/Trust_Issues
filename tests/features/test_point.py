@@ -1,10 +1,10 @@
-"""Онлайн-снимок на Python (ti.features.point) = тот же снимок через SQL (ti.features.sql).
+"""Online snapshot in Python (ti.features.point) = the same snapshot via SQL (ti.features.sql).
 
-SQL — единственное определение признаков (по нему считается офлайн-таблица); быстрый расчёт
-снимка на Python обязан давать на том же срезе то же самое. Сравнение — вектор признаков,
-факты и служебные флаги снимка: числа — с допуском rtol 1e-9 (порядок сложения float),
-счётчики, флаги и категории — точно. Паритет онлайн ↔ офлайн-таблица — test_online.py
-(test_parity_with_feature_table) и здесь test_all_payments_python_matches_offline_table.
+SQL is the only definition of the features (the offline table is computed from it); the fast Python
+snapshot computation must give the same result on the same cut. Compared are the feature vector,
+the facts and the snapshot's service flags: numbers with tolerance rtol 1e-9 (float summation order),
+counters, flags and categories exactly. Online ↔ offline table parity is in test_online.py
+(test_parity_with_feature_table) and here in test_all_payments_python_matches_offline_table.
 """
 
 from __future__ import annotations
@@ -42,7 +42,7 @@ from .conftest import DATASET, IBAN_KEY, all_payment_ids, request_from_upload
 
 PAYMENT_FEATURES = feature_names(SubjectType.PAYMENT)
 FLOAT_FACTS = {"amount_eur", "payee_mule_score"}
-# Числовые признаки-счётчики и коды: точное равенство, допуск только у сумм, долей и интервалов.
+# Numeric counter features and codes: exact equality; tolerance only for amounts, shares and intervals.
 EXACT_NUMBERS = {
     "payee_prior_payments_60d", "payee_boc_senders_7d", "payee_boc_senders_30d", "payee_new_senders_48h",
     "supplier_prior_payments_count", "supplier_distinct_ibans_count", "age", "income_band",
@@ -67,7 +67,7 @@ def _exact(a: Any, b: Any) -> bool:
 
 
 def diff_rows(py: dict, sql: dict) -> dict[str, tuple[Any, Any]]:
-    """Расхождения снимков: признаки (row_to_vector), факты (row_to_facts), служебные поля."""
+    """Snapshot differences: features (row_to_vector), facts (row_to_facts), service fields."""
     out: dict[str, tuple[Any, Any]] = {}
     vp, vs = row_to_vector(py, SubjectType.PAYMENT), row_to_vector(sql, SubjectType.PAYMENT)
     assert list(vp) == list(vs) == PAYMENT_FEATURES
@@ -89,7 +89,7 @@ def diff_rows(py: dict, sql: dict) -> dict[str, tuple[Any, Any]]:
 
 
 def assert_same(store: InMemoryOnlineStore, req: PaymentRequest, *, allow_fallback: bool = False) -> bool:
-    """Python = SQL на срезе ``req``; True — посчитано Python (False — Unsupported, если разрешено)."""
+    """Python = SQL at the ``req`` cut; True means computed by Python (False means Unsupported, if allowed)."""
     sql = store.snapshot_record(req, "sql")
     try:
         py = store.snapshot_record(req, "python")
@@ -131,7 +131,7 @@ def store() -> InMemoryOnlineStore:
 
 
 def test_snapshot_uses_python_on_fixture(store: InMemoryOnlineStore) -> None:
-    """Снимки образца считаются Python, а не SQL (иначе паритет онлайн ↔ офлайн проверял бы SQL)."""
+    """Fixture snapshots are computed by Python, not SQL (otherwise online ↔ offline parity would test SQL)."""
     before = store.sql_fallbacks
     for req in _base_requests():
         store.snapshot(req)
@@ -140,14 +140,14 @@ def test_snapshot_uses_python_on_fixture(store: InMemoryOnlineStore) -> None:
 
 
 def test_all_payments_python_matches_offline_table(store: InMemoryOnlineStore) -> None:
-    """Все платежи образца: снимок Python = строка офлайн-таблицы признаков (все признаки и факты)."""
+    """All fixture payments: Python snapshot = offline feature table row (all features and facts)."""
     df, *_ = compute_table(DATASET, SubjectType.PAYMENT)
     offline = df.set_index("payment_id")
     for pid in all_payment_ids():
         py = store.snapshot_record(request_from_upload(pid), "python")
         off = offline.loc[pid].to_dict()
         off = {k: (None if (v is pd.NA or (not isinstance(v, str) and pd.isna(v))) else v) for k, v in off.items()}
-        off.update({k: py[k] for k in FLAGS})  # служебных колонок в таблице нет
+        off.update({k: py[k] for k in FLAGS})  # the table has no service columns
         assert diff_rows(py, off) == {}, pid
 
 
@@ -158,14 +158,14 @@ def test_all_payments_python_matches_offline_table(store: InMemoryOnlineStore) -
     timedelta(days=-2), timedelta(days=-40),
 ])
 def test_python_matches_sql_shifted(store: InMemoryOnlineStore, shift: timedelta) -> None:
-    """Каждый платёж и контрольный случай на сдвинутый момент (границы окон 24 ч / 48 ч / 7 / 30 / 60 / 180 дней)."""
+    """Every payment and control case at a shifted time (window edges 24 h / 48 h / 7 / 30 / 60 / 180 days)."""
     for req in _base_requests():
         r = req.model_copy(update={"payment_id": f"{req.payment_id}_s", "requested_at": req.requested_at + shift})
         assert_same(store, r)
 
 
 def test_python_matches_sql_variations(store: InMemoryOnlineStore) -> None:
-    """Перестановки получателей и счетов, неизвестные клиент / устройство, назначения, поставщики."""
+    """Permutations of payees and accounts, unknown customer / device, remittance texts, suppliers."""
     reqs = _base_requests()
     ibans = sorted({r.creditor_iban for r in reqs if r.creditor_iban})
     accounts = sorted({(r.customer_id, r.debtor_account_id) for r in reqs})
@@ -192,7 +192,7 @@ def test_python_matches_sql_variations(store: InMemoryOnlineStore) -> None:
 
 
 def test_unsupported_remittance_falls_back_to_sql(store: InMemoryOnlineStore) -> None:
-    """lower в DuckDB (utf8proc) и в Python расходятся (İ, конечная Σ): такой снимок — SQL."""
+    """lower in DuckDB (utf8proc) and in Python differ (İ, final Σ): such a snapshot goes through SQL."""
     req = request_from_upload("pmt_0030")
     for text in ("İNVEST", "ΑΣΦΑΛΗΣ ΛΟΓΑΡΙΑΣΜΟΣ"):
         r = req.model_copy(update={"payment_id": "fallback_" + text[:3], "remittance_info": text})
@@ -205,9 +205,9 @@ def test_unsupported_remittance_falls_back_to_sql(store: InMemoryOnlineStore) ->
 
 
 def test_replay_with_history_updates() -> None:
-    """Серия решений по хранилищу на середину периода: после каждой записи (ALLOW / WARN сразу,
-    HOLD / CHALLENGE — после исполнения, часть отменяется), меток и оценок Python = SQL — в том
-    числе на моменты до уже записанных платежей. Платежи повторяются: история клиентов растёт."""
+    """A series of decisions on a store at mid-period: after each record (ALLOW / WARN at once,
+    HOLD / CHALLENGE after execution, some cancelled), labels and scores, Python = SQL, including
+    at times before already recorded payments. Payments repeat: customer history grows."""
     reqs = sorted(_base_requests(), key=lambda r: r.requested_at)
     mid = reqs[len(reqs) // 2].requested_at
     store = build_online_store(DATASET, iban_hash_key=IBAN_KEY, as_of=mid)
@@ -243,7 +243,7 @@ def test_replay_with_history_updates() -> None:
                         event_time=t - timedelta(days=1), known_at=t + timedelta(hours=2), source="AML")])
                 store.load_mule_scores({req.debtor_account_id: 0.3}, as_of=t)
             done.append(r)
-            if k % 10 == 0:  # момент до последних записей: они не видны
+            if k % 10 == 0:  # a time before the latest records: they are not visible
                 for old in done[-5:]:
                     assert_same(store, old.model_copy(update={"payment_id": old.payment_id + "_early",
                                                               "requested_at": old.requested_at - timedelta(minutes=30)}))
@@ -251,8 +251,8 @@ def test_replay_with_history_updates() -> None:
 
 
 def test_concurrent_snapshots_match_sequential() -> None:
-    """Сервис отвечает из нескольких потоков: снимки и записи решений из 8 потоков (в том числе
-    через SQL-путь на общем соединении DuckDB) не падают и дают те же векторы, что по одному."""
+    """The service answers from several threads: snapshots and decision writes from 8 threads (including
+    via the SQL path on the shared DuckDB connection) do not fail and give the same vectors as one by one."""
     from concurrent.futures import ThreadPoolExecutor
 
     store = build_online_store(DATASET, iban_hash_key=IBAN_KEY)
@@ -266,7 +266,7 @@ def test_concurrent_snapshots_match_sequential() -> None:
             out.append((r.payment_id, row_to_vector(store.snapshot_record(r, engine), SubjectType.PAYMENT)))
             store.record_decision(r.model_copy(update={"payment_id": f"thr{i}_{r.payment_id}",
                                                        "requested_at": r.requested_at + timedelta(days=400)}),
-                                  _decision(f"thr{i}_{r.payment_id}"))  # история после всех моментов
+                                  _decision(f"thr{i}_{r.payment_id}"))  # history after all times
         return out
 
     with ThreadPoolExecutor(8) as pool:
@@ -282,7 +282,7 @@ def test_concurrent_snapshots_match_sequential() -> None:
 
 @pytest.mark.parametrize("outcome", [None, "EXECUTED", "REJECTED", "CANCELLED_BY_CUSTOMER", "PENDING"])
 def test_payment_out_row_matches_out_all_sql(outcome: str | None) -> None:
-    """Строка истории записанного решения (point.payment_out_row) = out_all_sql по этому поручению."""
+    """History row of a recorded decision (point.payment_out_row) = out_all_sql for this payment order."""
     store = build_online_store(DATASET, iban_hash_key=IBAN_KEY)
     con = connect(threads=1)
     try:
@@ -306,7 +306,7 @@ def test_payment_out_row_matches_out_all_sql(outcome: str | None) -> None:
 
 
 def test_duckdb_semantics_used_by_point() -> None:
-    """Правила SQL, которые point повторяет вручную, — так ли их исполняет DuckDB."""
+    """SQL rules that point re-implements by hand: does DuckDB execute them the same way."""
     con = duckdb.connect()
     con.execute("SET TimeZone = 'UTC'")
     trim_tab, rnd_pos, rnd_neg, null_max = con.execute(

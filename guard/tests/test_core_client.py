@@ -1,4 +1,4 @@
-"""guard.core_client на подставном транспорте httpx: пути, тела, ошибки, разбор ответа."""
+"""guard.core_client on a fake httpx transport: paths, bodies, errors, response parsing."""
 
 from __future__ import annotations
 
@@ -33,7 +33,7 @@ def client_with(handler) -> tuple[HttpCoreClient, list[httpx.Request]]:
 
 
 def decision_json(action: PA = PA.COOLING_OFF, **extra) -> dict:
-    """Ответ ядра без applied_action (старое ядро), если поле не передано явно."""
+    """Core response without applied_action (old core), unless the field is passed explicitly."""
     data = make_decision("pay_1", action).model_dump(mode="json")
     data.pop("applied_action", None)
     return {**data, **extra}
@@ -72,7 +72,7 @@ def test_answers_outcome_labels_watchlist_paths() -> None:
     assert acc == {"account_id": "acc", "source": "GUARD_OPERATOR", "reason": "MULE_CONFIRMED", "case_id": "case_1",
                    "added_at": "2026-11-27T14:05:00Z"}
     assert pay == {"payment_id": "pay_1", "source": "GUARD_OPERATOR", "reason": "FRAUD_CONFIRMED",
-                   "case_id": "case_2", "added_at": "2026-11-27T14:05:00Z"}  # ядро: ровно один субъект
+                   "case_id": "case_2", "added_at": "2026-11-27T14:05:00Z"}  # core: exactly one subject
     with pytest.raises(ValueError):
         WatchlistEntry(reason="X", case_id="c", added_at=T0)
     with pytest.raises(ValueError):

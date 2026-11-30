@@ -1,4 +1,4 @@
-"""Метки, контрольные случаи и отчёт генератора."""
+"""Labels, control cases and the generator report."""
 
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ def _utc(sec: float) -> datetime:
 
 
 def mule_after_mask(w: World, ex: Executed, plan: MulePlan) -> np.ndarray:
-    """Исходящие поручения счёта-дропа после вербовки (data-spec: размечаются FRAUD_OTHER)."""
+    """Outgoing orders of a mule account after recruitment (data-spec: labelled FRAUD_OTHER)."""
     f = ex.f
     out = np.zeros(len(f["t"]), bool)
     if len(plan.acc) == 0:
@@ -42,7 +42,7 @@ def build_labels(w: World, ex: Executed, plan: MulePlan, cases: list[Case]) -> t
     hp = w.params.honest
     mp = w.params.mules
     f = ex.f
-    t1 = w.t1 - 1  # known_at меток — строго внутри периода
+    t1 = w.t1 - 1  # label known_at is strictly inside the period
     rows: list[dict[str, Any]] = []
     stats: dict[str, Any] = {"cases": {}, "mules": {}}
     is_fraud_op = f["proc"] == PROCS.index("fraud")
@@ -89,7 +89,7 @@ def build_labels(w: World, ex: Executed, plan: MulePlan, cases: list[Case]) -> t
                              case_id=c.case_id, source="ANALYST", event_time=ex.req_t[i], known_at=known))
     stats["cases"] = {s: {k: (round(v, 2) if isinstance(v, float) else v) for k, v in per_scheme[s].items()} for s in SCHEMES}
 
-    # дропы: MULE и FRAUD_OTHER на вывод после вербовки
+    # mules: MULE, and FRAUD_OTHER on cash-outs after recruitment
     mule_after = mule_after_mask(w, ex, plan)
     ex.mule_after = mule_after
     mule_known = plan.detect_t + plan.review_lag if len(plan.acc) else np.zeros(0)
@@ -109,8 +109,8 @@ def build_labels(w: World, ex: Executed, plan: MulePlan, cases: list[Case]) -> t
             rows.append(dict(subject_type="PAYMENT", subject_id=ex.payment_id[i], label="FRAUD_OTHER", scam_type=None,
                              case_id=None, source="AML", event_time=ex.req_t[i], known_at=float(mule_known[m])))
             n_other += 1
-    # NOT_MULE: закрытые алерты AML. Алерт срабатывает на тех же, на кого похожи дропы: та же смесь
-    # персон, новые счета, много отправителей / туризм — поэтому демография сама по себе метку не выдаёт.
+    # NOT_MULE: closed AML alerts. The alert fires on the same kind of accounts that mules look like: the same mix
+    # of personas, new accounts, many senders / tourism, so demographics alone do not give away the label.
     exe = ex.status == EXECUTED
     cred = exe & (f["dst"] >= 0) & (f["src"] < 0)
     senders = Counter()
@@ -128,14 +128,14 @@ def build_labels(w: World, ex: Executed, plan: MulePlan, cases: list[Case]) -> t
         cust_of = np.asarray(w.acc_cust, np.int64)[cand]
         base = mule_weights(w, cust_of)
         wt = base / max(float(base.mean()), 1e-12) + mp.not_mule_persona_floor
-        # бизнес-счета дропами не бывают; алерты на них редки — иначе «SME» сам выдаёт метку
+        # business accounts are never mules; alerts on them are rare, otherwise "SME" alone would give away the label
         wt *= np.where(np.array([w.acc_type[a] == "BUSINESS" for a in cand]), mp.not_mule_business_weight, 1.0)
         look = np.array([(a in many) or bool(w.tourism[w.acc_cust[a]]) for a in cand])
         wt *= np.where(look, mp.not_mule_lookalike_boost, 1.0)
-        # момент закрытия алерта заранее: по нему считаем стаж счёта
+        # the alert closing moment is chosen up front: account tenure is computed from it
         lo_c = np.maximum(opened[cand] + 30 * DAY, w.t0 + 30 * DAY).astype(float)
         ka_c = lo_c + rng.random(len(cand)) * (t1 - lo_c)
-        # стаж счёта на момент алерта — как у дропов на момент начала активности (иначе стаж = метка)
+        # account tenure at alert time is like the mules' at the start of activity (otherwise tenure = label)
         if len(plan.acc):
             edges = np.array([90, 180, 365, 730, 1825, 3650], float) * DAY
             m_age = plan.a0 - opened[plan.acc]
@@ -153,7 +153,7 @@ def build_labels(w: World, ex: Executed, plan: MulePlan, cases: list[Case]) -> t
             rows.append(dict(subject_type="ACCOUNT", subject_id=w.aid[a], label="NOT_MULE", scam_type=None, case_id=None,
                              source="AML", event_time=et, known_at=ka))
             n_not += 1
-    # часть дропов раньше уже проверяли и отпустили: NOT_MULE до подтверждения (действует потом MULE)
+    # some mules were checked and cleared earlier: NOT_MULE before confirmation (MULE is in effect afterwards)
     n_dismissed = 0
     for m in range(len(plan.acc)):
         if rng.random() >= mp.mule_dismissed_before_share:
@@ -183,7 +183,7 @@ def build_labels(w: World, ex: Executed, plan: MulePlan, cases: list[Case]) -> t
         "mules_dismissed_before_detection": n_dismissed,
         "victim_inflows_executed": int(sum(inflow_m.values())),
     }
-    # честные платежи с жалобой: DISPUTE и FALSE_CLAIM (в обучение не идут)
+    # honest payments with a complaint: DISPUTE and FALSE_CLAIM (not used in training)
     honest = exe & f["digital"] & (f["scheme"] < 0) & ~f["mule_out"] & ~mule_after & (ex.payment_id != None)  # noqa: E711
     mk = f["proc"] == (PROCS.index("marketplace") if "marketplace" in PROCS else -99)
     p_disp = np.where(mk, hp.dispute_share * 30, hp.dispute_share)
@@ -195,7 +195,7 @@ def build_labels(w: World, ex: Executed, plan: MulePlan, cases: list[Case]) -> t
         if ka <= t1:
             rows.append(dict(subject_type="PAYMENT", subject_id=ex.payment_id[i], label="DISPUTE" if disp[i] else "FALSE_CLAIM",
                              scam_type=None, case_id=None, source="ANALYST", event_time=ex.req_t[i], known_at=ka))
-    # таблица
+    # table
     rows.sort(key=lambda r: (r["event_time"], r["subject_type"], r["subject_id"]))
     et = np.array([r["event_time"] for r in rows], float)
     ka = np.array([r["known_at"] for r in rows], float)
@@ -218,7 +218,7 @@ def _age_bands(w: World, cust: np.ndarray) -> dict[str, int]:
 
 
 def build_control_cases(w: World, ex: Executed, d: Devices) -> ControlCaseSet:
-    """Три контрольных случая BUILD.md. requested_at после конца истории, as_of = конец истории."""
+    """The three BUILD.md control cases. requested_at is after the end of history, as_of = end of history."""
     P = w.parties
     t1 = w.t1
     req = _utc(t1 + 14 * HOUR + 5 * MIN)
@@ -273,7 +273,7 @@ def world_stats(w: World, ex: Executed, tables: dict[str, pa.Table]) -> dict[str
     fraud = payr & (f["proc"] == PROCS.index("fraud"))
     tx = tables["transactions"]
     bal_min = float(np.nanmin(tx.column("balance_after").to_numpy())) if tx.num_rows else 0.0
-    # приток/отток за месяц у клиентов (инвариант data-spec)
+    # customers' monthly inflow/outflow (data-spec invariant)
     months = max(1.0, (w.t1 - w.t0) / (30.4 * DAY))
     acc_cust = np.asarray(w.acc_cust, np.int64)
     ext_in = exe & (f["dst"] >= 0) & (f["src"] < 0)
@@ -299,10 +299,10 @@ def world_stats(w: World, ex: Executed, tables: dict[str, pa.Table]) -> dict[str
 
 
 # ---------------------------------------------------------------------------
-# Сверка мира с фактами и список намеренных завышений
+# Checking the world against facts, and the list of deliberate inflations
 # ---------------------------------------------------------------------------
 
-# Реальные величины из findings.json (ключ, значение) — для сравнения в отчёте.
+# Real values from findings.json (key, value), for comparison in the report.
 REAL = {
     "fraud_ct_rate_by_count_eea": ("eea.fraud.credit_transfer.rate by_number_pct 0.002% (high)", 0.00002),
     "fraud_ct_rate_by_count_cy": ("cy.fraud.credit_transfer.eba_2024 rate_by_volume_pct 0.001% (medium)", 0.00001),
@@ -322,7 +322,7 @@ REAL = {
     "mule_under_30": ("uk.mules.age_share_cifas_h1_2026 under_30 (high)", 0.57),
     "fraud_cross_border_volume_eea": ("eea.fraud.credit_transfer.cross_border_share fraud_volume 13–21% (high)", (0.13, 0.21)),
 }
-UK_SHARE_BY_VALUE = {  # uk.app.by_type.2025.share_by_value (medium), сведено к нашим схемам
+UK_SHARE_BY_VALUE = {  # uk.app.by_type.2025.share_by_value (medium), mapped onto our schemes
     "SAFE_ACCOUNT": 0.0963, "INVESTMENT": 0.3843, "ROMANCE": 0.068, "INVOICE": 0.0717 + 0.0097,
     "PURCHASE": 0.2049, "OTHER": 0.1013 + 0.064,
 }
@@ -333,7 +333,7 @@ def _r(x: float | None, k: int = 4) -> float | None:
 
 
 def calibration_check(w: World, ex: Executed, plan: MulePlan, lstats: dict[str, Any]) -> dict[str, Any]:
-    """Сравнение мира с фактами findings: что получилось и что в данных."""
+    """Comparison of the world with the findings facts: what came out and what is in the data."""
     from datalab.synth.core import PT, SCHEMES as SCH
     from datalab.synth.params import scheme_rates
 
@@ -354,7 +354,7 @@ def calibration_check(w: World, ex: Executed, plan: MulePlan, lstats: dict[str, 
     fx = fraud_p & exe
     foreign = np.array([w.parties.country(int(p)) != "CY" for p in f["dst_party"][fx]]) if fx.any() else np.zeros(0, bool)
     rate = float(fraud_p.sum() / max(1, payr.sum()))
-    # VoP у честных: доля несовпадений по сегменту плательщика
+    # VoP for honest payments: share of mismatches by payer segment
     biz = np.array(w.acc_type, object)[np.maximum(f["src"], 0)] == "BUSINESS"
     hv = honest_p & (f["vop"] >= 0) & (f["cat"] != CT["OWN_TRANSFER"])
 
@@ -363,7 +363,7 @@ def calibration_check(w: World, ex: Executed, plan: MulePlan, lstats: dict[str, 
         tot = max(1, int(m.sum()))
         return {k: _r(float(((f["vop"] == i) & m).sum()) / tot) for k, i in (("CLOSE_MATCH", 1), ("NO_MATCH", 2))}
 
-    # схемы: доли по числу и сумме, средние на случай
+    # schemes: shares by count and amount, averages per case
     cases = lstats["cases"]
     n_all = sum(c.get("cases", 0) for c in cases.values()) or 1
     v_all = sum(c.get("amount_eur_executed", 0.0) for c in cases.values()) or 1.0
@@ -410,7 +410,7 @@ def calibration_check(w: World, ex: Executed, plan: MulePlan, lstats: dict[str, 
 
 
 def intentional_inflation(w: World, check: dict[str, Any]) -> list[dict[str, Any]]:
-    """Все намеренные отступления от реальных долей ради обучаемости."""
+    """All deliberate deviations from real shares made for learnability."""
     from datalab.synth.params import scheme_rates
 
     fp = w.params.fraud

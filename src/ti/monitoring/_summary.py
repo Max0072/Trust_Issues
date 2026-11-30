@@ -1,4 +1,4 @@
-"""Сводка по журналу решений и меткам."""
+"""Summary over the decision journal and labels."""
 
 from __future__ import annotations
 
@@ -32,7 +32,7 @@ def _bin(score: float) -> int:
 
 
 def final_records(records: Sequence[DecisionRecord]) -> list[DecisionRecord]:
-    """Одна запись на decision_id: DECISION, заменённая последней CHALLENGE_ANSWERED (по created_at)."""
+    """One record per decision_id: DECISION, replaced by the latest CHALLENGE_ANSWERED (by created_at)."""
     base: dict[str, DecisionRecord] = {}
     answered: dict[str, DecisionRecord] = {}
     order: list[str] = []
@@ -48,7 +48,7 @@ def final_records(records: Sequence[DecisionRecord]) -> list[DecisionRecord]:
     out: list[DecisionRecord] = []
     for did in order:
         out.append(answered.get(did, base[did]))
-    # ответы без исходной записи решения тоже учитываем
+    # answers without the original decision record are counted too
     out += [r for did, r in answered.items() if did not in base]
     return out
 
@@ -58,9 +58,9 @@ def _share(n: int, total: int) -> float:
 
 
 def label_delay_days(labels: Sequence[LabelRow], *, include_maturation: bool = False) -> dict[str, float]:
-    """Задержка меток платежей known_at − event_time, дни: count, p50, p90, max.
+    """Payment label delay known_at − event_time, days: count, p50, p90, max.
 
-    В MonitoringSummary поля для этого нет — функция отдельно."""
+    MonitoringSummary has no field for this — a separate function."""
     delays = [
         (r.known_at - r.event_time).total_seconds() / 86400.0
         for r in labels
@@ -141,7 +141,7 @@ def summarize(
     p99 = float(np.percentile(latencies, 99)) if latencies else None
 
     eff = effective_labels(labels, cutoff=now)
-    # Эффективность и трение — только LIVE: в SHADOW платёж проходит при любом решении.
+    # Effectiveness and friction are LIVE only: in SHADOW the payment goes through whatever the decision.
     eff_counts = {m: {"labeled": 0, "fraud": 0, "protected": 0, "intervened": 0} for m in DecisionMode}
     for r in final:
         lab = eff.get((SubjectType.PAYMENT, r.payment_id))

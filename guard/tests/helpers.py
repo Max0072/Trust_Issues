@@ -1,4 +1,4 @@
-"""Помощники тестов guard: подставные часы, подставное ядро (реализация CoreClient в памяти), запросы."""
+"""guard test helpers: fake clock, fake core (in-memory CoreClient implementation), requests."""
 
 from __future__ import annotations
 
@@ -70,27 +70,27 @@ def make_decision(payment_id: str, action: PaymentAction, *, decision_id: str | 
 
 @dataclass
 class FakeCore:
-    """CoreClient в памяти: решение по payment_id задаётся заранее, вызовы записываются."""
+    """In-memory CoreClient: the decision per payment_id is set in advance, calls are recorded."""
 
     actions: dict[str, PaymentAction] = field(default_factory=dict)
     applied: dict[str, PaymentAction] = field(default_factory=dict)
     alarming_codes: set[str] = field(default_factory=lambda: {"bank_police_support"})
     available: bool = True
     down_reason: str = "core_unavailable"
-    """Причина в CoreUnavailable, когда ``available`` = False: core_unavailable / core_not_ready / core_timeout."""
+    """Reason in CoreUnavailable when ``available`` = False: core_unavailable / core_not_ready / core_timeout."""
     decided: dict[str, Decision] = field(default_factory=dict)
     calls: list[tuple[str, Any]] = field(default_factory=list)
     labels: list[LabelRow] = field(default_factory=list)
     outcomes: list[tuple[str, OutcomeKind, datetime]] = field(default_factory=list)
     watchlist: list[WatchlistEntry] = field(default_factory=list)
     watchlist_down: bool = False
-    """Ядро отвечает, но POST /v1/serving/watchlist недоступен (метка уходит, запись — нет)."""
+    """The core answers, but POST /v1/serving/watchlist is unavailable (the label goes through, the entry does not)."""
     watchlist_rejects: bool = False
-    """POST /v1/serving/watchlist отвечает 4xx (CoreRejected)."""
+    """POST /v1/serving/watchlist answers 4xx (CoreRejected)."""
     outcome_rejects: bool = False
-    """POST /v1/serving/payments/{id}/outcome отвечает 4xx (CoreRejected)."""
+    """POST /v1/serving/payments/{id}/outcome answers 4xx (CoreRejected)."""
     extra: dict[str, dict[str, Any]] = field(default_factory=dict)
-    """payment_id → поля CoreDecision сверх Decision (questions, expires_at, can_confirm_from, …)."""
+    """payment_id → CoreDecision fields beyond Decision (questions, expires_at, can_confirm_from, …)."""
 
     def _up(self, what: str) -> None:
         if not self.available:
@@ -120,14 +120,14 @@ class FakeCore:
     def report_outcome(self, payment_id: str, outcome: OutcomeKind, occurred_at: datetime) -> None:
         self._up("outcome")
         self.calls.append(("outcome", payment_id))
-        if payment_id not in self.decided:  # как настоящее ядро: исход без решения — 404
+        if payment_id not in self.decided:  # like the real core: an outcome without a decision → 404
             raise CoreRejected(f"core rejected POST /v1/serving/payments/{payment_id}/outcome: no decision for this payment", 404)
         if self.outcome_rejects:
             raise CoreRejected("core rejected POST /v1/serving/payments/x/outcome: a different outcome is already recorded", 409)
         self.outcomes.append((payment_id, outcome, occurred_at))
 
     def probe_ready(self) -> tuple[str, str]:
-        """Проба /readyz: как HttpCoreClient.probe_ready."""
+        """/readyz probe: like HttpCoreClient.probe_ready."""
         self.calls.append(("probe", None))
         if not self.available:
             return self.down_reason, f"core unavailable (probe, {self.down_reason})"
@@ -157,7 +157,7 @@ class FakeCore:
 
 
 def stopped_payment(action: PaymentAction = PaymentAction.HOLD, **upd: Any) -> "StoppedPayment":
-    """Запись платежа напрямую из контракта — без guard.lifecycle (тесты пакетов независимы)."""
+    """A payment record built straight from the contract — without guard.lifecycle (package tests are independent)."""
     from guard.contracts import StoppedPayment
 
     d = make_decision("pay_1", action)

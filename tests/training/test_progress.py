@@ -1,4 +1,4 @@
-"""Ход обучения: callback итераций CatBoost (ti.contracts.FitProgressCallback)."""
+"""Training progress: the CatBoost iteration callback (ti.contracts.FitProgressCallback)."""
 
 from __future__ import annotations
 

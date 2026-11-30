@@ -1,4 +1,4 @@
-"""Находки ревью guard (r2): каждый тест падал на коде до исправления."""
+"""guard review findings (r2): each test failed on the code before the fix."""
 
 from __future__ import annotations
 
@@ -28,7 +28,7 @@ def _log(client: TestClient, **params: Any) -> list[dict[str, Any]]:
     return client.get("/v1/operator-log", headers=OP, params=params).json()["items"]
 
 
-# --- Критично 2: решение кейса применяется к состоянию, в котором кейс открыт -------------------
+# --- Critical 2: a case decision applies to the state in which the case was opened -------------------
 
 
 def test_review_release_does_not_lift_hold_from_alarming_answer(client: TestClient, core: FakeCore) -> None:
@@ -45,13 +45,13 @@ def test_review_release_does_not_lift_hold_from_alarming_answer(client: TestClie
     assert v["status"] == "HOLD" and not v["can_confirm"]
     assert client.post("/v1/payments/pay_1/confirm", headers=BANK).status_code == 409
 
-    # Устаревший кейс закрывается решением keep, платёж остаётся в HOLD с открытым кейсом тревоги
+    # The stale case is closed with keep; the payment stays in HOLD with the alarm case open
     r = client.post(f"/v1/cases/{review}/resolve", headers=OP, json={"decision": "keep"})
     assert r.status_code == 200 and r.json()["payment"]["status"] == "HOLD"
     assert [c["kind"] for c in _open_cases(client, "pay_1")] == ["ALARMING_ANSWER"]
 
 
-# --- Критично 3: отпечаток запроса ----------------------------------------------------------------
+# --- Critical 3: request fingerprint ----------------------------------------------------------------
 
 
 def test_same_payment_id_with_other_body_is_409(client: TestClient, core: FakeCore) -> None:
@@ -69,7 +69,7 @@ def test_same_payment_id_with_other_body_is_409(client: TestClient, core: FakeCo
     assert [c for c in core.calls if c[0] == "decide"] == [("decide", "pay_1")]
 
 
-# --- Важно 4: HOLD не остаётся без открытого кейса -------------------------------------------------
+# --- Important 4: HOLD is never left without an open case -------------------------------------------------
 
 
 @pytest.mark.parametrize("decision", ["keep", "hold"])
@@ -91,7 +91,7 @@ def test_hold_always_has_open_case(client: TestClient, core: FakeCore, decision:
     assert again[0]["case_id"] in r.json()["payment"]["case_ids"]
 
 
-# --- Важно 5: метка ушла, watchlist отклонён --------------------------------------------------------
+# --- Important 5: label sent, watchlist rejected --------------------------------------------------------
 
 
 def test_watchlist_rejected_after_label_resolves_case(client: TestClient, core: FakeCore) -> None:
@@ -110,7 +110,7 @@ def test_watchlist_rejected_after_label_resolves_case(client: TestClient, core: 
     assert [e["action"] for e in _log(client, case_id=cid)] == ["core_rejected", "resolve"]
 
 
-# --- Важно 6: исход — 4xx не помечается доставленным; истёкшие — маршрут expire-due ------------------
+# --- Important 6: outcome — 4xx is not marked delivered; expired ones — expire-due route ------------------
 
 
 def test_outcome_rejected_is_visible_and_not_marked_reported(client: TestClient, core: FakeCore) -> None:
@@ -121,7 +121,7 @@ def test_outcome_rejected_is_visible_and_not_marked_reported(client: TestClient,
     assert v["status"] == "CONFIRMED" and v["outcome_reported"] is False
     assert "different outcome" in v["outcome_error"]
     client.get("/v1/payments/pay_1", headers=BANK)
-    assert [c for c in core.calls if c[0] == "outcome"] == [("outcome", "pay_1")]  # без повторов
+    assert [c for c in core.calls if c[0] == "outcome"] == [("outcome", "pay_1")]  # no retries
     entries = [e for e in _log(client) if e["action"] == "core_rejected"]
     assert len(entries) == 1 and entries[0]["payment_id"] == "pay_1" and entries[0]["operator"] == "guard"
 
@@ -146,7 +146,7 @@ def test_expire_due_route_records_expiry_and_sends_outcomes(client: TestClient, 
     assert [e["action"] for e in _log(client)].count("expire_due") == 3
 
 
-# --- Важно 7: порядок записей, повтор после сбоя -------------------------------------------------------
+# --- Important 7: write order, retry after a failure -------------------------------------------------------
 
 
 def _fail_once(monkeypatch: pytest.MonkeyPatch, store: FileStore, method: str) -> None:
@@ -169,7 +169,7 @@ def test_crash_before_case_write_leaves_payment_and_heals(client: TestClient, co
     raw = TestClient(client.app, raise_server_exceptions=False)
     assert raw.post("/v1/payments", json=request_body(), headers=BANK).status_code == 500
     p = store.get_payment("pay_1")
-    assert p is not None and len(p.case_ids) == 1 and store.get_case(p.case_ids[0]) is None  # не кейс без платежа
+    assert p is not None and len(p.case_ids) == 1 and store.get_case(p.case_ids[0]) is None  # no case without payment
     v = client.get("/v1/payments/pay_1", headers=BANK).json()
     assert v["status"] == "HOLD" and v["case_ids"] == p.case_ids
     assert store.get_case(p.case_ids[0]).kind == "PAYMENT_HOLD"
@@ -183,7 +183,7 @@ def test_resolve_retry_after_crash_finishes(client: TestClient, core: FakeCore, 
     _fail_once(monkeypatch, store, "append_log")
     raw = TestClient(client.app, raise_server_exceptions=False)
     assert raw.post(f"/v1/cases/{review}/resolve", headers=OP, json={"decision": "hold"}).status_code == 500
-    # Платёж уже в HOLD, и у него открыт кейс HOLD; кейс запроса не решён
+    # The payment is already in HOLD and has an open HOLD case; the request case is unresolved
     assert store.get_payment("pay_1").action == PA.HOLD
     assert [c["kind"] for c in _open_cases(client, "pay_1")] == ["REVIEW_REQUEST", "PAYMENT_HOLD"]
     assert client.post(f"/v1/cases/{review}/resolve", headers=OP, json={"decision": "release"}).status_code == 409
@@ -193,7 +193,7 @@ def test_resolve_retry_after_crash_finishes(client: TestClient, core: FakeCore, 
     assert [e["action"] for e in _log(client, case_id=review)] == ["resolve"]
 
 
-# --- Важно 8: решить может исполнитель или takeover ----------------------------------------------------
+# --- Important 8: the assignee or a takeover may resolve ----------------------------------------------------
 
 
 def test_resolve_checks_assignee_and_logs_takeover(client: TestClient, core: FakeCore) -> None:
@@ -213,7 +213,7 @@ def test_resolve_checks_assignee_and_logs_takeover(client: TestClient, core: Fak
     assert client.post(f"/v1/cases/{cid}/resolve", headers=ivan, json={"decision": "release"}).status_code == 409
 
 
-# --- Мелочи -------------------------------------------------------------------------------------------------
+# --- Minor -------------------------------------------------------------------------------------------------
 
 
 def test_ids_with_trailing_newline_rejected(client: TestClient) -> None:

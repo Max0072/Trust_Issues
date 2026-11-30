@@ -1,4 +1,4 @@
-"""Источник «база банка»: ядро забирает выгрузку банка → SERVING-версия истории клиентов. Без сети."""
+"""The "bank database" source: the core fetches the bank export → a SERVING version of customer history. No network."""
 
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ KEY = "bank-export-key"
 
 
 class FakeBank:
-    """Выгрузка банка по протоколу ti.sources.bank: файлы каталога образца."""
+    """A bank export over the ti.sources.bank protocol: the files of the sample directory."""
 
     def __init__(self, src: Path = UPLOAD) -> None:
         self.files = {f.name: f.read_bytes() for f in sorted(src.glob("*.parquet"))}
@@ -80,7 +80,7 @@ def fake() -> FakeBank:
 
 @pytest.fixture
 def bank_client(settings: Settings, fake: FakeBank) -> Iterator[TestClient]:
-    """Сервис без источника при старте (TI_BANK_URL не задан), транспорт банка подставной."""
+    """Service without a source at startup (TI_BANK_URL not set), with a fake bank transport."""
     with TestClient(_app(settings, fake)) as c:
         yield c
 
@@ -101,7 +101,7 @@ def test_not_configured_answers_503(bank_client: TestClient, monkeypatch: pytest
     assert r.status_code == 503 and bank.ENV_URL in r.json()["message"]
     g = bank_client.get("/v1/serving/sources/bank", headers=DATA).json()
     assert g["configured"] is False and g["history_loaded"] is False
-    monkeypatch.setenv(bank.ENV_URL, URL)  # адрес без ключа — тоже не настроен
+    monkeypatch.setenv(bank.ENV_URL, URL)  # a URL without a key also counts as not configured
     assert bank_client.post("/v1/serving/sources/bank/datasets", headers=DATA).status_code == 503
 
 
@@ -114,14 +114,14 @@ def test_init_commits_serving_and_repeat_is_unchanged(bank_client: TestClient, b
     assert body["fingerprint"] == fake.manifest()["fingerprint"]
     vs = _serving(settings)
     assert [m.source for m in vs] == [f"bank:{body['fingerprint']}"]
-    assert vs[0].control_cases_file  # контрольные случаи приехали вместе с набором
+    assert vs[0].control_cases_file  # the control cases arrived with the set
     assert not datasets.base_datasets(paths.datasets_root(settings.data_root), [DatasetPurpose.TRAINING])
     n = fake.downloads()
 
     again = bank_client.post("/v1/serving/sources/bank/datasets", headers=DATA)
     assert again.status_code == 200 and again.json()["status"] == "UNCHANGED"
     assert again.json()["dataset_id"] == body["dataset_id"]
-    assert len(_serving(settings)) == 1 and fake.downloads() == n  # без новой версии и без скачивания
+    assert len(_serving(settings)) == 1 and fake.downloads() == n  # no new version and no download
 
     st = bank_client.get("/v1/serving/sources/bank", headers=DATA).json()
     assert st["configured"] and st["history_loaded"] and st["last_version"]["dataset_id"] == body["dataset_id"]
@@ -129,7 +129,7 @@ def test_init_commits_serving_and_repeat_is_unchanged(bank_client: TestClient, b
     status = bank_client.get("/v1/status", headers=DATA).json()
     assert status["history_loaded"] is True and status["history_init"]["status"] == "UNCHANGED"
 
-    fake.files["customers.parquet"] = (UPLOAD / "customers.parquet").read_bytes()  # то же содержимое
+    fake.files["customers.parquet"] = (UPLOAD / "customers.parquet").read_bytes()  # same content
     assert bank_client.post("/v1/serving/sources/bank/datasets", headers=DATA).json()["status"] == "UNCHANGED"
 
 
@@ -166,13 +166,13 @@ def test_startup_initialises_empty_history_and_readyz_says_so(settings: Settings
         assert r.status_code == 503 and r.json()["reason"] == NOT_LOADED
         assert c.get("/healthz").json()["history_init"]["status"] == "RUNNING"
         assert c.get("/v1/status", headers=DATA).json()["history_loaded"] is False
-        assert c.post("/v1/serving/sources/bank/datasets", headers=DATA).status_code == 409  # уже идёт
+        assert c.post("/v1/serving/sources/bank/datasets", headers=DATA).status_code == 409  # already running
         fake.gate.set()
         _wait(c)
         st = c.get("/v1/serving/sources/bank", headers=DATA).json()
         assert st["init"]["status"] == "COMMITTED" and st["init"]["trigger"] == "startup"
         assert c.get("/v1/status", headers=DATA).json()["history_loaded"] is True
-        r = c.get("/readyz")  # моделей нет — не готов, но уже не из-за истории
+        r = c.get("/readyz")  # no models: not ready, but no longer because of history
         assert r.status_code == 503 and r.json()["reason"] != NOT_LOADED
     assert len(_serving(settings)) == 1
 
@@ -213,7 +213,8 @@ def test_ready_core_reloads_engine_on_bank_history(ready_client: TestClient, ban
 
 
 def _smaller_bank(dst: Path) -> int:
-    """Другая выгрузка банка: тот же образец без неразмеченных платежей (и их решений). Число платежей в ней."""
+    """Another bank export: the same sample without unlabelled payments (and their decisions).
+    Returns its payment count."""
     import shutil
 
     import pandas as pd
@@ -242,8 +243,8 @@ def _history_payments(s: Settings) -> set[str]:
 
 def test_new_bank_export_replaces_the_previous_one_and_keeps_other_sources(
         bank_client: TestClient, bank_env: None, fake: FakeBank, settings: Settings, tmp_path: Path) -> None:
-    """Повторная инициализация другим набором заменяет историю из банка (не складывает с прежней); версия из
-    другого источника (BoC, загрузка через API) остаётся; возврат к прежнему набору загружает его снова."""
+    """Re-initialising with another set replaces the bank history (does not add to the old one); a version
+    from another source (BoC, an upload through the API) stays; going back to the old set loads it again."""
     from ti.api import pipeline
 
     a = bank_client.post("/v1/serving/sources/bank/datasets", headers=DATA).json()
@@ -256,10 +257,10 @@ def test_new_bank_export_replaces_the_previous_one_and_keeps_other_sources(
     bank_client.app.state.bank_transport = fb
     b = bank_client.post("/v1/serving/sources/bank/datasets", headers=DATA)
     assert b.status_code == 201 and b.json()["status"] == "COMMITTED"
-    assert pipeline.serving_dataset_ids(settings) == [other.dataset_id, b.json()["dataset_id"]]  # A заменена
-    assert len(_serving(settings)) == 3  # версии не удаляются, A просто не участвует
+    assert pipeline.serving_dataset_ids(settings) == [other.dataset_id, b.json()["dataset_id"]]  # A replaced
+    assert len(_serving(settings)) == 3  # versions are not deleted, A just takes no part
 
-    # история собрана из версии «как BoC» и набора B, без A
+    # history is built from the "BoC-like" version and set B, without A
     merged = datasets.current_dataset(paths.datasets_root(settings.data_root), purposes=(DatasetPurpose.SERVING,),
                                       replacing_sources=pipeline.REPLACING_SERVING_SOURCES)
     assert merged is not None and merged.source is not None
@@ -269,7 +270,7 @@ def test_new_bank_export_replaces_the_previous_one_and_keeps_other_sources(
     st = bank_client.get("/v1/serving/sources/bank", headers=DATA).json()
     assert st["last_version"]["dataset_id"] == b.json()["dataset_id"]
 
-    # обратно к набору A: он уже был загружен, но заменён — загружается снова, а не UNCHANGED
+    # back to set A: it was loaded before but replaced, so it is loaded again, not UNCHANGED
     bank_client.app.state.bank_transport = fake
     again = bank_client.post("/v1/serving/sources/bank/datasets", headers=DATA)
     assert again.status_code == 201 and again.json()["status"] == "COMMITTED"
@@ -279,7 +280,7 @@ def test_new_bank_export_replaces_the_previous_one_and_keeps_other_sources(
 
 def test_bank_history_without_other_sources_is_exactly_the_new_export(
         bank_client: TestClient, bank_env: None, settings: Settings, tmp_path: Path) -> None:
-    """Только база банка: после второго набора в истории ровно его платежи, прежние не досчитываются."""
+    """Bank database only: after the second set the history holds exactly its payments, the old ones are not counted."""
     bank_client.post("/v1/serving/sources/bank/datasets", headers=DATA)
     assert len(_history_payments(settings)) == 37
     n_small = _smaller_bank(tmp_path / "b")
@@ -289,7 +290,7 @@ def test_bank_history_without_other_sources_is_exactly_the_new_export(
 
 
 def test_startup_retries_until_the_bank_answers(settings: Settings, bank_env: None, fake: FakeBank, monkeypatch) -> None:
-    """Банк поднялся позже ядра: инициализация при старте повторяется и доходит до конца сама."""
+    """The bank came up after the core: the startup initialisation retries and completes on its own."""
     from ti.api.routes import sources_bank
     monkeypatch.setattr(sources_bank, "STARTUP_RETRY_DELAY_S", 0.3)
     fake.down = True

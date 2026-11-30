@@ -1,4 +1,4 @@
-"""PSI на известных распределениях, отчёт о дрейфе и политика переобучения — на образцах."""
+"""PSI on known distributions, the drift report and the retraining policy, on the samples."""
 
 from __future__ import annotations
 
@@ -40,7 +40,7 @@ def test_psi_categorical_exact_and_new_category() -> None:
     want = -0.25 * math.log(0.5) + 0.25 * math.log(1.5)
     assert MON.psi_categorical(e, ["a"] * 25 + ["b"] * 75) == pytest.approx(want, abs=1e-3)
     assert MON.psi_categorical(e, e) == pytest.approx(0.0)
-    # новая категория и пропуски — заметный сдвиг
+    # a new category and missing values are a noticeable shift
     assert MON.psi_categorical(e, ["c"] * 50 + [None] * 50) > 1.0
     assert MON.psi_categorical([], e) is None
 
@@ -54,14 +54,14 @@ def test_psi_numeric_known_distributions() -> None:
     assert MON.psi_numeric(ref, same) < 0.01
     assert 0.005 < MON.psi_numeric(ref, shift_small) < 0.1
     assert MON.psi_numeric(ref, shift_big) > 0.25
-    # рост доли пропусков (NaN / None) — дрейф, даже если значения те же
+    # a growing share of missing values (NaN / None) is drift even if the values are the same
     with_nan = list(same[:10_000]) + [float("nan")] * 5_000 + [None] * 5_000
     assert MON.psi_numeric(ref, with_nan) > 1.0
-    # bool 0/1: доля единиц 10% → 50%
+    # bool 0/1: share of ones 10% → 50%
     assert MON.psi_numeric([1.0] * 10 + [0.0] * 90, [1.0] * 50 + [0.0] * 50) > 0.25
 
 
-# --- отчёт ---------------------------------------------------------------------------
+# --- report ----------------------------------------------------------------------------
 
 
 @pytest.fixture()
@@ -118,11 +118,11 @@ def test_report_drift_triggers_policy(base, reference) -> None:
     assert rep.drifted_features[0] == "amount_eur_log" and rep.max_feature_psi > 0.25
     reasons = MON.retrain_reasons(rep, MON.RetrainPolicy())
     assert len(reasons) == 1 and "amount_eur_log" in reasons[0]
-    # мало решений — не оценивается и не срабатывает
+    # too few decisions: not evaluated and does not trigger
     rep_small = MON.drift_report(recs[:10], df, features=m.features, categorical=m.categorical_features,
                                  feature_set_version=m.feature_set_version, now=NOW)
     assert not rep_small.drift_evaluated and MON.retrain_reasons(rep_small, MON.RetrainPolicy()) == []
-    # по дрейфу уже был автозапуск для этого выпуска (quality=False) → только метки
+    # drift already auto-triggered a run for this release (quality=False) → labels only
     assert MON.retrain_reasons(rep, MON.RetrainPolicy(), quality=False) == []
 
 
@@ -139,10 +139,10 @@ def test_score_drift_and_new_labels(base, reference) -> None:
     assert rep.scores.psi > 1.0 and rep.scores.recent_count == 60 and rep.scores.reference_count == 60
     assert "calibration" not in rep.model_dump()
     assert rep.label_delay_days["p50"] == pytest.approx(2 / 24)
-    # метки работы (labels) — только наблюдение: «новых меток» для запуска не дают
+    # serving labels (labels) are observation only: they do not count as "new labels" for a run
     assert rep.new_labels == 0
     assert not any("labels" in x for x in MON.retrain_reasons(rep, MON.RetrainPolicy(min_new_labels=60)))
-    # новые метки контура обучения (training_labels) — дают
+    # new labels of the training track (training_labels) do
     rep = MON.drift_report(prev + recent, df, features=m.features, categorical=m.categorical_features,
                            feature_set_version=m.feature_set_version, labels=labels, training_labels=labels,
                            now=NOW, new_labels_since=NOW - timedelta(days=2))
@@ -150,7 +150,7 @@ def test_score_drift_and_new_labels(base, reference) -> None:
     reasons = MON.retrain_reasons(rep, MON.RetrainPolicy(min_new_labels=60))
     assert any("labels 60" in x for x in reasons)
     assert len(reasons) == 2 and any("score" in x for x in reasons)
-    # допуски шире — не срабатывает
+    # wider tolerances: does not trigger
     loose = MON.RetrainPolicy(max_score_psi=50, max_feature_psi=50)
     assert MON.retrain_reasons(rep, loose) == []
 
@@ -163,7 +163,7 @@ def test_fallback_without_feature_vectors(base, reference) -> None:
                            feature_set_version=m.feature_set_version, now=NOW)
     assert rep.source == "request" and rep.missing_journal_fields == ["features"]
     assert {f.feature for f in rep.features} == {"amount_eur_log", "payment_type", "channel", "vop_result", "currency"}
-    assert rep.drift_evaluated and rep.drifted_features == []  # одинаковые запросы
+    assert rep.drift_evaluated and rep.drifted_features == []  # identical requests
 
 
 def test_due_and_new_labels() -> None:
@@ -190,7 +190,7 @@ def test_policy_bounds() -> None:
 
 
 def test_old_policy_with_calibration_fields_reads() -> None:
-    """Сохранённая политика с удалёнными полями проверки на свежих метках читается, поля отброшены."""
+    """A saved policy with the removed fresh-label check fields still loads; those fields are dropped."""
     old = {"min_new_labels": 120, "max_calibration_error": 0.05, "min_calibration_labels": 30,
            "calibration_window_days": 14, "window_days": 5}
     p = MON.RetrainPolicy.model_validate(old)

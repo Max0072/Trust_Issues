@@ -1,8 +1,8 @@
-"""Находки ревью второй волны: на старом коде каждый тест падал.
+"""Second-wave review findings: on the old code every test failed.
 
-SHADOW и онлайн-история, удаление субъекта (возобновление, решения не ждут, watchlist после удаления),
-PUT конфигурации (проверки и условная запись), TTL режима сервиса, ключ и источник в аудите
-watchlist, автор запуска обучения, исходы без моделей, хеши поставщика в событиях.
+SHADOW and the online history, subject erasure (resumption, decisions do not wait, watchlist after erasure),
+configuration PUT (checks and conditional write), service mode TTL, key and source in the watchlist
+audit, training run author, outcomes without models, supplier hashes in events.
 """
 
 from __future__ import annotations
@@ -24,7 +24,7 @@ from ti.contracts import DecisionMode, PaymentAction, PaymentRequest, paths, rea
 
 from .conftest import ADMIN, ADMIN_KEY, DATA, DATA_KEY, IBAN_KEY, control_requests
 
-MARIA = "maria_safe_account"  # на образце — CHALLENGE (остановлен)
+MARIA = "maria_safe_account"  # CHALLENGE on the sample (stopped)
 CUSTOMER = "cust_maria"
 
 
@@ -44,12 +44,12 @@ def _events(c: TestClient, action: str) -> list[dict[str, Any]]:
     return r.json()["items"]
 
 
-# --- 1. SHADOW: онлайн-история по applied_action ------------------------------------------
+# --- 1. SHADOW: online history by applied_action ------------------------------------------
 
 
 def test_shadow_stopped_payment_enters_history_as_allow(released: Settings, monkeypatch: pytest.MonkeyPatch) -> None:
-    """В SHADOW банк исполняет платёж сразу; раньше онлайн-история получала ``decision`` (CHALLENGE)
-    и считала платёж остановленным — признаки скорости и «новый получатель» расходились с офлайном."""
+    """In SHADOW the bank executes the payment at once; the online history used to get ``decision`` (CHALLENGE)
+    and treat the payment as stopped — velocity and «new payee» features diverged from offline."""
     eng = DecisionEngine.load(released, log_decisions=False)
     eng.service_mode = lambda: DecisionMode.SHADOW
     seen: list[Any] = []
@@ -62,12 +62,12 @@ def test_shadow_stopped_payment_enters_history_as_allow(released: Settings, monk
     monkeypatch.setattr(eng.store, "record_decision", spy)
     rec = eng.decide_record(PaymentRequest.model_validate(req(payment_id="pay_shadow_hist")))
     assert rec.decision.decision != PaymentAction.ALLOW and rec.decision.applied_action == PaymentAction.ALLOW
-    assert seen[-1].decision == PaymentAction.ALLOW  # в истории — что применено
+    assert seen[-1].decision == PaymentAction.ALLOW  # the history holds what was applied
 
 
 def test_shadow_outcome_known_at_is_requested_at(released: Settings, monkeypatch: pytest.MonkeyPatch,
                                                  tmp_path: Any) -> None:
-    """Исход платежа, остановленного только «на бумаге» (SHADOW): known_at = requested_at, как у ALLOW."""
+    """Outcome of a payment stopped only «on paper» (SHADOW): known_at = requested_at, as for ALLOW."""
     eng = DecisionEngine.load(released, log_decisions=False)
     eng.service_mode = lambda: DecisionMode.SHADOW
     rec = eng.decide_record(PaymentRequest.model_validate(req(payment_id="pay_shadow_out")))
@@ -94,11 +94,11 @@ def test_applied_decision() -> None:
     assert d(live) is live
 
 
-# --- 2. исход без моделей ------------------------------------------------------------------
+# --- 2. outcome without models -------------------------------------------------------------
 
 
 def test_outcome_recorded_without_models(c: TestClient, released: Settings) -> None:
-    """Модели не загрузились — исход всё равно пишется в события (раньше 503 / потеря исхода)."""
+    """Models failed to load — the outcome is still written to events (previously 503 / lost outcome)."""
     d = c.post("/v1/serving/decisions", json=req("andreas_usual_supplier", payment_id="pay_out_nm"), headers=DATA).json()
     svc = c.app.state.service  # type: ignore[attr-defined]
     svc._set_not_ready(pipeline.NotReady(pipeline.NotReady.LOAD_FAILED, "test"), svc._loaded_key)
@@ -106,13 +106,13 @@ def test_outcome_recorded_without_models(c: TestClient, released: Settings) -> N
     at = req("andreas_usual_supplier")["requested_at"]
     r = c.post("/v1/serving/payments/pay_out_nm/outcome", json={"outcome": "EXECUTED", "occurred_at": at}, headers=DATA)
     assert r.status_code == 200, r.text
-    assert r.json()["history"] == "unchanged"  # онлайн-хранилища нет — только события
+    assert r.json()["history"] == "unchanged"  # no online store — events only
     assert list((paths.events_dir(released.data_root) / "payments").glob("*.parquet"))
 
 
 def test_outcome_events_have_supplier_hashes(tmp_path: Any) -> None:
-    """Строка поручения в событиях теряла supplier_id_hash / supplier_name_hash: офлайн-признаки
-    supplier_* не видели поставщика, которого видел онлайн."""
+    """The order row in events lost supplier_id_hash / supplier_name_hash: offline supplier_* features
+    did not see the supplier that online saw."""
     from ti.contracts import PaymentOutcome, redact_payment_request
 
     r = PaymentRequest.model_validate(req("andreas_usual_supplier", supplier_tin="CY10000000X"))
@@ -125,7 +125,7 @@ def test_outcome_events_have_supplier_hashes(tmp_path: Any) -> None:
     assert row["supplier_name_hash"] == exp.supplier_name_hash
 
 
-# --- 3–5. удаление субъекта ----------------------------------------------------------------
+# --- 3–5. subject erasure ------------------------------------------------------------------
 
 
 def _wrap_features(monkeypatch: pytest.MonkeyPatch, before: Any) -> None:
@@ -135,7 +135,7 @@ def _wrap_features(monkeypatch: pytest.MonkeyPatch, before: Any) -> None:
         e = orig(s)
 
         def erase(ctx: Any) -> Any:
-            if not ctx.dry_run:  # план (dry_run) идёт до сохранения списка; сбой — посередине изменений
+            if not ctx.dry_run:  # plan (dry_run) runs before the list is saved; failure midway through the changes
                 before()
             return e.erase(ctx)
 
@@ -145,9 +145,9 @@ def _wrap_features(monkeypatch: pytest.MonkeyPatch, before: Any) -> None:
 
 
 def test_erase_resumes_with_saved_ids(c: TestClient, released: Settings, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Сбой посередине: датасеты уже обезличены, идентификаторов клиента там больше не найти. Раньше
-    повтор искал их заново и оставлял клиента в признаках/журнале; теперь — сохранённый список и тот же
-    erasure_id, по завершении запись снимается, в аудите план и итог."""
+    """Failure midway: the datasets are already anonymized, the customer's identifiers can no longer be found
+    there. Before, a retry searched for them again and left the customer in features/log; now — the saved list
+    and the same erasure_id; on completion the record is removed, the audit has the plan and the result."""
     c.post("/v1/serving/decisions", json=req(payment_id="pay_before_erase"), headers=DATA)
     calls = {"n": 0}
 
@@ -172,12 +172,12 @@ def test_erase_resumes_with_saved_ids(c: TestClient, released: Settings, monkeyp
     phases = [(e["detail"]["phase"], e["detail"]["resumed"]) for e in _events(c, "erase")]
     assert phases == [("plan", False), ("plan", True), ("done", True)]
     hist = svc.storage.state.get(pipeline.ERASURES_KEY)[subj]
-    assert [h["erasure_id"] for h in hist] == [eid]  # без дублей
+    assert [h["erasure_id"] for h in hist] == [eid]  # no duplicates
 
 
 def test_decisions_do_not_wait_for_erase(c: TestClient, released: Settings, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Раньше удаление держало блокировку решений всё время переписывания файлов. Решение, принятое
-    за время удаления, дочищается из журнала в конце."""
+    """Erasure used to hold the decision lock for the whole file rewrite. A decision made
+    during the erasure is cleaned out of the log at the end."""
     started, release = threading.Event(), threading.Event()
 
     def hold() -> None:
@@ -206,8 +206,8 @@ def test_decisions_do_not_wait_for_erase(c: TestClient, released: Settings, monk
 
 
 def test_watchlist_survives_erase(c: TestClient) -> None:
-    """Удаление клиента обезличивало subject_id записи watchlist — запись переставала срабатывать,
-    а повторное внесение создавало дубль."""
+    """Erasing a customer anonymized the subject_id of the watchlist entry — the entry stopped firing,
+    and re-adding it created a duplicate."""
     acc = req()["debtor_account_id"]
     r = c.post("/v1/serving/watchlist", json={"account_id": acc, "source": "GUARD_OPERATOR"}, headers=DATA)
     assert r.status_code == 201, r.text
@@ -233,7 +233,7 @@ def test_watchlist_index_matches_by_alias() -> None:
     assert wl.WatchlistIndex([e], alias=alias).match(iban_hash=None, account_id="acc_1") is e
 
 
-# --- 6. аудит watchlist: ключ и источник; роль ключа во всех маршрутах ---------------------------
+# --- 6. watchlist audit: key and source; key role on all routes ----------------------------------
 
 
 def test_watchlist_audit_records_key_and_source(c: TestClient) -> None:
@@ -245,8 +245,8 @@ def test_watchlist_audit_records_key_and_source(c: TestClient) -> None:
 
 
 def test_caller_role_is_key_scope(c: TestClient) -> None:
-    """Роль в аудите — область ключа запроса (раньше — уровень маршрута: admin-ключ на маршруте
-    данных писался как data)."""
+    """The role in the audit is the scope of the request key (previously the route level: an admin key on a data
+    route was recorded as data)."""
     r = c.post("/v1/serving/labels", json={"labels": [
         {"subject_type": "ACCOUNT", "subject_id": "acc_student_mule", "label": "MULE", "source": "ANALYST",
          "event_time": "2026-11-18T00:00:00Z", "known_at": "2026-11-28T10:00:00Z"}]},
@@ -255,7 +255,7 @@ def test_caller_role_is_key_scope(c: TestClient) -> None:
     assert _events(c, "labels")[-1]["actor"] == "admin:carol"
 
 
-# --- 9. PUT конфигурации --------------------------------------------------------------------
+# --- 9. configuration PUT -------------------------------------------------------------------
 
 
 def test_put_config_runs_same_checks_as_patch(c: TestClient) -> None:
@@ -283,40 +283,40 @@ def test_put_config_base_version_conflict(c: TestClient) -> None:
 
 def test_config_conditional_write_inside_registry_transaction(released: Settings,
                                                               monkeypatch: pytest.MonkeyPatch) -> None:
-    """Другой процесс сменил активную версию между предпроверкой и записью → ConfigVersionConflict
-    (сверка внутри транзакции реестра), а не молчаливая перезапись чужой правки."""
+    """Another process changed the active version between the pre-check and the write → ConfigVersionConflict
+    (checked inside the registry transaction), not a silent overwrite of someone else's edit."""
     from ti import registry
 
     cfg = pipeline.active_decision_config(released)
     assert cfg is not None
     old_rel = registry.active_release(pipeline.storage(released).registry)
-    other = pipeline.run_put_decision_config(cfg, released, actor="other")  # «другой процесс»
-    monkeypatch.setattr(registry, "active_release", lambda reg: old_rel)  # предпроверка видит прежнюю версию
+    other = pipeline.run_put_decision_config(cfg, released, actor="other")  # «another process»
+    monkeypatch.setattr(registry, "active_release", lambda reg: old_rel)  # the pre-check sees the previous version
     with pytest.raises(pipeline.ConfigVersionConflict):
         pipeline.run_put_decision_config(cfg, released, actor="me", base_version=cfg.version)
     assert pipeline.storage(released).registry.load().active_decision_config == other.version
 
 
-# --- 11. режим сервиса: короткий TTL ---------------------------------------------------------
+# --- 11. service mode: short TTL -------------------------------------------------------------
 
 
 def test_service_mode_follows_storage_after_ttl(c: TestClient, released: Settings) -> None:
-    """Режим, сменённый другим экземпляром, раньше не виделся до перезапуска."""
+    """A mode changed by another instance used to stay unseen until restart."""
     svc = c.app.state.service  # type: ignore[attr-defined]
     assert svc.mode.mode == DecisionMode.LIVE
     pipeline.set_service_mode(released, DecisionMode.SHADOW, actor="admin:other", reason="another instance")
-    assert svc.mode.mode == DecisionMode.LIVE  # в пределах TTL — из памяти
+    assert svc.mode.mode == DecisionMode.LIVE  # within the TTL — from memory
     svc._mode_at = time.monotonic() - svc.MODE_TTL_S - 1
     assert svc.mode.mode == DecisionMode.SHADOW
     d = c.post("/v1/serving/decisions", json=req(payment_id="pay_after_ttl"), headers=DATA).json()
     assert d["mode"] == "SHADOW" and d["applied_action"] == "ALLOW"
 
 
-# --- запуск обучения: номер и автор ---------------------------------------------------------
+# --- training run: number and author --------------------------------------------------------
 
 
 def test_training_run_number_not_overwritten(released: Settings, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Номер, занятый другим процессом между next_id и записью, раньше затирался."""
+    """A number taken by another process between next_id and the write used to be overwritten."""
     from ti.contracts import TrainingRun, TrainingRunStatus
 
     st = pipeline.storage(released).training_runs
@@ -326,7 +326,7 @@ def test_training_run_number_not_overwritten(released: Settings, monkeypatch: py
 
     def racy_next() -> str:
         calls["n"] += 1
-        if calls["n"] == 1:  # пока сервис думал, CLI занял этот номер
+        if calls["n"] == 1:  # while the service was thinking, the CLI took this number
             st.create(TrainingRun(run_id=taken, status=TrainingRunStatus.RUNNING, dataset_id="ds_cli",
                                   created_at=pipeline._now()))
             return taken

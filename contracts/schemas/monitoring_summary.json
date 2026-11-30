@@ -9,7 +9,7 @@
       "type": "string"
     },
     "PaymentAction": {
-      "description": "Решение по платежу. Порядок: ALLOW < WARN < CHALLENGE < COOLING_OFF < HOLD.",
+      "description": "Decision on a payment. Order: ALLOW < WARN < CHALLENGE < COOLING_OFF < HOLD.",
       "enum": [
         "ALLOW",
         "WARN",
@@ -90,7 +90,7 @@
     }
   },
   "additionalProperties": false,
-  "description": "GET /v1/monitoring и `ti monitor`: одна сводка по журналу решений и меткам.",
+  "description": "GET /v1/monitoring and `ti monitor`: one summary of the decision log and labels.",
   "properties": {
     "generated_at": {
       "format": "date-time",

@@ -1,7 +1,7 @@
-"""Сквозной прогон стенда через процесс сервиса: механика и формат отчёта, не качество.
+"""End-to-end bench run through the service process: mechanics and report format, not quality.
 
-train = образец; test = образец, образец без платежей, образец без меток счетов.
-TI_DATA_DIR прогонов — во временном каталоге pytest (tmp_path), не в datalab/data.
+train = the sample; test = the sample, the sample without payments, the sample without account labels.
+The runs' TI_DATA_DIR is in pytest's temporary directory (tmp_path), not in datalab/data.
 """
 
 from __future__ import annotations
@@ -25,7 +25,7 @@ def _copy(dst: Path) -> Path:
 
 
 def _no_payments(dst: Path) -> Path:
-    """Только счета и проводки: платежи, сессии, решения пустые; метки — только счетов."""
+    """Accounts and postings only: payments, sessions, decisions empty; labels on accounts only."""
     d = _copy(dst)
     (d / "control_cases.json").unlink()
     for e in ("payments", "sessions", "decisions"):
@@ -55,19 +55,19 @@ def test_run_eval_end_to_end(work: Path, tmp_path: Path) -> None:
     out = work / "out"
     rep = run_eval(FIXTURE, {"fixture": FIXTURE, "nopay": nopay, "noacclab": nolab}, out, work_dir=work)
 
-    # файлы отчёта
+    # report files
     js = json.loads((out / "report.json").read_text(encoding="utf-8"))
     md = (out / "report.md").read_text(encoding="utf-8")
     assert js["summary"] and set(js["tests"]) == {"fixture", "nopay", "noacclab"}
     assert "## Summary: train vs test" in md and "## Test: nopay" in md
 
-    # обучение: образец останавливается на approve → принудительный выпуск помечен
+    # training: the sample stops at approve → the forced release is marked
     tr = rep["train"]
     assert tr["forced"] is True and tr["blocking_failures"]
     assert "**WARNING" in md
     assert set(tr["models"]) == {"mule", "fraud", "scam_type"}
 
-    # образец: все платежи прошли через /v1/decision, журнал совпал с ответами, скорер совпал с сервисом
+    # sample: all payments went through /v1/decision, the journal matched the responses, the scorer matched the service
     fx = rep["tests"]["fixture"]
     assert fx["same_as_train"] is True and "error" not in fx
     rp = fx["replay"]
@@ -83,18 +83,18 @@ def test_run_eval_end_to_end(work: Path, tmp_path: Path) -> None:
     pay = pd.read_parquet(fx["payments_file"])
     assert len(pay) == 37 and pay["decision"].notna().all()
 
-    # без платежей: разделы платежей — «нет данных», модель 3 посчитана
+    # without payments: payment sections are "no data", model 3 is computed
     npy = rep["tests"]["nopay"]
     assert "error" not in npy, npy.get("error")
     for k in ("fraud_model", "decision_layer", "scam_type_model"):
         assert npy[k]["status"] == "no data"
     assert npy["mule_model"]["labels"]["MULE"] >= 1 and npy["mule_model"]["account_level"]["n"] > 0
 
-    # без меток счетов: метрики модели 3 — «нет данных», рекомендации есть; платежи посчитаны
+    # without account labels: model 3 metrics are "no data", recommendations exist; payments are computed
     nl = rep["tests"]["noacclab"]
     assert "error" not in nl, nl.get("error")
     ml = nl["mule_model"]
-    # MULE может быть выведен сервисом из меток FRAUD; если меток нет совсем — «нет данных»
+    # MULE may be derived by the service from FRAUD labels; if there are no labels at all, "no data"
     if ml["labels"]["MULE"] + ml["labels"]["NOT_MULE"] == 0:
         assert ml["snapshot_level"]["status"] == "no data"
     assert ml["recommended_actions"]["by_label"]

@@ -1,4 +1,4 @@
-"""Сборка запросов из upload-формы, правда, отчёт с разделами «нет данных»."""
+"""Building requests from the upload form, the ground truth, a report with "no data" sections."""
 
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ def test_requests_from_fixture_are_valid_and_ordered() -> None:
     assert len(reqs) == len(pay) and skipped == {}
     times = [PaymentRequest.model_validate(r).requested_at for r in reqs]
     assert times == sorted(times)
-    # сессия подставлена из sessions по session_id
+    # the session is filled in from sessions by session_id
     ses = pd.read_parquet(FIXTURE / "sessions.parquet").set_index("session_id")
     r0 = reqs[0]
     assert r0["session"]["session_id"] in ses.index
@@ -49,7 +49,7 @@ def test_no_payments_gives_empty(tmp_path: Path) -> None:
 def test_truth_frame(tmp_path: Path) -> None:
     d = tmp_path / "up"
     shutil.copytree(FIXTURE, d)
-    assert D.truth_frame(d) is None  # в образце платежи не связаны с проводками
+    assert D.truth_frame(d) is None  # in the sample, payments are not linked to postings
     pay = pd.read_parquet(d / "payments.parquet")
     tx = pd.read_parquet(d / "transactions.parquet")
     pay.loc[0, "transaction_id"] = tx.loc[0, "transaction_id"]

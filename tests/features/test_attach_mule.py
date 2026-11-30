@@ -1,4 +1,4 @@
-"""attach_mule_scores: максимум mule_score счёта за 24 ч до платежа."""
+"""attach_mule_scores: the maximum mule_score of an account over the 24 h before the payment."""
 
 from __future__ import annotations
 
@@ -27,7 +27,7 @@ from .conftest import DATASET, FEATURES
 
 
 def _scored_table(root: Path, rows: list[tuple[str, str, float]]) -> Path:
-    """Минимальная оценённая таблица счетов: (account_id, as_of, mule_score)."""
+    """A minimal scored accounts table: (account_id, as_of, mule_score)."""
     cols = feature_names(SubjectType.ACCOUNT)
     data = pd.DataFrame(
         {
@@ -56,14 +56,14 @@ def _scored_table(root: Path, rows: list[tuple[str, str, float]]) -> Path:
 
 
 def test_max_within_24h_and_nan_outside(tmp_path: Path) -> None:
-    # pmt_0036 (2026-11-18 10:00): получатель acc_r05_sav, отправитель acc_r05.
+    # pmt_0036 (2026-11-18 10:00): recipient acc_r05_sav, sender acc_r05.
     scored = _scored_table(
         tmp_path / "scored",
         [
             ("acc_r05_sav", "2026-11-17 12:00", 0.30),
             ("acc_r05_sav", "2026-11-18 00:00", 0.70),
-            ("acc_r05_sav", "2026-11-18 11:00", 0.99),  # после платежа — не видна
-            ("acc_r05_sav", "2026-11-17 09:00", 0.95),  # раньше 24 ч — не входит
+            ("acc_r05_sav", "2026-11-18 11:00", 0.99),  # after the payment - not visible
+            ("acc_r05_sav", "2026-11-17 09:00", 0.95),  # earlier than 24 h - not included
             ("acc_r05", "2026-11-18 00:00", 0.12),
         ],
     )
@@ -79,7 +79,7 @@ def test_max_within_24h_and_nan_outside(tmp_path: Path) -> None:
     others = df.drop(index="pmt_0036")
     assert others["payee_mule_score"].isna().all()
     assert others["sender_mule_score"].isna().all()
-    # Остальные колонки не тронуты.
+    # The other columns are untouched.
     _, src = read_feature_table(tmp_path / "ft" / pt.feature_table_id)
     src = src.set_index("payment_id")
     pd.testing.assert_series_equal(df["amount_x_p95"], src["amount_x_p95"])
@@ -94,6 +94,6 @@ def test_attach_on_fixture_tables(tmp_path: Path) -> None:
 
 def test_wrong_tables_rejected(tmp_path: Path) -> None:
     with pytest.raises(ContractMismatch):
-        attach_mule_scores(FEATURES / "ft_0001", FEATURES / "ft_0002", tmp_path)  # нет mule_score
+        attach_mule_scores(FEATURES / "ft_0001", FEATURES / "ft_0002", tmp_path)  # no mule_score
     with pytest.raises(ContractMismatch):
-        attach_mule_scores(FEATURES / "ft_0003", FEATURES / "ft_0003", tmp_path)  # не платежи
+        attach_mule_scores(FEATURES / "ft_0003", FEATURES / "ft_0003", tmp_path)  # not payments

@@ -1,4 +1,4 @@
-"""ti.audit: обезличивание (таблицы, JSON, строки) и порядок удаления: план, аудит до изменений, идемпотентность."""
+"""ti.audit: pseudonymisation (tables, JSON, strings) and erase order: plan, audit before changes, idempotency."""
 
 from __future__ import annotations
 
@@ -38,12 +38,12 @@ def test_table_drops_owned_rows_and_replaces_mentions() -> None:
         "n": [1, 2, 3, 4],
     }).replace_schema_metadata({"k": "v"})
     out, deleted, replaced = sc.table(t)
-    assert deleted == 2  # cust_1 и строка счёта acc_1
+    assert deleted == 2  # cust_1 and the account row acc_1
     rows = out.to_pylist()
     assert [r["n"] for r in rows] == [2, 4]
     p = audit.Pseudonymizer(KEY)
     assert rows[0]["payee_account_id"] == p("acc_1") and rows[0]["device_id"] == p("dev_1")
-    assert rows[0]["note"] == f"payment to {p('acc_1')}." and rows[1]["note"] == "acc_1x"  # только целое слово
+    assert rows[0]["note"] == f"payment to {p('acc_1')}." and rows[1]["note"] == "acc_1x"  # whole word only
     assert rows[0]["account_id"] == "acc_10"
     assert replaced == 3 and out.schema == t.schema and out.schema.metadata == {b"k": b"v"}
 
@@ -78,11 +78,11 @@ def test_subject_ids_counts_without_values() -> None:
         ids.add("names", ["x"])
 
 
-# --- порядок удаления --------------------------------------------------------------------
+# --- erase order -------------------------------------------------------------------------
 
 
 class Owner:
-    """Владелец данных в памяти: строки клиентов и ссылки на счета."""
+    """The data owner in memory: customer rows and account references."""
 
     def __init__(self) -> None:
         self.rows: list[dict[str, Any]] = [
@@ -132,7 +132,7 @@ def test_audit_written_before_changes_and_failure_aborts() -> None:
     seen: list[list[dict[str, Any]]] = []
 
     def record(plan: audit.ErasureReport) -> None:
-        seen.append([dict(r) for r in o.rows])  # в момент записи данные ещё не изменены
+        seen.append([dict(r) for r in o.rows])  # at write time the data is not yet changed
         assert plan.erasure_id and not plan.dry_run and "cust_1" not in str(plan.summary())
 
     rep = audit.erase_subject("cust_1", [o.eraser()], pseudonymize=audit.Pseudonymizer(KEY), record=record)

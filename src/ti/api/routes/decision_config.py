@@ -1,28 +1,28 @@
-"""Конфигурация решений: активная, новая версия, симуляция, частичная правка, история и откат.
+"""Decision configuration: active config, new version, simulation, partial edit, history and rollback.
 
-- ``GET /v1/settings/decision-config`` (чтение) — активная конфигурация.
-- ``PUT /v1/settings/decision-config[?base_version=dc-NNNN]`` (администратор) — новая версия целиком: те же
-  проверки, что у PATCH (контракт, пределы каталога, согласованность — 422 со списком ошибок), та же
-  блокировка и сверка ``base_version`` (не активна → 409).
-- ``POST /v1/settings/decision-config/simulate`` (администратор) — симуляция на истории модели fraud.
-- ``PATCH /v1/settings/decision-config[?dry_run=true]`` (администратор) — правка списком ``{path, value}`` по путям
-  каталога ``GET /v1/settings``; тело ``{"comment", "changes", "base_version"?, "actor"?}``. Каждое изменение
-  проверяется контрактом и пределами каталога (ошибка → 422 со списком ``{path, message, allowed}``).
-  Результат — новая версия dc-NNNN (прежние не меняются), движок перезагружается. Изменённые бюджеты →
-  пороги этих сегментов пересчитываются тем же ``decision.fit_thresholds``, что ``ti thresholds fit``;
-  прямая правка порогов разрешена и помечается в версии как ручная. ``dry_run=true`` — ничего не пишет,
-  возвращает разницу «было → стало» и симуляцию (число платежей по действиям до и после).
-- ``GET /v1/settings/decision-config/versions`` (чтение) — история: кто, когда, комментарий, разница с основой.
-- ``POST /v1/settings/decision-config/versions/{version}/activate[?dry_run=true]`` (администратор) — сделать прежнюю
-  версию активной.
+- ``GET /v1/settings/decision-config`` (read) — the active configuration.
+- ``PUT /v1/settings/decision-config[?base_version=dc-NNNN]`` (admin) — a whole new version: the same
+  checks as PATCH (contract, catalogue limits, consistency — 422 with a list of errors), the same
+  locking and ``base_version`` check (not active → 409).
+- ``POST /v1/settings/decision-config/simulate`` (admin) — simulation on the fraud model history.
+- ``PATCH /v1/settings/decision-config[?dry_run=true]`` (admin) — edit by a list of ``{path, value}`` using paths
+  from the ``GET /v1/settings`` catalogue; body ``{"comment", "changes", "base_version"?, "actor"?}``. Each change
+  is checked against the contract and catalogue limits (error → 422 with a list of ``{path, message, allowed}``).
+  The result is a new version dc-NNNN (earlier ones do not change), and the engine is reloaded. Changed budgets →
+  thresholds of those segments are refitted with the same ``decision.fit_thresholds`` as ``ti thresholds fit``;
+  editing thresholds directly is allowed and is marked as manual in the version. ``dry_run=true`` writes nothing
+  and returns the "before → after" diff and a simulation (number of payments per action before and after).
+- ``GET /v1/settings/decision-config/versions`` (read) — history: who, when, comment, diff against the base.
+- ``POST /v1/settings/decision-config/versions/{version}/activate[?dry_run=true]`` (admin) — make an earlier
+  version active.
 
-Перед любой сменой активной версии (PUT, PATCH, activate) — контрольные случаи на новой конфигурации с
-CHAMPION (:mod:`ti.api.config_guard`): случай, который проходит сейчас и перестаёт проходить, → 409
-``control_cases_failed`` со списком; провести вопреки — ``force: true`` + ``reason`` (в аудит). Результат —
-поле ``control_cases`` ответа (и при ``dry_run``).
+Before any change of the active version (PUT, PATCH, activate), the control cases are run on the new configuration with
+CHAMPION (:mod:`ti.api.config_guard`): a case that passes now and stops passing → 409
+``control_cases_failed`` with the list; to proceed anyway — ``force: true`` + ``reason`` (goes to the audit). The result is
+the ``control_cases`` field of the response (also with ``dry_run``).
 
-Кто/зачем/ручная ли правка — в состоянии сервиса (ключи :data:`HISTORY_KEY`, :data:`ACTIVATIONS_KEY`):
-у DecisionConfig таких полей нет, а версия конфигурации неизменяема.
+Who/why/whether the edit is manual is kept in the service state (keys :data:`HISTORY_KEY`, :data:`ACTIVATIONS_KEY`):
+DecisionConfig has no such fields, and a configuration version is immutable.
 """
 
 from __future__ import annotations
@@ -49,9 +49,9 @@ log = logging.getLogger("ti.api.decision_config")
 router = APIRouter(tags=["decision-config"])
 
 HISTORY_KEY = "decision_config.history"
-"""Состояние сервиса: версия → {source, actor, key, at, comment, manual_thresholds, refit_segments, requested}."""
+"""Service state: version → {source, actor, key, at, comment, manual_thresholds, refit_segments, requested}."""
 ACTIVATIONS_KEY = "decision_config.activations"
-"""Состояние сервиса: список активаций (новые первыми): {version, previous, at, actor, comment}."""
+"""Service state: list of activations (newest first): {version, previous, at, actor, comment}."""
 ACTIVATIONS_KEEP = 200
 DC_VERSION = re.compile(r"^dc-\d{4,}$")
 _lock = threading.Lock()
@@ -107,7 +107,7 @@ def put_config(cfg: DecisionConfig, svc: AdminSvc,
         try:
             new = pipeline.run_put_decision_config(cfg, svc.settings, actor=who, base_version=active_v,
                                                    audit_detail=forced)
-        except pipeline.ConfigVersionConflict as exc:  # другой процесс сменил активную версию
+        except pipeline.ConfigVersionConflict as exc:  # another process changed the active version
             raise _version_conflict(exc.expected, exc.active) from None
         manual = any(c["path"].endswith(".thresholds") for c in settings.diff(before, new))
         _remember(svc, new.version, source="put", actor=who, based_on=new.based_on, comment="",
@@ -123,7 +123,7 @@ def simulate(svc: AdminSvc, cfg: DecisionConfig | None = None) -> dict[str, Any]
 
 
 # ---------------------------------------------------------------------------
-# PATCH: частичная правка
+# PATCH: partial edit
 # ---------------------------------------------------------------------------
 
 
@@ -140,7 +140,7 @@ class PatchBody(BaseModel):
 
 
 def fraud_history(svc: Service, models: ModelVersions) -> tuple[Path, pd.DataFrame]:
-    """Таблица признаков обучения модели fraud и её оценки — история для подбора и симуляции."""
+    """Training feature table of the fraud model and its scores: the history used for fitting and simulation."""
     root = svc.settings.data_root
     pkg = paths.model_package_dir(models.fraud, root)
     table_dir = paths.feature_table_dir(read_model_manifest(pkg).feature_table_id, root)
@@ -166,7 +166,7 @@ def _sim_view(sims: list[Any]) -> dict[str, Any]:
 
 
 def simulation(history: tuple[Path, pd.DataFrame], before: DecisionConfig, after: DecisionConfig) -> dict[str, Any]:
-    """Сколько платежей истории получит каждое действие до и после правки."""
+    """How many history payments get each action before and after the edit."""
     b = _sim_view(decision.simulate_detailed(*history, before))
     a = _sim_view(decision.simulate_detailed(*history, after))
 
@@ -208,7 +208,7 @@ def patch_config(body: PatchBody, svc: AdminSvc, dry_run: Annotated[bool, Query(
         history_error = None
         try:
             history = fraud_history(svc, rel.models)
-        except Exception as exc:  # noqa: BLE001 - без истории правка возможна, но без пересчёта и симуляции
+        except Exception as exc:  # noqa: BLE001 - without history the edit is possible, but without refit and simulation
             history_error = f"{type(exc).__name__}: {exc}"
         if res.budget_segments:
             if history is None:
@@ -235,7 +235,7 @@ def patch_config(body: PatchBody, svc: AdminSvc, dry_run: Annotated[bool, Query(
             out["config"] = dump(new)
             return out
         forced = config_guard.enforce(guard, force=body.force, reason=body.reason)
-        try:  # условная запись: на нескольких процессах активная версия могла смениться
+        try:  # conditional write: with several processes the active version may have changed
             saved = pipeline.run_put_decision_config(new, svc.settings, actor=who, base_version=active.version,
                                                      audit_detail=forced)
         except pipeline.ConfigVersionConflict as exc:
@@ -250,13 +250,13 @@ def patch_config(body: PatchBody, svc: AdminSvc, dry_run: Annotated[bool, Query(
 
 
 # ---------------------------------------------------------------------------
-# История и откат
+# History and rollback
 # ---------------------------------------------------------------------------
 
 
 @router.get("/v1/settings/decision-config/versions")
 def list_versions(svc: ReadSvc, limit: Annotated[int, Query(ge=1, le=500)] = 50) -> dict[str, Any]:
-    """Версии, новые первыми: кто (ключ), когда, комментарий, разница с версией-основой."""
+    """Versions, newest first: who (key), when, comment, diff against the base version."""
     store = svc.storage.decision_configs
     meta = svc.storage.state.get(HISTORY_KEY) or {}
     active = registry.active_release(svc.storage.registry).decision_config_version
@@ -298,8 +298,8 @@ class ActivateBody(BaseModel):
 def activate_version(version: str, body: ActivateBody, svc: AdminSvc,
                      dry_run: Annotated[bool, Query(description="Control cases only; writes nothing.")] = False,
                      x_actor: Annotated[str | None, Header(alias="X-Actor")] = None) -> dict[str, Any]:
-    """Сделать версию активной (откат). Версия должна быть рассчитана на текущие CHAMPION (иначе 409).
-    Перед сменой — контрольные случаи (ti.api.config_guard): регрессия → 409 без ``force``."""
+    """Make a version active (rollback). The version must have been fitted for the current CHAMPION models (otherwise 409).
+    Before the switch, control cases are run (ti.api.config_guard): a regression → 409 without ``force``."""
     check_id(version, DC_VERSION, "version")
     who = actor(body.actor or x_actor)
     with _lock:

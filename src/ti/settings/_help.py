@@ -1,4 +1,5 @@
-"""Короткая справка по слою решений: порядок, что работает без моделей (всё, кроме решений), типовые сценарии."""
+"""Short help on the decision layer: order, what works without models (everything except decisions),
+typical scenarios."""
 
 from __future__ import annotations
 

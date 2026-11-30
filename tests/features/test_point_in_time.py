@@ -1,4 +1,4 @@
-"""Нет утечки: строка с known_at позже момента не влияет на признак."""
+"""No leakage: a row with known_at later than the moment does not affect the feature."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from ti.features.offline import compute_table
 
 from .conftest import DATASET, same_value
 
-PAYMENT = "pmt_0022"  # cust_r02, acc_r02, 2026-10-11 14:00, новый зарубежный IBAN
+PAYMENT = "pmt_0022"  # cust_r02, acc_r02, 2026-10-11 14:00, new foreign IBAN
 T = pd.Timestamp("2026-10-11 14:00", tz="UTC")
 
 
@@ -26,7 +26,7 @@ def _diff(a: pd.Series, b: pd.Series) -> dict[str, tuple]:
 
 
 def _late_debit(known_at: pd.Timestamp) -> Callable[[pd.DataFrame], pd.DataFrame]:
-    """Дебет cust_r02 тому же IBAN за день до платежа, известный в known_at."""
+    """A debit from cust_r02 to the same IBAN a day before the payment, known at known_at."""
     pays = pd.read_parquet(DATASET / "payments.parquet").set_index("payment_id")
     iban = pays.loc[PAYMENT, "creditor_iban_hash"]
 
@@ -53,7 +53,7 @@ def test_late_transaction_does_not_change_features(dataset_copy: Callable[..., P
     assert _diff(base, late) == {}
     for c in ("fact_payee_established", "fact_payee_on_watchlist"):
         assert base[c] == late[c]
-    # Та же строка, известная до момента, меняет признаки (проверка, что тест чувствителен).
+    # The same row, known before the moment, changes the features (checks that the test is sensitive).
     known = _features(dataset_copy({"transactions": _late_debit(T - pd.Timedelta(hours=1))}, "known")).loc[PAYMENT]
     changed = _diff(base, known)
     assert {"payee_is_new", "n_payments_180d", "amount_share_of_balance", "first_foreign_180d"} <= set(changed)
@@ -69,7 +69,7 @@ def test_late_customer_kyc_and_label_are_invisible(dataset_copy: Callable[..., P
     accounts = pd.read_parquet(DATASET / "accounts.parquet")
     pays = pd.read_parquet(DATASET / "payments.parquet").set_index("payment_id")
 
-    # Сделаем получателя pmt_0022 счётом BoC с меткой MULE, известной после платежа.
+    # Make the recipient of pmt_0022 a BoC account with a MULE label known after the payment.
     def make_internal(df: pd.DataFrame) -> pd.DataFrame:
         df = df.copy()
         df.loc[df.account_id == "acc_r19", "iban_hash"] = pays.loc[PAYMENT, "creditor_iban_hash"]
@@ -79,6 +79,6 @@ def test_late_customer_kyc_and_label_are_invisible(dataset_copy: Callable[..., P
     row = _features(ds).loc[PAYMENT]
     assert pd.isna(row["age"]) and row["customer_type"] is None and pd.isna(row["has_trusted_contact"])
     assert row["fact_payee_is_internal"] and row["fact_payee_account_id"] == "acc_r19"
-    # Метка MULE на acc_r19 известна 2026-10-21 > 2026-10-11 → на момент платежа не watchlist.
+    # The MULE label on acc_r19 is known 2026-10-21 > 2026-10-11 -> not on the watchlist at payment time.
     assert not row["fact_payee_on_watchlist"]
     assert accounts.shape[0] == 27

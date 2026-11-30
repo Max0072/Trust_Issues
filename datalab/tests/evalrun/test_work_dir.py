@@ -1,4 +1,4 @@
-"""Рабочие TI_DATA_DIR evalrun по умолчанию — во временной папке, не в datalab/data."""
+"""evalrun's working TI_DATA_DIR directories are in a temporary folder by default, not in datalab/data."""
 
 from __future__ import annotations
 

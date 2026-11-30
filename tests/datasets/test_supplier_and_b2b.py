@@ -1,4 +1,4 @@
-"""Контракт загрузки: реквизиты поставщика (хеш при commit) и необязательные поля B2B."""
+"""Upload contract: supplier details (hashed at commit) and optional B2B fields."""
 
 from __future__ import annotations
 
@@ -47,7 +47,7 @@ def _warnings(rep: ValidationReport, entity: str, check: str) -> set[str]:
     return {w.field for w in rep.entities[entity].warnings if w.check == check}
 
 
-# --- нормализация и хеш ------------------------------------------------------
+# --- normalisation and hash ---------------------------------------------------
 
 
 def test_normalization() -> None:
@@ -63,7 +63,7 @@ def test_supplier_hashes_first_nonempty_id() -> None:
     assert supplier_hashes("", "  ", "HE 123", "X", KEY)[0] == hash_supplier_key("id", "HE123", KEY)
     no_id = supplier_hashes(None, None, None, "Nicosia Logistics Ltd", KEY)
     assert no_id[0] is None and no_id[1] == hash_supplier_key("name", "nicosialogistics", KEY)
-    # тот же ключ банка — тот же хеш; другой ключ — другой
+    # same bank key - same hash; another key - another hash
     assert supplier_hashes("1", None, None, None, b"other")[0] != supplier_hashes("1", None, None, None, KEY)[0]
 
 
@@ -113,7 +113,7 @@ def test_commit_hashes_supplier_ids(src: Path, roots: dict[str, Path]) -> None:
 
 
 def test_stored_form_without_hashes_gets_name_hash(roots: dict[str, Path], tmp_path: Path) -> None:
-    """Файл payees в stored-форме без хешей поставщика: хеш имени считается при commit."""
+    """A payees file in stored form without supplier hashes: the name hash is computed at commit."""
     ds = FIXTURES / "data" / "datasets" / "ds_0001"
     src = tmp_path / "stored_src"
     shutil.copytree(FIXTURES / "upload", src)
@@ -128,8 +128,8 @@ def test_stored_form_without_hashes_gets_name_hash(roots: dict[str, Path], tmp_p
 
 
 def test_b2b_columns_absent_are_warnings(src: Path, roots: dict[str, Path]) -> None:
-    """Нет payments.device_id / session_id и payees.bank_bic → загрузка принята, предупреждения
-    (признаки NaN проверяет tests/features/test_supplier.py)."""
+    """No payments.device_id / session_id or payees.bank_bic -> the upload is accepted, with warnings
+    (NaN features are checked by tests/features/test_supplier.py)."""
     _edit(src / "payments.parquet", lambda t: t.drop(["device_id", "session_id"]))
     _edit(src / "payees.parquet", lambda t: t.drop(["bank_bic"]))
     rep = _commit(src, roots)
@@ -142,7 +142,7 @@ def test_b2b_columns_absent_are_warnings(src: Path, roots: dict[str, Path]) -> N
 
 
 def test_b2b_null_values_do_not_break_references(src: Path, roots: dict[str, Path]) -> None:
-    """Пустые session_id / device_id в строках: ссылочная целостность не падает, null_share — warning."""
+    """Empty session_id / device_id in rows: referential integrity does not fail, null_share is a warning."""
     _edit(src / "payments.parquet", lambda t: _nulls(_nulls(t, "session_id"), "device_id"))
     rep = _commit(src, roots)
     assert rep.status == DatasetStatus.COMMITTED

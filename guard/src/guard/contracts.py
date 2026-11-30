@@ -1,7 +1,7 @@
-"""guard.contracts — общие типы guard и протоколы хранилища и клиента ядра.
+"""guard.contracts — shared guard types and the store and core-client protocols.
 
-Пакеты lifecycle, cases, support, storage, core_client импортируют только этот модуль
-(и ti.contracts — типы запросов и ответов ядра). Связывает их только guard.api.
+The lifecycle, cases, support, storage and core_client packages import only this module
+(and ti.contracts — the core's request and response types). Only guard.api ties them together.
 """
 
 from __future__ import annotations
@@ -40,12 +40,12 @@ class _M(BaseModel):
 
 
 # ---------------------------------------------------------------------------
-# Ответ ядра
+# Core response
 # ---------------------------------------------------------------------------
 
 
 class ClientQuestion(_M):
-    """Вопрос клиенту без пометки «тревожный ответ»: её видит только ядро."""
+    """A question for the customer without the "alarming answer" flag: only the core sees it."""
 
     question_id: str
     text: str
@@ -53,7 +53,7 @@ class ClientQuestion(_M):
 
 
 class ChallengeInfo(_M):
-    """Что guard знает о сценарии вопросов из конфигурации решений ядра."""
+    """What guard knows about the question scenario from the core's decision config."""
 
     flow_id: FlowId
     questions: list[ClientQuestion] = Field(default_factory=list)
@@ -61,39 +61,39 @@ class ChallengeInfo(_M):
 
 
 class CoreDecision(_M):
-    """Ответ POST /v1/serving/decisions (и /answers) в разборе guard.
+    """Response of POST /v1/serving/decisions (and /answers) as parsed by guard.
 
-    ``applied_action`` — что применить (BUILD-2); если ядро поля ещё не шлёт: SHADOW → ALLOW,
-    иначе ``decision.decision``. Поля ниже — сверх контракта ``Decision``; ядро может их вернуть
-    в корне ответа или в ``action``. Нет поля — None, и guard берёт запасной путь
-    (``GET /v1/settings/decision-config`` для вопросов и срока, настройки guard для паузы).
+    ``applied_action`` — what to apply (BUILD-2); if the core does not send the field yet: SHADOW → ALLOW,
+    otherwise ``decision.decision``. The fields below go beyond the ``Decision`` contract; the core may return
+    them at the response root or in ``action``. Missing field → None, and guard uses the fallback
+    (``GET /v1/settings/decision-config`` for questions and deadline, guard settings for the pause).
     """
 
     decision: Decision
     applied_action: PaymentAction
     applied_action_from_core: bool = False
     expires_after_minutes: int | None = None
-    """Срок ответа на вопросы в минутах (``expires_after`` / ``expires_after_minutes``)."""
+    """Deadline for answering the questions, in minutes (``expires_after`` / ``expires_after_minutes``)."""
     questions: list[ClientQuestion] | None = None
-    """Вопросы сценария из ответа ядра (без пометки «тревожный»)."""
+    """Scenario questions from the core response (without the "alarming" flag)."""
     expires_at: AwareDatetime | None = None
-    """Крайний срок: ответа на вопросы (CHALLENGE) или подтверждения после паузы (COOLING_OFF)."""
+    """Deadline: for answering the questions (CHALLENGE) or for confirming after the pause (COOLING_OFF)."""
     can_confirm_from: AwareDatetime | None = None
-    """Пауза: подтвердить можно с этого момента."""
+    """Cooling-off pause: confirmation is allowed from this moment."""
     creditor_country: str | None = None
-    """Страна банка получателя (две буквы), если ядро её вернуло."""
+    """Country of the payee's bank (two letters), if the core returned it."""
     creditor_iban_last4: str | None = None
-    """Последние 4 символа IBAN получателя, если ядро их вернуло. Открытого IBAN guard не хранит."""
+    """Last 4 characters of the payee's IBAN, if the core returned them. guard never stores the plain IBAN."""
 
 
 OutcomeKind = Literal["EXECUTED", "CANCELLED", "REJECTED"]
 
 
 class WatchlistEntry(_M):
-    """Тело POST /v1/serving/watchlist.
+    """Body of POST /v1/serving/watchlist.
 
-    Получатель платежа — по ``payment_id`` (+ ``decision_id``): IBAN знает только ядро (хеш в
-    журнале решений), guard его не хранит. Счёт BoC — по ``account_id``. Ровно одно из двух.
+    The payee of a payment — by ``payment_id`` (+ ``decision_id``): only the core knows the IBAN (hashed in
+    the decision journal), guard does not store it. A BoC account — by ``account_id``. Exactly one of the two.
     """
 
     payment_id: str | None = None
@@ -113,32 +113,32 @@ class WatchlistEntry(_M):
 
 
 # ---------------------------------------------------------------------------
-# Остановленный платёж
+# Stopped payment
 # ---------------------------------------------------------------------------
 
 
 class PaymentStatus(StrEnum):
-    """Вычисляемое состояние платежа (lifecycle.status)."""
+    """Computed payment state (lifecycle.status)."""
 
     ALLOWED = "ALLOWED"
-    """applied_action = ALLOW: состояние не хранится, платёж проходит."""
+    """applied_action = ALLOW: no state is stored, the payment passes."""
     WARNED = "WARNED"
-    """Предупреждение показано, подтвердить можно сразу."""
+    """A warning was shown; the payment can be confirmed right away."""
     AWAITING_ANSWERS = "AWAITING_ANSWERS"
-    """CHALLENGE: ждёт ответов до expires_at."""
+    """CHALLENGE: waiting for answers until expires_at."""
     COOLING_OFF = "COOLING_OFF"
-    """Пауза: подтвердить можно с confirm_from."""
+    """Cooling-off pause: can be confirmed from confirm_from."""
     READY_TO_CONFIRM = "READY_TO_CONFIRM"
-    """Подтвердить можно сейчас (ответы даны, пауза прошла или снята оператором)."""
+    """Can be confirmed now (answers given, pause over or lifted by an operator)."""
     HOLD = "HOLD"
-    """Ждёт решения оператора, срока нет."""
+    """Waiting for an operator decision; no deadline."""
     CONFIRMED = "CONFIRMED"
     CANCELLED = "CANCELLED"
     EXPIRED = "EXPIRED"
     REJECTED = "REJECTED"
     PASSED_UNSCREENED = "PASSED_UNSCREENED"
-    """Решения ядра получить не удалось (недоступно, таймаут, 5xx, 503 not_ready), режим
-    GUARD_FAIL_MODE=open: платёж пропущен без проверки (fail-open), запись — UnscreenedPayment."""
+    """No core decision could be obtained (unavailable, timeout, 5xx, 503 not_ready) and the mode is
+    GUARD_FAIL_MODE=open: the payment passed unscreened (fail-open), recorded as UnscreenedPayment."""
 
 
 class FinalState(StrEnum):
@@ -157,7 +157,7 @@ FINAL_TO_OUTCOME: dict[FinalState, OutcomeKind] = {
 
 
 class PaymentEvent(_M):
-    """Запись истории платежа: что произошло и в каком состоянии платёж после этого."""
+    """A payment history entry: what happened and what state the payment is in afterwards."""
 
     at: AwareDatetime
     event: Literal["opened", "answered", "raised_by_answers", "operator_release", "operator_hold",
@@ -165,15 +165,15 @@ class PaymentEvent(_M):
     actor: Literal["core", "client", "operator", "guard"]
     status: PaymentStatus
     action: PaymentAction
-    """Применяемое действие после события."""
+    """Applied action after the event."""
     operator: str | None = None
     case_id: str | None = None
-    """Кейс, решение по которому дало событие (operator_*): повтор resolve после сбоя видит, что
-    решение уже применено к платежу."""
+    """The case whose decision produced the event (operator_*): a resolve retry after a failure sees that
+    the decision is already applied to the payment."""
 
 
 class OutcomeRejection(_M):
-    """Ядро отклонило исход (4xx): исход не доставлен, повтора нет, оператор видит причину."""
+    """The core rejected the outcome (4xx): not delivered, no retry, the operator sees the reason."""
 
     core_status: int
     message: str
@@ -181,8 +181,8 @@ class OutcomeRejection(_M):
 
 
 class StoppedPayment(_M):
-    """Запись остановленного платежа. Открытого IBAN нет: имя получателя из запроса банка
-    (для карточки оператора), страна и последние 4 символа IBAN — только если их вернуло ядро."""
+    """A stopped payment record. No plain IBAN: the payee name from the bank's request
+    (for the operator's case card); country and last 4 IBAN characters only if the core returned them."""
 
     payment_id: str
     decision_id: str
@@ -198,9 +198,9 @@ class StoppedPayment(_M):
     creditor_iban_last4: str | None = None
 
     core_decision: PaymentAction
-    """Что решило ядро (последний ответ)."""
+    """What the core decided (latest response)."""
     action: PaymentAction
-    """Что сейчас применяется (applied_action, затем решения оператора)."""
+    """What is applied now (applied_action, then operator decisions)."""
     mode: DecisionMode
     risk_score: float
     reasons: list[Reason] = Field(default_factory=list)
@@ -208,25 +208,25 @@ class StoppedPayment(_M):
     flow_id: FlowId | None = None
     cooling_off_hours: int | None = None
     notify_trusted_contact: bool = False
-    """Ядро рекомендует уведомить доверенное лицо. guard уведомлений не шлёт: это подсказка оператору."""
+    """The core recommends notifying a trusted person. guard sends no notifications: this is a hint for the operator."""
     questions: list[ClientQuestion] = Field(default_factory=list)
     answers: list[ChallengeAnswer] = Field(default_factory=list)
 
     confirm_from: AwareDatetime | None = None
-    """С какого момента клиент может подтвердить; None — пока нельзя."""
+    """From when the customer can confirm; None means not yet."""
     expires_at: AwareDatetime | None = None
-    """Крайний срок; без подтверждения платёж отменяется (EXPIRED). None — срока нет."""
+    """Deadline; without confirmation the payment is cancelled (EXPIRED). None means no deadline."""
     released_by_operator: bool = False
 
     final: FinalState | None = None
     final_at: AwareDatetime | None = None
     outcome_reported: bool = False
-    """Исход сообщён ядру (POST /v1/serving/payments/{id}/outcome). False при final — повтор при обращении
-    или ``POST /v1/payments/expire-due``, если ядро было недоступно."""
+    """Outcome reported to the core (POST /v1/serving/payments/{id}/outcome). False when final → retried on access
+    or by ``POST /v1/payments/expire-due`` if the core was unavailable."""
     outcome_rejected: OutcomeRejection | None = None
-    """Ядро ответило 4xx на исход: не доставлен и не повторяется (отдельно от «ещё не дошёл»)."""
+    """The core answered 4xx to the outcome: not delivered and not retried (distinct from "not delivered yet")."""
     request_fingerprint: str | None = None
-    """HMAC-SHA256 тела POST /v1/payments: повтор с тем же payment_id и другим телом — 409."""
+    """HMAC-SHA256 of the POST /v1/payments body: a retry with the same payment_id and a different body → 409."""
 
     case_ids: list[str] = Field(default_factory=list)
     review_case_id: str | None = None
@@ -234,13 +234,13 @@ class StoppedPayment(_M):
 
 
 UnscreenedReason = Literal["core_unavailable", "core_not_ready", "core_timeout"]
-"""Почему решения ядра нет: сеть или 5xx; 503 ``not_ready`` (ядро без моделей); таймаут."""
+"""Why there is no core decision: network or 5xx; 503 ``not_ready`` (core without models); timeout."""
 
 
 class UnscreenedPayment(_M):
-    """Платёж, пропущенный без проверки ядром (fail-open). Обезличен так же, как StoppedPayment:
-    открытого IBAN нет, только имя получателя из запроса банка. Кейсов не создаёт; исход EXECUTED
-    уходит в ядро, когда оно снова отвечает (``outcome_reported``)."""
+    """A payment that passed unscreened by the core (fail-open). Anonymised the same way as StoppedPayment:
+    no plain IBAN, only the payee name from the bank's request. Creates no cases; the EXECUTED outcome
+    goes to the core once it answers again (``outcome_reported``)."""
 
     payment_id: str
     customer_id: str
@@ -252,42 +252,43 @@ class UnscreenedPayment(_M):
     creditor_name: str | None = None
     unscreened_reason: UnscreenedReason
     core_error: str = ""
-    """Что ответило ядро (для оператора): без тел запросов."""
+    """What the core answered (for the operator): no request bodies."""
     request_fingerprint: str | None = None
     outcome_reported: bool = False
     outcome_rejected: OutcomeRejection | None = None
     outcome_attempt_at: AwareDatetime | None = None
-    """Последняя попытка доставить исход в ядро."""
+    """The latest attempt to deliver the outcome to the core."""
     outcome_not_sent: str | None = None
-    """Исход в ядро не шлётся: ядро этого платежа не видело (core_unavailable, core_not_ready) или
-    после таймаута ответило 404 — решения по нему у ядра нет. Не ошибка и не повторяется."""
+    """No outcome is sent to the core: the core never saw this payment (core_unavailable, core_not_ready) or
+    answered 404 after a timeout — it has no decision on it. Not an error and not retried."""
 
     @property
     def outcome_pending(self) -> bool:
-        """Исход ещё не доставлен, ядро его не отклоняло и слать его есть кому (отметка ``undelivered``)."""
+        """The outcome is not delivered yet, the core has not rejected it, and there is someone to send it to
+        (``undelivered`` mark)."""
         return not self.outcome_reported and self.outcome_rejected is None and self.outcome_not_sent is None
 
 
 class FailMode(StrEnum):
-    """Что делать с новым платежом, если решения ядра нет (GUARD_FAIL_MODE)."""
+    """What to do with a new payment when there is no core decision (GUARD_FAIL_MODE)."""
 
     OPEN = "open"
-    """Пропустить без проверки (PASSED_UNSCREENED), по умолчанию."""
+    """Let it through unscreened (PASSED_UNSCREENED); the default."""
     CLOSED = "closed"
-    """Ответить банку 503 ``core_unavailable``: платёж не проходит."""
+    """Answer the bank with 503 ``core_unavailable``: the payment does not go through."""
 
 
 class LifecyclePolicy(_M):
     challenge_ttl_min: int = 30
-    """Срок ответа на вопросы, если его нет ни в ответе ядра, ни в конфигурации решений."""
+    """Deadline for answering the questions if neither the core response nor the decision config has one."""
     default_cooling_off_hours: int = 24
-    """Длина паузы, если ядро не прислало cooling_off_hours."""
+    """Pause length if the core did not send cooling_off_hours."""
     confirm_window_hours: int = 48
-    """Сколько после «можно подтвердить с» ждать подтверждения клиента (крайний срок паузы и WARN)."""
+    """How long after "can confirm from" to wait for the customer's confirmation (pause and WARN deadline)."""
 
 
 class PaymentOp(StrEnum):
-    """Что решение оператора делает с платежом (применяет lifecycle)."""
+    """What an operator decision does to the payment (applied by lifecycle)."""
 
     RELEASE = "release"
     KEEP = "keep"
@@ -296,7 +297,7 @@ class PaymentOp(StrEnum):
 
 
 # ---------------------------------------------------------------------------
-# Кейсы
+# Cases
 # ---------------------------------------------------------------------------
 
 
@@ -343,7 +344,7 @@ _PAYMENT_DECISIONS = frozenset({
 ALLOWED_DECISIONS: dict[CaseKind, frozenset[OperatorDecision]] = {
     CaseKind.PAYMENT_HOLD: _PAYMENT_DECISIONS,
     CaseKind.ALARMING_ANSWER: _PAYMENT_DECISIONS,
-    # Ускорение паузы: только снять, оставить или задержать (BUILD-2, guard.support)
+    # Pause speed-up request: only release, keep or hold (BUILD-2, guard.support)
     CaseKind.REVIEW_REQUEST: frozenset({OperatorDecision.RELEASE, OperatorDecision.KEEP, OperatorDecision.HOLD}),
     CaseKind.MULE_ALERT: frozenset({OperatorDecision.MULE_CONFIRMED, OperatorDecision.NOT_MULE}),
 }
@@ -351,23 +352,23 @@ ALLOWED_DECISIONS: dict[CaseKind, frozenset[OperatorDecision]] = {
 
 class Resolution(_M):
     decision: OperatorDecision | None = None
-    """None — кейс закрыт guard сам (``auto``): платёж отменён клиентом или истёк."""
+    """None means guard closed the case itself (``auto``): the payment was cancelled by the customer or expired."""
     operator: str
     comment: str = ""
     at: AwareDatetime
     auto: bool = False
     takeover_from: str | None = None
-    """Решил не исполнитель кейса (``takeover=true``): на кого кейс был назначен."""
+    """Resolved by someone other than the assignee (``takeover=true``): who the case was assigned to."""
 
 
 class SentToCore(_M):
     decision: OperatorDecision | None = None
-    """Решение, по которому шли вызовы ядра (повтор с другим решением после частичной отправки — 409)."""
+    """The decision the core calls were made for (a retry with another decision after a partial send → 409)."""
     label: str | None = None
     label_at: AwareDatetime | None = None
     watchlist_at: AwareDatetime | None = None
     watchlist_rejected: str | None = None
-    """Ядро отклонило запись watchlist (4xx) после того, как метка ушла: кейс решён, запись не внесена."""
+    """The core rejected the watchlist entry (4xx) after the label was sent: case resolved, entry not added."""
     watchlist_rejected_at: AwareDatetime | None = None
 
 
@@ -380,15 +381,15 @@ class Case(_M):
     decision_id: str | None = None
     alert_id: str | None = None
     priority: int
-    """Больше — срочнее."""
+    """Higher means more urgent."""
     status: CaseStatus = CaseStatus.OPEN
     assignee: str | None = None
     created_at: AwareDatetime
     updated_at: AwareDatetime
     event_time: AwareDatetime
-    """Время платежа или алерта: event_time метки по итогу кейса."""
+    """Time of the payment or alert: the event_time of the label from the case outcome."""
     summary: str = ""
-    """Короткая строка для людей; интерфейс берёт структурированные поля ниже."""
+    """Short human-readable line; the UI uses the structured fields below."""
     amount: float | None = None
     currency: str | None = None
     core_decision: PaymentAction | None = None
@@ -400,20 +401,20 @@ class Case(_M):
     linked_victims: list[str] = Field(default_factory=list)
     resolution: Resolution | None = None
     sent: SentToCore = Field(default_factory=lambda: SentToCore())
-    """Что по решению уже доставлено в ядро: повтор после сбоя не шлёт это снова."""
+    """What of the decision has already been delivered to the core: a retry after a failure does not resend it."""
     payment_action: PaymentAction | None = None
-    """Применяемое действие платежа на момент открытия кейса. Решение по кейсу, если платёж с тех
-    пор перешёл в другое действие (например, кейс другого вида поставил HOLD), — 409."""
+    """The payment's applied action when the case was opened. A decision on the case after the payment has
+    moved to another action (e.g. a case of another kind set HOLD) → 409."""
 
 
 
 def queue_order(case: Case) -> tuple[int, int, datetime]:
-    """Порядок очереди: нерешённые первыми, затем приоритет (выше — раньше), затем старшие."""
+    """Queue order: unresolved first, then priority (higher first), then oldest."""
     return (1 if case.status == CaseStatus.RESOLVED else 0, -case.priority, case.created_at)
 
 
 class ResolutionEffects(_M):
-    """Что следует из решения оператора: действие с платежом, метка и запись watchlist для ядра."""
+    """What follows from an operator decision: the payment action, and the label and watchlist entry for the core."""
 
     payment_op: PaymentOp | None = None
     label: LabelRow | None = None
@@ -427,17 +428,17 @@ class CaseFilter(_M):
 
 
 class OperatorLogEntry(_M):
-    """Журнал действий оператора: только добавление."""
+    """Operator action log: append-only."""
 
     entry_id: str
     at: AwareDatetime
     operator: str
-    """Имя из X-Operator; ``guard`` — действие самого guard (закрытие кейса, отказ ядра)."""
+    """Name from X-Operator; ``guard`` — an action by guard itself (closing a case, a core rejection)."""
     case_id: str | None = None
     payment_id: str | None = None
     action: Literal["create", "assign", "resolve", "takeover", "close", "expire_due", "core_rejected",
                     "unscreened"]
-    """``unscreened`` — от имени ``guard``: платёж пропущен без проверки, ядро не ответило."""
+    """``unscreened`` — on behalf of ``guard``: the payment passed unscreened, the core did not answer."""
     decision: OperatorDecision | None = None
     comment: str = ""
 
@@ -450,26 +451,26 @@ class Page[T](BaseModel):
 
 
 # ---------------------------------------------------------------------------
-# Ошибки
+# Errors
 # ---------------------------------------------------------------------------
 
 
 class GuardError(Exception):
-    """Базовая ошибка guard с HTTP-статусом и кодом для ответа API."""
+    """Base guard error with an HTTP status and a code for the API response."""
 
     status = 400
     code = "bad_request"
 
 
 class Conflict(GuardError):
-    """Действие недопустимо в текущем состоянии (HTTP 409)."""
+    """The action is not allowed in the current state (HTTP 409)."""
 
     status = 409
     code = "conflict"
 
 
 class Forbidden(GuardError):
-    """Действие не этому оператору (HTTP 403): кейс назначен на другого."""
+    """The action is not for this operator (HTTP 403): the case is assigned to someone else."""
 
     status = 403
     code = "not_assignee"
@@ -481,9 +482,9 @@ class NotFound(GuardError):
 
 
 class CoreUnavailable(GuardError):
-    """Ядро не ответило (сеть, таймаут, 5xx, 503 not_ready). HTTP 503 там, где guard не может
-    продолжить без ядра; новый платёж в режиме GUARD_FAIL_MODE=open — пропуск без проверки.
-    ``reason`` — причина для ``unscreened_reason``."""
+    """The core did not answer (network, timeout, 5xx, 503 not_ready). HTTP 503 where guard cannot
+    continue without the core; a new payment with GUARD_FAIL_MODE=open passes unscreened.
+    ``reason`` — the reason used for ``unscreened_reason``."""
 
     status = 503
     code = "core_unavailable"
@@ -494,7 +495,7 @@ class CoreUnavailable(GuardError):
 
 
 class CoreRejected(GuardError):
-    """Ядро отклонило запрос (4xx); сообщение ядра — в тексте. HTTP 422."""
+    """The core rejected the request (4xx); the core's message is in the text. HTTP 422."""
 
     status = 422
     code = "core_rejected"
@@ -505,16 +506,16 @@ class CoreRejected(GuardError):
 
 
 # ---------------------------------------------------------------------------
-# Протоколы
+# Protocols
 # ---------------------------------------------------------------------------
 
 
 class GuardStore(Protocol):
-    """Хранилище guard. Сейчас — файлы (guard.storage.FileStore); позже Postgres за тем же протоколом.
+    """guard store. Currently files (guard.storage.FileStore); later Postgres behind the same protocol.
 
-    Все изменения одного запроса делаются внутри ``transaction()``. Реализация на файлах рассчитана
-    на один процесс: ``transaction()`` — блокировка внутри процесса, без отката. Порядок записей в
-    guard.api выбран так, чтобы сбой посередине оставлял состояние, которое чинит повтор запроса.
+    All changes of one request are made inside ``transaction()``. The file implementation is meant
+    for a single process: ``transaction()`` is an in-process lock, without rollback. The write order in
+    guard.api is chosen so that a failure midway leaves a state that a retried request repairs.
     """
 
     def transaction(self) -> AbstractContextManager[None]: ...
@@ -522,16 +523,17 @@ class GuardStore(Protocol):
     def get_payment(self, payment_id: str) -> StoppedPayment | None: ...
     def put_payment(self, payment: StoppedPayment) -> None: ...
     def unsettled_payments(self) -> list[StoppedPayment]:
-        """Платежи без итога или с итогом, ещё не доставленным в ядро (для POST /v1/payments/expire-due)."""
+        """Payments without a final outcome, or with one not yet delivered to the core
+        (for POST /v1/payments/expire-due)."""
         ...
 
     def get_unscreened(self, payment_id: str) -> UnscreenedPayment | None: ...
     def put_unscreened(self, payment: UnscreenedPayment) -> None: ...
     def list_unscreened(self, offset: int, limit: int) -> Page[UnscreenedPayment]:
-        """Пропущенные без проверки, новые первыми."""
+        """Unscreened payments, newest first."""
         ...
     def undelivered_unscreened(self) -> list[UnscreenedPayment]:
-        """Пропущенные без проверки, исход которых ещё не доставлен в ядро."""
+        """Unscreened payments whose outcome has not yet been delivered to the core."""
         ...
 
     def next_case_id(self) -> str: ...
@@ -549,7 +551,7 @@ class GuardStore(Protocol):
 
 
 class CoreClient(Protocol):
-    """HTTP API ядра. Ошибки: CoreUnavailable (нет ответа), CoreRejected (4xx)."""
+    """The core's HTTP API. Errors: CoreUnavailable (no answer), CoreRejected (4xx)."""
 
     def decide(self, request: PaymentRequest) -> CoreDecision: ...
     def answer(self, decision_id: str, answers: Sequence[ChallengeAnswer]) -> CoreDecision: ...
@@ -557,5 +559,5 @@ class CoreClient(Protocol):
     def send_label(self, label: LabelRow) -> None: ...
     def add_watchlist(self, entry: WatchlistEntry) -> None: ...
     def challenge_info(self, flow_id: FlowId) -> ChallengeInfo | None:
-        """Вопросы и срок сценария из конфигурации решений; None — конфигурация недоступна."""
+        """Scenario questions and deadline from the decision config; None means the config is unavailable."""
         ...

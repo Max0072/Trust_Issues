@@ -2,7 +2,7 @@
   "$defs": {
     "ModelFitProgress": {
       "additionalProperties": false,
-      "description": "Итерации CatBoost текущего обучения модели: «iteration из iterations».",
+      "description": "CatBoost iterations of the current model fit: \"iteration of iterations\".",
       "properties": {
         "phase": {
           "title": "Phase",
@@ -42,7 +42,7 @@
     },
     "TrainingProgress": {
       "additionalProperties": false,
-      "description": "Ход запуска: текущий шаг, пройденные шаги, итерации CatBoost и оценка оставшегося времени.",
+      "description": "Run progress: current step, completed steps, CatBoost iterations and estimated time remaining.",
       "properties": {
         "step": {
           "anyOf": [
@@ -143,7 +143,7 @@
       "type": "string"
     },
     "TrainingStep": {
-      "description": "Шаги запуска обучения в порядке выполнения (слой сборки, ``run_training``).",
+      "description": "Steps of a training run in execution order (assembly layer, ``run_training``).",
       "enum": [
         "ACCOUNT_FEATURES",
         "PAYMENT_FEATURES",
@@ -160,7 +160,7 @@
     },
     "TrainingStepTiming": {
       "additionalProperties": false,
-      "description": "Пройденный шаг запуска.",
+      "description": "A completed step of a run.",
       "properties": {
         "step": {
           "$ref": "#/$defs/TrainingStep"
@@ -191,7 +191,7 @@
     }
   },
   "additionalProperties": false,
-  "description": "data/training_runs/<run_id>.json — статус и итоги запуска (GET /v1/training/runs/{id}).",
+  "description": "data/training_runs/<run_id>.json: status and results of a training run (GET /v1/training/runs/{id}).",
   "properties": {
     "schema_version": {
       "default": "1.3",

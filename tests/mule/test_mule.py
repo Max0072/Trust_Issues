@@ -1,6 +1,6 @@
-"""Оценка счетов и алерты на образцах ft_0002 / ft_0003 и account_policy из dc-0001.
+"""Account scoring and alerts on the ft_0002 / ft_0003 samples and account_policy from dc-0001.
 
-Модель 3 — собственный фейк, реализующий протокол ModelRunner (ti.models не импортируется).
+Model 3 is a local fake implementing the ModelRunner protocol (ti.models is not imported).
 """
 
 from __future__ import annotations
@@ -41,7 +41,7 @@ NOW = datetime(2026, 11, 27, 12, 0, tzinfo=timezone.utc)
 
 
 class FakeMuleRunner:
-    """Оценка = заданная по счёту (по умолчанию 0.1). Счёт берётся из скрытого признака по индексу."""
+    """Score = the one given for the account (0.1 by default). The account is taken from the hidden feature by index."""
 
     name = ModelName.MULE
     version = "mule-0001"
@@ -93,14 +93,14 @@ def test_score_accounts(tmp_path: Path) -> None:
     src = FIX / "features" / "ft_0002"
     runner = runner_for(src, {"acc_r01": 0.66})
     m = M.score_accounts(src, runner, tmp_path)
-    assert m.feature_table_id == "ft_0001"  # первый id в пустом out_root
+    assert m.feature_table_id == "ft_0001"  # first id in an empty out_root
     assert m.extra_columns == ["reported_fraud_count", "mule_score"] and m.derived_from == "ft_0002" and m.mule_scores_from == "mule-0001"
     ref = read_feature_table_manifest(FIX / "features" / "ft_0003")
-    assert m.columns == ref.columns  # та же форма, что у эталона оценённой таблицы
+    assert m.columns == ref.columns  # same shape as the reference scored table
     m2, df = read_feature_table(tmp_path / m.feature_table_id, expected_feature_set_version=FEATURE_SET_VERSION)
     assert m2.rows == len(df) == 52
     assert set(df.loc[df["account_id"] == "acc_r01", "mule_score"]) == {0.66}
-    # счёт с действующей меткой MULE получает 1.0
+    # an account with an active MULE label gets 1.0
     mule_rows = df[df["label"] == "MULE"]
     assert len(mule_rows) > 0 and (mule_rows["mule_score"] == 1.0).all()
     other = df[(df["label"] != "MULE") & (df["account_id"] != "acc_r01")]
@@ -119,7 +119,7 @@ def test_score_accounts_version_mismatch(tmp_path: Path) -> None:
     with pytest.raises(ContractMismatch):
         M.score_accounts(src, runner_for(src, feature_set_version="fs-9.9"), tmp_path)
     with pytest.raises(ContractMismatch):
-        M.score_accounts(FIX / "features" / "ft_0004", runner_for(src), tmp_path)  # таблица платежей
+        M.score_accounts(FIX / "features" / "ft_0004", runner_for(src), tmp_path)  # payment table
 
 
 def test_latest_scores() -> None:
@@ -130,7 +130,7 @@ def test_latest_scores() -> None:
     assert scores == pytest.approx(last.to_dict())
     assert scores["acc_r14"] == 0.95 and scores["acc_student_mule"] == 0.0641
     with pytest.raises(ContractMismatch):
-        M.latest_scores(FIX / "features" / "ft_0002")  # нет mule_score
+        M.latest_scores(FIX / "features" / "ft_0002")  # no mule_score
 
 
 @pytest.mark.parametrize(
@@ -144,7 +144,7 @@ def test_recommend_action(policy: AccountPolicy, score: float, action: AA | None
 
 
 # ---------------------------------------------------------------------------
-# Алерты
+# Alerts
 # ---------------------------------------------------------------------------
 
 SCORES = {"acc_r01": 0.95, "acc_r02": 0.8, "acc_r03": 0.55, "acc_r04": 0.35, "acc_r05": 0.2}
@@ -152,11 +152,11 @@ SCORES = {"acc_r01": 0.95, "acc_r02": 0.8, "acc_r03": 0.55, "acc_r04": 0.35, "ac
 
 @pytest.fixture()
 def scored(tmp_path: Path) -> Path:
-    """Оценённая таблица: ft_0002 без меток MULE, оценки из SCORES."""
+    """Scored table: ft_0002 without MULE labels, scores from SCORES."""
     src = FIX / "features" / "ft_0002"
     m, df = read_feature_table(src)
     df["label"] = None
-    # признаки образца случайны; признаки «новой жалобы / общего устройства» фиксируем
+    # the sample's features are random; the "new complaint / shared device" features are fixed
     df["reported_fraud_count"] = 0.0
     df["shared_device_clients"] = 0.0
     clean = tmp_path / "src"
@@ -175,7 +175,7 @@ def test_build_alerts_ladder(scored: Path, policy: AccountPolicy) -> None:
     out = M.build_alerts(scored, policy, model=runner, now=NOW)
     assert [(a.account_id, a.recommended_action) for a in out] == [
         ("acc_r01", AA.FREEZE_AND_REPORT), ("acc_r02", AA.RESTRICT_OUTBOUND), ("acc_r03", AA.HOLD_INBOUND),
-    ]  # MONITOR (acc_r04) — без алерта; по убыванию mule_score
+    ]  # MONITOR (acc_r04): no alert; by descending mule_score
     a = out[0]
     assert a.status == MuleAlertStatus.OPEN and a.mule_score == 0.95 and a.model_version == "mule-0001"
     assert [r.code for r in a.reasons] == [ReasonCode.PASSTHROUGH_FLOW, ReasonCode.NEW_ACCOUNT]
@@ -191,10 +191,10 @@ def test_no_duplicate_open_alerts_and_daily_limit(scored: Path, policy: AccountP
     assert alerts(scored, policy, existing=first) == []
     limited = policy.model_copy(update={"alerts_per_day": 2})
     out = alerts(scored, limited)
-    assert [a.account_id for a in out] == ["acc_r01", "acc_r02"]  # самые высокие оценки
-    # лимит на день учитывает уже созданные сегодня
+    assert [a.account_id for a in out] == ["acc_r01", "acc_r02"]  # the highest scores
+    # the daily limit counts alerts already created today
     assert [a.account_id for a in alerts(scored, limited, existing=out[:1])] == ["acc_r02"]
-    # на следующий день лимит снова доступен; acc_r02 уже открыт
+    # the next day the limit is available again; acc_r02 is already open
     tomorrow = alerts(scored, limited, existing=out, now=NOW + timedelta(days=1))
     assert [a.account_id for a in tomorrow] == ["acc_r03"]
 
@@ -215,7 +215,7 @@ def test_not_mule_label_suppresses_and_mule_label_skips(scored: Path, policy: Ac
                  event_time=NOW - timedelta(days=5), known_at=NOW - timedelta(days=3), source=LabelSource.ANALYST),
         LabelRow(subject_type=SubjectType.ACCOUNT, subject_id="acc_r01", label="MULE",
                  event_time=NOW - timedelta(days=5), known_at=NOW - timedelta(days=1), source=LabelSource.AML),
-        # метка из будущего не действует
+        # a label from the future does not apply
         LabelRow(subject_type=SubjectType.ACCOUNT, subject_id="acc_r03", label="NOT_MULE",
                  event_time=NOW, known_at=NOW + timedelta(days=1), source=LabelSource.ANALYST),
     ]
@@ -226,7 +226,7 @@ def test_new_complaint_lifts_suppression(tmp_path: Path, scored: Path, policy: A
     m, df = read_feature_table(scored)
     last_as_of = pd.to_datetime(df["as_of"], utc=True).max()
     dismissed_at = last_as_of - timedelta(hours=1)
-    # после отказа на acc_r01 пришла новая жалоба: reported_fraud_count вырос в последнем снимке
+    # after the dismissal on acc_r01 a new complaint came in: reported_fraud_count grew in the latest snapshot
     df.loc[(df["account_id"] == "acc_r01") & (pd.to_datetime(df["as_of"], utc=True) == last_as_of),
            "reported_fraud_count"] = 1.0
     m = m.model_copy(update={"feature_table_id": "ft_0099"})

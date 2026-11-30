@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # End-to-end check in one command: core (trained on the bundled sample) → guard → scenarios over HTTP
 # through the guard API (bank and operator keys) and the core API.
-# Подробности — e2e/README.md. Код выхода ≠ 0 при любом FAIL.
+# Details in e2e/README.md. Exit code ≠ 0 on any FAIL.
 set -u
-set -m  # каждый фоновый сервис — своя группа процессов: гасим uv вместе с uvicorn
+set -m  # each background service gets its own process group: uv is stopped together with uvicorn
 
 E2E_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$E2E_DIR/.." && pwd)"
@@ -37,9 +37,9 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT TERM
 
-# --- вспомогательное ---------------------------------------------------------
+# --- helpers -----------------------------------------------------------------
 
-step() {  # step <имя> <PASS|FAIL> <что получено>
+step() {  # step <name> <PASS|FAIL> <what was received>
   python3 - "$STEPS" "$1" "$2" "$3" <<'PY'
 import json, sys
 path, name, status, detail = sys.argv[1:5]
@@ -57,7 +57,7 @@ gen_key() {
   python3 -c 'import secrets; print(secrets.token_urlsafe(24))'
 }
 
-wait_http() {  # wait_http <url> <pgid> → 0, когда url отвечает 200; печатает итоговый код
+wait_http() {  # wait_http <url> <pgid> → 0 once url answers 200; prints the final code
   local url=$1 pgid=$2 deadline=$(( $(date +%s) + READY_TIMEOUT_S )) code
   while [ "$(date +%s)" -lt "$deadline" ]; do
     if ! kill -0 -- "-$pgid" 2>/dev/null; then echo "process exited"; return 1; fi
@@ -86,7 +86,7 @@ print(f"\ntotal {len(rows)}, FAIL {fails}; logs: e2e/.logs/")
 PY
 }
 
-abort() {  # остановка на подготовке: остальное не запускалось
+abort() {  # stop during setup: nothing else was started
   step "scenarios" "FAIL" "not run: $1"
   print_table
   exit 1
@@ -94,7 +94,7 @@ abort() {  # остановка на подготовке: остальное н
 
 tail_log() { echo "--- tail of $1 ---" >&2; tail -n 30 "$1" >&2; }
 
-# --- ключи и окружение (сгенерированы на месте, наружу не уходят) ------------
+# --- keys and environment (generated locally, never leave the machine) -------
 
 READ_KEY=$(gen_key); DATA_KEY=$(gen_key); ADMIN_KEY=$(gen_key)
 BANK_KEY=$(gen_key); OPERATOR_KEY=$(gen_key)
@@ -102,17 +102,17 @@ CORE_PORT=$(free_port); GUARD_PORT=$(free_port)
 CORE_URL="http://127.0.0.1:$CORE_PORT"
 GUARD_URL="http://127.0.0.1:$GUARD_PORT"
 
-# Не тянуть чужое окружение: файловые хранилища, без внешнего источника истории.
+# Do not inherit the caller's environment: file storage, no external history source.
 unset TI_DATABASE_URL TI_ALLOW_NO_AUTH TI_ALLOW_EMPTY_IBAN_KEY GUARD_ALLOW_NO_AUTH PORT GUARD_CORE_TIMEOUT_S \
   TI_BANK_URL TI_BANK_KEY
 
 export TI_DATA_DIR="$TMP/core-data"
-export TI_IBAN_HASH_KEY="ti-fixture-iban-key"   # ключ, которым захешированы данные образца
+export TI_IBAN_HASH_KEY="ti-fixture-iban-key"   # the key the sample data was hashed with
 mkdir -p "$TI_DATA_DIR"
 
-# --- 1. ядро: образец в оба контура (обучение и история клиентов) ---------------
-# На образце из нескольких десятков строк часть контрольных случаев не проходит: --force одобряет выпуск
-# вопреки им (это пишется в реестр).
+# --- 1. core: the sample into both stores (training and customer history) ------
+# On a sample of a few dozen rows some control cases fail: --force approves the release
+# despite them (this is recorded in the registry).
 
 echo "core: bootstrapping the sample into $TI_DATA_DIR (log e2e/.logs/bootstrap.log)" >&2
 if (cd "$ROOT" && uv run ti bootstrap "$FIXTURE_DIR" --force) >"$LOGS/bootstrap.log" 2>&1; then
@@ -149,7 +149,7 @@ else
 fi
 
 # --- 2. guard ------------------------------------------------------------------
-# Таймаут по умолчанию (не переопределяется): guard ждёт ядро GUARD_CORE_TIMEOUT_S = 5 с.
+# Default timeout (not overridden): guard waits for the core GUARD_CORE_TIMEOUT_S = 5 s.
 
 (cd "$ROOT/guard" && GUARD_DATA_DIR="$TMP/guard-data" GUARD_CORE_URL="$CORE_URL" GUARD_CORE_KEY="$DATA_KEY" \
   GUARD_FAIL_MODE=open GUARD_BANK_KEY="$BANK_KEY" GUARD_OPERATOR_KEY="$OPERATOR_KEY" \
@@ -161,7 +161,7 @@ else
   step "guard: ready" FAIL "$res"; tail_log "$LOGS/guard.log"; abort "guard did not start"
 fi
 
-# --- 3. сценарии ---------------------------------------------------------------
+# --- 3. scenarios --------------------------------------------------------------
 
 E2E_CORE_URL="$CORE_URL" E2E_GUARD_URL="$GUARD_URL" \
 E2E_READ_KEY="$READ_KEY" E2E_DATA_KEY="$DATA_KEY" E2E_ADMIN_KEY="$ADMIN_KEY" \
@@ -171,7 +171,7 @@ E2E_CORE_PGID="$CORE_PGID" E2E_FIXTURE="$FIXTURE_DIR/control_cases.json" E2E_RES
 scen_rc=$?
 [ -f "$RESULTS" ] || step "scenarios" FAIL "scenarios.py exited with code $scen_rc and no results"
 
-# --- 4. итог -------------------------------------------------------------------
+# --- 4. summary ----------------------------------------------------------------
 
 print_table
 python3 - "$STEPS" "$RESULTS" <<'PY'

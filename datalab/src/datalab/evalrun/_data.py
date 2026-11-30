@@ -1,4 +1,4 @@
-"""Тестовый набор: запросы /v1/serving/decisions из upload-формы, атрибуты клиентов, метки, синтетическая правда."""
+"""Test set: /v1/serving/decisions requests from the upload form, customer attributes, labels, synthetic truth."""
 
 from __future__ import annotations
 
@@ -21,13 +21,13 @@ REQUEST_FIELDS = [
     "creditor_bic", "remittance_info", "payment_type", "vop_result", "vop_overridden", "channel", "device_id",
     "requested_at", "mode", "bank_fraud_score",
 ]
-# Класс платежа по действующей метке (data-spec.md, «Метки»): в recall и FPR идут только fraud и honest.
+# Payment class from the effective label (data-spec.md, "Labels"): only fraud and honest count in recall and FPR.
 PAYMENT_CLASS = {"FRAUD": "fraud", "HONEST": "honest", "FRAUD_OTHER": "mule_withdrawal",
                  "PROBABLE_FRAUD": "probable_fraud"}
 
 
 def read_entity(upload_dir: Path, entity: str) -> pd.DataFrame:
-    """Сущность upload-формы (Parquet; CSV — если Parquet нет). Нет файла — пустая таблица."""
+    """An upload-form entity (Parquet; CSV if there is no Parquet). No file means an empty table."""
     p = Path(upload_dir) / f"{entity}.parquet"
     if p.exists():
         return pd.read_parquet(p)
@@ -38,7 +38,7 @@ def read_entity(upload_dir: Path, entity: str) -> pd.DataFrame:
 
 
 def _latest(df: pd.DataFrame, key: str) -> pd.DataFrame:
-    """Последняя по known_at строка на ключ."""
+    """The latest row by known_at per key."""
     if df.empty:
         return df
     if "known_at" in df.columns:
@@ -47,7 +47,7 @@ def _latest(df: pd.DataFrame, key: str) -> pd.DataFrame:
 
 
 def _py(v: Any) -> Any:
-    """Значение pandas → JSON-совместимое (пропуск → None)."""
+    """pandas value → JSON-compatible (missing → None)."""
     if v is None:
         return None
     try:
@@ -63,10 +63,10 @@ def _py(v: Any) -> Any:
 
 
 def build_requests(upload_dir: Path, eval_from: datetime | None = None) -> tuple[list[dict[str, Any]], dict[str, int]]:
-    """PaymentRequest по каждому платежу (сессия — из sessions по session_id), по порядку requested_at.
+    """A PaymentRequest for each payment (session taken from sessions by session_id), in requested_at order.
 
-    Платёж, из которого не собрать корректный запрос (нет сессии, нет обязательного поля),
-    пропускается; причины считаются в ``skipped``.
+    A payment from which no valid request can be built (no session, a required field missing)
+    is skipped; the reasons are counted in ``skipped``.
     """
     pay = read_entity(upload_dir, "payments")
     skipped: dict[str, int] = {}
@@ -105,7 +105,7 @@ def build_requests(upload_dir: Path, eval_from: datetime | None = None) -> tuple
 
 
 def customer_attributes(upload_dir: Path) -> pd.DataFrame:
-    """customer_id → customer_type, vulnerable (возраст 70+ или ENHANCED; неизвестно → None)."""
+    """customer_id → customer_type, vulnerable (age 70+ or ENHANCED; unknown → None)."""
     c = _latest(read_entity(upload_dir, "customers"), "customer_id")
     if c.empty:
         return pd.DataFrame(columns=["customer_id", "customer_type", "vulnerable"])
@@ -126,7 +126,7 @@ def dataset_labels(dataset_dir: Path) -> list[LabelRow]:
 
 
 def payment_label_frame(rows: list[LabelRow]) -> pd.DataFrame:
-    """Действующая метка платежа (самый поздний known_at): label, cls, scheme, case_id, source."""
+    """The payment's effective label (the latest known_at): label, cls, scheme, case_id, source."""
     eff = effective_labels(rows)
     recs = [
         {"payment_id": r.subject_id, "label": str(r.label), "scheme": r.scam_type.value if r.scam_type else None,
@@ -139,9 +139,9 @@ def payment_label_frame(rows: list[LabelRow]) -> pd.DataFrame:
 
 
 def truth_frame(upload_dir: Path) -> pd.DataFrame | None:
-    """Синтетическая правда: transactions.fraud_label через payments.transaction_id.
+    """Synthetic truth: transactions.fraud_label via payments.transaction_id.
 
-    None — в наборе нет fraud_label или ни один платёж не связан с проводкой.
+    None if the set has no fraud_label or no payment is linked to a posting.
     """
     tx = read_entity(upload_dir, "transactions")
     pay = read_entity(upload_dir, "payments")

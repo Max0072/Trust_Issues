@@ -10,7 +10,7 @@ UPLOAD = Path(__file__).resolve().parents[1] / "fixtures" / "upload"
 
 @pytest.fixture
 def src(tmp_path: Path) -> Path:
-    """Копия загрузки образцов, которую тест может портить."""
+    """A copy of the sample upload that the test may corrupt."""
     d = tmp_path / "src"
     shutil.copytree(UPLOAD, d)
     return d

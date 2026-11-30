@@ -1,4 +1,4 @@
-"""Подготовка обучающей выборки: цели по разделу «Разметка», вход CatBoost, разбиение по времени."""
+"""Training sample preparation: targets per the "Labelling" section, CatBoost input, time split."""
 
 from __future__ import annotations
 
@@ -25,7 +25,7 @@ SPLITS = ("train", "valid", "test")
 
 
 class TrainingDataError(ValueError):
-    """Данных недостаточно для обучения (нет меток, один класс в train и т.п.)."""
+    """Not enough data to train (no labels, a single class in train, etc.)."""
 
 
 SUBJECT_BY_MODEL: dict[ModelName, SubjectType] = {
@@ -38,7 +38,7 @@ SCAM_CLASSES: list[str] = [s.value for s in ScamType]
 
 
 def check_table(manifest: FeatureTableManifest, name: ModelName) -> None:
-    """Общие проверки таблицы перед обучением. Нарушения → ContractMismatch."""
+    """Common table checks before training. Violations → ContractMismatch."""
     subject = SUBJECT_BY_MODEL[name]
     if manifest.subject != subject:
         raise ContractMismatch(
@@ -68,13 +68,13 @@ def _str_col(s: pd.Series) -> pd.Series:
 def select_rows(
     df: pd.DataFrame, manifest: FeatureTableManifest, name: ModelName, params: TrainingParams
 ) -> tuple[pd.DataFrame, pd.Series, list[str]]:
-    """Строки, которые идут в обучение, и цель.
+    """Rows that go into training, and the target.
 
-    Модель 3: MULE=1 (снимки с as_of ≥ label_event_time; более ранние снимки дропа исключены),
-    NOT_MULE=0. Модель 1: FRAUD=1 (PROBABLE_FRAUD=1 при include_probable_fraud),
-    HONEST=0. Модель 2: FRAUD с заданным scam_type, цель — scam_type (строка).
-    Для платежей строки с as_of > labels_cutoff − maturation_days исключаются (метка не созрела).
-    Возвращает (строки, цель, заметки для отчёта).
+    Model 3: MULE=1 (snapshots with as_of ≥ label_event_time; earlier mule snapshots excluded),
+    NOT_MULE=0. Model 1: FRAUD=1 (PROBABLE_FRAUD=1 with include_probable_fraud),
+    HONEST=0. Model 2: FRAUD with a set scam_type, target = scam_type (string).
+    For payments, rows with as_of > labels_cutoff − maturation_days are excluded (label not mature).
+    Returns (rows, target, notes for the report).
     """
     notes: list[str] = []
     label = _str_col(df["label"])
@@ -119,9 +119,10 @@ def select_rows(
 
 
 def _mule_time_target(df: pd.DataFrame, label: pd.Series, keep: pd.Series) -> tuple[pd.Series, list[str]]:
-    """Цель модели 3 по времени: снимок счёта-дропа с as_of ≥ label_event_time → 1; более ранние
-    снимки этого счёта исключаются (до начала активности счёт ещё не дроп, но и не «чистый»).
-    label_event_time пуст → все снимки дропа = 1 (как раньше), число таких счетов — в заметках."""
+    """Time-aware model 3 target: a mule account snapshot with as_of ≥ label_event_time → 1; earlier
+    snapshots of that account are excluded (before activity starts the account is not yet a mule,
+    but not "clean" either). label_event_time empty → all mule snapshots = 1 (as before), the
+    number of such accounts goes to the notes."""
     notes: list[str] = []
     is_mule = keep & (label == AccountLabel.MULE.value)
     if not is_mule.any():
@@ -175,7 +176,7 @@ def holdout_weights(rows: pd.DataFrame, params: TrainingParams) -> tuple[np.ndar
 
 
 def group_overlap(rows: pd.DataFrame, parts: dict[str, np.ndarray], group_col: str) -> int:
-    """Число групп (значений ``group_col``), чьи строки попали больше чем в одну часть разбиения."""
+    """Number of groups (``group_col`` values) whose rows landed in more than one split part."""
     if group_col not in rows.columns:
         return 0
     col = rows[group_col]
@@ -189,9 +190,9 @@ def group_overlap(rows: pd.DataFrame, parts: dict[str, np.ndarray], group_col: s
 def model_input(
     df: pd.DataFrame, features: list[str], categorical: list[str], missing: str = CAT_MISSING
 ) -> pd.DataFrame:
-    """Вход CatBoost: категории — строки (null → CAT_MISSING), остальное — float64 (пропуск NaN).
+    """CatBoost input: categoricals are strings (null → CAT_MISSING), the rest float64 (missing NaN).
 
-    Отсутствующая колонка → NaN / CAT_MISSING.
+    Missing column → NaN / CAT_MISSING.
     """
     cats = set(categorical)
     cols: dict[str, pd.Series] = {}
@@ -211,7 +212,7 @@ def model_input(
 @dataclass
 class TimeSplit:
     parts: dict[str, np.ndarray]
-    """Имя сплита → позиционные индексы в отсортированной по времени выборке."""
+    """Split name → positional indices in the time-sorted sample."""
     notes: list[str] = field(default_factory=list)
 
 
@@ -222,22 +223,22 @@ def _cut_positions(times: np.ndarray, fractions: list[float], snap: bool) -> lis
     targets = [int(round(c * n)) for c in cum]
     if not snap:
         return targets
-    # Границы только там, где меняется момент: строки с одним as_of не попадают в разные сплиты.
+    # Boundaries only where the moment changes: rows with the same as_of never land in different splits.
     boundaries = np.concatenate([[0], np.flatnonzero(times[1:] != times[:-1]) + 1, [n]])
     return [int(boundaries[np.argmin(np.abs(boundaries - t))]) for t in targets]
 
 
 def time_order(df: pd.DataFrame, key_columns: list[str]) -> pd.DataFrame:
-    """Сортировка по as_of (устойчивая), затем по ключам — детерминированный порядок."""
+    """Sort by as_of (stable), then by keys — a deterministic order."""
     keys = [AS_OF_COLUMN, *[k for k in key_columns if k != AS_OF_COLUMN and k in df.columns]]
     return df.sort_values(keys, kind="mergesort", na_position="last")
 
 
 def split_by_time(times: pd.Series, fractions: list[float], names: list[str] | None = None) -> TimeSplit:
-    """Разбить отсортированную по времени выборку на части по долям ``fractions``.
+    """Split the time-sorted sample into parts by the ``fractions`` shares.
 
-    Сначала границы ставятся только между разными моментами as_of; если так какая-то часть
-    с ненулевой долей оказывается пустой (мало разных моментов), — по позиции строки.
+    First, boundaries are placed only between distinct as_of moments; if some part with a non-zero
+    share turns out empty that way (few distinct moments), they are placed by row position.
     """
     names = names or list(SPLITS[: len(fractions)])
     t = pd.to_datetime(times, utc=True).to_numpy()
@@ -252,7 +253,7 @@ def split_by_time(times: pd.Series, fractions: list[float], names: list[str] | N
     wanted = [nm for nm, fr in zip(names, fractions) if fr > 0]
     if n >= len(wanted) and any(len(parts[nm]) == 0 for nm in wanted):
         cuts = _cut_positions(t, fractions, snap=False)
-        # каждая часть с ненулевой долей — хотя бы одна строка
+        # every part with a non-zero share gets at least one row
         edges = [0, *cuts, n]
         for i in range(1, len(edges) - 1):
             lo = edges[i - 1] + (1 if fractions[i - 1] > 0 else 0)
@@ -266,7 +267,7 @@ def split_by_time(times: pd.Series, fractions: list[float], names: list[str] | N
 
 
 GROUP_COLUMN = "account_id"
-"""Группа разбиения модели 3: все снимки одного счёта — в одной части (одна метка на счёт)."""
+"""Model 3 split group: all snapshots of one account go to one part (one label per account)."""
 
 
 def group_time_split(
@@ -277,14 +278,15 @@ def group_time_split(
     target: pd.Series | None = None,
     group_col: str = GROUP_COLUMN,
 ) -> TimeSplit:
-    """Разбиение по группам (счетам) с учётом времени: счета упорядочены по моменту, когда стала
-    известна их метка (``label_known_at``, нет — последний as_of), затем по id; границы частей —
-    между счетами, ближе всего к долям ``fractions`` по числу строк. Поздние метки — в valid/test,
-    поэтому test состоит из счетов, которых train не видел.
+    """Time-aware group (account) split: accounts are ordered by the moment their label became
+    known (``label_known_at``, or the last as_of if absent), then by id; part boundaries fall
+    between accounts, closest to the ``fractions`` shares by row count. Late labels go to
+    valid/test, so test consists of accounts train has not seen.
 
-    ``rows`` отсортированы по времени; части — позиции в ``rows`` (порядок по времени сохраняется).
-    С ``target``: если в train один класс, граница train сдвигается на следующие счета до первого
-    счёта другого класса (остаток делится между прочими частями в прежней пропорции).
+    ``rows`` are sorted by time; parts are positions in ``rows`` (time order is preserved).
+    With ``target``: if train has a single class, the train boundary moves over the next accounts
+    up to the first account of another class (the rest is split among the other parts in the same
+    proportion).
     """
     names = names or list(SPLITS[: len(fractions)])
     n = len(rows)
@@ -307,8 +309,8 @@ def group_time_split(
     cum = np.concatenate([[0], np.cumsum(info["n"].to_numpy())])
     total = sum(fractions)
     fr_cum = np.cumsum(fractions)[:-1] / total if total > 0 else np.zeros(len(fractions) - 1)
-    cuts = [int(np.argmin(np.abs(cum - c * n))) for c in fr_cum]  # в счетах
-    # каждая часть с ненулевой долей — хотя бы один счёт (если счетов хватает)
+    cuts = [int(np.argmin(np.abs(cum - c * n))) for c in fr_cum]  # in accounts
+    # every part with a non-zero share gets at least one account (if there are enough)
     if n_groups >= sum(1 for f in fractions if f > 0):
         edges = [0, *cuts, n_groups]
         for i in range(1, len(edges) - 1):

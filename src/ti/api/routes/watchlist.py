@@ -1,4 +1,4 @@
-"""Watchlist: внести (ключ данных — так ходит guard — или администратора), снять (администратор), список (чтение)."""
+"""Watchlist: add an entry (data key — that is how the guard calls it — or admin), remove one (admin), list (read)."""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ ENTRY_ID = re.compile(r"^wl_[0-9a-f]{8,40}$")
 
 
 def entry_view(e: WatchlistEntry) -> dict[str, Any]:
-    """Запись для ответа: без открытого IBAN (его и нет в хранилище), case_id — отдельным полем."""
+    """Entry for the response: no plain IBAN (the store does not have it either), case_id as a separate field."""
     out = e.model_dump(mode="json")
     out["case_id"] = watchlist.case_id_of(e)
     out["active"] = e.removed_at is None
@@ -27,9 +27,9 @@ def entry_view(e: WatchlistEntry) -> dict[str, Any]:
 @router.post("/v1/serving/watchlist")
 def add_entry(body: watchlist.WatchlistAdd, svc: DataSvc, response: Response,
               x_actor: Annotated[str | None, Header(alias="X-Actor")] = None) -> dict[str, Any]:
-    """Один из ``account_id`` | ``iban`` (хешируется при приёме) | ``iban_hash`` | ``payment_id`` |
-    ``decision_id`` (хеш IBAN получателя — из журнала решений). Повтор действующей записи → 200
-    с прежней записью (``created: false``); новая — 201."""
+    """One of ``account_id`` | ``iban`` (hashed on receipt) | ``iban_hash`` | ``payment_id`` |
+    ``decision_id`` (the recipient IBAN hash is taken from the decision journal). Repeating an active entry → 200
+    with the existing entry (``created: false``); a new one → 201."""
     try:
         res = watchlist.add(svc.storage.watchlist, body, iban_hash_key=svc.settings.iban_hash_key,
                             journal=svc.storage.decisions, actor=actor(x_actor, body.source))
@@ -58,8 +58,8 @@ def list_entries(
     cursor: str | None = None,
     limit: Annotated[int, Query(ge=1, le=MAX_PAGE_LIMIT)] = DEFAULT_PAGE_LIMIT,
 ) -> dict[str, Any]:
-    """Записи в порядке добавления, постранично (``next_cursor``). Фильтры subject_type и source
-    применяются к странице хранилища, поэтому страница может быть короче ``limit``."""
+    """Entries in insertion order, paginated (``next_cursor``). The subject_type and source filters
+    are applied to a page of the store, so a page may be shorter than ``limit``."""
     page = svc.storage.watchlist.list(include_removed=include_removed, cursor=cursor, limit=limit)
     items = [e for e in page.items
              if (subject_type is None or e.subject_type == subject_type) and (source is None or e.source == source)]

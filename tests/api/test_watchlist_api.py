@@ -1,4 +1,4 @@
-"""POST/DELETE/GET /v1/serving/watchlist и правило watchlist слоя решений на записях хранилища."""
+"""POST/DELETE/GET /v1/serving/watchlist and the decision-layer watchlist rule on store records."""
 
 from __future__ import annotations
 

@@ -1,20 +1,20 @@
-"""Строит образцы шести артефактов в tests/fixtures/. Результат коммитится как файлы.
+"""Builds samples of the six artifacts in tests/fixtures/. The output is committed as files.
 
-Запуск: ``uv run python tests/fixtures/build_fixtures.py``. Детерминирован (seed 7).
+Run: ``uv run python tests/fixtures/build_fixtures.py``. Deterministic (seed 7).
 
-Что пишет:
+What it writes:
 
-* ``upload/`` — загрузка в upload-форме (IBAN открытым текстом): все 9 сущностей + control_cases.json;
-* ``data/`` — готовый TI_DATA_DIR:
-  - ``datasets/ds_0001/`` — версия датасета (stored-форма, manifest, labels, control_cases);
-  - ``features/ft_0001`` (платежи, без mule), ``ft_0002`` (счета), ``ft_0003`` (счета + mule_score),
-    ``ft_0004`` (платежи с mule_score);
-  - ``models/mule-0001``, ``fraud-0001``, ``scam_type-0001`` — настоящие крошечные CatBoost-пакеты;
+* ``upload/`` — an upload in upload form (IBAN in clear text): all 9 entities + control_cases.json;
+* ``data/`` — a ready TI_DATA_DIR:
+  - ``datasets/ds_0001/`` — a dataset version (stored form, manifest, labels, control_cases);
+  - ``features/ft_0001`` (payments, without mule), ``ft_0002`` (accounts), ``ft_0003`` (accounts + mule_score),
+    ``ft_0004`` (payments with mule_score);
+  - ``models/mule-0001``, ``fraud-0001``, ``scam_type-0001`` — real tiny CatBoost packages;
   - ``config/decision/dc-0001.json``; ``decisions/2026-11-26.jsonl``; ``labels/labels_0001.parquet``;
-  - ``registry/registry.json`` (три CHAMPION, активна dc-0001); ``training_runs/tr_0001.json``;
-* ``fixture_info.json`` — ключ HMAC образцов (не секрет) и ключевые идентификаторы.
+  - ``registry/registry.json`` (three CHAMPIONs, dc-0001 active); ``training_runs/tr_0001.json``;
+* ``fixture_info.json`` — the samples' HMAC key (not a secret) and key identifiers.
 
-Модули фазы 2 не используются: всё строится из ti.contracts, numpy, pandas, catboost.
+Phase 2 modules are not used: everything is built from ti.contracts, numpy, pandas, catboost.
 """
 
 from __future__ import annotations
@@ -130,8 +130,8 @@ IBAN_KEY = b"ti-fixture-iban-key"
 DATASET_ID = "ds_0001"
 SERVING_DATASET_ID = "ds_0002"
 UTC = timezone.utc
-T0 = datetime(2026, 9, 1, tzinfo=UTC)  # начало истории образца
-T_END = datetime(2026, 11, 26, 23, 0, tzinfo=UTC)  # конец истории
+T0 = datetime(2026, 9, 1, tzinfo=UTC)  # start of the sample history
+T_END = datetime(2026, 11, 26, 23, 0, tzinfo=UTC)  # end of the history
 AS_OF_CASES = datetime(2026, 11, 27, 0, 0, tzinfo=UTC)
 CREATED = datetime(2026, 11, 27, 6, 0, tzinfo=UTC)
 VERSIONS = ModelVersions(fraud="fraud-0001", scam_type="scam_type-0001", mule="mule-0001")
@@ -139,9 +139,9 @@ CONFIG_VERSION = "dc-0001"
 RUN_ID = "tr_0001"
 
 rng = np.random.default_rng(7)
-# Признаки, добавленные после первой сборки, берут значения из своего потока: основной rng тянется
-# в прежнем порядке, и остальные образцы (признаки счетов, модель mule, mule_score) от добавления
-# признака не меняются. Новый признак — в конец кортежа (сид = позиция в нём).
+# Features added after the first build take their values from their own stream: the main rng is drawn
+# in the original order, so the other samples (account features, the mule model, mule_score) do not
+# change when a feature is added. A new feature goes at the end of the tuple (seed = its position).
 _LATER_FEATURES = ("payee_prior_payments_180d", "days_since_first_payment_to_payee")  # fs-1.3
 _later_rng = {name: np.random.default_rng([7, 1000 + i]) for i, name in enumerate(_LATER_FEATURES)}
 
@@ -159,13 +159,13 @@ def foreign_iban(country: str, bank: str, n: int) -> str:
 
 
 # ===========================================================================
-# Сущности (upload-форма)
+# Entities (upload form)
 # ===========================================================================
 
 MARIA, ANDREAS, STUDENT = (DEMO_PERSONAS[k] for k in ("maria", "andreas", "mule_student"))
 SUPPLIER_TIN = {"Olive Supplies Ltd": "CY-10035612L"}
 ANDREAS_NEW_IBAN_DATA = cy_iban(778, bank="005")
-"""Новый IBAN «Olive Supplies» в данных (pmt_0032); в контрольном случае — другой, cy_iban(777)."""
+"""New IBAN of «Olive Supplies» in the data (pmt_0032); the control case uses a different one, cy_iban(777)."""
 ANDREAS_NEW_IBAN_PAYMENT = "pmt_0032"
 
 
@@ -239,16 +239,16 @@ def build_entities() -> tuple[dict[str, pd.DataFrame], dict[str, str], dict[str,
         devices.append(dict(device_id=f"dev_{cid[5:]}", customer_id=cid, first_seen_at=first, platform=plat,
                             is_trusted=True, remote_access_detected=False, ip_hash=f"ip_{cid[5:]}",
                             event_time=first, known_at=first))
-    # Общее устройство: студент-дроп и ещё один клиент
+    # Shared device: the student mule and one more customer
     devices.append(dict(device_id="dev_student_mule", customer_id="cust_r03", first_seen_at=ts(80), platform="ANDROID",
                         is_trusted=False, remote_access_detected=None, ip_hash="ip_student_mule",
                         event_time=ts(80), known_at=ts(80)))
-    # Новое устройство Марии (появилось перед платежом)
+    # Maria's new device (appeared before the payment)
     devices.append(dict(device_id="dev_maria_new", customer_id=MARIA.customer_id, first_seen_at=ts(85, 9),
                         platform="ANDROID", is_trusted=False, remote_access_detected=None, ip_hash="ip_maria",
                         event_time=ts(85, 9), known_at=ts(85, 9)))
 
-    # --- получатели -------------------------------------------------------
+    # --- payees ---------------------------------------------------------------
     payees: list[dict] = []
     payee_iban: dict[str, str] = {}
 
@@ -271,8 +271,8 @@ def build_entities() -> tuple[dict[str, pd.DataFrame], dict[str, str], dict[str,
         add_payee(f"pay_maria_ph{k}", MARIA.customer_id, cy_iban(110 + k), nm, paid=3, total=3 * 45.0)
     add_payee("pay_maria_own", MARIA.customer_id, acc_iban[MARIA_SAVINGS_ACCOUNT_ID], "Maria savings", own=True,
               name_type="PERSON", paid=1, total=500.0)
-    # Поставщики Андреаса: у Olive — TIN, у Limassol — VAT (с пробелами: ключ нормализуется),
-    # у Nicosia реквизитов нет — ключ по имени.
+    # Andreas's suppliers: Olive has a TIN, Limassol a VAT (with spaces: the key is normalized),
+    # Nicosia has no details — the key is by name.
     for k, nm in enumerate(["Olive Supplies Ltd", "Limassol Packaging", "Nicosia Logistics"]):
         add_payee(f"pay_andreas_sup{k}", ANDREAS.customer_id, cy_iban(120 + k, bank="005"), nm, paid=6,
                   total=6 * 20000.0, tin=SUPPLIER_TIN["Olive Supplies Ltd"] if k == 0 else None,
@@ -288,7 +288,7 @@ def build_entities() -> tuple[dict[str, pd.DataFrame], dict[str, str], dict[str,
     add_payee("pay_r03_mule", "cust_r03", acc_iban[STUDENT.account_id], "Student Mule", name_type="PERSON",
               created=ts(79))
 
-    # --- проводки -----------------------------------------------------------
+    # --- transactions -----------------------------------------------------------
     tx: list[dict] = []
     bal: dict[str, float] = {a["account_id"]: a["balance"] for a in accounts}
 
@@ -326,12 +326,12 @@ def build_entities() -> tuple[dict[str, pd.DataFrame], dict[str, str], dict[str,
         n += 1
         add_tx(f"tx_{n:04d}", aid, ts(i * 3 % 80 + 2, 15), "DEBIT", 150.0 + i * 7, cy_iban(902), "Supermarket",
                ptype="CARD", cat="GROCERIES")
-    # Студент-дроп: два мелких входящих (до €300)
+    # Student mule: two small incoming transfers (up to €300)
     for k, sender in enumerate(["acc_r03", "acc_r07"]):
         n += 1
         add_tx(f"tx_{n:04d}", STUDENT.account_id, ts(80 + k, 13), "CREDIT", 250.0 + 20 * k, acc_iban[sender],
                f"Sender {k}", cat="TRANSFER", remit="job payment")
-    # Перевод со сбережений Марии на текущий (SAVINGS_DRAINED)
+    # Transfer from Maria's savings to her current account (SAVINGS_DRAINED)
     n += 1
     add_tx(f"tx_{n:04d}", MARIA_SAVINGS_ACCOUNT_ID, ts(84, 10), "DEBIT", 45000.0, acc_iban[MARIA.account_id],
            "Maria", ptype="INTERNAL", cat="OWN_TRANSFER")
@@ -342,7 +342,7 @@ def build_entities() -> tuple[dict[str, pd.DataFrame], dict[str, str], dict[str,
     add_tx(f"tx_{n:04d}", "acc_r08", ts(75, 10), "CREDIT", 8000.0, acc_iban["acc_r08_loan"], "Loan",
            ptype="INTERNAL", cat="LOAN_DISBURSEMENT")
 
-    # --- платежи и сессии ---------------------------------------------------
+    # --- payments and sessions --------------------------------------------------
     payments: list[dict] = []
     sessions: list[dict] = []
     fraud_plan: dict[str, tuple[str, str | None]] = {}  # payment_id -> (label, scam_type)
@@ -378,7 +378,7 @@ def build_entities() -> tuple[dict[str, pd.DataFrame], dict[str, str], dict[str,
         pid = next(p["payee_id"] for p in payees if p["customer_id"] == cid and p["payee_id"] != "pay_r03_mule")
         k += 1
         add_payment(f"pmt_{k:04d}", cid, aid, float(300 + i * 40), payee_iban[pid], "Payee", ts(10 + i * 3, 12))
-    # Мошеннические платежи разных схем
+    # Fraudulent payments of different schemes
     frauds = [
         ("cust_r02", "acc_r02", 9500.0, foreign_iban("LT", "32500", 501), "AI Invest Ltd", "INVESTMENT", "investment"),
         ("cust_r07", "acc_r07", 6200.0, foreign_iban("LT", "32500", 502), "Crypto Wallet", "INVESTMENT", "crypto"),
@@ -394,14 +394,15 @@ def build_entities() -> tuple[dict[str, pd.DataFrame], dict[str, str], dict[str,
         add_payment(f"pmt_{k:04d}", cid, aid, amt, iban, name, ts(40 + j * 4, 14), vop="NO_MATCH" if j % 3 == 0 else "MATCH",
                     vop_over=j % 3 == 0, remit=remit, call=True if j % 2 == 0 else None, added=True,
                     label=("FRAUD", st))
-    # Привычные платежи Андреаса и Марии
+    # Habitual payments of Andreas and Maria
     for j in range(2):
         k += 1
         add_payment(f"pmt_{k:04d}", ANDREAS.customer_id, ANDREAS.account_id, float(9000 + 1500 * j),
                     payee_iban[f"pay_andreas_sup{j}"], ["Olive Supplies Ltd", "Limassol Packaging"][j],
                     ts(70 + j, 9), ptype="SEPA_CT")
-    # Андреас платит привычному поставщику (Olive Supplies, TIN из счёта) на новый IBAN: получателя
-    # в справочнике нет, IBAN вставлен. Исход ещё неизвестен — метки нет (платёж моложе окна созревания).
+    # Andreas pays a habitual supplier (Olive Supplies, TIN from the invoice) to a new IBAN: the payee
+    # is not in the directory, the IBAN was pasted. The outcome is not yet known — no label (the payment
+    # is younger than the maturity window).
     k += 1
     add_payment(f"pmt_{k:04d}", ANDREAS.customer_id, ANDREAS.account_id, 12000.0, ANDREAS_NEW_IBAN_DATA,
                 "Olive Supplies Ltd", ts(72, 9), vop="CLOSE_MATCH", vop_over=True, ptype="SEPA_CT",
@@ -410,19 +411,19 @@ def build_entities() -> tuple[dict[str, pd.DataFrame], dict[str, str], dict[str,
         k += 1
         add_payment(f"pmt_{k:04d}", MARIA.customer_id, MARIA.account_id, 52.0 + j, payee_iban[f"pay_maria_ph{j}"],
                     ["Pharmacy Kyriakou", "Pharmacy Ioannou"][j], ts(60 + j, 11), ptype="SEPA_CT", device="dev_maria")
-    # Отменённый клиентом платёж под давлением и свой счёт
+    # A payment cancelled by the customer under pressure, and an own-account payment
     k += 1
     add_payment(f"pmt_{k:04d}", "cust_r09", "acc_r09", 4000.0, cy_iban(509), "Tax Office Refund", ts(77, 16),
                 remit="tax refund", call=True, added=True, label=("PROBABLE_FRAUD", None),
                 outcome="CANCELLED_BY_CUSTOMER")
     k += 1
     add_payment(f"pmt_{k:04d}", "cust_r05", "acc_r05", 1000.0, cy_iban(40), "Own savings", ts(78, 10), ptype="INTERNAL")
-    # Вывод дропа (FRAUD_OTHER) с другого счёта, уже размеченного как MULE
+    # Mule cash-out (FRAUD_OTHER) from another account, already labelled MULE
     k += 1
     add_payment(f"pmt_{k:04d}", "cust_r14", "acc_r14", 1900.0, foreign_iban("LT", "32500", 510), "Crypto Exchange UAB",
                 ts(82, 18), label=("FRAUD_OTHER", None))
 
-    # --- прошлые решения (необязательная сущность) --------------------------
+    # --- past decisions (optional entity) ---------------------------------------
     decisions: list[dict] = []
     for j, p in enumerate(payments[:6]):
         when = p["requested_at"] + timedelta(milliseconds=40)
@@ -432,7 +433,7 @@ def build_entities() -> tuple[dict[str, pd.DataFrame], dict[str, str], dict[str,
             model_version="legacy-rules", mode="SHADOW", latency_ms=12, event_time=when, known_at=when,
         ))
 
-    # --- метки --------------------------------------------------------------
+    # --- labels -----------------------------------------------------------------
     labels: list[dict] = []
     for pid, (lab, st) in fraud_plan.items():
         p = next(x for x in payments if x["payment_id"] == pid)
@@ -443,7 +444,7 @@ def build_entities() -> tuple[dict[str, pd.DataFrame], dict[str, str], dict[str,
                      ("acc_r16", "NOT_MULE"), ("acc_r20", "NOT_MULE")):
         labels.append(dict(subject_type="ACCOUNT", subject_id=aid, label=lab, scam_type=None, case_id=None, source="AML",
                            event_time=ts(30), known_at=ts(50)))
-    # Замена метки: HONEST после созревания, потом жалоба
+    # Label replacement: HONEST after maturity, then a complaint
     first_pid = payments[0]["payment_id"]
     labels.append(dict(subject_type="PAYMENT", subject_id=first_pid, label="HONEST", scam_type=None, case_id=None,
                        source="MATURATION", event_time=payments[0]["requested_at"],
@@ -460,7 +461,7 @@ def build_entities() -> tuple[dict[str, pd.DataFrame], dict[str, str], dict[str,
 
 
 def to_stored(entity: str, d: pd.DataFrame) -> pd.DataFrame:
-    """upload → stored: IBAN → hash + производные (то, что делает datasets.commit)."""
+    """upload → stored: IBAN → hash + derived fields (what datasets.commit does)."""
     from ti.contracts import IBAN_COLUMNS, SUPPLIER_COLUMNS, stored_spec, supplier_hashes
 
     d = d.copy()
@@ -487,7 +488,7 @@ def to_stored(entity: str, d: pd.DataFrame) -> pd.DataFrame:
 
 
 # ===========================================================================
-# Контрольные случаи
+# Control cases
 # ===========================================================================
 
 
@@ -527,7 +528,7 @@ def control_cases(acc_iban: dict[str, str], payee_iban: dict[str, str]) -> Contr
 
 
 # ===========================================================================
-# Таблицы признаков
+# Feature tables
 # ===========================================================================
 
 _CAT_VALUES: dict[str, list[str]] = {
@@ -590,7 +591,7 @@ def payment_table(ent: dict[str, pd.DataFrame]) -> pd.DataFrame:
         for spec in F.PAYMENT_FEATURES:
             row[spec.name] = _fake_value(spec, risky)
         if p.payment_id == ANDREAS_NEW_IBAN_PAYMENT:
-            # Подмена IBAN у привычного поставщика (значения как у настоящего расчёта признаков)
+            # IBAN swap at a habitual supplier (values as in the real feature computation)
             row.update(supplier_known=1.0, supplier_prior_payments_count=5.0, iban_new_for_known_supplier=1.0,
                        supplier_distinct_ibans_count=1.0, supplier_iban_changed_days_ago=math.nan,
                        payee_is_new=1.0)
@@ -630,8 +631,8 @@ def account_table(ent: dict[str, pd.DataFrame]) -> pd.DataFrame:
             for spec in F.ACCOUNT_FEATURES:
                 row[spec.name] = _fake_value(spec, risky)
                 if spec.name == "dormant_then_active":
-                    # служебная колонка (не признак с fs-1.2); значение тянется на прежнем месте,
-                    # чтобы последовательность rng и остальные образцы не менялись
+                    # service column (not a feature since fs-1.2); the value is still drawn at its former position
+                    # so the rng sequence and the other samples do not change
                     row["reported_fraud_count"] = float(round(_fake_value(_SIGNAL_SPEC, risky)))
             c = cust.loc[a.customer_id]
             row["age"] = float(c.age)
@@ -679,7 +680,7 @@ def write_table(table_id: str, subject: SubjectType, df: pd.DataFrame, *, extra:
 
 
 # ===========================================================================
-# Пакеты моделей
+# Model packages
 # ===========================================================================
 
 
@@ -762,7 +763,7 @@ def build_package(name: ModelName, version: str, df: pd.DataFrame, target: pd.Se
 
 
 # ===========================================================================
-# Конфигурация решений, журнал, реестр
+# Decision configuration, log, registry
 # ===========================================================================
 
 
@@ -877,7 +878,7 @@ def decision_records(pay: pd.DataFrame, ent: dict[str, pd.DataFrame], cfg: Decis
             feature_set_version=FEATURE_SET_VERSION, features=vec, facts=facts, fraud=fraud, scam_type=scam,
             segment=seg, threshold_action=None if own else action, applied_rules=[override] if override else [],
             model_action=action, decision=dec, models=VERSIONS, decision_config_version=cfg.version,
-        ), IBAN_KEY))  # журнал без открытого IBAN, как пишет DecisionEngine
+        ), IBAN_KEY))  # log without the clear-text IBAN, as DecisionEngine writes it
     return recs
 
 
@@ -911,7 +912,7 @@ def main() -> None:
         reports[name] = EntityReport(rows=rows)
     label_rows = [LabelRow.model_validate({k: (None if isinstance(v, float) and math.isnan(v) else v) for k, v in r.items()})
                   for r in ent["labels"].to_dict("records")]
-    # Созревание (как сделал бы datasets.commit): HONEST для платежей старше 30 дней без метки
+    # Maturity (as datasets.commit would do it): HONEST for unlabelled payments older than 30 days
     labelled = {r.subject_id for r in label_rows if r.subject_type == SubjectType.PAYMENT}
     for p in ent["payments"].itertuples():
         t = p.requested_at.to_pydatetime()
@@ -921,7 +922,7 @@ def main() -> None:
     n_labels = write_labels(ds_dir / "labels.parquet", label_rows)
     files["labels"] = EntityFile(file="labels.parquet", rows=n_labels, columns=list(ent["labels"].columns))
     reports["labels"] = EntityReport(rows=n_labels)
-    # в версии датасета запросы без открытого IBAN — как пишет datasets.commit (схема 1.1)
+    # in the dataset version, requests without the clear-text IBAN — as datasets.commit writes them (schema 1.1)
     write_control_cases(ds_dir / "control_cases.json", redact_control_cases(cases, IBAN_KEY))
     period = Period(**{"from": T0, "to": T_END})
     report = ValidationReport(dataset_id=DATASET_ID, upload_id="up_0001", status=DatasetStatus.COMMITTED, version=1,
@@ -929,21 +930,21 @@ def main() -> None:
     manifest = DatasetManifest(
         dataset_id=DATASET_ID, version=1, created_at=CREATED, source="fixture", entities=files, period=period,
         report=report, iban_key_fingerprint=iban_key_fingerprint(IBAN_KEY), control_cases_file="control_cases.json")
-    # ds_0001 — манифест старого вида (схема 1.1, без purpose): как датасет стенда, загруженный до
-    # появления назначения; читается как TRAINING.
+    # ds_0001 — an old-style manifest (schema 1.1, no purpose): like a stand dataset uploaded before
+    # purpose existed; read as TRAINING.
     old = json.loads(manifest.model_dump_json(by_alias=True, exclude={"purpose"}))
     old["schema_version"] = old["report"]["schema_version"] = "1.1"
     (ds_dir / MANIFEST_FILE).write_text(json.dumps(old, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
-    # ds_0002 — те же данные с назначением SERVING (история движка решений; контуры независимы, данные
-    # для обоих загружаются дважды — как делает `ti bootstrap`). Без rng: остальное не меняется.
+    # ds_0002 — the same data with purpose SERVING (decision engine history; the tracks are independent,
+    # the data is uploaded twice, once for each — as `ti bootstrap` does). No rng: nothing else changes.
     srv_dir = P.dataset_dir(SERVING_DATASET_ID, DATA)
     shutil.copytree(ds_dir, srv_dir)
     srv_report = report.model_copy(update={"dataset_id": SERVING_DATASET_ID, "upload_id": "up_0002", "version": 2})
     write_dataset_manifest(srv_dir, manifest.model_copy(update={
         "dataset_id": SERVING_DATASET_ID, "version": 2, "report": srv_report, "purpose": DatasetPurpose.SERVING}))
 
-    # feature tables: метки — как в версии датасета (с созреванием)
+    # feature tables: labels as in the dataset version (with maturity)
     lab_df = pd.DataFrame([r.model_dump(mode="json") for r in label_rows])
     for c in ("event_time", "known_at"):
         lab_df[c] = pd.to_datetime(lab_df[c], utc=True)
@@ -957,7 +958,7 @@ def main() -> None:
     mask = mule_target.notna()
     build_package(ModelName.MULE, VERSIONS.mule, acct[mask], mule_target[mask], SubjectType.ACCOUNT, t_acc)
 
-    # scored accounts (как сделал бы training.mule_oof_scores / mule.score_accounts)
+    # scored accounts (as training.mule_oof_scores / mule.score_accounts would do it)
     scored = acct.copy()
     scored["mule_score"] = np.where(scored["label"] == "MULE", 0.95, rng.uniform(0, 0.3, len(scored))).round(4)
     t_sc = write_table("ft_0003", SubjectType.ACCOUNT, scored, extra=[*ACCOUNT_SIGNAL_COLUMNS, "mule_score"],

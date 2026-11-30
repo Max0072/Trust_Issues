@@ -1,4 +1,4 @@
-"""Команда `guard serve`: uvicorn guard.api:app на $PORT (по умолчанию 8080)."""
+"""`guard serve` command: uvicorn guard.api:app on $PORT (8080 by default)."""
 
 from __future__ import annotations
 

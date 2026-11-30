@@ -1,6 +1,6 @@
-"""Один набор контрактных тестов на обе реализации хранилищ (ti.contracts.storage).
+"""One set of contract tests for both storage implementations (ti.contracts.storage).
 
-Postgres — если задан TI_TEST_DATABASE_URL (каждый тест в своей схеме), иначе пропускается.
+Postgres runs if TI_TEST_DATABASE_URL is set (each test in its own schema), otherwise it is skipped.
 """
 
 from __future__ import annotations
@@ -55,7 +55,7 @@ def _drop_schema(schema: str) -> None:
 
 @pytest.fixture
 def opener(request: pytest.FixtureRequest, tmp_path: Path) -> Iterator:
-    """Функция «открыть хранилище заново» той же реализации над теми же данными."""
+    """A function that reopens the storage with the same implementation over the same data."""
     kind = request.param
     opened: list[Storage] = []
     schema = f"ti_test_{uuid.uuid4().hex[:12]}"
@@ -98,7 +98,7 @@ def _rec(base: DecisionRecord, i: int, *, day: int = 0, mode: DecisionMode = Dec
                                    "decision": dec, "request": req})
 
 
-# --- состояние сервиса -----------------------------------------------------------------
+# --- service state ---------------------------------------------------------------------
 
 
 def test_state_roundtrip_and_persistence(opener) -> None:  # noqa: ANN001
@@ -114,7 +114,7 @@ def test_state_roundtrip_and_persistence(opener) -> None:  # noqa: ANN001
         st.state.set("bad", object())
 
 
-# --- реестр ----------------------------------------------------------------------------
+# --- registry --------------------------------------------------------------------------
 
 
 def _entry(v: str) -> ModelEntry:
@@ -127,7 +127,7 @@ def test_registry_transaction_commit_rollback_nested(opener) -> None:  # noqa: A
     assert st.registry.load() == RegistryState()
     with st.registry.transaction() as state:
         state.entries.append(_entry("fraud-0001"))
-        with st.registry.transaction() as inner:  # вложенный вызов — та же транзакция
+        with st.registry.transaction() as inner:  # nested call: the same transaction
             assert inner is state
             inner.active_decision_config = "dc-0001"
     assert [e.version for e in opener().registry.load().entries] == ["fraud-0001"]
@@ -156,7 +156,7 @@ def test_registry_transactions_are_serialized(opener) -> None:  # noqa: ANN001
     assert sorted(e.version for e in st.registry.load().entries) == [f"fraud-{i:04d}" for i in range(1, 9)]
 
 
-# --- конфигурации решений --------------------------------------------------------------
+# --- decision configs ------------------------------------------------------------------
 
 
 def test_decision_configs(st: Storage) -> None:
@@ -174,7 +174,7 @@ def test_decision_configs(st: Storage) -> None:
         store.get("dc-0404")
 
 
-# --- журнал решений --------------------------------------------------------------------
+# --- decision log ----------------------------------------------------------------------
 
 
 def test_decision_log_lookup(st: Storage) -> None:
@@ -188,12 +188,12 @@ def test_decision_log_lookup(st: Storage) -> None:
     answered = first.model_copy(update={"event_type": DecisionEventType.CHALLENGE_ANSWERED, "created_at": first.created_at
                                         + timedelta(minutes=5)})
     log.append([answered])
-    assert log.get(first.decision_id).event_type == "CHALLENGE_ANSWERED"  # последняя запись решения
+    assert log.get(first.decision_id).event_type == "CHALLENGE_ANSWERED"  # the decision's latest record
     assert log.by_payment(first.payment_id).event_type == "CHALLENGE_ANSWERED"
 
 
 def test_old_records_get_applied_action(st: Storage) -> None:
-    """Записи журнала 1.2 (до applied_action) читаются: applied_action выводится из mode."""
+    """Log records of schema 1.2 (before applied_action) are readable: applied_action is derived from mode."""
     st.decisions.append(fixture_records())
     for r in st.decisions.query(limit=100).items:
         want = PaymentAction.ALLOW if r.decision.mode == DecisionMode.SHADOW else r.decision.decision
@@ -207,7 +207,7 @@ def test_decision_log_query_filters_and_pages(st: Storage) -> None:
     st.decisions.append(recs)
     log = st.decisions
 
-    # порядок: день, затем порядок добавления
+    # order: day, then insertion order
     expected = sorted(recs, key=lambda r: (r.created_at.date(), recs.index(r)))
     got, cursor = [], None
     while True:
@@ -244,7 +244,7 @@ def test_decision_log_query_filters_and_pages(st: Storage) -> None:
         log.query(cursor="garbage")
 
 
-# --- запуски обучения ------------------------------------------------------------------
+# --- training runs ---------------------------------------------------------------------
 
 
 def test_training_runs(st: Storage) -> None:
@@ -254,7 +254,7 @@ def test_training_runs(st: Storage) -> None:
         runs.save(TrainingRun(run_id=rid, status=TrainingRunStatus.QUEUED, dataset_id="ds_0001", created_at=T0))
     run = runs.get("tr_9999")
     run.status = TrainingRunStatus.SUCCEEDED
-    runs.save(run)  # замена
+    runs.save(run)  # replacement
     assert runs.get("tr_9999").status == TrainingRunStatus.SUCCEEDED
     assert [r.run_id for r in runs.list()] == ["tr_9999", "tr_10000"] and runs.next_id() == "tr_10001"
     with pytest.raises(NotFound):
@@ -262,17 +262,17 @@ def test_training_runs(st: Storage) -> None:
 
 
 def test_interrupted_training_runs_swept(st: Storage) -> None:
-    """Оборванные запуски (владельца нет) → FAILED на обоих хранилищах; живой и завершённый не трогаются."""
+    """Abandoned runs (no owner) → FAILED on both storages; live and finished runs are left alone."""
     from ti.api import progress
 
     now = datetime.now(timezone.utc)
     runs = st.training_runs
     stale = now - timedelta(seconds=progress.STALE_AFTER_S + 5)
     rows = {
-        "tr_0001": (TrainingRunStatus.RUNNING, "other-host:1:x", stale),  # другая реплика, пульса нет
-        "tr_0002": (TrainingRunStatus.RUNNING, None, None),  # запись до 1.3
-        "tr_0003": (TrainingRunStatus.QUEUED, "other-host:1:x", now),  # другая реплика, жива
-        "tr_0004": (TrainingRunStatus.RUNNING, progress.owner(), now),  # этот процесс
+        "tr_0001": (TrainingRunStatus.RUNNING, "other-host:1:x", stale),  # another replica, no heartbeat
+        "tr_0002": (TrainingRunStatus.RUNNING, None, None),  # record from before 1.3
+        "tr_0003": (TrainingRunStatus.QUEUED, "other-host:1:x", now),  # another replica, alive
+        "tr_0004": (TrainingRunStatus.RUNNING, progress.owner(), now),  # this process
         "tr_0005": (TrainingRunStatus.SUCCEEDED, None, None),
     }
     for rid, (status, who, at) in rows.items():
@@ -308,7 +308,7 @@ def test_training_runs_page_newest_first(st: Storage) -> None:
     assert [r.run_id for r in asc.items] == ["tr_0001", "tr_0002", "tr_0003"] and asc.next_cursor is not None
     assert [r.run_id for r in runs.page(descending=False, cursor=asc.next_cursor).items] == ["tr_0010", "tr_0011"]
     assert runs.page(limit=5).next_cursor is None
-    # прогресс запуска переживает запись и чтение
+    # run progress survives a write and a read
     run = runs.get("tr_0011")
     run.progress.step, run.progress.step_number, run.progress.eta_seconds = TrainingStep.FRAUD, 5, 12.5
     run.progress.fit = ModelFitProgress(phase="fit", iteration=10, iterations=500, started_at=T0)
@@ -335,7 +335,7 @@ def test_watchlist(st: Storage) -> None:
         wl.add(_wl(1))
     removed = wl.remove("wl_0002", at=T0 + timedelta(hours=1), by="admin")
     assert removed.removed_by == "admin" and wl.get("wl_0002").removed_at is not None
-    assert wl.remove("wl_0002", at=T0 + timedelta(hours=2), by="other").removed_by == "admin"  # уже снята
+    assert wl.remove("wl_0002", at=T0 + timedelta(hours=2), by="other").removed_by == "admin"  # already removed
     with pytest.raises(NotFound):
         wl.remove("wl_0404", at=T0, by="x")
     with pytest.raises(NotFound):
@@ -351,7 +351,7 @@ def test_watchlist(st: Storage) -> None:
     assert len(wl.list(include_removed=True).items) == 5
 
 
-# --- аудит -----------------------------------------------------------------------------
+# --- audit -----------------------------------------------------------------------------
 
 
 def _ev(i: int, prev: str | None) -> AuditEvent:
@@ -369,7 +369,7 @@ def test_audit_append_only_chain(opener) -> None:  # noqa: ANN001
     for i in range(5):
         au.append(_ev(i, prev))
         prev = f"h{i}"
-    with pytest.raises(StorageConflict):  # prev_hash не последней записи
+    with pytest.raises(StorageConflict):  # prev_hash of a record that is not the last
         au.append(_ev(9, "h1"))
     assert opener().audit.last() == _ev(4, "h3")
     got, cursor = [], None
@@ -384,7 +384,7 @@ def test_audit_append_only_chain(opener) -> None:  # noqa: ANN001
     assert [e.event_id for e in au.list(until=T0 + timedelta(minutes=1)).items] == ["au_0"]
 
 
-# --- перенос (ti storage migrate) ------------------------------------------------------
+# --- migration (ti storage migrate) ----------------------------------------------------
 
 
 def test_copy_from_fixture_files_is_repeatable(opener, tmp_path: Path) -> None:  # noqa: ANN001
@@ -402,10 +402,10 @@ def test_copy_from_fixture_files_is_repeatable(opener, tmp_path: Path) -> None: 
     again = copy_storage(src, dst)
     assert again["decision_configs"] == 0 and again["training_runs"] == 0 and again["state"] == 0
     assert isinstance(again["registry"], str)
-    assert len(dst.decisions.query(limit=100).items) == len(fixture_records())  # без дублей
+    assert len(dst.decisions.query(limit=100).items) == len(fixture_records())  # no duplicates
 
 
-# --- формат файлов не меняется ---------------------------------------------------------
+# --- file format does not change -------------------------------------------------------
 
 
 def test_file_formats_unchanged(tmp_path: Path) -> None:
@@ -414,7 +414,7 @@ def test_file_formats_unchanged(tmp_path: Path) -> None:
     before = {p: p.read_bytes() for p in [paths.registry_path(root), paths.decision_config_path("dc-0001", root)]}
     st = open_files(root)
     with st.registry.transaction():
-        pass  # чтение и запись без изменений — тот же файл
+        pass  # reading and writing without changes gives the same file
     assert paths.registry_path(root).read_bytes() == before[paths.registry_path(root)]
     rec = _rec(fixture_records()[0], 1, day=1)
     st.decisions.append([rec])
@@ -425,11 +425,11 @@ def test_file_formats_unchanged(tmp_path: Path) -> None:
     assert paths.training_run_path("tr_0002", root).exists()
 
 
-# --- находки ревью ---------------------------------------------------------------------
+# --- review findings -------------------------------------------------------------------
 
 
 def test_training_run_create_is_exclusive(st: Storage) -> None:
-    """Два процесса брали один next_id и затирали запуск друг друга (save заменяет)."""
+    """Two processes took the same next_id and overwrote each other's run (save replaces)."""
     run = TrainingRun(run_id="tr_0001", status=TrainingRunStatus.QUEUED, dataset_id="ds_0001", created_at=T0)
     st.training_runs.create(run)
     with pytest.raises(StorageConflict):
@@ -438,7 +438,7 @@ def test_training_run_create_is_exclusive(st: Storage) -> None:
 
 
 def test_audit_float_survives_roundtrip(opener) -> None:  # noqa: ANN001
-    """jsonb хранит 1e16 как целое: хеш записи с таким float не сходился при проверке цепочки."""
+    """jsonb stores 1e16 as an integer: the hash of a record with such a float did not match when checking the chain."""
     from ti import audit
 
     st = opener()
@@ -448,8 +448,8 @@ def test_audit_float_survives_roundtrip(opener) -> None:  # noqa: ANN001
 
 
 def test_torn_audit_line_is_not_a_record(tmp_path: Path) -> None:
-    """Процесс упал посреди записи строки аудита: раньше следующий append приклеивался к обрывку,
-    журнал не читался и цепочка рвалась."""
+    """A process crashed in the middle of writing an audit line: previously the next append was glued to the fragment,
+    the log became unreadable and the chain broke."""
     from ti import audit
 
     st = open_files(tmp_path / "data")
@@ -457,7 +457,7 @@ def test_torn_audit_line_is_not_a_record(tmp_path: Path) -> None:
     log.record("mode", actor="test", detail={"i": 1})
     path = st.audit.path  # type: ignore[attr-defined]
     with path.open("a", encoding="utf-8") as fh:
-        fh.write('{"event_id": "au_torn", "at"')  # без перевода строки
+        fh.write('{"event_id": "au_torn", "at"')  # no trailing newline
     assert [e.detail["i"] for e in st.audit.list().items] == [1]
     log.record("mode", actor="test", detail={"i": 2})
     assert [e.detail["i"] for e in open_files(tmp_path / "data").audit.list().items] == [1, 2]
@@ -465,7 +465,7 @@ def test_torn_audit_line_is_not_a_record(tmp_path: Path) -> None:
 
 
 def test_migrate_hashes_open_iban_in_old_journal(opener, tmp_path: Path) -> None:  # noqa: ANN001
-    """``ti storage migrate`` переносил старые записи журнала с открытым IBAN как есть."""
+    """``ti storage migrate`` copied old log records with a plain IBAN as is."""
     from ti.contracts import hash_iban
 
     key = b"migrate-key"
@@ -484,5 +484,5 @@ def test_migrate_hashes_open_iban_in_old_journal(opener, tmp_path: Path) -> None
     copy_storage(src, dst, iban_hash_key=key)
     got = dst.decisions.get("dec_open_iban")
     assert got.request.creditor_iban is None and got.request.creditor_iban_hash == hash_iban(iban, key)
-    copy_storage(src, dst, iban_hash_key=key)  # повтор без дублей
+    copy_storage(src, dst, iban_hash_key=key)  # a repeat creates no duplicates
     assert sum(r.decision_id == "dec_open_iban" for r in dst.decisions.query(limit=1000).items) == 1

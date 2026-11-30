@@ -1,8 +1,8 @@
-"""Интерфейсы, через которые слой сборки связывает модули: путь решения и обратные вызовы хода
-долгих операций (обучение, commit датасета).
+"""Interfaces through which the assembly layer connects modules: the decision path and progress
+callbacks for long operations (training, dataset commit).
 
-Реализации живут в модулях (models.CatBoostModelRunner, features.InMemoryOnlineStore),
-а decision, mule, cli и api знают только эти протоколы.
+Implementations live in the modules (models.CatBoostModelRunner, features.InMemoryOnlineStore),
+while decision, mule, cli and api know only these protocols.
 """
 
 from __future__ import annotations
@@ -20,7 +20,7 @@ from ti.contracts.service import CommitProgress
 
 @runtime_checkable
 class ModelRunner(Protocol):
-    """Загруженный пакет модели. Чистая функция от вектора признаков: без сети и базы."""
+    """A loaded model package. A pure function of the feature vector: no network and no database."""
 
     name: ModelName
     version: str
@@ -30,72 +30,72 @@ class ModelRunner(Protocol):
     classes: list[str]
 
     def predict(self, x: FeatureVector) -> Prediction:
-        """Вероятность модели (сырой выход CatBoost) и три главные причины (TreeSHAP → коды причин)."""
+        """The model probability (raw CatBoost output) and the top three reasons (TreeSHAP → reason codes)."""
         ...
 
     def predict_frame(self, df: pd.DataFrame) -> pd.DataFrame:
-        """Пакетная оценка без причин. Индекс сохраняется.
+        """Batch scoring without reasons. The index is preserved.
 
-        BINARY: одна колонка ``probability``. MULTICLASS: ``proba_<class>`` на класс и ``top_class``.
+        BINARY: a single ``probability`` column. MULTICLASS: ``proba_<class>`` per class and ``top_class``.
         """
         ...
 
 
 @runtime_checkable
 class OnlineStore(Protocol):
-    """Онлайн-признаки для /v1/serving/decisions. В v1 — в памяти процесса; позже Redis за тем же интерфейсом."""
+    """Online features for /v1/serving/decisions. In v1 they live in process memory; later Redis behind the same interface."""
 
     feature_set_version: str
 
     def snapshot(self, request: PaymentRequest) -> OnlineSnapshot:
-        """Признаки и факты платежа на момент request.requested_at (только known_at <= requested_at)."""
+        """Features and payment facts as of request.requested_at (only known_at <= requested_at)."""
         ...
 
     def record_decision(self, request: PaymentRequest, decision: Decision) -> None:
-        """Обновить состояние после решения (поручение входит в историю получателя/клиента)."""
+        """Update the state after a decision (the payment order enters the payee/customer history)."""
         ...
 
     def confirm_execution(
         self, payment_id: str, executed_at: datetime | None = None, request: PaymentRequest | None = None
     ) -> bool:
-        """Остановленный платёж исполнен: входит в историю с known_at = executed_at.
-        ``request`` — запрос из журнала, если ожидание не пережило перезагрузку. False — уже в истории."""
+        """A stopped payment was executed: it enters the history with known_at = executed_at.
+        ``request`` is the request from the log, if the pending entry did not survive a restart. False: already in the history."""
         ...
 
     def cancel_payment(self, payment_id: str) -> bool:
-        """Платёж не исполнен: снять ожидание или исключить из истории. False — не ожидал и не был в ней."""
+        """The payment was not executed: drop the pending entry or remove it from the history. False: it was neither pending nor in the history."""
         ...
 
     def load_mule_scores(self, scores: Mapping[str, float], as_of: datetime | None = None) -> None:
-        """account_id → mule_score (выход mule.score_accounts) на момент снимка счетов ``as_of``.
+        """account_id → mule_score (output of mule.score_accounts) as of the account snapshot ``as_of``.
 
-        Источник payee/sender_mule_score: максимум оценок счёта с as_of в (t − 24 ч, t].
+        Source of payee/sender_mule_score: the maximum of the account's scores with as_of in (t − 24 h, t].
         """
         ...
 
     def add_labels(self, labels: Sequence[LabelRow]) -> None:
-        """Новые метки: watchlist (MULE), reported_fraud и т.п. Только с known_at <= текущего момента запроса."""
+        """New labels: watchlist (MULE), reported_fraud, etc. Only those with known_at <= the current request time."""
         ...
 
 
 # ---------------------------------------------------------------------------
-# Ход долгих операций: модуль сообщает, слой сборки пишет в хранилище
+# Progress of long operations: the module reports, the assembly layer writes to storage
 # ---------------------------------------------------------------------------
 
 
 @runtime_checkable
 class FitProgressCallback(Protocol):
-    """Итерации CatBoost (ti.training). Вызывается из потока обучения после каждой итерации, поэтому
-    должен быть дешёвым (запись в хранилище — с ограничением частоты на стороне слоя сборки).
-    Исключение внутри вызова обучение не прерывает."""
+    """CatBoost iterations (ti.training). Called from the training thread after every iteration, so it
+    must be cheap (writes to storage are rate-limited on the assembly layer side).
+    An exception inside the call does not interrupt training."""
 
     def __call__(self, phase: str, iteration: int, iterations: int) -> None:
-        """``phase``: fit | oof k/n | without:<признак>; ``iteration`` — с 1, ``iterations`` — верхняя граница."""
+        """``phase``: fit | oof k/n | without:<feature>; ``iteration`` starts at 1, ``iterations`` is the upper bound."""
         ...
 
 
 @runtime_checkable
 class CommitProgressCallback(Protocol):
-    """Ход проверки загрузки (ti.datasets). Исключение внутри вызова commit не прерывает."""
+    """Upload validation progress (ti.datasets). An exception inside the call does not interrupt the commit."""
 
     def __call__(self, progress: CommitProgress) -> None: ...

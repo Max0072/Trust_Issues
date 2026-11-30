@@ -1,10 +1,10 @@
-"""guard.core_client — единственное место, где вызывается HTTP API ядра.
+"""guard.core_client — the only place that calls the core's HTTP API.
 
 POST /v1/serving/decisions, /v1/serving/decisions/{id}/answers, /v1/serving/payments/{id}/outcome, /v1/serving/labels, /v1/serving/watchlist;
-GET /v1/settings/decision-config — запасной путь для вопросов сценария и срока ответа, если их нет в ответе
-решения. Ключ ядра — X-API-Key (GUARD_CORE_KEY).
-Сеть, таймаут, 5xx → CoreUnavailable с причиной (``core_timeout``, ``core_not_ready`` для 503 ``not_ready``,
-иначе ``core_unavailable``); 4xx → CoreRejected с сообщением ядра. Тела запросов в логи не пишутся.
+GET /v1/settings/decision-config — fallback for the scenario questions and answer deadline when the decision
+response lacks them. Core key: X-API-Key (GUARD_CORE_KEY).
+Network, timeout, 5xx → CoreUnavailable with a reason (``core_timeout``, ``core_not_ready`` for 503 ``not_ready``,
+otherwise ``core_unavailable``); 4xx → CoreRejected with the core's message. Request bodies are never logged.
 """
 
 from __future__ import annotations
@@ -40,12 +40,12 @@ _EXPIRES_KEYS = ("expires_after_minutes", "expires_after")
 _ACTION_FIELDS = frozenset(Action.model_fields)
 _EXTRA_FIELDS = frozenset({"questions", "expires_after_minutes", "expires_after", "expires_at", "can_confirm_from",
                            "confirm_from", "creditor_country", "creditor_iban_last4"})
-"""Разбираются guard сам (терпимо к форме), в строгую валидацию Decision не идут."""
+"""guard parses these itself (tolerant of shape); they do not go through strict Decision validation."""
 
 
 def _questions(raw: Any) -> list[ClientQuestion] | None:
-    """Вопросы из ответа ядра: ``options`` — коды, либо ``answers`` = [{code, alarming}] как в
-    конфигурации решений. Пометка «тревожный» отбрасывается. Не список — None."""
+    """Questions from the core response: ``options`` as codes, or ``answers`` = [{code, alarming}] as in the
+    decision config. The "alarming" flag is dropped. Not a list → None."""
     if not isinstance(raw, list):
         return None
     out = []
@@ -73,7 +73,7 @@ def _when(raw: Any) -> datetime | None:
 
 
 def _extra(data: dict[str, Any], action: dict[str, Any], *keys: str) -> Any:
-    """Поле сверх контракта: сначала в корне ответа, затем в ``action``."""
+    """A field beyond the contract: first at the response root, then in ``action``."""
     for src in (data, action):
         for k in keys:
             if src.get(k) is not None:
@@ -82,9 +82,9 @@ def _extra(data: dict[str, Any], action: dict[str, Any], *keys: str) -> Any:
 
 
 def parse_decision(data: dict[str, Any]) -> CoreDecision:
-    """Ответ ядра → CoreDecision. Поля сверх контракта Decision (applied_action, вопросы, сроки,
-    страна и последние 4 символа IBAN) берутся отдельно, так что новое ядро читается и старым
-    контрактом, и наоборот."""
+    """Core response → CoreDecision. Fields beyond the Decision contract (applied_action, questions, deadlines,
+    country and last 4 IBAN characters) are read separately, so a newer core is readable with the older
+    contract, and vice versa."""
     action = data.get("action") if isinstance(data.get("action"), dict) else {}
     known = {k: v for k, v in data.items() if k in Decision.model_fields and k not in _EXTRA_FIELDS}
     if action:
@@ -96,7 +96,7 @@ def parse_decision(data: dict[str, Any]) -> CoreDecision:
     except (ValidationError, ValueError) as e:
         raise CoreUnavailable(f"core returned a response that does not match the Decision contract: {e.__class__.__name__}") from None
     if applied is None:
-        # До появления applied_action: SHADOW — платёж проходит (BUILD-2), иначе применяем decision
+        # Before applied_action existed: SHADOW means the payment passes (BUILD-2), otherwise apply decision
         applied = PaymentAction.ALLOW if decision.mode == DecisionMode.SHADOW else decision.decision
     expires = _extra(data, action, *_EXPIRES_KEYS)
     country = _extra(data, {}, "creditor_country")
@@ -113,7 +113,7 @@ def parse_decision(data: dict[str, Any]) -> CoreDecision:
 
 
 class HttpCoreClient:
-    """Клиент ядра поверх httpx.Client. ``client`` можно передать готовым (тест, ASGI в процессе)."""
+    """Core client on top of httpx.Client. ``client`` may be passed ready-made (tests, in-process ASGI)."""
 
     def __init__(self, base_url: str, api_key: str | None, timeout_s: float = 5.0,
                  client: httpx.Client | None = None) -> None:
@@ -128,7 +128,7 @@ class HttpCoreClient:
     def close(self) -> None:
         self._http.close()
 
-    # --- транспорт -----------------------------------------------------------
+    # --- transport -----------------------------------------------------------
     def _call(self, method: str, path: str, body: Any = None) -> httpx.Response:
         try:
             r = self._http.request(method, path, json=body)
@@ -167,8 +167,8 @@ class HttpCoreClient:
         return f"HTTP {r.status_code}"
 
     def probe_ready(self, timeout_s: float = 0.5) -> tuple[str, str]:
-        """Короткая проба GET /readyz ядра (без ключа): ``("ok", "")``, ``("core_not_ready", …)`` при 503,
-        ``("core_timeout", …)`` или ``("core_unavailable", …)``. Нет /readyz (404) — GET /healthz: 200 — ok."""
+        """Quick probe of the core's GET /readyz (no key): ``("ok", "")``, ``("core_not_ready", …)`` on 503,
+        ``("core_timeout", …)`` or ``("core_unavailable", …)``. No /readyz (404) → GET /healthz: 200 means ok."""
         try:
             r = self._http.get("/readyz", timeout=timeout_s)
             if r.status_code == 404:
@@ -183,7 +183,7 @@ class HttpCoreClient:
             return "core_not_ready", f"core is not ready to make decisions: {self._message(r)}"
         return "core_unavailable", f"core probe: HTTP {r.status_code}"
 
-    # --- маршруты ядра ---------------------------------------------------------
+    # --- core routes -----------------------------------------------------------
     def decide(self, request: PaymentRequest) -> CoreDecision:
         r = self._call("POST", "/v1/serving/decisions", request.model_dump(mode="json"))
         return parse_decision(r.json())
@@ -201,16 +201,16 @@ class HttpCoreClient:
         self._call("POST", "/v1/serving/labels", {"labels": [label.model_dump(mode="json")]})
 
     def add_watchlist(self, entry: WatchlistEntry) -> None:
-        """Ядро принимает ровно один субъект: ``payment_id`` важнее ``decision_id`` (тот уходит, только
-        если ``payment_id`` нет), счёт — ``account_id``."""
+        """The core accepts exactly one subject: ``payment_id`` wins over ``decision_id`` (the latter is sent only
+        when there is no ``payment_id``); an account is ``account_id``."""
         body = entry.model_dump(mode="json", exclude_none=True)
         if "payment_id" in body:
             body.pop("decision_id", None)
         self._call("POST", "/v1/serving/watchlist", body)
 
     def challenge_info(self, flow_id: FlowId) -> ChallengeInfo | None:
-        """Вопросы сценария из GET /v1/settings/decision-config. Нет конфигурации (ядро без моделей) или ядро
-        недоступно — None: показать вопросы guard не может, срок берётся из настройки."""
+        """Scenario questions from GET /v1/settings/decision-config. No config (core has no models) or core
+        unavailable → None: guard cannot show questions, and the deadline comes from settings."""
         try:
             cfg = self._call("GET", "/v1/settings/decision-config").json()
         except (CoreUnavailable, CoreRejected, ValueError):

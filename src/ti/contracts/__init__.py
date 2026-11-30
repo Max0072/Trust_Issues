@@ -1,8 +1,8 @@
-"""ti.contracts — единственный общий импорт для всех модулей.
+"""ti.contracts — the single shared import for all modules.
 
-Содержит: перечисления, схемы сущностей загрузки, PaymentRequest/Decision, реестр признаков,
-справочник причин, шесть артефактов с чтением/записью и проверкой версий, протоколы
-ModelRunner/OnlineStore, служебные модели и пути артефактов.
+Contains: enums, upload entity schemas, PaymentRequest/Decision, the feature registry,
+the reason catalog, the six artifacts with read/write and version checks, the
+ModelRunner/OnlineStore protocols, service models and artifact paths.
 """
 
 from ti.contracts.artifacts import (
@@ -260,6 +260,6 @@ from ti.contracts.versions import (
     check_feature_set_version,
     check_schema_version,
 )
-from ti.contracts import paths  # noqa: E402  (ti.contracts.paths.dataset_dir(...) и т.д.)
+from ti.contracts import paths  # noqa: E402  (ti.contracts.paths.dataset_dir(...) etc.)
 
 __all__ = [n for n in dir() if not n.startswith("_")]

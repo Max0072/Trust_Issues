@@ -1,4 +1,5 @@
-"""Источники данных: ``bank`` — выгрузка истории клиентов банка (манифест + файлы).
+"""Data sources: ``bank`` — export of the bank's customer history (manifest + files).
 
-Синтетических данных в ядре нет: генератор — отдельный проект ``datalab/`` (``python -m datalab.synth``),
-он пишет каталог в upload-форме, который принимают ``ti bootstrap`` и ``ti datasets commit``."""
+There is no synthetic data in the core: the generator is a separate project ``datalab/``
+(``python -m datalab.synth``); it writes a directory in upload form, accepted by ``ti bootstrap``
+and ``ti datasets commit``."""

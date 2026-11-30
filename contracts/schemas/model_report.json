@@ -2,7 +2,7 @@
   "$defs": {
     "CheckResult": {
       "additionalProperties": false,
-      "description": "Автопроверка обучения (models-and-features.md, таблица проверок).",
+      "description": "Automatic training check (models-and-features.md, checks table).",
       "properties": {
         "check_id": {
           "title": "Check Id",
@@ -258,7 +258,7 @@
       "type": "string"
     },
     "OverrideCode": {
-      "description": "Какое правило на фактах слоя решений изменило решение по порогам (поле Decision.override).",
+      "description": "Which fact-based decision layer rule changed the threshold decision (the Decision.override field).",
       "enum": [
         "OWN_ACCOUNT",
         "MATERIALITY_CAP",
@@ -271,7 +271,7 @@
       "type": "string"
     },
     "PaymentAction": {
-      "description": "Решение по платежу. Порядок: ALLOW < WARN < CHALLENGE < COOLING_OFF < HOLD.",
+      "description": "Decision on a payment. Order: ALLOW < WARN < CHALLENGE < COOLING_OFF < HOLD.",
       "enum": [
         "ALLOW",
         "WARN",
@@ -284,7 +284,7 @@
     },
     "ReliabilityBin": {
       "additionalProperties": false,
-      "description": "Корзина кривой «предсказано против фактического» (справка в отчёте, не проверка).",
+      "description": "A bin of the \"predicted vs actual\" curve (for reference in the report, not a check).",
       "properties": {
         "bin_lo": {
           "title": "Bin Lo",
@@ -378,7 +378,7 @@
     }
   },
   "additionalProperties": false,
-  "description": "report.json пакета модели.\n\nПишет training. Поля ``control_cases`` и ``decision_config_version`` дописывает слой\nсборки после подбора порогов и прогона контрольных случаев (единственное\nдопустимое изменение пакета после обучения).",
+  "description": "report.json of a model package.\n\nWritten by training. The ``control_cases`` and ``decision_config_version`` fields are added by the\nassembly layer after threshold fitting and the control case run (the only change allowed to a package\nafter training).",
   "properties": {
     "schema_version": {
       "default": "2.1",

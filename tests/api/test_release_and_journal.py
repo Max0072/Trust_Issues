@@ -1,5 +1,5 @@
-"""Ревью api №1, 2, 3, 4, 5, 6, 8: выпуск целиком, недавние решения и идемпотентность после
-перезагрузки и рестарта, журнал без открытого IBAN, ключ IBAN, предел загрузки, /healthz."""
+"""API review #1, 2, 3, 4, 5, 6, 8: whole release, recent decisions and idempotency after a
+reload and a restart, log without plain IBAN, IBAN key, upload limit, /healthz."""
 
 from __future__ import annotations
 
@@ -33,7 +33,7 @@ NAMES = ("mule", "fraud", "scam_type")
 
 @pytest.fixture
 def fx(tmp_path: Path) -> Settings:
-    """Данные образца (выпуск 0001 действует) в tmp_path."""
+    """Fixture data (release 0001 active) in tmp_path."""
     root = tmp_path / "data"
     shutil.copytree(FIX / "data", root)
     return Settings(data_root=root, iban_hash_key=IBAN_KEY)
@@ -50,8 +50,8 @@ def client(fx: Settings) -> Iterator[TestClient]:
 
 
 def add_release(s: Settings, n: int, *, config_models: ModelVersions | None = None) -> ModelVersions:
-    """Выпуск n: копии пакетов *-0001 под версиями *-000n из запуска tr_000n, конфигурация dc-000n
-    (по умолчанию — на модели этого выпуска), зарегистрирован и одобрен."""
+    """Release n: copies of the *-0001 packages as versions *-000n from run tr_000n, config dc-000n
+    (by default on this release's models), registered and approved."""
     root = s.data_root
     mv = ModelVersions(**{name: f"{name}-{n:04d}" for name in NAMES})
     for name in NAMES:
@@ -78,7 +78,7 @@ def add_release(s: Settings, n: int, *, config_models: ModelVersions | None = No
 
 
 def alarming(c: TestClient, decision: dict) -> dict:
-    """Тревожный ответ на первый подходящий вопрос сценария этого решения."""
+    """An alarming answer to the first matching scenario question of this decision."""
     cfg = c.get("/v1/settings/decision-config", headers=DATA).json()["challenge"]
     flow = decision["action"]["flow_id"] or cfg["default_flow"]
     for q in cfg["flows"][flow]:
@@ -93,12 +93,12 @@ def health(c: TestClient) -> dict:
     return c.get("/healthz", headers=DATA).json()
 
 
-# --- №1: promote / rollback выпуска целиком --------------------------------------
+# --- #1: promote / rollback of a whole release -----------------------------------
 
 
 def test_promote_and_rollback_whole_release(client: TestClient, fx: Settings) -> None:
-    """Promote одной модели второго выпуска или rollback одной fraud ломали загрузку движка
-    (ContractMismatch конфигурации) при ответе 200."""
+    """Promoting a single model of the second release, or rolling back fraud alone, broke engine loading
+    (config ContractMismatch) while answering 200."""
     assert health(client)["ready"] is True
     mv2 = add_release(fx, 2)
     r = client.post("/v1/training/models/mule-0002/promote", headers=ADMIN)
@@ -114,16 +114,16 @@ def test_promote_and_rollback_whole_release(client: TestClient, fx: Settings) ->
 
 def test_not_loadable_release_is_refused_with_409(client: TestClient, fx: Settings) -> None:
     before_engine = health(client)
-    # конфигурация выпуска 3 рассчитана на чужие модели — не загрузится
+    # release 3's config targets other models: it will not load
     add_release(fx, 3, config_models=ModelVersions(fraud="fraud-0001", scam_type="scam_type-0001", mule="mule-0001"))
     before_registry = fx.registry.read_text()
     r = client.post("/v1/training/models/fraud-0003/promote", headers=ADMIN)
     assert r.status_code == 409 and "does not load" in r.json()["message"]
     assert "ContractMismatch" in r.json()["message"]
-    assert fx.registry.read_text() == before_registry  # реестр не изменён
+    assert fx.registry.read_text() == before_registry  # registry unchanged
     after = health(client)
     assert after["ready"] is True and after["models"] == before_engine["models"]
-    assert after["loaded_at"] == before_engine["loaded_at"]  # работающий движок не подменён
+    assert after["loaded_at"] == before_engine["loaded_at"]  # the running engine was not replaced
 
 
 def test_cli_promote_refuses_like_http(fx: Settings, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -143,11 +143,11 @@ def test_cli_promote_refuses_like_http(fx: Settings, monkeypatch: pytest.MonkeyP
     assert registry.active_release(fx.registry).models.mule == "mule-0001"
 
 
-# --- №2 и №4: недавние решения и идемпотентность после перезагрузки и рестарта -------
+# --- #2 and #4: recent decisions and idempotency after a reload and a restart --------
 
 
 def test_answers_survive_reload_and_restart(client: TestClient, fx: Settings) -> None:
-    """Ответы на вопросы после PUT /v1/settings/decision-config получали 404 («нет среди недавних»)."""
+    """Answers to questions after PUT /v1/settings/decision-config got 404 ("not among recent ones")."""
     d = client.post("/v1/serving/decisions", json=control_requests()["maria_safe_account"], headers=DATA).json()
     cfg = client.get("/v1/settings/decision-config", headers=DATA).json()
     assert client.put("/v1/settings/decision-config", json=cfg, headers=ADMIN).status_code == 200
@@ -156,7 +156,7 @@ def test_answers_survive_reload_and_restart(client: TestClient, fx: Settings) ->
     assert r.json()["decision"] == "HOLD"
     d2 = client.post("/v1/serving/decisions", json=control_requests()["andreas_new_iban"], headers=DATA).json()
     ans2 = alarming(client, d2)
-    with _app(fx) as restarted:  # новый процесс: решение ищется в журнале
+    with _app(fx) as restarted:  # new process: the decision is looked up in the log
         r = restarted.post(f"/v1/serving/decisions/{d2['decision_id']}/answers", json=ans2, headers=DATA)
         assert r.status_code == 200, r.text
         assert r.json()["decision"] == "HOLD"
@@ -164,7 +164,7 @@ def test_answers_survive_reload_and_restart(client: TestClient, fx: Settings) ->
 
 
 def test_decision_is_idempotent_by_payment_id(client: TestClient, fx: Settings) -> None:
-    """Повтор после таймаута давал второе решение с другим decision_id и вторую запись журнала."""
+    """A retry after a timeout produced a second decision with a different decision_id and a second log record."""
     req = control_requests()["maria_safe_account"]
     log_dir = paths.decision_log_dir(fx.data_root)
     n0 = len(read_decision_log(log_dir))
@@ -172,7 +172,7 @@ def test_decision_is_idempotent_by_payment_id(client: TestClient, fx: Settings) 
     second = client.post("/v1/serving/decisions", json=req, headers=DATA).json()
     assert second == first
     assert len(read_decision_log(log_dir)) == n0 + 1
-    # после перезагрузки движка (promote) и после рестарта процесса — то же решение
+    # after an engine reload (promote) and after a process restart: the same decision
     add_release(fx, 2)
     assert client.post("/v1/training/models/fraud-0002/promote", headers=ADMIN).status_code == 200
     assert client.post("/v1/serving/decisions", json=req, headers=DATA).json()["decision_id"] == first["decision_id"]
@@ -182,7 +182,7 @@ def test_decision_is_idempotent_by_payment_id(client: TestClient, fx: Settings) 
     assert len(read_decision_log(log_dir)) == n0 + 1
 
 
-# --- №3: журнал без открытого IBAN -----------------------------------------------
+# --- #3: log without plain IBAN --------------------------------------------------
 
 
 def test_decision_log_has_no_open_iban(client: TestClient, fx: Settings) -> None:
@@ -200,15 +200,15 @@ def test_decision_log_has_no_open_iban(client: TestClient, fx: Settings) -> None
         assert r.request.creditor_iban_hash and r.request.creditor_iban_hash.startswith("ih_")
         assert r.request.creditor_country and r.request.creditor_bank_code
     ours = {q["payment_id"] for q in reqs.values()}
-    for f in log_dir.glob("*.jsonl"):  # старый образец журнала (схема 1.1) не проверяем
+    for f in log_dir.glob("*.jsonl"):  # the old log fixture (schema 1.1) is not checked
         for line in f.read_text().splitlines():
             if json.loads(line)["payment_id"] in ours:
                 assert not any(i in line for i in ibans)
 
 
 def test_no_open_iban_left_in_uploads_or_logs(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
-    """Загрузка через HTTP → commit → решения: открытые IBAN не остаются ни в data/ (включая
-    control_cases.json версии датасета), ни в журнале процесса."""
+    """Upload over HTTP → commit → decisions: plain IBANs remain neither in data/ (including
+    the dataset version's control_cases.json) nor in the process log."""
     import pyarrow.parquet as pq
 
     s = Settings(data_root=tmp_path / "data", iban_hash_key=IBAN_KEY)
@@ -234,7 +234,7 @@ def test_no_open_iban_left_in_uploads_or_logs(tmp_path: Path, caplog: pytest.Log
     assert not any(i in caplog.text for i in ibans)
 
 
-# --- №5: пустой ключ IBAN ----------------------------------------------------------
+# --- #5: empty IBAN key ------------------------------------------------------------
 
 
 def test_empty_iban_key_refused_without_dev_flag(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -252,7 +252,7 @@ def test_empty_iban_key_refused_without_dev_flag(tmp_path: Path, monkeypatch: py
     assert Settings.from_env().allow_empty_iban_key is False
 
 
-# --- №6: предел размера загрузки ----------------------------------------------------
+# --- #6: upload size limit ----------------------------------------------------------
 
 
 def test_upload_size_limit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -263,7 +263,7 @@ def test_upload_size_limit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> N
         r = c.put(f"/v1/training/datasets/{up}/files/customers", content=big, headers={**DATA, "Content-Type": "text/csv"})
         assert r.status_code == 413 and r.json()["error"] == "payload_too_large"
 
-        def chunks():  # без Content-Length: предел проверяется по мере чтения потока
+        def chunks():  # no Content-Length: the limit is checked while reading the stream
             for _ in range(200):
                 yield b"cust_x,RETAIL\n"
 
@@ -281,7 +281,7 @@ def test_upload_size_limit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> N
     assert Settings.from_env().max_upload_bytes == 200 * 1024 * 1024
 
 
-# --- №8: /healthz и документация API -------------------------------------------------
+# --- #8: /healthz and API docs -------------------------------------------------------
 
 
 def test_healthz_without_key_is_minimal(client: TestClient) -> None:
@@ -293,7 +293,7 @@ def test_healthz_without_key_is_minimal(client: TestClient) -> None:
 
 
 def test_docs_on_with_keys_unless_switched_off(fx: Settings, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Документация API не отдаёт данных (вызовы из неё требуют ключа): с ключами она есть; TI_API_DOCS=0 — нет."""
+    """The API docs expose no data (calls from them need a key): with keys they are served; with TI_API_DOCS=0 not."""
     monkeypatch.delenv("TI_API_DOCS", raising=False)
     with _app(fx) as c:
         for path in ("/docs", "/openapi.json", "/redoc"):
@@ -314,7 +314,7 @@ def test_docs_available_without_auth(tmp_path: Path) -> None:
 
 
 def test_pipeline_engine_shares_memory(fx: Settings) -> None:
-    """DecisionEngine.load без Service тоже находит прежние решения в журнале (CLI `ti decide`)."""
+    """DecisionEngine.load without a Service also finds earlier decisions in the log (CLI `ti decide`)."""
     req = pipeline.PaymentRequest.model_validate(control_requests()["maria_safe_account"])
     first = pipeline.DecisionEngine.load(fx).decide(req)
     again = pipeline.DecisionEngine.load(fx).decide(req)
@@ -322,7 +322,7 @@ def test_pipeline_engine_shares_memory(fx: Settings) -> None:
 
 
 def test_cli_train_failure_reports_latest_run_by_number(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Ревью api №7 (cli.py): после tr_9999 последним считался tr_9999, а не tr_10000."""
+    """API review #7 (cli.py): after tr_9999 the latest was taken to be tr_9999, not tr_10000."""
     from datetime import datetime, timezone
 
     from ti.contracts import TrainingRun, TrainingRunStatus, write_json
@@ -341,7 +341,7 @@ def test_cli_train_failure_reports_latest_run_by_number(tmp_path: Path, monkeypa
         "tr_9999", "tr_10000"]
 
 
-# --- том /data (Dockerfile, ti.api.entrypoint) -----------------------------------------
+# --- /data volume (Dockerfile, ti.api.entrypoint) --------------------------------------
 
 
 def test_entrypoint_refuses_unwritable_data_dir(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
@@ -362,12 +362,12 @@ def test_entrypoint_refuses_unwritable_data_dir(tmp_path: Path, caplog: pytest.L
     finally:
         ro.chmod(0o755)
     ok = tmp_path / "ok"
-    entrypoint.prepare(ok)  # доступен — без ошибок, проверочный файл не остаётся
+    entrypoint.prepare(ok)  # writable: no errors, the probe file is not left behind
     assert ok.is_dir() and list(ok.iterdir()) == []
 
 
 def test_entrypoint_as_root_chowns_and_drops(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Под root: chown того, что принадлежит не ti, затем setgid/setuid (системные вызовы подменены)."""
+    """As root: chown whatever is not owned by ti, then setgid/setuid (system calls are stubbed)."""
     import os
     import pwd as _pwd
 
@@ -395,8 +395,8 @@ def test_entrypoint_as_root_chowns_and_drops(tmp_path: Path, monkeypatch: pytest
 
 
 def test_latency_includes_journal_write(client: TestClient, fx: Settings, monkeypatch: pytest.MonkeyPatch) -> None:
-    """latency_ms считался от снимка признаков до слоя решений: проверка повтора по журналу, запись в
-    журнал и аудит и обновление истории в него не входили (там и пряталось время, растущее с журналом)."""
+    """latency_ms was measured from the feature snapshot to the decision layer: the log retry check, writing to
+    the log and audit, and the history update were left out (that is where time growing with the log hid)."""
     import time as _time
 
     engine = client.app.state.service.engine

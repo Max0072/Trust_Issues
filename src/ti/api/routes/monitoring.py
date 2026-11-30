@@ -1,22 +1,22 @@
-"""Мониторинг: сводка, дрейф и политика автозапуска обучения.
+"""Monitoring: summary, drift and the automatic training policy.
 
-- ``GET /v1/monitoring`` (чтение) — прежняя сводка ``MonitoringSummary`` плюс поля ``drift``
-  (отчёт последней проверки), ``retrain`` (политика, последняя проверка, последний автозапуск) и
-  ``readiness`` (принимаются ли решения). Только читает: ничего не запускает и не пишет.
-- ``POST /v1/monitoring/check`` (администратор) — проверка сейчас, без учёта интервала.
-- При решениях (``POST /v1/serving/decisions``) — проверка, если с прошлой прошло ``check_interval_minutes``:
-  в фоновом потоке, ответ на решение её не ждёт (:func:`schedule_check`). В аудите такой запуск
-  обучения — от ``system:monitoring``.
-- ``GET /v1/settings/retraining-policy`` (чтение), ``PUT /v1/settings/retraining-policy`` (администратор; поля тела
-  заменяют текущие, остальные остаются).
+- ``GET /v1/monitoring`` (read) — the existing ``MonitoringSummary`` plus the fields ``drift``
+  (report of the last check), ``retrain`` (policy, last check, last automatic run) and
+  ``readiness`` (whether decisions are accepted). Read-only: starts nothing and writes nothing.
+- ``POST /v1/monitoring/check`` (admin) — check now, ignoring the interval.
+- On decisions (``POST /v1/serving/decisions``) — a check if ``check_interval_minutes`` has passed since the previous one:
+  in a background thread; the decision response does not wait for it (:func:`schedule_check`). In the audit such a
+  training run is attributed to ``system:monitoring``.
+- ``GET /v1/settings/retraining-policy`` (read), ``PUT /v1/settings/retraining-policy`` (admin; fields of the body
+  replace the current ones, the rest stay).
 
-Сработала политика → ``Service.start_training`` (как ``POST /v1/training/runs``) на актуальном
-датасете контура обучения (только TRAINING-версии); новая модель остаётся кандидатом. «Новые метки» —
-только метки TRAINING-версий, загруженных после обучения выпуска; метки и исходы из работы обучение не
-запускают и в него не попадают. Дрейф по журналу решений — наблюдение за работой: он может запустить
-обучение, но данные обучения — всё равно только TRAINING-версии. Одновременно — одна проверка на процесс и одно обучение.
-Причина запуска — в состоянии сервиса (``monitoring.state``: ``last_trigger``, ``triggers``).
-Планировщика нет: проверку запускают решения (фоновый поток) и POST /v1/monitoring/check.
+The policy fires → ``Service.start_training`` (like ``POST /v1/training/runs``) on the current
+dataset of the training track (TRAINING versions only); the new model stays a candidate. "New labels" are
+only labels of TRAINING versions uploaded after the release was trained; labels and outcomes from serving neither
+start training nor end up in it. Drift over the decision journal is observation of serving: it can start
+training, but the training data is still TRAINING versions only. At most one check per process and one training run at a time.
+The reason for a run is kept in the service state (``monitoring.state``: ``last_trigger``, ``triggers``).
+There is no scheduler: checks are started by decisions (background thread) and POST /v1/monitoring/check.
 """
 
 from __future__ import annotations
@@ -54,14 +54,14 @@ router = APIRouter(tags=["monitoring"])
 
 TRIGGER_HISTORY = 20
 FAILED_RETRY = timedelta(hours=24)
-"""Автозапуск по дрейфу упал → следующий по тем же причинам не раньше чем через столько."""
+"""A drift-triggered run failed → the next one for the same reasons no sooner than this long after."""
 PROBE_SECONDS = 60.0
-"""Решения проверяют «пора ли» (чтение состояния сервиса) не чаще чем раз в столько секунд на процесс."""
+"""Decisions check "is it due" (reading the service state) at most once per this many seconds per process."""
 _check_lock = threading.Lock()
 _probe_lock = threading.Lock()
 _next_probe: dict[int, float] = {}
 _ref_cache: dict[str, pd.DataFrame] = {}
-"""feature_table_id → таблица признаков обучения (одна последняя; таблицы неизменяемы)."""
+"""feature_table_id → training feature table (only the latest one; tables are immutable)."""
 
 
 def _now() -> datetime:
@@ -117,9 +117,9 @@ def _label_key(r: LabelRow) -> tuple[Any, ...]:
 
 
 def new_training_labels(svc: Service, since: datetime, model_dataset_id: str | None) -> list[LabelRow]:
-    """Новые метки контура обучения: метки TRAINING-версий, загруженных после ``since``, которых нет в
-    датасете обучения выпуска. Метки работы (хранилище POST /v1/serving/labels, решения оператора) и SERVING-версии
-    сюда не входят: из работы в обучение автоматически ничего не идёт."""
+    """New labels of the training track: labels of TRAINING versions uploaded after ``since`` that are not in the
+    release's training dataset. Serving labels (the POST /v1/serving/labels store, operator decisions) and SERVING versions
+    are not included: nothing flows from serving into training automatically."""
     root = svc.settings.data_root
     known: set[tuple[Any, ...]] = set()
     if model_dataset_id is not None:
@@ -135,8 +135,8 @@ def new_training_labels(svc: Service, since: datetime, model_dataset_id: str | N
 
 
 def gather_inputs(svc: Service, policy: RetrainPolicy, now: datetime, last_trigger: dict[str, Any] | None) -> dict[str, Any] | None:
-    """Входы проверки из хранилищ сервиса; нет выпуска → None. Ключи ``champion`` и
-    ``trained_at`` — для политики, остальное — аргументы ``monitoring.drift_report``."""
+    """Check inputs from the service stores; no release → None. The keys ``champion`` and
+    ``trained_at`` are for the policy; the rest are arguments of ``monitoring.drift_report``."""
     rel = registry.active_release(svc.storage.registry)
     if rel.models is None:
         return None
@@ -173,15 +173,15 @@ def gather_inputs(svc: Service, policy: RetrainPolicy, now: datetime, last_trigg
 
 
 def clear_reference_cache() -> None:
-    """После удаления субъекта: таблица признаков обучения в памяти могла содержать его строки."""
+    """After a subject is erased: the in-memory training feature table may have contained its rows."""
     _ref_cache.clear()
 
 
 def _quality_allowed(svc: Service, last_trigger: dict[str, Any] | None, champion: str,
                      now: datetime | None = None) -> bool:
-    """Дрейф запускает обучение один раз на выпуск: если уже был автозапуск при этом
-    же CHAMPION и он не упал — повторно по нему не запускаем (кандидат ждёт одобрения). Упал —
-    повтор не раньше :data:`FAILED_RETRY` после него (иначе запуск падал бы на каждой проверке)."""
+    """Drift starts training once per release: if there was already an automatic run with this same
+    CHAMPION and it did not fail, it is not started again for it (the candidate awaits approval). If it failed,
+    a retry no sooner than :data:`FAILED_RETRY` after it (otherwise the run would fail on every check)."""
     if not last_trigger or last_trigger.get("champion") != champion:
         return True
     run_id = last_trigger.get("run_id")
@@ -189,9 +189,9 @@ def _quality_allowed(svc: Service, last_trigger: dict[str, Any] | None, champion
         return True
     try:
         failed = pipeline.read_training_run(run_id, svc.settings).status == TrainingRunStatus.FAILED
-    except NotFound:  # запуска нет в хранилище → не состоялся
+    except NotFound:  # the run is not in the store → it never happened
         return True
-    except Exception as exc:  # noqa: BLE001 - не прочитали: что с запуском, не известно — не запускаем
+    except Exception as exc:  # noqa: BLE001 - could not read it: the run's state is unknown, so do not start
         log.warning("run %s of the last auto-start not read (%s): quality drift does not trigger training",
                     run_id, type(exc).__name__)
         return False
@@ -202,7 +202,7 @@ def _quality_allowed(svc: Service, last_trigger: dict[str, Any] | None, champion
 
 
 def run_check(svc: Service, *, forced: bool, now: datetime | None = None) -> RetrainCheck:
-    """Одна проверка: отчёт, политика, при срабатывании — запуск обучения. Пишет состояние."""
+    """One check: report, policy, and on trigger a training run. Writes the state."""
     now = now or _now()
     policy = read_policy(svc)
     state = _state(svc)
@@ -248,7 +248,7 @@ def run_check(svc: Service, *, forced: bool, now: datetime | None = None) -> Ret
 def _last_report(svc: Service) -> dict[str, Any] | None:
     report = _state(svc).get("last_report")
     if isinstance(report, dict) and "calibration" in report:
-        # отчёт, сохранённый до удаления проверки на свежих метках: блок отбрасывается
+        # a report saved before the check was removed for fresh labels: the block is dropped
         report = {k: v for k, v in report.items() if k != "calibration"}
     return report
 
@@ -269,7 +269,7 @@ def _retrain_block(svc: Service, policy: RetrainPolicy, checked_now: bool) -> di
 
 
 def _maybe_check(svc: Service, *, forced: bool) -> bool:
-    """Проверка, если пора (или forced). Идёт другая проверка: GET — пропускает, POST — 409."""
+    """Check if due (or forced). Another check is running: GET skips, POST → 409."""
     now = _now()
     if not forced and not monitoring.due(_parse_dt(_state(svc).get("last_check_at")), read_policy(svc), now):
         return False
@@ -278,7 +278,7 @@ def _maybe_check(svc: Service, *, forced: bool) -> bool:
             raise ApiError(409, "monitoring_busy", "monitoring check already running")
         return False
     try:
-        # пока ждали, проверку могли уже сделать
+        # while we waited, the check may already have been done
         if not forced and not monitoring.due(_parse_dt(_state(svc).get("last_check_at")), read_policy(svc), now):
             return False
         run_check(svc, forced=forced, now=now)
@@ -288,16 +288,16 @@ def _maybe_check(svc: Service, *, forced: bool) -> bool:
 
 
 def _background_check(svc: Service) -> None:
-    with audit.caller("system", "monitoring"):  # автозапуск: в аудите — system, не ключ запроса
+    with audit.caller("system", "monitoring"):  # automatic run: the audit shows system, not the request key
         try:
             _maybe_check(svc, forced=False)
-        except Exception:  # noqa: BLE001 - проверка не влияет на решения
+        except Exception:  # noqa: BLE001 - the check does not affect decisions
             log.exception("background monitoring check failed")
 
 
 def schedule_check(svc: Service, *, now: float | None = None) -> threading.Thread | None:
-    """После решения: если пора (интервал политики), проверка в фоновом потоке. Сама «пора ли» читает
-    состояние сервиса не чаще :data:`PROBE_SECONDS`; идёт проверка — ничего. Возвращает поток (тесты)."""
+    """After a decision: if due (policy interval), a check in a background thread. The "is it due" test itself reads
+    the service state no more often than :data:`PROBE_SECONDS`; a check is running → nothing. Returns the thread (for tests)."""
     t = time.monotonic() if now is None else now
     with _probe_lock:
         if t < _next_probe.get(id(svc), 0.0):
@@ -308,7 +308,7 @@ def schedule_check(svc: Service, *, now: float | None = None) -> threading.Threa
     try:
         if not monitoring.due(_parse_dt(_state(svc).get("last_check_at")), read_policy(svc), _now()):
             return None
-    except Exception:  # noqa: BLE001 - состояние не читается: решение важнее
+    except Exception:  # noqa: BLE001 - state unreadable: the decision matters more
         log.exception("monitoring: state not read")
         return None
     th = threading.Thread(target=_background_check, args=(svc,), name="monitoring-check", daemon=True)
@@ -318,8 +318,8 @@ def schedule_check(svc: Service, *, now: float | None = None) -> threading.Threa
 
 @router.get("/v1/monitoring")
 def get_monitoring(svc: ReadSvc) -> dict[str, Any]:
-    """Сводка, отчёт последней проверки, политика и готовность. Только читает (ключ чтения ничего не
-    запускает): проверка — ``POST /v1/monitoring/check`` и при решениях."""
+    """Summary, report of the last check, policy and readiness. Read-only (the read key starts nothing):
+    checks happen via ``POST /v1/monitoring/check`` and on decisions."""
     out = dump(pipeline.run_monitor(svc.settings))
     out["drift"] = _last_report(svc)
     out["retrain"] = _retrain_block(svc, read_policy(svc), False)

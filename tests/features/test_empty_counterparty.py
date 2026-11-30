@@ -1,8 +1,8 @@
-"""Проводки без контрагента и типа платежа, счёт CARD без IBAN (выписки песочницы BoC, схема датасета 1.3).
+"""Postings with no counterparty or payment type, CARD account with no IBAN (BoC sandbox statements, schema 1.3).
 
-- онлайн-снимок на Python = SQL = строка офлайн-таблицы на таком датасете;
-- пустой контрагент не склеивает разные проводки в «одного отправителя/получателя»;
-- пустой тип платежа — неизвестный: проводка не входит в историю переводов (и не «зарубежная»).
+- the online Python snapshot = SQL = the offline table row on such a dataset;
+- an empty counterparty does not merge different postings into "one sender/recipient";
+- an empty payment type is unknown: the posting is not part of the transfer history (and is not "foreign").
 """
 
 from __future__ import annotations
@@ -46,7 +46,7 @@ def _card_without_iban(df: pd.DataFrame) -> pd.DataFrame:
 
 @pytest.fixture
 def sparse_ds(dataset_copy):  # type: ignore[no-untyped-def]
-    """Каждая вторая проводка — без контрагента и типа; сбережения Марии — CARD без IBAN."""
+    """Every second posting has no counterparty or type; Maria's savings are a CARD without an IBAN."""
     return dataset_copy({"transactions": _blank(lambda df: pd.Series(df.index % 2 == 0, index=df.index)),
                          "accounts": _card_without_iban}, name="sparse")
 
@@ -68,19 +68,19 @@ def test_python_sql_offline_agree_on_empty_counterparty(sparse_ds) -> None:  # t
 
 
 def test_empty_senders_are_not_one_sender(dataset_copy) -> None:  # type: ignore[no-untyped-def]
-    """Все входящие на счёт дропа без контрагента: «новых отправителей» 0, а не 1 (пустые не склеиваются)."""
+    """All incoming to the mule account have no counterparty: "new senders" is 0, not 1 (empties are not merged)."""
     base, *_ = compute_table(dataset_copy(name="base"), SubjectType.ACCOUNT)
     ds = dataset_copy({"transactions": _blank(lambda df: (df["account_id"] == MULE_ACCOUNT)
                                               & (df["direction"] == "CREDIT"))}, name="nosenders")
     acct, *_ = compute_table(ds, SubjectType.ACCOUNT)
     before = base[base["account_id"] == MULE_ACCOUNT]["new_senders_48h"]
     after = acct[acct["account_id"] == MULE_ACCOUNT]["new_senders_48h"]
-    assert (before.fillna(0) >= 1).any()  # в образце отправители у дропа есть
+    assert (before.fillna(0) >= 1).any()  # in the sample the mule does have senders
     assert set(after.fillna(0)) == {0}
 
 
 def test_unknown_payment_type_is_not_a_transfer(dataset_copy) -> None:  # type: ignore[no-untyped-def]
-    """Исходящие проводки клиента без типа не идут в историю переводов: признаки истории — как без них."""
+    """A customer's outgoing postings without a type skip the transfer history: history features as without them."""
     out_debits = lambda df: df["direction"] == "DEBIT"  # noqa: E731
     no_type = dataset_copy({"transactions": lambda df: df.assign(
         payment_type=df["payment_type"].astype(object).where(~out_debits(df), None))}, name="notype")

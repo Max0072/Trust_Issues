@@ -1,9 +1,9 @@
-"""guard.lifecycle — состояние остановленного платежа.
+"""guard.lifecycle — state of a stopped payment.
 
-Чистые функции от (запись, текущее время): записаны «можно подтвердить с» (confirm_from) и
-«действует до» (expires_at), состояние вычисляется при запросе. Фоновых процессов нет:
-истечение фиксируется лениво (``expire_if_due``) при следующем обращении или маршрутом
-оператора ``POST /v1/payments/expire-due``.
+Pure functions of (record, current time): "can confirm from" (confirm_from) and
+"valid until" (expires_at) are stored, the state is computed on request. No background processes:
+expiry is recorded lazily (``expire_if_due``) on the next access or by the operator route
+``POST /v1/payments/expire-due``.
 """
 
 from __future__ import annotations
@@ -36,7 +36,7 @@ _FINAL_STATUS = {
 
 
 def is_stopping(action: PaymentAction) -> bool:
-    """ALLOW — платёж проходит без состояния; всё остальное заводит запись."""
+    """ALLOW — the payment passes with no state; anything else creates a record."""
     return action != PA.ALLOW
 
 
@@ -50,9 +50,9 @@ def _challenge_ttl(core: CoreDecision, info: ChallengeInfo | None, policy: Lifec
 
 def _timing(p: StoppedPayment, action: PaymentAction, now: datetime, policy: LifecyclePolicy,
             ttl_min: int) -> dict[str, object]:
-    """confirm_from / expires_at для действия ``action`` начиная с ``now``."""
+    """confirm_from / expires_at for action ``action`` starting at ``now``."""
     if action == PA.WARN:
-        # Предупреждение тоже не бессрочно: без подтверждения платёж истекает и исход уходит в ядро
+        # A warning is not open-ended either: without confirmation the payment expires and the outcome goes to the core
         return {"confirm_from": now, "expires_at": now + timedelta(hours=policy.confirm_window_hours)}
     if action == PA.CHALLENGE:
         return {"confirm_from": None, "expires_at": now + timedelta(minutes=ttl_min)}
@@ -67,8 +67,8 @@ def _timing(p: StoppedPayment, action: PaymentAction, now: datetime, policy: Lif
 
 def _with_core_timing(timing: dict[str, object], action: PaymentAction, core: CoreDecision,
                       policy: LifecyclePolicy) -> dict[str, object]:
-    """Сроки из ответа ядра важнее вычисленных guard: ``expires_at`` для вопросов и паузы,
-    ``can_confirm_from`` для паузы (крайний срок тогда — от него, если ядро его не дало)."""
+    """Deadlines from the core response win over those computed by guard: ``expires_at`` for questions and pause,
+    ``can_confirm_from`` for the pause (the deadline then counts from it if the core did not give one)."""
     out = dict(timing)
     if action == PA.CHALLENGE and core.expires_at is not None:
         out["expires_at"] = core.expires_at
@@ -83,7 +83,7 @@ def _with_core_timing(timing: dict[str, object], action: PaymentAction, core: Co
 
 def _record(p: StoppedPayment, at: datetime, event: str, actor: str, operator: str | None = None,
             case_id: str | None = None) -> StoppedPayment:
-    """Добавить событие в историю; состояние — как оно вычисляется в момент события."""
+    """Append an event to the history; the state is as computed at the moment of the event."""
     ev = PaymentEvent(at=at, event=event, actor=actor, status=status(p, at), action=p.action,  # type: ignore[arg-type]
                       operator=operator, case_id=case_id)
     return p.model_copy(update={"history": [*p.history, ev]})
@@ -91,9 +91,9 @@ def _record(p: StoppedPayment, at: datetime, event: str, actor: str, operator: s
 
 def open_payment(request: PaymentRequest, core: CoreDecision, info: ChallengeInfo | None,
                  policy: LifecyclePolicy, now: datetime) -> StoppedPayment | None:
-    """Новая запись по ответу ядра; None, если applied_action = ALLOW (платёж проходит).
+    """New record from the core response; None if applied_action = ALLOW (the payment passes).
 
-    Вопросы — из ответа ядра, иначе из ``info`` (конфигурация решений). Открытый IBAN не хранится.
+    Questions come from the core response, otherwise from ``info`` (decision config). The plain IBAN is not stored.
     """
     action = core.applied_action
     if not is_stopping(action):
@@ -141,7 +141,7 @@ def can_confirm(p: StoppedPayment, now: datetime) -> bool:
 
 
 def can_answer(p: StoppedPayment, now: datetime) -> bool:
-    """Ответы принимаются один раз, пока платёж не завершён и не в HOLD."""
+    """Answers are accepted once, while the payment is not final and not in HOLD."""
     st = status(p, now)
     return (p.flow_id is not None and not p.answers
             and st in (PaymentStatus.AWAITING_ANSWERS, PaymentStatus.COOLING_OFF, PaymentStatus.READY_TO_CONFIRM))
@@ -156,14 +156,14 @@ def _finish(p: StoppedPayment, final: FinalState, at: datetime, now: datetime) -
 
 
 def expire_if_due(p: StoppedPayment, now: datetime) -> tuple[StoppedPayment, bool]:
-    """Зафиксировать истечение срока (EXPIRED с final_at = expires_at). Второе — изменилась ли запись."""
+    """Record deadline expiry (EXPIRED with final_at = expires_at). The second value: whether the record changed."""
     if p.final is None and p.expires_at is not None and now >= p.expires_at and p.action != PA.HOLD:
         return _record(_finish(p, FinalState.EXPIRED, p.expires_at, now), p.expires_at, "expired", "guard"), True
     return p, False
 
 
 def confirm(p: StoppedPayment, now: datetime) -> StoppedPayment:
-    """Подтверждение клиента. Раньше срока паузы, без ответов, в HOLD — Conflict (409)."""
+    """Customer confirmation. Before the pause ends, without answers, or in HOLD → Conflict (409)."""
     st = status(p, now)
     if st == PaymentStatus.CONFIRMED:
         return p
@@ -180,7 +180,7 @@ def confirm(p: StoppedPayment, now: datetime) -> StoppedPayment:
 
 
 def cancel(p: StoppedPayment, now: datetime) -> StoppedPayment:
-    """Отмена клиентом — из любого незавершённого состояния."""
+    """Cancellation by the customer — from any non-final state."""
     st = status(p, now)
     if st == PaymentStatus.CANCELLED:
         return p
@@ -191,10 +191,10 @@ def cancel(p: StoppedPayment, now: datetime) -> StoppedPayment:
 
 def apply_core_update(p: StoppedPayment, core: CoreDecision, answers: list, policy: LifecyclePolicy,
                       now: datetime) -> tuple[StoppedPayment, bool]:
-    """Ответ ядра после ответов клиента. Второе — ядро подняло решение (тревожный ответ).
+    """Core response after the customer's answers. Second value: whether the core raised the decision (alarming answer).
 
-    Решение не понижается: если ядро не подняло его, CHALLENGE становится «можно подтвердить»,
-    пауза COOLING_OFF идёт своим сроком.
+    The decision is never lowered: if the core did not raise it, CHALLENGE becomes "can confirm",
+    a COOLING_OFF pause runs its own course.
     """
     new_action = PA.max(p.action, core.applied_action)
     raised = new_action.rank > p.action.rank
@@ -215,14 +215,14 @@ def apply_core_update(p: StoppedPayment, core: CoreDecision, answers: list, poli
 
 
 def applied_by_case(p: StoppedPayment, case_id: str) -> bool:
-    """Решение кейса ``case_id`` уже применено к платежу (повтор resolve после сбоя)."""
+    """Case ``case_id``'s decision is already applied to the payment (resolve retry after a failure)."""
     return any(e.case_id == case_id for e in p.history)
 
 
 def apply_operator(p: StoppedPayment, op: PaymentOp, policy: LifecyclePolicy, now: datetime,
                    operator: str | None = None, case_id: str | None = None) -> StoppedPayment:
-    """Решение оператора: release — подтвердить можно сразу; keep — без изменений;
-    hold — платёж переходит в HOLD; reject — отклонён. ``case_id`` пишется в событие истории."""
+    """Operator decision: release — can be confirmed right away; keep — no change;
+    hold — the payment moves to HOLD; reject — rejected. ``case_id`` is written into the history event."""
     if op == PaymentOp.KEEP:
         return p
     p, _ = expire_if_due(p, now)
@@ -250,12 +250,12 @@ def mark_reported(p: StoppedPayment) -> StoppedPayment:
 
 
 def mark_outcome_rejected(p: StoppedPayment, core_status: int, message: str, now: datetime) -> StoppedPayment:
-    """Ядро отклонило исход (4xx): не доставлен, повтора нет; причина видна в карточке."""
+    """The core rejected the outcome (4xx): not delivered, no retry; the reason is visible on the case card."""
     return p.model_copy(update={"outcome_reported": False, "updated_at": now,
                                 "outcome_rejected": OutcomeRejection(core_status=core_status, message=message[:500],
                                                                      at=now)})
 
 
 def needs_outcome(p: StoppedPayment) -> bool:
-    """Исход ещё нужно отправить: итог есть, не доставлен и ядро его не отклоняло."""
+    """The outcome still has to be sent: the payment is final, the outcome undelivered and not rejected by the core."""
     return p.final is not None and not p.outcome_reported and p.outcome_rejected is None

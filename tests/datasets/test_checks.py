@@ -1,4 +1,4 @@
-"""Проверки при commit: error отклоняют загрузку, warning попадают в отчёт."""
+"""Checks at commit: errors reject the upload, warnings go into the report."""
 
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ NOW = datetime(2026, 11, 27, 6, 0, tzinfo=timezone.utc)
 
 
 def _set(path: Path, name: str, fn) -> None:  # type: ignore[no-untyped-def]
-    """Заменить колонку name значениями fn(list) с тем же типом."""
+    """Replace column name with the values fn(list), keeping the same type."""
     t = pq.read_table(path)
     idx = t.column_names.index(name)
     f = t.schema.field(name)
@@ -152,9 +152,9 @@ def test_warnings_do_not_block(src: Path, roots: dict[str, Path]) -> None:
     assert _issues(rep, "devices", "warnings")[("out_of_range", "first_seen_at")].count == 1
     assert rep.missing_entities == ["decisions"]
     assert "customers.previous_fraud_victim" in rep.missing_optional_fields
-    # дни без данных
+    # days without data
     assert rep.period.gaps and ("gap_days", None) in _issues(rep, "transactions", "warnings")
-    # мало меток: доля по каждой метке-цели
+    # few labels: share per target label
     labels_w = {i.label: i for i in rep.entities["labels"].warnings if i.check == "label_share"}
     assert set(labels_w) == {"FRAUD", "HONEST", "MULE", "NOT_MULE"}
     assert labels_w["FRAUD"].value == round(8 / 37, 4)

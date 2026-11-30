@@ -1,4 +1,4 @@
-"""python -m datalab.synth --out <dir> [--customers N] [--seed S] [--params <json>] [--profile <имя>]"""
+"""python -m datalab.synth --out <dir> [--customers N] [--seed S] [--params <json>] [--profile <name>]"""
 
 from __future__ import annotations
 

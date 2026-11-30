@@ -1,4 +1,4 @@
-"""Реестр моделей на образцах tests/fixtures/data/{registry,models}."""
+"""Model registry on the fixtures tests/fixtures/data/{registry,models}."""
 
 from __future__ import annotations
 
@@ -39,7 +39,7 @@ def reg(root: Path) -> Path:
 
 
 def make_package(root: Path, version: str, run: str = "tr_0002") -> Path:
-    """Копия пакета образца под другой версией (manifest и report переписаны)."""
+    """Copy of a fixture package under another version (manifest and report rewritten)."""
     name = version.rsplit("-", 1)[0]
     src = FIX / "models" / f"{name}-0001"
     dst = root / "models" / version
@@ -92,7 +92,7 @@ def test_next_model_version(reg: Path, root: Path, tmp_path: Path) -> None:
     assert R.next_model_version(reg, root / "models", ModelName.SCAM_TYPE) == "scam_type-0002"
     make_package(root, "mule-0007")
     assert R.next_model_version(reg, root / "models", ModelName.MULE) == "mule-0008"
-    # реестр тоже учитывается, даже если папки нет
+    # the registry counts too, even if the folder is missing
     fixture_reg = FIX / "registry" / "registry.json"
     assert R.next_model_version(fixture_reg, tmp_path / "empty", ModelName.FRAUD) == "fraud-0002"
 
@@ -114,7 +114,7 @@ def test_approve_rules(reg: Path, root: Path) -> None:
     register_all(reg, root, ["fraud-0001", "mule-0001"])
     rep = report(root, "fraud-0001")
     with pytest.raises(R.RegistryError):
-        R.approve(reg, "fraud-0001", report(root, "mule-0001"), actor="a")  # чужой отчёт
+        R.approve(reg, "fraud-0001", report(root, "mule-0001"), actor="a")  # someone else's report
     blocked = rep.model_copy(update={"checks": [CheckResult(check_id="log_loss_not_worse", passed=False, blocking=True)]})
     with pytest.raises(R.RegistryError, match="log_loss_not_worse"):
         R.approve(reg, "fraud-0001", blocked, actor="a")
@@ -123,21 +123,21 @@ def test_approve_rules(reg: Path, root: Path) -> None:
     ]})
     with pytest.raises(R.RegistryError, match="control_case:maria"):
         R.approve(reg, "fraud-0001", failed_case, actor="a")
-    # неблокирующий провал не мешает
+    # a non-blocking failure does not get in the way
     soft = rep.model_copy(update={"checks": [CheckResult(check_id="dominant_feature", passed=False, blocking=False)]})
     assert R.get_entry(reg, "fraud-0001").status == ModelStatus.CANDIDATE
     assert R.approve(reg, "fraud-0001", soft, actor="a").status == ModelStatus.CHALLENGER
     with pytest.raises(R.RegistryError):
-        R.approve(reg, "fraud-0001", rep, actor="a")  # уже CHALLENGER
+        R.approve(reg, "fraud-0001", rep, actor="a")  # already CHALLENGER
     with pytest.raises(R.RegistryError):
-        R.promote(reg, "mule-0001", actor="a")  # ещё CANDIDATE
+        R.promote(reg, "mule-0001", actor="a")  # still CANDIDATE
 
 
 RELEASE_NAMES = ("mule", "fraud", "scam_type")
 
 
 def make_release(reg: Path, root: Path, n: int, config: str, *, approve: bool = True) -> list[str]:
-    """Три пакета одного запуска tr_000n, зарегистрированы, с конфигурацией, одобрены."""
+    """Three packages of one run tr_000n, registered, with a config, approved."""
     run = f"tr_{n:04d}"
     versions = [f"{name}-{n:04d}" for name in RELEASE_NAMES]
     for v in versions:
@@ -162,16 +162,16 @@ def test_full_release_promote_and_rollback(reg: Path, root: Path) -> None:
     for v in v1:
         R.approve(reg, v, report(root, v), actor="a")
     with pytest.raises(R.RegistryError, match="decision configuration"):
-        R.promote(reg, "fraud-0001", actor="a")  # fraud без конфигурации решений не выпускается
+        R.promote(reg, "fraud-0001", actor="a")  # fraud is not released without a decision config
     assert R.get_entry(reg, "fraud-0001").status == ModelStatus.CHALLENGER
     for v in v1:
         R.attach_decision_config(reg, v, "dc-0001")
-    R.promote(reg, "mule-0001", actor="alice")  # любая версия выпуска выводит все три
+    R.promote(reg, "mule-0001", actor="alice")  # any version of the release promotes all three
     rel = R.active_release(reg)
     assert rel.models == ModelVersions(fraud="fraud-0001", scam_type="scam_type-0001", mule="mule-0001")
     assert rel.decision_config_version == "dc-0001"
     before = reg.read_text()
-    R.promote(reg, "fraud-0001", actor="alice")  # выпуск уже действует — без изменений
+    R.promote(reg, "fraud-0001", actor="alice")  # release already live: no changes
     assert reg.read_text() == before
 
     make_release(reg, root, 2, "dc-0002")
@@ -189,7 +189,7 @@ def test_full_release_promote_and_rollback(reg: Path, root: Path) -> None:
     assert champions(reg) == ModelVersions(fraud="fraud-0002", scam_type="scam_type-0002", mule="mule-0002")
     assert {R.get_entry(reg, f"{n}-0003").status for n in RELEASE_NAMES} == {ModelStatus.RETIRED}
     assert R.active_release(reg).decision_config_version == "dc-0002"
-    # второй откат идёт дальше назад, а не обратно на снятый выпуск 0003
+    # the second rollback goes further back, not forward to the withdrawn release 0003
     back = R.rollback(reg, ModelName.MULE, actor="bob")
     assert back.version == "mule-0001"
     assert champions(reg) == ModelVersions(fraud="fraud-0001", scam_type="scam_type-0001", mule="mule-0001")
@@ -205,8 +205,8 @@ def test_full_release_promote_and_rollback(reg: Path, root: Path) -> None:
 
 
 def test_rollback_one_model_keeps_release_consistent(reg: Path, root: Path) -> None:
-    """Ревью decision №1: `ti models rollback fraud` после двух выпусков оставлял scam_type и mule
-    от нового выпуска, а конфигурацию — от старого (ContractMismatch при загрузке)."""
+    """Review decision #1: `ti models rollback fraud` after two releases left scam_type and mule
+    from the new release and the config from the old one (ContractMismatch on load)."""
     make_release(reg, root, 1, "dc-0001")
     R.promote(reg, "fraud-0001", actor="a")
     make_release(reg, root, 2, "dc-0002")
@@ -218,11 +218,11 @@ def test_rollback_one_model_keeps_release_consistent(reg: Path, root: Path) -> N
 
 
 def test_promote_refuses_partial_release(reg: Path, root: Path) -> None:
-    """Ревью api №1: promote одной модели выпуска не должен оставлять смешанные версии."""
+    """Review api #1: promoting one model of a release must not leave mixed versions."""
     make_release(reg, root, 1, "dc-0001")
     R.promote(reg, "fraud-0001", actor="a")
     versions = make_release(reg, root, 2, "dc-0002", approve=False)
-    R.approve(reg, "mule-0002", report(root, "mule-0002"), actor="a")  # одобрена только mule
+    R.approve(reg, "mule-0002", report(root, "mule-0002"), actor="a")  # only mule is approved
     before = reg.read_text()
     with pytest.raises(R.RegistryError, match="not approved"):
         R.promote(reg, "mule-0002", actor="a")
@@ -270,7 +270,7 @@ for i in range(start, start + count):
 
 
 def test_concurrent_processes_do_not_lose_writes(reg: Path, root: Path) -> None:
-    """Ревью decision №4: 2 процесса × 20 register теряли записи (блокировка была только потоковая)."""
+    """Review decision #4: 2 processes × 20 register calls lost entries (the lock was only per-thread)."""
     import subprocess
     import sys
 
@@ -303,10 +303,10 @@ def test_atomic_write_and_failed_transaction(reg: Path, root: Path) -> None:
     register_all(reg, root, ["fraud-0001"])
     before = reg.read_text()
     with pytest.raises(R.RegistryError):
-        R.promote(reg, "fraud-0001", actor="a")  # CANDIDATE → нельзя
-    assert reg.read_text() == before  # отказ не меняет файл
+        R.promote(reg, "fraud-0001", actor="a")  # CANDIDATE → not allowed
+    assert reg.read_text() == before  # a refusal does not change the file
     names = sorted(p.name for p in reg.parent.iterdir())
-    assert names == ["registry.json", "registry.json.lock"]  # временных файлов нет (только файл-замок)
+    assert names == ["registry.json", "registry.json.lock"]  # no temporary files (only the lock file)
     raw = json.loads(before)
     assert raw["schema_version"] == REGISTRY_SCHEMA_VERSION and raw["entries"][0]["version"] == "fraud-0001"
 
@@ -339,7 +339,7 @@ def test_force_without_failures_is_plain_approve(reg: Path, root: Path) -> None:
 
 def test_set_active_decision_config(reg: Path, root: Path) -> None:
     with pytest.raises(R.RegistryError):
-        R.set_active_decision_config(reg, "dc-0002", actor="a")  # нет CHAMPION fraud
+        R.set_active_decision_config(reg, "dc-0002", actor="a")  # no fraud CHAMPION
     make_release(reg, root, 1, "dc-0001")
     R.promote(reg, "fraud-0001", actor="a")
     state = R.set_active_decision_config(reg, "dc-0002", actor="carol")

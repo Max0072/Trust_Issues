@@ -1,4 +1,4 @@
-"""SHAP-вклады → коды причин из справочника ti.contracts."""
+"""SHAP contributions → reason codes from the ti.contracts catalogue."""
 
 from __future__ import annotations
 
@@ -31,7 +31,7 @@ def _ratio_below_one(features: FeatureVector | None) -> bool:
 
 
 def _is(value: object) -> bool:
-    """Булев признак (0.0 / 1.0 / bool) равен «да»."""
+    """A boolean feature (0.0 / 1.0 / bool) equals "yes"."""
     return value is True or (isinstance(value, (int, float)) and not isinstance(value, bool) and float(value) == 1.0)
 
 
@@ -72,9 +72,9 @@ FACTS: dict[ReasonCode, tuple[tuple[str, Callable[[object], bool]], ...]] = {
     R.SAVINGS_DRAINED: (("savings_moved_7d", _gt(0)),),
     R.NEW_LOAN: (("loan_or_overdraft_7d", _gt(0)),),
     R.SPLIT_PAYMENTS: (("count_to_new_payees_24h", _ge(2)),),
-    # «новое» — только по возрасту устройства у клиента (Device.first_seen_at или прошлая операция с него).
-    # Неподтверждённое устройство, с которого клиент давно платит, не новое: device_is_trusted = 0 здесь
-    # не довод (до fs-1.3 был — причина выдавалась на любое неподтверждённое устройство).
+    # "new" only by the device's age for the customer (Device.first_seen_at or a past operation from it).
+    # An unverified device the customer has long paid from is not new: device_is_trusted = 0 is not
+    # an argument here (before fs-1.3 it was — the reason was issued for any unverified device).
     R.NEW_DEVICE_24H: (("device_age_hours", _lt(_NEW_DEVICE_HOURS)),),
     R.ON_ACTIVE_CALL: (("on_active_call", _is),),
     R.REMOTE_ACCESS: (("remote_access_active", _is), ("screen_sharing_active", _is)),
@@ -84,27 +84,27 @@ FACTS: dict[ReasonCode, tuple[tuple[str, Callable[[object], bool]], ...]] = {
                           ("amount_pasted", _is), ("hour_vs_usual", _lt(0.05))),
     R.SUPPLIER_IBAN_CHANGED: (("iban_new_for_known_supplier", _is),),
 }
-"""Причина-факт платежа: код выдаётся, только если хотя бы одно условие выполнено на известном
-значении. Неизвестное значение (None / NaN / CAT_MISSING) условие не выполняет. Скоры
-(BANK_FRAUD_SCORE, *_MULE_SCORE) и AMOUNT_X_P95 (см. _ratio_below_one, _too_few_payments) здесь
-не проверяются."""
+"""Payment fact reasons: the code is issued only if at least one condition holds on a known
+value. An unknown value (None / NaN / CAT_MISSING) does not satisfy a condition. Scores
+(BANK_FRAUD_SCORE, *_MULE_SCORE) and AMOUNT_X_P95 (see _ratio_below_one, _too_few_payments) are
+not checked here."""
 
 
 INFORMATIVE_MISSING: dict[str, tuple[str, Callable[[object], bool]]] = {
     "minutes_since_payee_added": ("payee_is_new", _is),
     "days_since_first_payment_to_payee": ("payee_is_new", _is),
 }
-"""Пропуск, который сам по себе сигнал: {признак: (признак-факт, условие)}. Если значение признака
-неизвестно, а условие выполнено на известном значении признака-факта, вклад пропуска засчитывается
-в код признака. Пропуск minutes_since_payee_added (записи получателя нет) и
-days_since_first_payment_to_payee (не платил) объясняет NEW_PAYEE, только если получатель новый:
-payee_is_new = 1 — нет ни прошлого принятого платежа ему, ни устоявшейся записи (fs-1.3). Второй
-платёж на IBAN, набранный вручную (записи нет, но платили), — не новый: вклад пропуска отбрасывается.
-В остальных случаях вклад неизвестного значения отбрасывается."""
+"""A missing value that is itself a signal: {feature: (fact feature, condition)}. If the feature's
+value is unknown and the condition holds on a known value of the fact feature, the missing value's
+contribution counts towards the feature's code. Missing minutes_since_payee_added (no payee record)
+and days_since_first_payment_to_payee (never paid) explain NEW_PAYEE only if the payee is new:
+payee_is_new = 1 — neither a past accepted payment to them nor an established record (fs-1.3). A
+second payment to a manually typed IBAN (no record, but paid before) is not new: the missing value's
+contribution is dropped. In all other cases an unknown value's contribution is dropped."""
 
 MIN_PAYMENTS_FOR_USUAL_AMOUNT = 10
-"""Меньше исходящих за 180 дней (n_payments_180d) — «обычной суммы» клиента нет, сравнивать
-не с чем: AMOUNT_X_P95 не выдаётся."""
+"""Fewer outgoing payments in 180 days (n_payments_180d) than this: the customer has no "usual
+amount", nothing to compare with: AMOUNT_X_P95 is not issued."""
 
 
 def _missing_is_informative(name: str, features: FeatureVector) -> bool:
@@ -117,8 +117,8 @@ def _missing_is_informative(name: str, features: FeatureVector) -> bool:
 
 
 def _too_few_payments(features: FeatureVector | None) -> bool:
-    """n_payments_180d в векторе есть и неизвестен или меньше MIN_PAYMENTS_FOR_USUAL_AMOUNT.
-    Ключа нет (или нет вектора) — проверять нечем, AMOUNT_X_P95 не отсекается."""
+    """n_payments_180d is in the vector and is unknown or below MIN_PAYMENTS_FOR_USUAL_AMOUNT.
+    No key (or no vector): nothing to check, AMOUNT_X_P95 is not cut."""
     if features is None or "n_payments_180d" not in features:
         return False
     v = features["n_payments_180d"]
@@ -126,8 +126,8 @@ def _too_few_payments(features: FeatureVector | None) -> bool:
 
 
 def fact_holds(code: ReasonCode, features: FeatureVector | None) -> bool:
-    """Выполняется ли факт за кодом причины. Без вектора или без ни одного признака факта
-    в векторе — проверять нечем, причина не отсекается (вызов без значений признаков)."""
+    """Whether the fact behind a reason code holds. Without a vector or without any fact feature
+    in the vector: nothing to check, the reason is not cut (a call without feature values)."""
     conds = FACTS.get(code)
     if not conds or features is None:
         return True
@@ -156,14 +156,14 @@ def contributions_to_reasons(
             continue
         if (features is not None and name in features and _value_missing(features[name])
                 and not _missing_is_informative(name, features)):
-            continue  # значение неизвестно: вклад пропуска — не сигнал (кроме INFORMATIVE_MISSING)
+            continue  # value unknown: a missing value's contribution is not a signal (except INFORMATIVE_MISSING)
         sums[code] = sums.get(code, 0.0) + v
     if _ratio_below_one(features):
-        sums.pop(ReasonCode.AMOUNT_X_P95, None)  # сумма не больше обычной — такой причины нет
+        sums.pop(ReasonCode.AMOUNT_X_P95, None)  # amount not above usual — no such reason
     if _too_few_payments(features):
-        sums.pop(ReasonCode.AMOUNT_X_P95, None)  # истории почти нет — «обычной суммы» нет
-    # вклад SHAP — не факт: «получатель — криптобиржа» только если он действительно EMI/VASP и т. п.
-    # вес 0.00 после округления — не объяснение (INSTANT_PAYMENT 0.0 у SEPA_INSTANT)
+        sums.pop(ReasonCode.AMOUNT_X_P95, None)  # almost no history — no "usual amount"
+    # a SHAP contribution is not a fact: "payee is a crypto exchange" only if it really is EMI/VASP etc.
+    # a weight of 0.00 after rounding is not an explanation (INSTANT_PAYMENT 0.0 for SEPA_INSTANT)
     positive = [(code, s) for code, s in sums.items() if round(s, 2) > 0 and fact_holds(code, features)]
     positive.sort(key=lambda t: (-t[1], order[t[0]]))
     return [

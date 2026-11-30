@@ -1,15 +1,15 @@
-"""Уточнение fs-1.2 от 2026-11-29: смысл трёх признаков платежа.
+"""fs-1.2 refinement of 2026-11-29: the meaning of three payment features.
 
-* ``count_to_new_payees_24h`` — число разных новых получателей (IBAN) за SPLIT_HOURS, включая
-  текущего; два платежа одному новому получателю — один.
-* ``payee_amount_growth`` — только при PAYEE_GROWTH_MIN_PAYMENTS и более прошлых платежах
-  этому получателю за HISTORY_DAYS; иначе пусто.
-* ``payee_institution_type`` — запасной шаг по банку получателя (bank_code): все записи payees
-  этого банка, известные на t, одного типа из CRYPTO_INSTITUTIONS → этот тип.
+* ``count_to_new_payees_24h`` — the number of distinct new payees (IBAN) within SPLIT_HOURS, including
+  the current one; two payments to the same new payee count as one.
+* ``payee_amount_growth`` — only with PAYEE_GROWTH_MIN_PAYMENTS or more past payments
+  to this payee within HISTORY_DAYS; otherwise empty.
+* ``payee_institution_type`` — fallback step by the payee's bank (bank_code): if all payees records
+  of this bank known at t have one type from CRYPTO_INSTITUTIONS → that type.
 
-Каждый случай проверяется тремя расчётами: офлайн-таблица (пакетный SQL), онлайн-снимок
-Python (:mod:`ti.features.point`) и онлайн-снимок SQL на срезе; плюс эталонная формула SQL
-(``reference=True``) на всём датасете.
+Each case is checked by three computations: the offline table (batch SQL), the online Python snapshot
+(:mod:`ti.features.point`) and the online SQL snapshot on a slice; plus the reference SQL formula
+(``reference=True``) on the whole dataset.
 """
 
 from __future__ import annotations
@@ -42,20 +42,20 @@ from .conftest import DATASET, IBAN_KEY, request_from_upload, ts
 from .test_history_scaling import _assert_identical, _features
 from .test_point import FLAGS, diff_rows
 
-NEW_1 = "CY90002001280000000000009001"  # банк CY:002 (обычный банк)
+NEW_1 = "CY90002001280000000000009001"  # bank CY:002 (an ordinary bank)
 NEW_2 = "CY91002001280000000000009002"
-CRYPTO_NEW = "LT00325000000000009901"  # банк LT:32500: в образце все записи payees — CRYPTO_VASP
+CRYPTO_NEW = "LT00325000000000009901"  # bank LT:32500: in the fixture all payees records are CRYPTO_VASP
 CRYPTO_OTHER = "LT00325000000000009902"
-GROWTH_PAYEE = "CY35002001280000000000000203"  # получатель pmt_0003 (cust_r03, 420 €)
+GROWTH_PAYEE = "CY35002001280000000000000203"  # payee of pmt_0003 (cust_r03, 420 €)
 
-# (payment_id, шаблон, момент, IBAN, сумма)
+# (payment_id, template, moment, IBAN, amount)
 A_CASES = [
     ("a1", "pmt_0001", "2026-11-20 10:00", NEW_1, 420.0),
-    ("a2", "pmt_0001", "2026-11-20 10:01", NEW_1, 650.0),  # остаток тому же новому получателю
-    ("a3", "pmt_0001", "2026-11-20 10:02", NEW_2, 100.0),  # второй новый получатель
+    ("a2", "pmt_0001", "2026-11-20 10:01", NEW_1, 650.0),  # the remainder to the same new payee
+    ("a3", "pmt_0001", "2026-11-20 10:02", NEW_2, 100.0),  # a second new payee
 ]
 B_CASES = [
-    ("g1", "pmt_0003", "2026-10-01 12:00", GROWTH_PAYEE, 400.0),  # 1 прошлый платёж
+    ("g1", "pmt_0003", "2026-10-01 12:00", GROWTH_PAYEE, 400.0),  # 1 past payment
     ("g2", "pmt_0003", "2026-10-10 12:00", GROWTH_PAYEE, 500.0),  # 2
     ("g3", "pmt_0003", "2026-10-20 12:00", GROWTH_PAYEE, 900.0),  # 3: 900 / median(420, 400, 500)
 ]
@@ -64,7 +64,7 @@ C_CASES = [
     ("c2", "pmt_0005", "2026-11-26 12:00", CRYPTO_NEW, 300.0),
 ]
 CASES = A_CASES + B_CASES + C_CASES
-LATE_BANK_KNOWN = "2026-11-25 12:00"  # запись BANK в LT:32500, известная между c1 и c2
+LATE_BANK_KNOWN = "2026-11-25 12:00"  # a BANK record in LT:32500, known between c1 and c2
 
 
 def _add_payments(df: pd.DataFrame) -> pd.DataFrame:
@@ -84,7 +84,7 @@ def _add_payments(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def _add_late_bank_payee(df: pd.DataFrame) -> pd.DataFrame:
-    """Запись получателя другого клиента в LT:32500 с типом BANK, известная только с 25.11."""
+    """Another customer's payee record in LT:32500 with type BANK, known only from 25.11."""
     r = df[df.bank_code == "LT:32500"].iloc[0].copy()
     r["payee_id"] = "pay_late_bank"
     r["customer_id"] = "cust_r05"
@@ -103,8 +103,8 @@ def _request(pid: str):
 
 
 def _rows(ds: Path) -> dict[str, dict]:
-    """Офлайн-строка каждого добавленного платежа; заодно проверка: онлайн Python = онлайн SQL =
-    офлайн, и пакетный SQL = эталонная формула."""
+    """Offline row of each added payment; also checks online Python = online SQL =
+    offline, and batch SQL = reference formula."""
     df, *_ = compute_table(ds, SubjectType.PAYMENT)
     offline = df.set_index("payment_id")
     store = build_online_store(ds, iban_hash_key=IBAN_KEY)
@@ -142,38 +142,38 @@ def base(tmp_path_factory: pytest.TempPathFactory) -> dict[str, dict]:
 
 
 def test_count_to_new_payees_counts_distinct_payees(base: dict[str, dict]) -> None:
-    """Аванс 420 € и через минуту остаток 650 € тому же новому получателю: один получатель,
-    сумма — обе части. Третий платёж другому новому получателю — два."""
+    """An advance of 420 € and a minute later the remaining 650 € to the same new payee: one payee,
+    the amount is both parts. A third payment to another new payee makes two."""
     assert base["a1"]["count_to_new_payees_24h"] == 1.0
     assert base["a2"]["count_to_new_payees_24h"] == 1.0
-    assert base["a2"]["amount_to_new_payees_24h"] == pytest.approx(1070.0)  # сумма не менялась
+    assert base["a2"]["amount_to_new_payees_24h"] == pytest.approx(1070.0)  # the amount did not change
     assert base["a3"]["count_to_new_payees_24h"] == 2.0
     assert base["a3"]["amount_to_new_payees_24h"] == pytest.approx(1170.0)
 
 
 def test_payee_amount_growth_needs_min_payments(base: dict[str, dict]) -> None:
     assert PAYEE_GROWTH_MIN_PAYMENTS == 3
-    for pid in ("g1", "g2"):  # 1 и 2 прошлых платежа этому получателю
+    for pid in ("g1", "g2"):  # 1 and 2 past payments to this payee
         v = base[pid]["payee_amount_growth"]
         assert v is None or math.isnan(v), pid
     assert base["g3"]["payee_amount_growth"] == pytest.approx(900.0 / 420.0)
-    # a2: один прошлый платёж тому же получателю — роста нет (раньше было 650 / 420)
+    # a2: one past payment to the same payee, so no growth (previously 650 / 420)
     v = base["a2"]["payee_amount_growth"]
     assert v is None or math.isnan(v)
 
 
 def test_institution_type_from_crypto_bank(base: dict[str, dict]) -> None:
-    """Новый IBAN в банке, где все известные записи получателей — CRYPTO_VASP."""
+    """A new IBAN at a bank where all known payee records are CRYPTO_VASP."""
     for pid in ("c1", "c2"):
         assert base[pid]["payee_institution_type"] == "CRYPTO_VASP", pid
         assert base[pid]["fact_payee_institution_type"] == "CRYPTO_VASP", pid
-    # обычный банк (CY:002, все BANK) — шаг не срабатывает: как раньше
+    # an ordinary bank (CY:002, all BANK): the step does not fire, as before
     assert base["a1"]["payee_institution_type"] == "UNKNOWN"
 
 
 def test_institution_type_mixed_bank_and_point_in_time(dataset_copy: Callable[..., Path]) -> None:
-    """Запись BANK в том же банке, известная с 25.11: до этого момента она не учитывается
-    (c1 — CRYPTO_VASP), после — банк смешанный, шаг не срабатывает (c2 — UNKNOWN, как раньше)."""
+    """A BANK record at the same bank, known from 25.11: before that moment it is not counted
+    (c1 is CRYPTO_VASP); after it the bank is mixed and the step does not fire (c2 is UNKNOWN, as before)."""
     ds = dataset_copy({"payments": _add_payments, "payees": _add_late_bank_payee})
     rows = _rows(ds)
     assert rows["c1"]["payee_institution_type"] == "CRYPTO_VASP"
@@ -182,8 +182,8 @@ def test_institution_type_mixed_bank_and_point_in_time(dataset_copy: Callable[..
 
 
 def test_institution_type_bank_step_is_point_in_time_at_any_moment(dataset_copy: Callable[..., Path]) -> None:
-    """Онлайн-срез несёт только представителей банка (первая запись каждого типа); на моменты
-    вокруг known_at поздней записи Python = SQL и ответ меняется ровно на known_at."""
+    """The online slice carries only the bank's representatives (the first record of each type); at moments
+    around the late record's known_at, Python = SQL and the answer changes exactly at known_at."""
     ds = dataset_copy({"payments": _add_payments, "payees": _add_late_bank_payee})
     store = build_online_store(ds, iban_hash_key=IBAN_KEY)
     assert isinstance(store, InMemoryOnlineStore)

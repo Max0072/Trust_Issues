@@ -1,4 +1,4 @@
-"""`ti bootstrap` на каталоге загрузки образца, затем `ti decide`; мало данных — понятная ошибка."""
+"""`ti bootstrap` on the sample upload directory, then `ti decide`; too little data gives a clear error."""
 
 from __future__ import annotations
 
@@ -39,7 +39,7 @@ def test_bootstrap_blocked_without_force(tmp_path: Path) -> None:
     assert res["promoted"] is False and "approve refused" in res["stopped"] and "--force" in res["stopped"]
     assert active_release(paths.registry_path(root)).models is None
     assert all(not a["approved"] for a in res["approvals"])
-    # контрольные случаи: оценка, порог и итог по каждому
+    # control cases: score, threshold and outcome for each
     assert {c["case_id"] for c in res["control_cases"]} == {"maria_safe_account", "andreas_usual_supplier",
                                                              "andreas_new_iban"}
     for c in res["control_cases"]:
@@ -59,24 +59,24 @@ def test_bootstrap_force_then_decide(tmp_path: Path) -> None:
     rel = active_release(paths.registry_path(root))
     assert rel.models is not None and rel.decision_config_version == res["run"]["decision_config_version"]
 
-    # каталог загружен в оба контура: TRAINING — обучение, SERVING — история движка решений
+    # the directory is uploaded to both tracks: TRAINING for training, SERVING for the decision engine history
     assert "commit_serving" in res["timings_s"]
     purposes = {m.dataset_id: m.purpose for m in list_datasets(paths.datasets_root(root))}
     assert purposes[res["dataset_id"]] == DatasetPurpose.TRAINING
     assert purposes[res["serving_dataset_id"]] == DatasetPurpose.SERVING
     assert "both contours" in r.stderr and res["serving_dataset_id"] in r.stderr
-    # контрольные случаи посчитаны на истории каталога, ни один не пропущен
+    # control cases are computed on the directory's history, none is skipped
     assert {c["case_id"] for c in res["control_cases"]} == {"maria_safe_account", "andreas_usual_supplier",
                                                              "andreas_new_iban"}
     assert not any("skipped" in w for w in res["run"]["warnings"])
-    # решения по клиентам каталога — на их истории
+    # decisions for the directory's customers use their history
     s = Settings(data_root=root, iban_hash_key=KEY.encode())
     engine = DecisionEngine.from_registry(s)
     assert engine.status.history_empty is False and engine.status.history_customers > 0
     for case in read_control_cases(UPLOAD / "control_cases.json").cases:
         assert "customer" not in engine.store.snapshot(case.request).missing, case.case_id
 
-    # принудительное одобрение записано в реестр
+    # the forced approval is recorded in the registry
     state = load_state(paths.registry_path(root))
     for e in state.entries:
         rep = read_training_report(paths.model_package_dir(e.version, root))
@@ -86,7 +86,7 @@ def test_bootstrap_force_then_decide(tmp_path: Path) -> None:
     by_version = {e.version: e for e in state.entries}
     assert all(h.detail.startswith("FORCED") == bool(by_version[h.version].forced_approval) for h in approves)
 
-    # решение с причинами из командной строки
+    # a decision with reasons from the command line
     req = read_control_cases(UPLOAD / "control_cases.json").cases[0].request
     req_file = tmp_path / "req.json"
     req_file.write_text(req.model_dump_json(), encoding="utf-8")
@@ -101,7 +101,7 @@ def test_bootstrap_force_then_decide(tmp_path: Path) -> None:
 
 
 def test_decide_without_models_is_refused(tmp_path: Path) -> None:
-    """Без выпущенных моделей решения нет (режима «только правила» больше нет): код 1, причина в stderr."""
+    """No released models means no decision (there is no rules-only mode any more): exit code 1, reason in stderr."""
     req = read_control_cases(UPLOAD / "control_cases.json").cases[1].request
     req_file = tmp_path / "req.json"
     req_file.write_text(req.model_dump_json(), encoding="utf-8")
@@ -111,7 +111,7 @@ def test_decide_without_models_is_refused(tmp_path: Path) -> None:
 
 
 def test_train_with_one_class_fails_clearly(tmp_path: Path) -> None:
-    """Нет меток счетов → модель 3 обучить нельзя: запуск FAILED с понятной причиной, без трассировки."""
+    """No account labels → model 3 cannot be trained: the run is FAILED with a clear reason, no traceback."""
     src = tmp_path / "upload"
     shutil.copytree(UPLOAD, src)
     lab = pd.read_parquet(src / "labels.parquet")
@@ -129,14 +129,15 @@ def test_commit_rejected_prints_report(tmp_path: Path) -> None:
     src = tmp_path / "upload"
     shutil.copytree(UPLOAD, src)
     cust = pd.read_parquet(src / "customers.parquet")
-    pd.concat([cust, cust.iloc[:1]]).to_parquet(src / "customers.parquet", index=False)  # дубликат ключа
+    pd.concat([cust, cust.iloc[:1]]).to_parquet(src / "customers.parquet", index=False)  # duplicate key
     r = CliRunner().invoke(app, ["datasets", "commit", str(src), "--purpose", "training"], env=_env(tmp_path / "data"))
     assert r.exit_code == 1 and "REJECTED" in r.stdout and "rejected" in r.stderr
 
 
 def test_bootstrap_rerun_is_idempotent(tmp_path: Path) -> None:
-    """Повтор в том же TI_DATA_DIR (как подсказывает остановка: «повторите с --force») давал вторую копию
-    истории (ds_0003, ds_0004 и объединение ds_0005). Теперь версии те же; выпуск на них — ничего не делается."""
+    """A repeat in the same TI_DATA_DIR (as the stop message suggests: "repeat with --force") used to create a second
+    copy of the history (ds_0003, ds_0004 and the union ds_0005). Now the versions are the same; a release on them
+    already exists, so nothing is done."""
     root = tmp_path / "data"
     runner = CliRunner()
     first = runner.invoke(app, ["bootstrap", str(UPLOAD)], env=_env(root))
@@ -147,7 +148,7 @@ def test_bootstrap_rerun_is_idempotent(tmp_path: Path) -> None:
     r2 = _json(again.stdout)
     assert (r2["dataset_id"], r2["serving_dataset_id"]) == (r1["dataset_id"], r1["serving_dataset_id"])
     assert sorted(r2["reused"]) == sorted([r1["dataset_id"], r1["serving_dataset_id"]])
-    assert r2["promoted"] is True and r2["already_bootstrapped"] is False  # выпуска не было: обучение было
+    assert r2["promoted"] is True and r2["already_bootstrapped"] is False  # there was no release: training did happen
     assert "already uploaded" in again.stderr
     assert r2["service_mode"] == "SHADOW" and "SHADOW" in again.stderr
     ids = [m.dataset_id for m in list_datasets(paths.datasets_root(root))]

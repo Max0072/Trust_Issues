@@ -1,19 +1,19 @@
-"""Контрольные случаи перед сменой настроек решений (PUT/PATCH ``/v1/settings/decision-config``,
+"""Control cases before a change of the decision settings (PUT/PATCH ``/v1/settings/decision-config``,
 ``POST .../versions/{version}/activate``).
 
-Новая конфигурация прогоняется на контрольных случаях всех версий датасета с действующими моделями
-(CHAMPION) на истории движка (SERVING) — тем же :func:`ti.api.pipeline.run_control_cases`, что при обучении;
-для сравнения — и действующая конфигурация.
+The new configuration is run on the control cases of all dataset versions with the live models
+(CHAMPION) on the engine history (SERVING), using the same :func:`ti.api.pipeline.run_control_cases` as
+training; the live configuration is run too, for comparison.
 
-Правило — **регрессия**: смена отклоняется (409 ``control_cases_failed``), если случай, который на
-действующей конфигурации проходит, на новой не проходит. Случай, который не проходит и сейчас, смену не
-блокирует (иначе правка, которая его чинит по частям, тоже требовала бы force), он показывается в
-``still_failing``. Откат на версию, где случаи проходят, force не требует.
+The rule is **regression**: a change is rejected (409 ``control_cases_failed``) if a case that passes on
+the live configuration fails on the new one. A case that already fails now does not block the change
+(otherwise an edit that fixes it piece by piece would also need force); it is shown in
+``still_failing``. Rolling back to a version where the cases pass needs no force.
 
-Провести смену вопреки регрессии — ``force: true`` и непустая ``reason``: в событии реестра и аудита
-(``config`` / ``config_rollback``) detail ``FORCED control_cases: <случаи>; <reason>``.
-Нет CHAMPION, нет контрольных случаев или ни один клиент случаев не найден в истории — проверка
-пропускается (``status=skipped``) с предупреждением.
+To push a change through despite a regression: ``force: true`` and a non-empty ``reason``; the registry
+and audit event (``config`` / ``config_rollback``) gets detail ``FORCED control_cases: <cases>; <reason>``.
+No CHAMPION, no control cases, or none of the cases' clients found in the history: the check is
+skipped (``status=skipped``) with a warning.
 """
 
 from __future__ import annotations
@@ -30,7 +30,7 @@ log = logging.getLogger("ti.api.config_guard")
 
 RULE = "regression: blocks a case that passes on the active configuration and fails on the new one"
 PROPOSED = "proposed"
-"""Версия новой конфигурации в результатах, пока она не записана (PUT/PATCH)."""
+"""Version of the new configuration shown in the results while it is not yet written (PUT/PATCH)."""
 
 
 def _case_view(r: ControlCaseResult, before: ControlCaseResult | None) -> dict[str, Any]:
@@ -53,8 +53,8 @@ def _case_view(r: ControlCaseResult, before: ControlCaseResult | None) -> dict[s
 
 
 def check(s: pipeline.Settings, new: DecisionConfig, *, label: str | None = None) -> dict[str, Any]:
-    """Контрольные случаи на ``new`` (версия в результатах — ``label`` или ``new.version``) и на
-    действующей конфигурации с моделями CHAMPION. Ничего не пишет (журнал решений тоже)."""
+    """Control cases on ``new`` (version in the results: ``label`` or ``new.version``) and on the
+    live configuration with the CHAMPION models. Writes nothing (the decision journal included)."""
     rel = registry.active_release(pipeline._reg(s))
     active = pipeline.active_decision_config(s)
     out: dict[str, Any] = {"status": "skipped", "rule": RULE, "config_version": label or new.version,
@@ -92,8 +92,8 @@ def check(s: pipeline.Settings, new: DecisionConfig, *, label: str | None = None
 
 
 def enforce(result: dict[str, Any], *, force: bool, reason: str) -> str:
-    """Регрессия без ``force`` → ApiError 409 ``control_cases_failed`` с перечнем случаев.
-    ``force`` без ``reason`` → 422. Возвращает detail для события реестра/аудита ("" — не принудительно)."""
+    """Regression without ``force`` → ApiError 409 ``control_cases_failed`` listing the cases.
+    ``force`` without ``reason`` → 422. Returns the detail for the registry/audit event ("" = not forced)."""
     if force and not reason.strip():
         raise ApiError(422, "invalid_setting", "force requires reason: why change despite the control cases",
                        errors=[{"path": "reason", "message": "required with force", "allowed": None}])
@@ -117,7 +117,7 @@ def enforce(result: dict[str, Any], *, force: bool, reason: str) -> str:
 
 
 def relabel(result: dict[str, Any], version: str) -> dict[str, Any]:
-    """После записи: ``proposed`` → выданная версия."""
+    """After writing: ``proposed`` → the assigned version."""
     if result.get("config_version") == PROPOSED:
         result["config_version"] = version
         for c in result["cases"]:

@@ -1,18 +1,20 @@
-"""Признаки на момент события (DuckDB по Parquet версии датасета) и онлайн-снимки.
+"""Point-in-time features (DuckDB over the dataset version's Parquet) and online snapshots.
 
-Владеет: ``data/features/``. Определения признаков — по реестру ti.contracts.PAYMENT_FEATURES /
-ACCOUNT_FEATURES (имена, типы, порядок); смысл каждого признака — в FeatureSpec.description
-и docs/spec/models-and-features.md. Один и тот же код считает офлайн-таблицу и онлайн-снимок.
+Owns: ``data/features/``. Feature definitions follow the registry ti.contracts.PAYMENT_FEATURES /
+ACCOUNT_FEATURES (names, types, order); the meaning of each feature is in FeatureSpec.description
+and docs/spec/models-and-features.md. The same code computes the offline table and the online
+snapshot.
 
-Правила:
+Rules:
 
-* в расчёт идут только строки с ``known_at <= as_of`` (для платежа as_of = requested_at);
-  нарушения считаются в FeatureTableManifest.point_in_time_violations (должно быть 0);
-* признака нет в данных → NaN (bool/number) или null (category), не 0 и не заглушка;
-* текущий платёж в свою же историю не входит (кроме *_24h «включая текущий»);
-* payee_mule_score / sender_mule_score в build_feature_table — NaN: их подставляет attach_mule_scores.
+* only rows with ``known_at <= as_of`` are used (for a payment, as_of = requested_at);
+  violations are counted in FeatureTableManifest.point_in_time_violations (must be 0);
+* a feature missing from the data → NaN (bool/number) or null (category), not 0 and not a stub;
+* the current payment is not part of its own history (except *_24h "including the current one");
+* payee_mule_score / sender_mule_score in build_feature_table are NaN: attach_mule_scores fills
+  them in.
 
-Импортирует только ti.contracts.
+Imports only ti.contracts.
 """
 
 from __future__ import annotations
@@ -39,28 +41,29 @@ def build_feature_table(
     as_of: datetime | None = None,
     with_labels: bool = True,
 ) -> FeatureTableManifest:
-    """Посчитать таблицу признаков (артефакт 2) и записать в ``<out_root>/<ft_NNNN>/``.
+    """Compute a feature table (artifact 2) and write it to ``<out_root>/<ft_NNNN>/``.
 
-    PAYMENT: строка на каждый платёж из ``payments`` (as_of = requested_at). Колонки:
-    PAYMENT_KEY_COLUMNS, fact_columns() (факты PaymentFacts на момент платежа),
-    feature_names(PAYMENT), PAYMENT_LABEL_COLUMNS (если with_labels).
+    PAYMENT: one row per payment from ``payments`` (as_of = requested_at). Columns:
+    PAYMENT_KEY_COLUMNS, fact_columns() (PaymentFacts facts at payment time),
+    feature_names(PAYMENT), PAYMENT_LABEL_COLUMNS (if with_labels).
 
-    ACCOUNT: только счета BoC. При ``as_of=None`` — снимки на 00:00 UTC каждого дня периода
-    для каждого счёта, открытого к этому моменту (одна сетка для всех счетов); при заданном
-    ``as_of`` — одна строка на каждый счёт на этот момент (для онлайн-оценки моделью 3 слой
-    сборки передаёт ``mule_grid_moment(t)``: оценки онлайн и офлайн — по одной сетке).
-    point_in_time_violations — число строк выборки моментов, признаки которых меняются при
-    пересчёте только по строкам с known_at <= as_of (offline.count_pit_violations). Колонки: ACCOUNT_KEY_COLUMNS,
-    feature_names(ACCOUNT), ACCOUNT_LABEL_COLUMNS (если with_labels), ACCOUNT_SIGNAL_COLUMNS
-    (extra_columns: счётчик жалоб reported_fraud_count — не признак модели, только для mule.build_alerts).
+    ACCOUNT: BoC accounts only. With ``as_of=None``: snapshots at 00:00 UTC of every day of the
+    period for every account open by that moment (one grid for all accounts); with a given
+    ``as_of``: one row per account at that moment (for online scoring by model 3 the assembly
+    layer passes ``mule_grid_moment(t)``: online and offline scores use the same grid).
+    point_in_time_violations is the number of rows from a sample of moments whose features change
+    when recomputed only from rows with known_at <= as_of (offline.count_pit_violations).
+    Columns: ACCOUNT_KEY_COLUMNS, feature_names(ACCOUNT), ACCOUNT_LABEL_COLUMNS (if with_labels),
+    ACCOUNT_SIGNAL_COLUMNS (extra_columns: the complaint counter reported_fraud_count — not a
+    model feature, only for mule.build_alerts).
 
-    Метки: действующая на labels_cutoff (= period.to датасета) строка по субъекту
-    (ti.contracts.effective_labels). Для счёта выведенная метка MULE (label_derived=True) —
-    платёж с FRAUD на него или FRAUD_OTHER с него; из прямых и выведенных действует строка
-    с самым поздним known_at (прямая MULE остаётся прямой). label_known_at — момент, с которого
-    эта метка действует непрерывно до labels_cutoff.
+    Labels: the row per subject in effect at labels_cutoff (= the dataset's period.to)
+    (ti.contracts.effective_labels). For an account, the derived label MULE (label_derived=True)
+    is a payment with FRAUD to it or FRAUD_OTHER from it; among direct and derived labels the row
+    with the latest known_at is in effect (a direct MULE stays direct). label_known_at is the
+    moment from which this label has been in effect continuously up to labels_cutoff.
 
-    Пишет через ti.contracts.write_feature_table; feature_set_version = FEATURE_SET_VERSION.
+    Writes via ti.contracts.write_feature_table; feature_set_version = FEATURE_SET_VERSION.
     """
     return _offline.build_feature_table(dataset_dir, subject, out_root, as_of=as_of, with_labels=with_labels)
 
@@ -70,15 +73,15 @@ def attach_mule_scores(
     scored_account_table_dir: Path,
     out_root: Path,
 ) -> FeatureTableManifest:
-    """Подставить mule_score модели 3 в таблицу признаков платежей; записать новую таблицу.
+    """Fill model 3's mule_score into the payment feature table; write a new table.
 
-    ``scored_account_table_dir`` — таблица счетов с колонкой ``mule_score``
-    (training.mule_oof_scores для обучения, mule.score_accounts для работы).
-    payee_mule_score = максимум mule_score счёта ``payee_account_id`` среди снимков
-    с as_of в (payment.as_of - 24 ч, payment.as_of]; sender_mule_score — то же для
-    ``debtor_account_id``. Нет снимка → NaN. Онлайн то же правило применяет
-    InMemoryOnlineStore к истории оценок (load_mule_scores(scores, as_of)). Результат: та же схема, derived_from и
-    mule_scores_from заполнены, новый feature_table_id.
+    ``scored_account_table_dir`` is an account table with a ``mule_score`` column
+    (training.mule_oof_scores for training, mule.score_accounts for serving).
+    payee_mule_score = maximum mule_score of account ``payee_account_id`` over snapshots
+    with as_of in (payment.as_of - 24 h, payment.as_of]; sender_mule_score is the same for
+    ``debtor_account_id``. No snapshot → NaN. Online, InMemoryOnlineStore applies the same rule
+    to the score history (load_mule_scores(scores, as_of)). Result: the same schema, derived_from
+    and mule_scores_from filled in, a new feature_table_id.
     """
     return _offline.attach_mule_scores(payment_table_dir, scored_account_table_dir, out_root)
 
@@ -89,10 +92,11 @@ def build_online_store(
     iban_hash_key: bytes,
     as_of: datetime | None = None,
 ) -> OnlineStore:
-    """Построить онлайн-хранилище из версии датасета на момент ``as_of`` (None — конец данных).
+    """Build an online store from a dataset version at ``as_of`` (None: end of data).
 
-    Сессия запроса берётся из PaymentRequest.session; устройство — из devices по
-    (request.device_id, customer_id); нет записи → признаки устройства NaN, snapshot.missing непуст.
+    The request session is taken from PaymentRequest.session; the device from devices by
+    (request.device_id, customer_id); no record → device features are NaN, snapshot.missing is
+    non-empty.
     """
     return _online.build_online_store(dataset_dir, iban_hash_key=iban_hash_key, as_of=as_of)
 

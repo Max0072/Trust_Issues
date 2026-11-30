@@ -1,4 +1,4 @@
-"""Модели: список, одобрение, выпуск, откат."""
+"""Models: list, approval, release, rollback."""
 
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ router = APIRouter(tags=["training-models"])
 
 class ApproveRequest(BaseModel):
     force: bool = False
-    """Одобрить вопреки блокирующим провалам (проверки, контрольные случаи); пишется в реестр."""
+    """Approve despite blocking failures (checks, control cases); recorded in the registry."""
     reason: str = ""
     actor: str | None = None
 
@@ -50,7 +50,7 @@ def promote(version: str, svc: AdminSvc, body: ActorRequest | None = None) -> di
 
 @router.post("/v1/training/models/{version}/rollback")
 def rollback(version: str, svc: AdminSvc, body: ActorRequest | None = None) -> dict[str, Any]:
-    """``version`` — имя модели (fraud) или любая её версия (fraud-0003): откатывается CHAMPION этой модели."""
+    """``version`` is a model name (fraud) or any of its versions (fraud-0003): the CHAMPION of that model is rolled back."""
     name = version.rsplit("-", 1)[0] if MODEL_VERSION.match(version) else version
     try:
         model = ModelName(name)

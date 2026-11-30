@@ -1,4 +1,4 @@
-"""Метки: хранилище POST /v1/serving/labels, замена, созревание; актуальный датасет и события."""
+"""Labels: the POST /v1/serving/labels store, replacement, maturation; the current dataset and events."""
 
 from __future__ import annotations
 
@@ -60,7 +60,7 @@ def _unlabelled_payment() -> dict:
 
 
 # ---------------------------------------------------------------------------
-# Хранилище меток
+# Label store
 # ---------------------------------------------------------------------------
 
 
@@ -75,7 +75,7 @@ def test_append_labels_adds_new_files_only(roots: dict[str, Path]) -> None:
     assert (p1.name, p2.name) == ("labels_0001.parquet", "labels_0002.parquet")
     assert p1.read_bytes() == before
     assert read_labels(roots["labels"]) == [r1, r2]
-    # замена: действует строка с самым поздним known_at, на прошлую дату — прежняя
+    # replacement: the row with the latest known_at applies; as of an earlier date, the previous one
     eff = effective_labels(read_labels(roots["labels"]))
     assert eff[(SubjectType.PAYMENT, "pmt_0003")].label == "FALSE_CLAIM"
     assert effective_labels(read_labels(roots["labels"]), t + timedelta(days=3))[
@@ -91,7 +91,7 @@ def test_commit_includes_label_store(roots: dict[str, Path]) -> None:
     rows = _labels(roots, rep.dataset_id)
     assert len(rows) == 31 + 2
     eff = effective_labels(rows)
-    # поздняя жалоба заменила HONEST после созревания
+    # a late complaint replaced HONEST after maturation
     assert eff[(SubjectType.PAYMENT, "pmt_0001")].label == "FRAUD"
     assert eff[(SubjectType.PAYMENT, "pmt_0001")].source == LabelSource.CUSTOMER_COMPLAINT
     assert eff[(SubjectType.ACCOUNT, "acc_student_mule")].label == "MULE"
@@ -111,7 +111,7 @@ def test_store_label_for_unknown_subject_is_warned_and_skipped(roots: dict[str, 
 
 
 # ---------------------------------------------------------------------------
-# Созревание
+# Maturation
 # ---------------------------------------------------------------------------
 
 
@@ -129,7 +129,7 @@ def test_maturation_rules(roots: dict[str, Path]) -> None:
             r = matured[p["payment_id"]]
             assert r.label == PaymentLabel.HONEST and r.known_at == ripe and r.event_time == p["event_time"]
         else:
-            assert p["payment_id"] not in matured  # моложе окна → остаётся UNKNOWN (без строки)
+            assert p["payment_id"] not in matured  # younger than the window → stays UNKNOWN (no row)
 
 
 def test_maturation_window_parameter(roots: dict[str, Path]) -> None:
@@ -137,7 +137,7 @@ def test_maturation_window_parameter(roots: dict[str, Path]) -> None:
     long_ = _commit(UPLOAD, roots, maturation_days=365)
     n_short = sum(r.source == LabelSource.MATURATION for r in _labels(roots, short.dataset_id))
     n_long = sum(r.source == LabelSource.MATURATION for r in _labels(roots, long_.dataset_id))
-    assert n_short > 14 and n_long == 1  # 1 — строка MATURATION, присланная источником
+    assert n_short > 14 and n_long == 1  # 1 is the MATURATION row sent by the source
 
 
 def test_cancelled_payment_does_not_mature(src: Path, roots: dict[str, Path]) -> None:
@@ -156,11 +156,11 @@ def test_late_label_replaces_honest_backdated_label_blocks_it(roots: dict[str, P
         (p for p in _payments() if p["payment_id"] not in {r["subject_id"] for r in _upload_labels()}),
         key=lambda p: p["event_time"])[:2]
     datasets.append_labels(roots["labels"], [
-        # жалоба через 45 дней: HONEST после созревания остаётся в истории, FRAUD действует потом
+        # complaint after 45 days: HONEST after maturation stays in history, FRAUD applies afterwards
         LabelRow(subject_type=SubjectType.PAYMENT, subject_id=late["payment_id"], label="FRAUD",
                  event_time=late["event_time"], known_at=late["event_time"] + timedelta(days=45),
                  source=LabelSource.CUSTOMER_COMPLAINT),
-        # метка, известная внутри окна: HONEST не ставится
+        # a label known within the window: HONEST is not set
         LabelRow(subject_type=SubjectType.PAYMENT, subject_id=back["payment_id"], label="DISPUTE",
                  event_time=back["event_time"], known_at=back["event_time"] + timedelta(days=5),
                  source=LabelSource.ANALYST),
@@ -176,7 +176,7 @@ def test_late_label_replaces_honest_backdated_label_blocks_it(roots: dict[str, P
 
 
 # ---------------------------------------------------------------------------
-# Актуальный датасет и события
+# Current dataset and events
 # ---------------------------------------------------------------------------
 
 
@@ -192,7 +192,7 @@ def test_current_dataset_single_version_is_itself(roots: dict[str, Path]) -> Non
 def test_current_dataset_merges_labels_and_events(roots: dict[str, Path]) -> None:
     _commit(UPLOAD, roots)
     shutil.copytree(LABEL_STORE, roots["labels"])
-    # событие: новый платёж Марии + обновлённая строка существующего платежа + сирота
+    # event: a new payment by Maria + an updated row of an existing payment + an orphan
     pays = pq.read_table(UPLOAD / "payments.parquet")
     first = pays.slice(0, 1).to_pylist()[0]
     later = first["known_at"] + timedelta(days=60)
@@ -222,11 +222,11 @@ def test_current_dataset_merges_labels_and_events(roots: dict[str, Path]) -> Non
     assert eff[(SubjectType.PAYMENT, "pmt_0001")].label == "FRAUD"
     assert eff[(SubjectType.ACCOUNT, "acc_student_mule")].label == "MULE"
     assert read_dataset_manifest(d).control_cases_file == "control_cases.json"
-    # входы не менялись — та же версия
+    # inputs unchanged: same version
     again = datasets.current_dataset(roots["datasets"], labels_store_dir=roots["labels"],
                                      events_store_dir=roots["events"])
     assert again.dataset_id == m.dataset_id
-    # новая метка — новая версия, старая не меняется
+    # new label: new version, the old one is unchanged
     datasets.append_labels(roots["labels"], [LabelRow(
         subject_type=SubjectType.PAYMENT, subject_id="pmt_event_1", label="FRAUD", event_time=later,
         known_at=later + timedelta(days=1), source=LabelSource.ANALYST)])
@@ -239,7 +239,7 @@ def test_current_dataset_merges_labels_and_events(roots: dict[str, Path]) -> Non
 
 def test_current_dataset_unions_versions(src: Path, roots: dict[str, Path]) -> None:
     _commit(UPLOAD, roots)
-    # вторая версия: те же сущности, один клиент обновлён (более поздний known_at)
+    # second version: same entities, one customer updated (later known_at)
     t = pq.read_table(src / "customers.parquet")
     known = t.column("known_at").to_pylist()
     t = t.set_column(t.column_names.index("known_at"), "known_at",
@@ -267,8 +267,8 @@ def test_append_events_rejects_bad_batch(roots: dict[str, Path], tmp_path: Path)
 
 
 def test_label_files_applied_in_numeric_order(roots: dict[str, Path]) -> None:
-    """Ревью api №7: labels_10000 сортировался раньше labels_9999 — исправление FRAUD с тем же
-    known_at проигрывало старой метке HONEST."""
+    """API review #7: labels_10000 sorted before labels_9999, so a FRAUD correction with the same
+    known_at lost to the old HONEST label."""
     from ti.contracts import write_labels
 
     pay = _unlabelled_payment()
@@ -283,5 +283,5 @@ def test_label_files_applied_in_numeric_order(roots: dict[str, Path]) -> None:
     rep = _commit(UPLOAD, roots, labels_store_dir=roots["labels"])
     eff = effective_labels(_labels(roots, rep.dataset_id))
     assert eff[(SubjectType.PAYMENT, pay["payment_id"])].label == "FRAUD"
-    # новый файл после 10000 получает следующий номер
+    # a new file after 10000 gets the next number
     assert datasets.append_labels(roots["labels"], [LabelRow(label="FRAUD", **base)]).name == "labels_10001.parquet"

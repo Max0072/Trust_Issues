@@ -1,7 +1,7 @@
-"""Чистые метрики стенда: модели (бинарные, многоклассовая) и слой решений.
+"""Pure bench metrics: models (binary, multiclass) and the decision layer.
 
-Все функции принимают уже собранные массивы/таблицы и не знают о сервисе.
-Если посчитать нечего (нет строк, один класс) — значение None, а не 0.
+All functions take already assembled arrays/tables and know nothing about the service.
+If there is nothing to compute (no rows, a single class), the value is None, not 0.
 """
 
 from __future__ import annotations
@@ -13,17 +13,17 @@ import numpy as np
 import pandas as pd
 from sklearn.metrics import average_precision_score, roc_auc_score
 
-# Порядок действий по платежу (как PaymentAction.rank в ti.contracts).
+# Order of payment actions (as PaymentAction.rank in ti.contracts).
 ACTIONS = ["ALLOW", "WARN", "CHALLENGE", "COOLING_OFF", "HOLD"]
 RANK = {a: i for i, a in enumerate(ACTIONS)}
-INTERVENTION = RANK["CHALLENGE"]  # вмешательство — CHALLENGE и выше
-PROTECTED = RANK["COOLING_OFF"]  # защищён — COOLING_OFF и выше
+INTERVENTION = RANK["CHALLENGE"]  # intervention: CHALLENGE and above
+PROTECTED = RANK["COOLING_OFF"]  # protected: COOLING_OFF and above
 
 EPS = 1e-15
 
 
 def _f(x: Any) -> float | None:
-    """float или None (NaN/inf → None), чтобы JSON был честным."""
+    """float or None (NaN/inf → None), so that the JSON is honest."""
     if x is None:
         return None
     try:
@@ -38,12 +38,12 @@ def _share(num: float, den: float) -> float | None:
 
 
 # ---------------------------------------------------------------------------
-# Бинарная модель
+# Binary model
 # ---------------------------------------------------------------------------
 
 
 def calibration_bins(y: np.ndarray, p: np.ndarray, n_bins: int = 10) -> tuple[list[dict[str, Any]], float | None]:
-    """Корзины равной ширины по [0, 1] и ECE (взвешенное |средняя оценка − доля положительных|)."""
+    """Equal-width bins over [0, 1] and ECE (weighted |mean score − share of positives|)."""
     y = np.asarray(y, dtype=float)
     p = np.asarray(p, dtype=float)
     if len(y) == 0:
@@ -65,7 +65,7 @@ def calibration_bins(y: np.ndarray, p: np.ndarray, n_bins: int = 10) -> tuple[li
 
 
 def binary_metrics(y: Sequence[int] | np.ndarray, p: Sequence[float] | np.ndarray, n_bins: int = 10) -> dict[str, Any]:
-    """PR-AUC, ROC-AUC, log loss, Brier, ECE, таблица калибровки, базовая доля."""
+    """PR-AUC, ROC-AUC, log loss, Brier, ECE, calibration table, base rate."""
     y = np.asarray(y, dtype=int)
     p = np.asarray(p, dtype=float)
     n, pos = int(len(y)), int(y.sum()) if len(y) else 0
@@ -87,10 +87,10 @@ def binary_metrics(y: Sequence[int] | np.ndarray, p: Sequence[float] | np.ndarra
 
 
 def alert_recall(pos_scores: np.ndarray, neg_scores: np.ndarray, budget: float) -> dict[str, Any]:
-    """Recall положительных при пороге, на котором алерт получают не больше ``budget`` отрицательных.
+    """Recall of positives at the threshold at which no more than ``budget`` of negatives get an alert.
 
-    Порог — оценка (k+1)-го по величине отрицательного, k = floor(budget·n_neg); алерт — оценка
-    строго выше порога. Так доля отрицательных с алертом не превышает бюджет и при равных оценках.
+    The threshold is the score of the (k+1)-th largest negative, k = floor(budget·n_neg); an alert is a score
+    strictly above the threshold. This way the share of alerted negatives stays within budget even with tied scores.
     """
     pos = np.asarray(pos_scores, dtype=float)
     neg = np.sort(np.asarray(neg_scores, dtype=float))[::-1]
@@ -111,12 +111,12 @@ def alert_recall(pos_scores: np.ndarray, neg_scores: np.ndarray, budget: float) 
 
 
 # ---------------------------------------------------------------------------
-# Многоклассовая модель (тип схемы)
+# Multiclass model (scheme type)
 # ---------------------------------------------------------------------------
 
 
 def multiclass_metrics(true: Sequence[str], pred: Sequence[str], classes: Sequence[str]) -> dict[str, Any]:
-    """Точность и матрица ошибок (строки — правда, столбцы — предсказание)."""
+    """Accuracy and confusion matrix (rows are truth, columns are predictions)."""
     t = [str(x) for x in true]
     pr = [str(x) if x is not None else "NONE" for x in pred]
     n = len(t)
@@ -133,7 +133,7 @@ def multiclass_metrics(true: Sequence[str], pred: Sequence[str], classes: Sequen
 
 
 # ---------------------------------------------------------------------------
-# Слой решений (data-spec.md, «Как считаем метрики»)
+# Decision layer (data-spec.md, "How we compute metrics")
 # ---------------------------------------------------------------------------
 
 
@@ -144,7 +144,7 @@ def action_shares(actions: pd.Series) -> dict[str, Any]:
 
 
 def _fraud_block(fr: pd.DataFrame) -> dict[str, Any]:
-    """Recall по сумме, по платежам и по случаям для мошеннических платежей ``fr``."""
+    """Recall by amount, by payments and by cases for the fraudulent payments ``fr``."""
     if fr.empty:
         return {"payments": 0, "status": "no data", "reason": "no labelled fraud payments"}
     rank = fr["rank"]
@@ -167,7 +167,8 @@ def _fraud_block(fr: pd.DataFrame) -> dict[str, Any]:
 
 
 def _honest_block(ho: pd.DataFrame) -> dict[str, Any]:
-    """Трение у честных: доля платежей с вмешательством / на паузе / WARN, доля клиентов с вмешательством."""
+    """Friction for honest payments: share of payments with intervention / paused / WARN, share of customers with
+    intervention."""
     if ho.empty:
         return {"payments": 0, "status": "no data", "reason": "no labelled honest payments"}
     rank = ho["rank"]
@@ -184,10 +185,10 @@ def _honest_block(ho: pd.DataFrame) -> dict[str, Any]:
 
 
 def decision_metrics(df: pd.DataFrame) -> dict[str, Any]:
-    """Метрики слоя решений.
+    """Decision layer metrics.
 
     ``df``: payment_id, customer_id, requested_at, decision (str), amount_eur, cls
-    ('fraud' | 'honest' | другое — в recall и FPR не входит), scheme, case_id,
+    ('fraud' | 'honest' | anything else, which is excluded from recall and FPR), scheme, case_id,
     vulnerable (bool | None), customer_type.
     """
     df = df.copy()
@@ -202,7 +203,7 @@ def decision_metrics(df: pd.DataFrame) -> dict[str, Any]:
         "fraud_by_scheme": {str(s): _fraud_block(g) for s, g in fr.groupby(fr["scheme"].fillna("UNKNOWN"))},
         "honest": _honest_block(ho),
     }
-    vul = ho[ho["vulnerable"] == True]  # noqa: E712 - None → не уязвим и не «нет»
+    vul = ho[ho["vulnerable"] == True]  # noqa: E712 - None → neither vulnerable nor "no"
     out["honest_vulnerable"] = _honest_block(vul) if len(vul) else {
         "payments": 0, "status": "no data", "reason": "no honest payments from vulnerable customers (70+ / ENHANCED)"}
     out["honest_by_customer_type"] = {str(t): _honest_block(g) for t, g in ho.groupby(ho["customer_type"].fillna("UNKNOWN"))}

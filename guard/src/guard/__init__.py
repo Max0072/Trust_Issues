@@ -1,1 +1,1 @@
-"""guard — второй сервис Trust Issues: применение решений ядра (docs/BUILD-2.md, «Второй сервис guard/»)."""
+"""guard — the second Trust Issues service: enforces the core's decisions (docs/BUILD-2.md, "Second service guard/")."""

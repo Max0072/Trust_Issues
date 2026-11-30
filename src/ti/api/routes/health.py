@@ -1,11 +1,11 @@
-"""GET /healthz (живость, всегда 200) и GET /readyz (готовность: принимаются ли решения).
+"""GET /healthz (liveness, always 200) and GET /readyz (readiness: whether decisions are accepted).
 
-Решения принимаются, только когда загружены выпущенные модели (CHAMPION). Нет их — сервис жив и
-работает (загрузка данных, метки, обучение, одобрение, выпуск, настройки, чтение, аудит), но
-``POST /v1/serving/decisions`` и ``/answers`` отвечают 503 ``not_ready`` с причиной.
+Decisions are accepted only when released models (CHAMPION) are loaded. Without them the service is alive and
+works (data upload, labels, training, approval, release, settings, reads, audit), but
+``POST /v1/serving/decisions`` and ``/answers`` respond 503 ``not_ready`` with the reason.
 
-Пока при старте идёт инициализация истории клиентов из базы банка (``sources_bank``), ``/readyz`` — 503
-с причиной «история клиентов ещё не загружена»; ``history_init`` в обоих ответах — её ход и итог.
+While customer history is being initialised from the bank database at startup (``sources_bank``), ``/readyz`` returns 503
+with the reason "customer history not loaded yet"; ``history_init`` in both responses shows its progress and result.
 """
 
 from __future__ import annotations
@@ -29,16 +29,16 @@ def _readiness(svc: Service) -> tuple[bool, NotReady | None]:
 
 
 def _history_init(request: Request) -> dict[str, Any] | None:
-    """Ход инициализации истории клиентов из базы банка в этом процессе (None — не запускалась)."""
+    """Progress of customer history initialisation from the bank database in this process (None — not started)."""
     st = getattr(request.app.state, "bank_init", None)
     return {"status": st.status, "error": st.error} if st is not None and st.status else None
 
 
 @router.get("/healthz")
 def healthz(request: Request, x_api_key: Annotated[str | None, Header(alias="X-API-Key")] = None) -> dict[str, Any]:
-    """Проверка живости (для оркестратора контейнеров): всегда 200. ``ready`` — принимаются ли решения, ``reason`` — почему нет
-    (коротко). С любым ключом (или когда авторизация отключена) — подробности: текст ошибки загрузки
-    ``reason_detail``, версии, датасет, ``mule_scores_as_of``, режим сервиса ``service_mode``."""
+    """Liveness check (for the container orchestrator): always 200. ``ready`` says whether decisions are accepted, ``reason`` why not
+    (briefly). With any key (or when auth is disabled) details are included: the load error text
+    ``reason_detail``, versions, dataset, ``mule_scores_as_of``, service mode ``service_mode``."""
     svc: Service | None = getattr(request.app.state, "service", None)
     if svc is None:
         return {"status": "starting", "ready": False, "reason": "service is starting"}
@@ -69,7 +69,7 @@ def healthz(request: Request, x_api_key: Annotated[str | None, Header(alias="X-A
 
 @router.get("/readyz")
 def readyz(request: Request) -> JSONResponse:
-    """Готовность: 200 — решения принимаются, 503 — нет (``reason``). Без ключа и без подробностей."""
+    """Readiness: 200 — decisions are accepted, 503 — not (``reason``). No key required and no details."""
     svc: Service | None = getattr(request.app.state, "service", None)
     if svc is None:
         return JSONResponse(status_code=503, content={"ready": False, "error": "not_ready",

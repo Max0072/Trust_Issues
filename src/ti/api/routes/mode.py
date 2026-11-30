@@ -1,4 +1,4 @@
-"""Режим сервиса SHADOW / LIVE: GET /v1/settings/mode (чтение), PUT /v1/settings/mode (администратор)."""
+"""Service mode SHADOW / LIVE: GET /v1/settings/mode (read), PUT /v1/settings/mode (admin)."""
 
 from __future__ import annotations
 
@@ -36,15 +36,15 @@ def _view(svc: Service) -> dict[str, Any]:
 
 @router.get("/v1/settings/mode")
 def get_mode(svc: ReadSvc) -> dict[str, Any]:
-    """Режим сервиса. Итоговый режим решения — SHADOW, если SHADOW указан здесь, в конфигурации
-    решений или в запросе."""
+    """Service mode. The effective mode of a decision is SHADOW if SHADOW is set here, in the decision
+    configuration or in the request."""
     return _view(svc)
 
 
 @router.put("/v1/settings/mode")
 def put_mode(body: ModeRequest, svc: AdminSvc,
              x_actor: Annotated[str | None, Header(alias="X-Actor")] = None) -> dict[str, Any]:
-    """LIVE без выпущенных моделей (CHAMPION) или пока они не загружены → 409 с причиной."""
+    """LIVE without released models (CHAMPION), or while they are not loaded yet → 409 with the reason."""
     svc.set_mode(body.mode, actor=actor(body.actor or x_actor), reason=body.reason)
     return _view(svc)
 

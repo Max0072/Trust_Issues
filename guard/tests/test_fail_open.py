@@ -1,7 +1,7 @@
-"""Fail-open: ядро не дало решения → платёж пропускается без проверки (GUARD_FAIL_MODE=open).
+"""Fail-open: the core gave no decision → the payment passes unscreened (GUARD_FAIL_MODE=open).
 
-Что пропускается: ядро недоступно (сеть, 5xx), 503 not_ready, таймаут. Что нет: 4xx ядра (ошибка
-запроса или ключа), режим closed, уже остановленные платежи (их правила и сроки не ослабляются).
+What passes: core unavailable (network, 5xx), 503 not_ready, timeout. What does not: core 4xx (bad request
+or key), closed mode, payments already stopped (their rules and deadlines are not loosened).
 """
 
 from __future__ import annotations
@@ -33,7 +33,7 @@ def closed(store: FileStore, core: FakeCore, clock: FakeClock) -> Iterator[TestC
         yield c
 
 
-# --- 1. пропуск без проверки -----------------------------------------------------------------
+# --- 1. passing unscreened -----------------------------------------------------------------
 
 
 @pytest.mark.parametrize("reason", ["core_unavailable", "core_not_ready", "core_timeout"])
@@ -46,7 +46,7 @@ def test_core_failure_passes_unscreened(client: TestClient, core: FakeCore, stor
     assert v["status"] == "PASSED_UNSCREENED" and v["passes"] is True and v["unscreened_reason"] == reason
     assert v["decision"] is None and v["decision_id"] is None and v["applied_action"] is None
     assert v["show"]["warning"] is False and v["case_ids"] == []
-    # запись guard: кто, сколько, кому — без открытого IBAN; кейса нет; журнал guard
+    # guard record: who, how much, to whom — no plain IBAN; no case; guard log
     u = store.get_unscreened("pay_1")
     assert u is not None and (u.customer_id, u.debtor_account_id, u.amount, u.creditor_name) == \
         ("cust_maria", "acc_maria_cur", 48000.0, "Student Mule")
@@ -62,7 +62,7 @@ def test_core_failure_passes_unscreened(client: TestClient, core: FakeCore, stor
 def test_unscreened_repeat_and_reads(client: TestClient, core: FakeCore) -> None:
     core.available = False
     a = client.post("/v1/payments", json=request_body(), headers=BANK).json()
-    core.available = True  # ядро вернулось: уже пропущенный платёж не перерешается
+    core.available = True  # the core is back: an already passed payment is not re-decided
     b = client.post("/v1/payments", json=request_body(), headers=BANK).json()
     assert b["status"] == "PASSED_UNSCREENED" and b["passes"] is True
     assert not any(c[0] == "decide" for c in core.calls)
@@ -76,7 +76,7 @@ def test_unscreened_repeat_and_reads(client: TestClient, core: FakeCore) -> None
 
 def test_core_4xx_is_not_passed(client: TestClient, core: FakeCore, store: FileStore,
                                 monkeypatch: pytest.MonkeyPatch) -> None:
-    """Ошибка запроса банка или ключа (4xx ядра) — ошибка настройки: ответ ошибкой, без пропуска."""
+    """A bad bank request or key (core 4xx) is a configuration error: answered with an error, not passed."""
     for status in (400, 401, 403, 422):
         def rejected(req: PaymentRequest, status: int = status) -> None:
             raise CoreRejected(f"core rejected POST /v1/serving/decisions: HTTP {status}", status)
@@ -103,7 +103,7 @@ def test_fail_mode_and_timeout_from_env(monkeypatch: pytest.MonkeyPatch) -> None
     monkeypatch.delenv("GUARD_FAIL_MODE", raising=False)
     monkeypatch.delenv("GUARD_CORE_TIMEOUT_S", raising=False)
     s = GuardSettings.from_env()
-    # по умолчанию 5 с: ядру хватает на решение, а банк ждёт guard дольше
+    # 5 s by default: enough for the core to decide, while the bank waits for guard longer
     assert s.fail_mode == FailMode.OPEN and s.core_timeout_s == 5.0 and s.core_timeout_s < 10
     monkeypatch.setenv("GUARD_FAIL_MODE", "Closed")
     assert GuardSettings.from_env().fail_mode == FailMode.CLOSED
@@ -137,7 +137,7 @@ def test_http_client_reasons() -> None:
         assert e.value.reason == reason
 
 
-# --- 3. остановленные платежи не ослабляются ---------------------------------------------------
+# --- 3. stopped payments are not loosened ---------------------------------------------------
 
 
 @pytest.mark.parametrize("action", [PA.CHALLENGE, PA.COOLING_OFF, PA.HOLD])
@@ -148,7 +148,7 @@ def test_stopped_payment_stays_stopped_when_core_down(client: TestClient, core: 
     assert v0["passes"] is False
     core.available = False
 
-    # повтор того же платежа — сохранённое состояние, не пропуск
+    # a repeat of the same payment — the stored state, not a pass
     again = client.post("/v1/payments", json=request_body(), headers=BANK).json()
     assert again["status"] == v0["status"] and again["passes"] is False
     if action == PA.CHALLENGE:
@@ -162,7 +162,7 @@ def test_stopped_payment_stays_stopped_when_core_down(client: TestClient, core: 
     assert store.get_unscreened("pay_1") is None
     assert client.get("/healthz").json()["unscreened_since_start"] == 0
 
-    # сроки действуют как раньше: CHALLENGE без ответа истекает, пауза кончается по своему сроку
+    # deadlines apply as before: an unanswered CHALLENGE expires, the pause ends on its own schedule
     if action == PA.CHALLENGE:
         clock.advance(minutes=31)
         assert client.get("/v1/payments/pay_1", headers=BANK).json()["status"] == "EXPIRED"
@@ -178,12 +178,12 @@ def test_stopped_payment_stays_stopped_when_core_down(client: TestClient, core: 
         assert client.get("/v1/payments/pay_1", headers=BANK).json()["status"] == "HOLD"
 
 
-# --- 4. исход пропущенного платежа ---------------------------------------------------------------
+# --- 4. outcome of an unscreened payment ---------------------------------------------------------------
 
 
 @pytest.mark.parametrize("reason", ["core_unavailable", "core_not_ready"])
 def test_outcome_not_sent_when_core_never_saw_payment(client: TestClient, core: FakeCore, reason: str) -> None:
-    """Ядро платежа не видело: исход не шлётся ни сразу, ни потом; не ошибка и не «недоставлено»."""
+    """The core never saw the payment: the outcome is sent neither now nor later; not an error and not "undelivered"."""
     core.available, core.down_reason = False, reason
     v = client.post("/v1/payments", json=request_body(), headers=BANK).json()
     assert v["outcome_not_sent"] == NOT_SENT_NEVER_SAW and v["undelivered"] == [] and v["outcome_error"] is None
@@ -200,7 +200,7 @@ def test_outcome_not_sent_when_core_never_saw_payment(client: TestClient, core: 
 
 
 def test_legacy_record_never_saw_is_not_sent(client: TestClient, core: FakeCore, store: FileStore) -> None:
-    """Запись core_unavailable до правки (исход ждал досылки) — помечается «не шлётся» без вызова ядра."""
+    """A pre-fix core_unavailable record (outcome awaiting redelivery) is marked "not sent" without calling the core."""
     from guard.contracts import UnscreenedPayment
     from helpers import T0
 
@@ -213,14 +213,14 @@ def test_legacy_record_never_saw_is_not_sent(client: TestClient, core: FakeCore,
 
 
 def test_outcome_after_timeout_delivered_when_core_decided(client: TestClient, core: FakeCore) -> None:
-    """Таймаут: ядро могло успеть решить — исход шлётся позже и доходит."""
+    """Timeout: the core may have decided in time — the outcome is sent later and gets through."""
     core.available, core.down_reason = False, "core_timeout"
     v = client.post("/v1/payments", json=request_body(), headers=BANK).json()
-    assert not any(c[0] == "outcome" for c in core.calls)  # банк уже ждал: не в том же запросе
+    assert not any(c[0] == "outcome" for c in core.calls)  # the bank already waited: not in the same request
     assert v["outcome_reported"] is False and v["undelivered"][0]["what"] == "outcome"
     assert client.get("/v1/payments/unscreened", headers=OP).json()["items"][0]["undelivered"] is True
     core.available = True
-    core.decided["pay_1"] = make_decision("pay_1", PA.ALLOW)  # ядро решило, но guard ответа не дождался
+    core.decided["pay_1"] = make_decision("pay_1", PA.ALLOW)  # the core decided, but guard did not wait for the answer
     v = client.get("/v1/payments/pay_1", headers=BANK).json()
     assert v["outcome_reported"] is True and v["undelivered"] == [] and v["outcome_not_sent"] is None
     assert [(p, o) for p, o, _ in core.outcomes] == [("pay_1", "EXECUTED")]
@@ -229,7 +229,7 @@ def test_outcome_after_timeout_delivered_when_core_decided(client: TestClient, c
 
 
 def test_outcome_after_timeout_404_is_no_decision(client: TestClient, core: FakeCore) -> None:
-    """Таймаут, а у ядра решения нет (404): исход не шлётся, это не отказ ядра — без core_rejected и повтора."""
+    """Timeout and the core has no decision (404): no outcome sent; not a core rejection: no core_rejected, no retry."""
     core.available, core.down_reason = False, "core_timeout"
     client.post("/v1/payments", json=request_body(), headers=BANK)
     core.available = True
@@ -255,7 +255,7 @@ def test_outcome_retried_by_expire_due(client: TestClient, core: FakeCore) -> No
 
 
 def test_outcome_rejected_by_core(client: TestClient, core: FakeCore) -> None:
-    """Другой 4xx (не 404) после таймаута — отказ ядра: outcome_rejected и core_rejected, без повтора."""
+    """Another 4xx (not 404) after a timeout is a core rejection: outcome_rejected and core_rejected, no retry."""
     core.available, core.down_reason = False, "core_timeout"
     client.post("/v1/payments", json=request_body(), headers=BANK)
     core.available, core.outcome_rejects = True, True
@@ -265,10 +265,10 @@ def test_outcome_rejected_by_core(client: TestClient, core: FakeCore) -> None:
     log = client.get("/v1/operator-log", headers=OP).json()["items"]
     assert [e["action"] for e in log] == ["unscreened", "core_rejected"]
     client.get("/v1/payments/pay_1", headers=BANK)
-    assert sum(1 for c in core.calls if c[0] == "outcome") == 1  # без повтора
+    assert sum(1 for c in core.calls if c[0] == "outcome") == 1  # no retry
 
 
-# --- 5. видимость для оператора ------------------------------------------------------------------
+# --- 5. visibility for the operator ------------------------------------------------------------------
 
 
 def test_operator_list_counter_and_healthz(client: TestClient, core: FakeCore, clock: FakeClock) -> None:
@@ -286,8 +286,8 @@ def test_operator_list_counter_and_healthz(client: TestClient, core: FakeCore, c
 
     assert client.get("/v1/payments/unscreened", headers=BANK).status_code == 401
     page = client.get("/v1/payments/unscreened?limit=2", headers=OP).json()
-    assert (page["total"], page["since_start"], page["undelivered"]) == (3, 3, 0)  # ядро их не видело
-    assert [i["payment_id"] for i in page["items"]] == ["pay_2", "pay_1"]  # новые первыми
+    assert (page["total"], page["since_start"], page["undelivered"]) == (3, 3, 0)  # the core never saw them
+    assert [i["payment_id"] for i in page["items"]] == ["pay_2", "pay_1"]  # newest first
     item = page["items"][0]
     assert item["unscreened_reason"] == "core_unavailable" and item["creditor_name"] == "Student Mule"
     assert IBAN not in str(page)
@@ -327,24 +327,24 @@ def test_storage_unscreened(tmp_path: Path) -> None:
     assert s.undelivered_unscreened() == [] and s.list_unscreened(0, 10).total == 1
 
 
-# --- 6. проба ядра из /healthz: баннер оператора без платежей ------------------------------------
+# --- 6. core probe from /healthz: operator banner without payments ------------------------------------
 
 
 def test_healthz_probe_follows_core_without_payments(store: FileStore, core: FakeCore, clock: FakeClock) -> None:
-    """Ядро упало / не готово / поднялось — /healthz guard видит это сам, в пределах PROBE_TTL_S."""
+    """Core down / not ready / back up — guard's /healthz sees it on its own, within PROBE_TTL_S."""
     probes = lambda: sum(1 for c in core.calls if c[0] == "probe")  # noqa: E731
     with _app(store, core, clock, FailMode.OPEN, probe=True) as c:
         assert c.get("/healthz").json()["core_link"]["state"] == "ok"
         core.available = False
-        assert c.get("/healthz").json()["core_link"]["state"] == "ok"  # кэш: ядро не дёргается чаще
+        assert c.get("/healthz").json()["core_link"]["state"] == "ok"  # cached: the core is not polled more often
         assert probes() == 1
         clock.advance(seconds=PROBE_TTL_S)
         link = c.get("/healthz").json()["core_link"]
         assert link["state"] == "core_unavailable" and link["since"] is not None and probes() == 2
-        core.down_reason = "core_not_ready"  # ядро поднялось без моделей
+        core.down_reason = "core_not_ready"  # the core came up without models
         clock.advance(seconds=PROBE_TTL_S)
         assert c.get("/healthz").json()["core_link"]["state"] == "core_not_ready"
-        core.available = True  # модели выпущены: /readyz 200 снимает core_not_ready
+        core.available = True  # models released: /readyz 200 clears core_not_ready
         clock.advance(seconds=PROBE_TTL_S)
         assert c.get("/healthz").json()["core_link"]["state"] == "ok"
         assert c.get("/v1/payments/unscreened", headers=OP).json()["total"] == 0
@@ -353,7 +353,7 @@ def test_healthz_probe_follows_core_without_payments(store: FileStore, core: Fak
 def test_healthz_probe_does_not_wait_for_running_probe(store: FileStore, core: FakeCore, clock: FakeClock) -> None:
     with _app(store, core, clock, FailMode.OPEN, probe=True) as c:
         svc = c.app.state.service
-        with svc._probe_lock:  # проба уже идёт в другом потоке
+        with svc._probe_lock:  # a probe is already running in another thread
             assert c.get("/healthz").json()["core_link"]["state"] == "unknown"
         assert not any(x[0] == "probe" for x in core.calls)
 

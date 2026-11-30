@@ -63,7 +63,7 @@
       "type": "string"
     },
     "LoggedPaymentRequest": {
-      "description": "PaymentRequest в журнале решений: открытого IBAN нет (data-spec: в хранилище только iban_hash).\n\n``creditor_iban`` = None, вместо него хеш ``hash_iban`` и производные (страна, код банка).\nСтарые записи журнала с открытым IBAN читаются (поле осталось необязательным).\nСтроится :func:`ti.contracts.redact_payment_request`.",
+      "description": "PaymentRequest as stored in the decision log: no plain IBAN (data-spec: only iban_hash is stored).\n\n``creditor_iban`` = None; instead, the ``hash_iban`` hash and derived values (country, bank code).\nOlder log records with a plain IBAN are still readable (the field remains optional).\nBuilt by :func:`ti.contracts.redact_payment_request`.",
       "properties": {
         "payment_id": {
           "title": "Payment Id",
@@ -304,7 +304,7 @@
       "type": "object"
     },
     "PaymentAction": {
-      "description": "Решение по платежу. Порядок: ALLOW < WARN < CHALLENGE < COOLING_OFF < HOLD.",
+      "description": "Decision on a payment. Order: ALLOW < WARN < CHALLENGE < COOLING_OFF < HOLD.",
       "enum": [
         "ALLOW",
         "WARN",
@@ -327,7 +327,7 @@
       "type": "string"
     },
     "SessionInfo": {
-      "description": "PaymentRequest.session (data-spec.md, Session + поля для ML-моделей). null = неизвестно.",
+      "description": "The online banking session of the payment (data-spec.md, Session plus fields for the ML models). null means unknown.",
       "properties": {
         "session_id": {
           "title": "Session Id",

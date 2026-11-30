@@ -2,7 +2,7 @@
   "$defs": {
     "Action": {
       "additionalProperties": false,
-      "description": "Decision.action: что показать клиенту.",
+      "description": "What to show the customer (Decision.action).",
       "properties": {
         "type": {
           "$ref": "#/$defs/PaymentAction"
@@ -51,7 +51,7 @@
     },
     "ClientQuestion": {
       "additionalProperties": false,
-      "description": "Вопрос сценария для клиента в ответе /v1/serving/decisions: текст и коды вариантов ответа.\nПометки «тревожный ответ» здесь нет: её знает только ядро (DecisionConfig.challenge).",
+      "description": "A flow question for the customer in the /v1/serving/decisions response: the text and the answer option codes.\nThe \"alarming answer\" flag is not included: only the core knows it (DecisionConfig.challenge).",
       "properties": {
         "question_id": {
           "title": "Question Id",
@@ -102,7 +102,7 @@
       "type": "string"
     },
     "OverrideCode": {
-      "description": "Какое правило на фактах слоя решений изменило решение по порогам (поле Decision.override).",
+      "description": "Which fact-based decision layer rule changed the threshold decision (the Decision.override field).",
       "enum": [
         "OWN_ACCOUNT",
         "MATERIALITY_CAP",
@@ -115,7 +115,7 @@
       "type": "string"
     },
     "PaymentAction": {
-      "description": "Решение по платежу. Порядок: ALLOW < WARN < CHALLENGE < COOLING_OFF < HOLD.",
+      "description": "Decision on a payment. Order: ALLOW < WARN < CHALLENGE < COOLING_OFF < HOLD.",
       "enum": [
         "ALLOW",
         "WARN",
@@ -128,7 +128,7 @@
     },
     "Reason": {
       "additionalProperties": false,
-      "description": "Причина решения: код из справочника, вклад TreeSHAP (или 1.0 для правила), текст.",
+      "description": "A reason for the decision: code from the reason catalogue, TreeSHAP contribution (or 1.0 for a rule), text.",
       "properties": {
         "code": {
           "$ref": "#/$defs/ReasonCode"
@@ -191,7 +191,7 @@
       "type": "string"
     },
     "ScamTypeGuess": {
-      "description": "Поле Decision.scam_type_guess: классы модели 2 плюс UNKNOWN (модель 2 не вызывалась).",
+      "description": "The Decision.scam_type_guess field: the classes of model 2 plus UNKNOWN (model 2 was not called).",
       "enum": [
         "SAFE_ACCOUNT",
         "INVESTMENT",
@@ -206,7 +206,7 @@
     }
   },
   "additionalProperties": false,
-  "description": "Ответ POST /v1/serving/decisions и /answers: :class:`Decision` плюс пояснение, когда ``decision`` и\n``applied_action`` расходятся. Пояснение есть только в ответе (в журнал не пишется).",
+  "description": "Response of POST /v1/serving/decisions and /answers: :class:`Decision` plus a note when ``decision`` and\n``applied_action`` differ. The note is only in the response (it is not written to the log).",
   "properties": {
     "decision_id": {
       "title": "Decision Id",

@@ -1,4 +1,4 @@
-# В образ попадают только pyproject.toml, uv.lock, README.md, src/, contracts/
+# Only pyproject.toml, uv.lock, README.md, src/, contracts/ go into the image
 data/
 dryrun*
 datalab/

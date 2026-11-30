@@ -1,9 +1,9 @@
-"""PSI (population stability index) для числовых и категориальных признаков.
+"""PSI (population stability index) for numeric and categorical features.
 
-PSI = Σ (a_i − e_i) · ln(a_i / e_i) по корзинам; e — доли эталона (обучение), a — доли недавних
-данных. Доли меньше ``EPS`` заменяются на ``EPS`` (пустая корзина не даёт бесконечности).
-Пропуск (None, NaN, ``CAT_MISSING``) — отдельная корзина: рост доли пропусков — тоже дрейф.
-Привычные пороги: < 0.1 — стабильно, 0.1–0.25 — заметно, > 0.25 — значимый сдвиг.
+PSI = Σ (a_i − e_i) · ln(a_i / e_i) over bins; e is the reference shares (training), a is the
+recent data shares. Shares below ``EPS`` are replaced with ``EPS`` (an empty bin gives no infinity).
+Missing (None, NaN, ``CAT_MISSING``) is a separate bin: a rising missing share is drift too.
+Usual thresholds: < 0.1 stable, 0.1–0.25 noticeable, > 0.25 significant shift.
 """
 
 from __future__ import annotations
@@ -18,7 +18,7 @@ from ti.contracts import CAT_MISSING
 EPS = 1e-4
 MISSING = "__missing__"
 OTHER = "__other__"
-"""Категория, которой не было в эталоне."""
+"""A category absent from the reference."""
 
 
 def is_missing(v: Any) -> bool:
@@ -30,7 +30,7 @@ def is_missing(v: Any) -> bool:
 
 
 def psi_from_counts(expected: Sequence[float], actual: Sequence[float]) -> float:
-    """PSI по счётчикам корзин (одинаковый порядок корзин)."""
+    """PSI from bin counts (same bin order)."""
     e = np.asarray(expected, dtype=float)
     a = np.asarray(actual, dtype=float)
     if e.shape != a.shape or e.sum() <= 0 or a.sum() <= 0:
@@ -50,7 +50,7 @@ def _to_float(v: Any) -> float:
 
 
 def numeric_edges(expected: Iterable[Any], n_bins: int = 10) -> np.ndarray:
-    """Внутренние границы корзин — квантили эталона (повторы убраны)."""
+    """Inner bin edges: reference quantiles (duplicates removed)."""
     e = np.asarray([_to_float(v) for v in expected], dtype=float)
     e = e[~np.isnan(e)]
     if e.size == 0:
@@ -59,7 +59,7 @@ def numeric_edges(expected: Iterable[Any], n_bins: int = 10) -> np.ndarray:
 
 
 def numeric_counts(values: Iterable[Any], edges: np.ndarray) -> np.ndarray:
-    """Счётчики корзин ``len(edges) + 1`` значений и последней корзины пропусков."""
+    """Counts for ``len(edges) + 1`` value bins and a final missing-value bin."""
     x = np.asarray([_to_float(v) for v in values], dtype=float)
     nan = np.isnan(x)
     idx = np.searchsorted(edges, x[~nan], side="right")
@@ -68,7 +68,7 @@ def numeric_counts(values: Iterable[Any], edges: np.ndarray) -> np.ndarray:
 
 
 def psi_numeric(expected: Iterable[Any], actual: Iterable[Any], n_bins: int = 10) -> float | None:
-    """PSI числового признака: корзины — квантили эталона + корзина пропусков. Пусто → None."""
+    """PSI of a numeric feature: bins are reference quantiles + a missing bin. Empty → None."""
     expected, actual = list(expected), list(actual)
     if not expected or not actual:
         return None
@@ -81,7 +81,7 @@ def _cat(v: Any) -> str:
 
 
 def psi_categorical(expected: Iterable[Any], actual: Iterable[Any]) -> float | None:
-    """PSI категориального признака: категории эталона + «новая категория» + пропуск."""
+    """PSI of a categorical feature: reference categories + "new category" + missing."""
     e = [_cat(v) for v in expected]
     a = [_cat(v) for v in actual]
     if not e or not a:

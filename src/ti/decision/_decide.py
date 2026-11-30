@@ -1,4 +1,4 @@
-"""Решение по платежу, ответы клиента, контрольные случаи, запись в журнал."""
+"""Payment decision, customer answers, control cases, journal write."""
 
 from __future__ import annotations
 
@@ -49,9 +49,10 @@ def _rule_reason(code: ReasonCode) -> Reason:
 
 
 def with_fallback_reason(action: PaymentAction, reasons: list[Reason]) -> list[Reason]:
-    """Клиента не останавливают без объяснения: решение выше ALLOW без единой конкретной причины (условия
-    причин вкладчиков не выполнены — риск сложился из многих малых вкладов) получает общую
-    UNUSUAL_COMBINATION. Есть конкретная причина или ALLOW — список как есть."""
+    """A customer is never stopped without an explanation: a decision above ALLOW with no specific
+    reason (the contributor reason conditions are not met — the risk built up from many small
+    contributions) gets the generic UNUSUAL_COMBINATION. With a specific reason or ALLOW, the list
+    is returned as is."""
     if reasons or PaymentAction(action) == PaymentAction.ALLOW:
         return reasons
     return [Reason(code=ReasonCode.UNUSUAL_COMBINATION, weight=0.0,
@@ -87,7 +88,7 @@ def build_action(
 
 
 def client_questions(config: DecisionConfig, flow: FlowId | None) -> list[ClientQuestion] | None:
-    """Вопросы сценария для клиента (без пометки «тревожный ответ»); нет сценария → None."""
+    """The flow's questions for the customer (without the "alarming answer" mark); no flow → None."""
     if flow is None:
         return None
     questions = config.challenge.flows.get(flow)
@@ -98,8 +99,9 @@ def client_questions(config: DecisionConfig, flow: FlowId | None) -> list[Client
 
 
 def intervention_fields(action: Action, config: DecisionConfig, at: datetime) -> dict:
-    """Поля Decision для применения: вопросы и срок ответа (CHALLENGE), «подтвердить можно с»
-    (COOLING_OFF). ``at`` — момент, с которого идёт срок (решение или ответ клиента)."""
+    """Decision fields for enforcement: questions and answer deadline (CHALLENGE), "can confirm
+    from" (COOLING_OFF). ``at`` is the moment the period starts (the decision or the customer's
+    answer)."""
     out: dict = {"questions": None, "expires_after_minutes": None, "expires_at": None, "can_confirm_from": None}
     if action.type == PA.CHALLENGE:
         ttl = config.challenge.expires_after_minutes
@@ -138,7 +140,7 @@ def decide(
         reasons = [_rule_reason(ReasonCode.PAYEE_ON_WATCHLIST), *reasons]
     reasons = with_fallback_reason(out.final_action, reasons)
 
-    # DecisionRecord.degraded: часть данных о клиенте не нашлась (snapshot.missing); модели вызывались
+    # DecisionRecord.degraded: some customer data was not found (snapshot.missing); models were called
     degraded = bool(snapshot.missing)
     shadow = config.mode == DecisionMode.SHADOW or request.mode == DecisionMode.SHADOW
     did = decision_id or f"dec_{uuid.uuid4().hex[:16]}"
@@ -220,7 +222,7 @@ def apply_challenge_answers(
             override = OverrideCode.CUSTOMER_ANSWER
         if all(r.code != ReasonCode.CUSTOMER_ANSWER for r in reasons):
             reasons = [_rule_reason(ReasonCode.CUSTOMER_ANSWER), *reasons]
-        reasons = [r for r in reasons if r.code != ReasonCode.UNUSUAL_COMBINATION]  # конкретная причина есть
+        reasons = [r for r in reasons if r.code != ReasonCode.UNUSUAL_COMBINATION]  # a specific reason exists
 
     segment = segment_by_name(config, record.segment)
     action = build_action(new, segment, record.facts.has_trusted_contact, flow)
@@ -230,7 +232,7 @@ def apply_challenge_answers(
     at = _now(now)
     update: dict = {"decision": new, "override": override, "reasons": reasons[:3], "action": action,
                     "applied_action": applied_action_for(new, record.decision.mode)}
-    if new != current:  # решение повышено: вопросы и срок ответа больше не действуют, срок паузы — с ответа
+    if new != current:  # decision raised: questions and answer deadline no longer apply; pause runs from the answer
         update.update(intervention_fields(action, config, at))
     decision = record.decision.model_copy(update=update)
     return record.model_copy(
@@ -249,7 +251,8 @@ def apply_challenge_answers(
 
 
 def boundary_threshold(case: ControlCase, segment: SegmentPolicy | None) -> float | None:
-    """Порог risk_score сегмента на границе ожидания случая (см. ControlCaseResult.threshold)."""
+    """The segment's risk_score threshold at the case's expectation boundary (see
+    ControlCaseResult.threshold)."""
     if segment is None:
         return None
     if case.expect_at_least is not None:
@@ -306,5 +309,5 @@ def check_control_case(
 
 
 def log_decision(log_dir: Path, record: DecisionRecord) -> int:
-    """Записать решение в журнал решений (<log_dir>/<YYYY-MM-DD>.jsonl)."""
+    """Write the decision to the decision journal (<log_dir>/<YYYY-MM-DD>.jsonl)."""
     return append_decision_records(log_dir, [record])

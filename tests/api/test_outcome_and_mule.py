@@ -1,6 +1,6 @@
-"""Пересчёт оценок модели 3 при смене суток и POST /v1/serving/payments/{payment_id}/outcome.
+"""Model 3 score recomputation on day rollover, and POST /v1/serving/payments/{payment_id}/outcome.
 
-Время подставляется (DecisionEngine.clock), фоновый пересчёт ждётся через wait_mule_refresh.
+Time is injected (DecisionEngine.clock); the background recomputation is awaited via wait_mule_refresh.
 """
 
 from __future__ import annotations
@@ -23,8 +23,8 @@ from ti.contracts import PaymentRequest, paths
 
 from .conftest import ADMIN, ADMIN_KEY, DATA, DATA_KEY, FIX, IBAN_KEY, control_requests
 
-MARIA = "maria_safe_account"  # при настройках `stops` — CHALLENGE (остановлен)
-ANDREAS = "andreas_usual_supplier"  # при настройках `stops` — WARN (сразу в истории)
+MARIA = "maria_safe_account"  # with the `stops` settings: CHALLENGE (stopped)
+ANDREAS = "andreas_usual_supplier"  # with the `stops` settings: WARN (in history at once)
 
 
 @pytest.fixture
@@ -44,7 +44,7 @@ def _req(case: str, *, payment_id: str | None = None, at: datetime | None = None
 
 
 # ---------------------------------------------------------------------------
-# 1. Оценки модели 3 пересчитываются при смене суток
+# 1. Model 3 scores are recomputed on day rollover
 # ---------------------------------------------------------------------------
 
 
@@ -57,9 +57,9 @@ def engine(fx: Settings) -> DecisionEngine:
 
 def test_mule_scores_refresh_on_new_day_without_blocking(engine: DecisionEngine,
                                                          monkeypatch: pytest.MonkeyPatch) -> None:
-    """Через сутки после загрузки оценки модели 3 выходят из окна 24 ч: без пересчёта
-    sender_mule_score = NaN навсегда. Теперь первое решение новых суток запускает пересчёт в фоне,
-    решения его не ждут, второй пересчёт одновременно не запускается."""
+    """A day after loading, model 3 scores fall out of the 24 h window: without recomputation
+    sender_mule_score = NaN forever. Now the first decision of a new day starts a background recomputation,
+    decisions do not wait for it, and a second recomputation is not started concurrently."""
     grid0 = engine.status.mule_scores_as_of
     assert grid0 is not None
     next_day = grid0 + timedelta(days=1)
@@ -75,22 +75,22 @@ def test_mule_scores_refresh_on_new_day_without_blocking(engine: DecisionEngine,
     engine.clock = lambda: next_day + timedelta(hours=1)
 
     r1 = engine.decide_record(_req(MARIA, payment_id="pmt_day2_a", at=next_day + timedelta(hours=1)))
-    assert math.isnan(r1.features["sender_mule_score"])  # прежняя оценка вне окна, новой ещё нет
+    assert math.isnan(r1.features["sender_mule_score"])  # old score outside the window, new one not ready yet
     r2 = engine.decide_record(_req(MARIA, payment_id="pmt_day2_b", at=next_day + timedelta(hours=1, minutes=5)))
     assert r2.decision_id != r1.decision_id
-    assert calls == [next_day]  # один пересчёт, решения не ждали его
+    assert calls == [next_day]  # one recomputation, decisions did not wait for it
     release.set()
     engine.wait_mule_refresh(30)
     assert engine.status.mule_scores_as_of == next_day
     r3 = engine.decide_record(_req(MARIA, payment_id="pmt_day2_c", at=next_day + timedelta(hours=2)))
     assert r3.features["sender_mule_score"] == pytest.approx(0.77)
     engine.decide_record(_req(MARIA, payment_id="pmt_day2_d", at=next_day + timedelta(hours=3)))
-    assert calls == [next_day]  # те же сутки — повторно не считается
+    assert calls == [next_day]  # same day: not recomputed again
 
 
 def test_old_scores_serve_until_refresh_while_in_window(engine: DecisionEngine,
                                                         monkeypatch: pytest.MonkeyPatch) -> None:
-    """Пока пересчёт идёт, действуют прежние оценки, если платёж ещё в их окне 24 ч."""
+    """While recomputation runs, the previous scores apply if the payment is still within their 24 h window."""
     grid0 = engine.status.mule_scores_as_of
     assert grid0 is not None
     old = engine.store.mule_score_at("acc_maria_cur", grid0 + timedelta(hours=23))
@@ -130,7 +130,7 @@ def test_failed_refresh_keeps_deciding_and_backs_off(engine: DecisionEngine,
 
 
 def test_real_refresh_scores_accounts_on_next_grid(engine: DecisionEngine) -> None:
-    """Без подмен: модель 3 образца оценивает счета на новой полуночи."""
+    """No stubs: the fixture model 3 scores accounts at the new midnight."""
     grid0 = engine.status.mule_scores_as_of
     assert grid0 is not None
     next_day = grid0 + timedelta(days=1)
@@ -142,7 +142,7 @@ def test_real_refresh_scores_accounts_on_next_grid(engine: DecisionEngine) -> No
 
 
 # ---------------------------------------------------------------------------
-# 2. Исход поручения
+# 2. Payment order outcome
 # ---------------------------------------------------------------------------
 
 
@@ -151,22 +151,23 @@ def _app(s: Settings) -> TestClient:
 
 
 def _score(s: Settings, case: str) -> float:
-    """Оценка модели образца на контрольном случае — на отдельной копии данных (без журнала и следов)."""
+    """Fixture model score on a control case, on a separate copy of the data (no log, no traces)."""
     return DecisionEngine.load(s, log_decisions=False).decide(_req(case)).risk_score
 
 
 @pytest.fixture
 def stops(fx: Settings, tmp_path: Path) -> Settings:
-    """Настройки по фактическим оценкам и суммам образца: платёж Марии останавливается (CHALLENGE), платёж
-    Андреаса — WARN (сразу в истории). Порядок оценок крошечной модели образца случаен, поэтому оба
-    платежа разводит не порог оценки, а порог существенности: оба выше порога CHALLENGE, сумма Андреаса
-    ниже порога существенности (не выше WARN), сумма Марии — выше. Здесь проверяется жизненный цикл
-    исхода, не качество модели: смена настроек проводится вопреки контрольным случаям образца (force)."""
+    """Settings derived from the fixture's actual scores and amounts: Maria's payment is stopped (CHALLENGE),
+    Andreas's is WARN (in history at once). The score order of the tiny fixture model is random, so the two
+    payments are separated not by the score threshold but by the materiality threshold: both are above the
+    CHALLENGE threshold, Andreas's amount is below the materiality threshold (no higher than WARN), Maria's
+    is above. This tests the outcome lifecycle, not model quality: the settings change is applied despite
+    the fixture's control cases (force)."""
     probe = Settings(data_root=tmp_path / "probe", iban_hash_key=IBAN_KEY)
     shutil.copytree(fx.data_root, probe.data_root)
     maria, andreas = _score(probe, MARIA), _score(probe, ANDREAS)
     m_req, a_req = _req(MARIA), _req(ANDREAS)
-    assert m_req.currency == a_req.currency == "EUR"  # порог существенности — в EUR
+    assert m_req.currency == a_req.currency == "EUR"  # materiality threshold is in EUR
     m_amount, a_amount = m_req.amount, a_req.amount
     assert a_amount < m_amount and min(maria, andreas) > 0
     low = min(maria, andreas)
@@ -193,8 +194,8 @@ def _features_without_mule(f: dict) -> dict:
 
 
 def _offline_store(s: Settings, as_of: datetime):  # type: ignore[no-untyped-def]
-    """Онлайн-хранилище, заново построенное из истории движка (SERVING + исходы работы; то, что видит
-    офлайн). Обучающий датасет исходов работы не содержит: из работы в обучение ничего не идёт."""
+    """Online store rebuilt from the engine's history (SERVING + serving outcomes; what offline sees).
+    The training dataset contains no serving outcomes: nothing flows from serving into training."""
     ds = pipeline.serving_dataset_id(s)
     assert ds is not None
     return features.build_online_store(paths.dataset_dir(ds, s.data_root), iban_hash_key=s.iban_hash_key, as_of=as_of)
@@ -223,14 +224,14 @@ def test_outcome_executed_enters_history_like_offline(client: TestClient, fx: Se
     after_later = store.snapshot(later).features
     assert after_later["n_payments_180d"] == before_later["n_payments_180d"] + 1
     assert after_later["payee_prior_payments_60d"] == before_later["payee_prior_payments_60d"] + 1
-    # офлайн (актуальный датасет с записью исхода) видит то же, что онлайн, и до, и после исполнения
+    # offline (current dataset with the outcome record) sees the same as online, both before and after execution
     assert _features_without_mule(_offline_store(fx, later.requested_at).snapshot(later).features) == \
         _features_without_mule(after_later)
     assert _features_without_mule(_offline_store(fx, mid.requested_at).snapshot(mid).features) == \
         _features_without_mule(before_mid)
     assert not any(b"CY" in f.read_bytes() and body["creditor_iban"].encode() in f.read_bytes() for f in _events(fx))
 
-    # идемпотентно: тот же исход — ничего не пишется; другой — 409
+    # idempotent: same outcome writes nothing; a different one gives 409
     n_files = len(_events(fx))
     again = client.post(f"/v1/serving/payments/{body['payment_id']}/outcome",
                         json={"outcome": "EXECUTED", "occurred_at": executed.isoformat()}, headers=DATA)
@@ -261,7 +262,7 @@ def test_outcome_cancelled_keeps_stopped_payment_out(client: TestClient, fx: Set
 
 
 def test_outcome_rejected_removes_allowed_payment(client: TestClient, fx: Settings) -> None:
-    """WARN вошёл в историю сразу; REJECTED исключает его — офлайн неисполненные исходы не видны."""
+    """WARN entered history at once; REJECTED removes it: offline, unexecuted outcomes are not visible."""
     body = control_requests()[ANDREAS]
     assert client.post("/v1/serving/decisions", json=body, headers=DATA).json()["decision"] == "WARN"
     store = client.app.state.service.engine.store
@@ -280,7 +281,8 @@ def test_outcome_rejected_removes_allowed_payment(client: TestClient, fx: Settin
 
 def test_outcome_after_restart_and_errors(stops: Settings) -> None:
     fx = stops
-    """Ожидание не переживает рестарт, но исход всё равно вводит платёж в историю (запрос из журнала)."""
+    """The pending state does not survive a restart, but the outcome still puts the payment in history
+    (request from the log)."""
     body = control_requests()[MARIA]
     with _app(fx) as c:
         assert c.post("/v1/serving/decisions", json=body, headers=DATA).json()["decision"] == "CHALLENGE"
@@ -295,7 +297,7 @@ def test_outcome_after_restart_and_errors(stops: Settings) -> None:
                    headers=DATA)
         assert r.status_code == 200 and r.json()["history"] == "added"
         assert store.snapshot(later).features["n_payments_180d"] == before + 1
-        # нет решения → 404; время раньше запроса → 400; без ключа → 401; неизвестный исход → 422
+        # no decision → 404; time before the request → 400; no key → 401; unknown outcome → 422
         ok_body = {"outcome": "EXECUTED", "occurred_at": t0.isoformat()}
         assert c.post("/v1/serving/payments/pmt_unknown/outcome", json=ok_body, headers=DATA).status_code == 404
         early = {"outcome": "EXECUTED", "occurred_at": (t0 - timedelta(hours=1)).isoformat()}

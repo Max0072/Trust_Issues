@@ -1,7 +1,7 @@
-"""Правило изоляции (BUILD.md): модуль импортирует только ti.contracts и собственный пакет.
+"""Isolation rule (BUILD.md): a module imports only ti.contracts and its own package.
 
-Исключения — слой сборки ti.cli и ti.api. ti.contracts не импортирует ничего из ti, кроме себя.
-Проверяется разбором импортов через ast (включая importlib.import_module("ti...") и __import__).
+Exceptions are the assembly layer ti.cli and ti.api. ti.contracts imports nothing from ti except itself.
+Checked by parsing imports with ast (including importlib.import_module("ti...") and __import__).
 """
 
 from __future__ import annotations
@@ -16,11 +16,11 @@ SRC = Path(__file__).resolve().parents[1] / "src" / "ti"
 ASSEMBLY = {"cli", "api"}
 EXPECTED = {"sources.bank", "datasets", "features", "training", "models", "decision", "registry", "mule",
             "monitoring", "storage"}
-"""Модули, которые точно должны быть; новые пакеты ti.<модуль> подхватываются сами (_discover)."""
+"""Modules that must exist; new ti.<module> packages are picked up automatically (_discover)."""
 
 
 def _discover() -> list[str]:
-    """Каждый пакет src/ti/<имя>/ (кроме слоя сборки и контрактов) — модуль; sources — по подпакетам."""
+    """Every package src/ti/<name>/ (except the assembly layer and contracts) is a module; sources is per subpackage."""
     out: list[str] = []
     for p in sorted(SRC.iterdir()):
         if not (p.is_dir() and (p / "__init__.py").exists()) or p.name in ASSEMBLY | {"contracts"}:
@@ -36,7 +36,7 @@ MODULES = _discover()
 
 
 def _imports(path: Path) -> list[tuple[int, str]]:
-    """Абсолютные имена импортируемых модулей ti.* в файле (относительные приводятся к абсолютным)."""
+    """Absolute names of imported ti.* modules in the file (relative ones are resolved to absolute)."""
     tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
     rel = path.relative_to(SRC.parent).with_suffix("")
     pkg_parts = list(rel.parts[:-1]) if rel.name != "__init__" else list(rel.parts[:-1])
@@ -106,7 +106,7 @@ def test_expected_modules_present() -> None:
 
 
 def test_every_package_is_covered() -> None:
-    """Новый пакет в src/ti должен попасть либо в MODULES, либо в слой сборки."""
+    """A new package in src/ti must be in either MODULES or the assembly layer."""
     top = {p.name for p in SRC.iterdir() if p.is_dir() and (p / "__init__.py").exists()}
     top |= {p.stem for p in SRC.glob("*.py") if p.stem != "__init__"}
     known = {m.split(".")[0] for m in MODULES} | ASSEMBLY | {"contracts"}
@@ -116,7 +116,7 @@ def test_every_package_is_covered() -> None:
 
 
 def test_checker_catches_violation(tmp_path: Path) -> None:
-    """Самопроверка разбора: запрещённые формы импорта видны."""
+    """Self-check of the parser: forbidden import forms are detected."""
     fake = SRC / "decision" / "_probe_tmp.py"
     fake.write_text(
         "import ti.models\nfrom ti import features\nfrom ti.contracts import Decision\n"

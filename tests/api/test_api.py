@@ -1,4 +1,4 @@
-"""HTTP API: авторизация, ошибки, готовность (без моделей решения → 503 not_ready)."""
+"""HTTP API: authorization, errors, readiness (no models → decisions return 503 not_ready)."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ from ti.contracts import paths, read_decision_log
 from .conftest import ADMIN, ADMIN_KEY, DATA, DATA_KEY, control_requests
 
 
-# --- старт и авторизация -----------------------------------------------------
+# --- startup and authorization -----------------------------------------------
 
 
 def test_start_refused_without_keys(settings: Settings) -> None:
@@ -40,18 +40,18 @@ def test_auth_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("TI_ALLOW_NO_AUTH", raising=False)
     auth = AuthConfig.from_env()
     assert auth.enabled and auth.scope_of(DATA_KEY) == "data" and auth.scope_of(ADMIN_KEY) is None
-    assert DATA_KEY not in repr(auth)  # ключи не попадают в логи
+    assert DATA_KEY not in repr(auth)  # keys do not end up in logs
 
 
 def test_auth_scopes(ready_client: TestClient) -> None:
     client = ready_client
     req = control_requests()["maria_safe_account"]
-    assert client.get("/healthz").status_code == 200  # без ключа
+    assert client.get("/healthz").status_code == 200  # no key
     for headers in ({}, {"X-API-Key": "wrong"}):
         r = client.post("/v1/serving/decisions", json=req, headers=headers)
         assert r.status_code == 401 and r.json()["error"] == "unauthorized"
     assert client.post("/v1/serving/decisions", json=req, headers=DATA).status_code == 200
-    assert client.post("/v1/serving/decisions", json=req, headers=ADMIN).status_code == 200  # admin может всё
+    assert client.post("/v1/serving/decisions", json=req, headers=ADMIN).status_code == 200  # admin can do everything
     r = client.post("/v1/training/runs", headers=DATA)
     assert r.status_code == 403 and r.json()["error"] == "forbidden"
     r = client.post("/v1/training/models/fraud-0001/approve", headers=DATA)
@@ -59,7 +59,7 @@ def test_auth_scopes(ready_client: TestClient) -> None:
     assert client.put("/v1/settings/decision-config", json={}, headers=DATA).status_code == 403
 
 
-# --- без моделей решения не принимаются, остальное работает ------------------------------
+# --- without models no decisions are made, everything else works -----------------------
 
 
 ANS = {"answers": [{"question_id": "called_by", "value": "bank_police_support",
@@ -67,7 +67,7 @@ ANS = {"answers": [{"question_id": "called_by", "value": "bank_police_support",
 
 
 def test_empty_service_not_ready(client: TestClient, settings: Settings) -> None:
-    h = client.get("/healthz").json()  # без ключа — коротко
+    h = client.get("/healthz").json()  # without a key: short form
     assert h == {"status": "ok", "ready": False, "reason": NotReady.NO_RELEASE}
     h = client.get("/healthz", headers=DATA).json()
     assert h["status"] == "ok" and h["ready"] is False and h["models"] is None and h["reason_detail"]
@@ -78,7 +78,7 @@ def test_empty_service_not_ready(client: TestClient, settings: Settings) -> None
     r = client.post("/v1/serving/decisions", json=control_requests()["maria_safe_account"], headers=DATA)
     assert r.status_code == 503 and r.json()["error"] == "not_ready" and r.json()["reason"] == NotReady.NO_RELEASE
     assert client.post("/v1/serving/decisions/dec_x/answers", json=ANS, headers=DATA).status_code == 503
-    assert read_decision_log(paths.decision_log_dir(settings.data_root)) == []  # ничего в журнал
+    assert read_decision_log(paths.decision_log_dir(settings.data_root)) == []  # nothing in the log
 
     assert client.get("/v1/settings/decision-config", headers=DATA).status_code == 404
     assert client.get("/v1/training/models", headers=DATA).json()["models"] == []
@@ -113,7 +113,7 @@ def test_challenge_answers(ready_client: TestClient) -> None:
 
 def test_model_failure_on_request_is_503(ready_client: TestClient, released: Settings,
                                          monkeypatch: pytest.MonkeyPatch) -> None:
-    """Ошибка модели на запросе — 503 not_ready (MODEL_FAILED), не решение по правилам; журнал не пишется."""
+    """A model error on a request gives 503 not_ready (MODEL_FAILED), not a rules-based decision; nothing is logged."""
     from ti.contracts import ModelName
 
     eng = ready_client.app.state.service.engine  # type: ignore[attr-defined]
@@ -124,13 +124,13 @@ def test_model_failure_on_request_is_503(ready_client: TestClient, released: Set
     monkeypatch.setattr(eng.runners[ModelName.FRAUD], "predict", boom)
     log = paths.decision_log_dir(released.data_root)
     before = len(read_decision_log(log))
-    req = {**control_requests()["maria_safe_account"], "payment_id": "pay_model_failure"}  # не свой счёт
+    req = {**control_requests()["maria_safe_account"], "payment_id": "pay_model_failure"}  # not an own account
     r = ready_client.post("/v1/serving/decisions", json=req, headers=DATA)
     assert r.status_code == 503 and r.json()["reason"] == NotReady.MODEL_FAILED
     assert len(read_decision_log(log)) == before
 
 
-# --- ошибки: понятный JSON без трассировок --------------------------------------
+# --- errors: clear JSON without tracebacks ---------------------------------------
 
 
 def test_errors_are_json(settings: Settings, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -168,7 +168,7 @@ def test_upload_rejected_report(client: TestClient) -> None:
     assert r.status_code == 422 and r.json()["error"] == "dataset_rejected"
     assert r.json()["report"]["status"] == "REJECTED"
     r = client.put(f"/v1/training/datasets/{up}/files/customers", content=b"???", headers=DATA)
-    assert r.status_code == 400  # формат не определён
+    assert r.status_code == 400  # format not determined
 
 
 def test_labels_endpoint(client: TestClient, settings: Settings) -> None:
@@ -182,7 +182,7 @@ def test_labels_endpoint(client: TestClient, settings: Settings) -> None:
 
 def test_healthz_before_startup(settings: Settings) -> None:
     app = create_app(settings, AuthConfig(allow_no_auth=True))
-    tc = TestClient(app)  # без lifespan
+    tc = TestClient(app)  # without lifespan
     assert tc.get("/healthz").json()["status"] == "starting"
     assert tc.get("/readyz").status_code == 503
 

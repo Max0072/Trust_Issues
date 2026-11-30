@@ -1,4 +1,4 @@
-"""Оценка счетов моделью 3, лестница AccountAction, алерты с подавлением повторов."""
+"""Account scoring with model 3, the AccountAction ladder, alerts with repeat suppression."""
 
 from __future__ import annotations
 
@@ -32,10 +32,10 @@ from ti.contracts import (
     write_feature_table,
 )
 
-# Колонки таблицы счетов, рост которых после отказа аналитика снимает подавление
-# («пока нет новой жалобы или общего устройства», models-and-features.md).
-# reported_fraud_count — служебная колонка (ACCOUNT_SIGNAL_COLUMNS), не признак модели;
-# shared_device_clients — признак.
+# Account table columns whose growth after the analyst's dismissal lifts the suppression
+# ("until there is a new complaint or a shared device", models-and-features.md).
+# reported_fraud_count is a service column (ACCOUNT_SIGNAL_COLUMNS), not a model feature;
+# shared_device_clients is a feature.
 _REOPEN_FEATURES = ("reported_fraud_count", "shared_device_clients")
 
 
@@ -44,7 +44,7 @@ def _now(now: datetime | None) -> datetime:
 
 
 # ---------------------------------------------------------------------------
-# Оценка
+# Scoring
 # ---------------------------------------------------------------------------
 
 
@@ -114,7 +114,7 @@ def recommend_action(mule_score: float, policy: AccountPolicy) -> AccountAction 
 
 
 # ---------------------------------------------------------------------------
-# Алерты
+# Alerts
 # ---------------------------------------------------------------------------
 
 
@@ -122,7 +122,7 @@ _CATEGORICAL = set(categorical_feature_names(SubjectType.ACCOUNT))
 
 
 def _vector(row: pd.Series, features: Sequence[str]) -> FeatureVector:
-    """Строка таблицы → FeatureVector: category — str | None, остальное — float (NaN = пропуск)."""
+    """Table row → FeatureVector: category is str | None, the rest float (NaN = missing)."""
     out: FeatureVector = {}
     for f in features:
         v: Any = row.get(f)
@@ -139,7 +139,7 @@ def _alert_id(account_id: str, now: datetime) -> str:
 
 
 def _value_at(history: pd.DataFrame, feature: str, at: datetime) -> float | None:
-    """Значение признака в последнем снимке не позже ``at``."""
+    """Feature value in the latest snapshot no later than ``at``."""
     if feature not in history.columns:
         return None
     before = history[history["_as_of"] <= at]
@@ -150,7 +150,7 @@ def _value_at(history: pd.DataFrame, feature: str, at: datetime) -> float | None
 
 
 def _reopened(history: pd.DataFrame, latest: pd.Series, dismissed_at: datetime) -> bool:
-    """После отказа появилась новая жалоба или общее устройство (признак вырос)."""
+    """A new complaint or a shared device appeared after the dismissal (the feature grew)."""
     for f in _REOPEN_FEATURES:
         if f not in latest.index or pd.isna(latest[f]):
             continue
@@ -165,7 +165,7 @@ def _reopened(history: pd.DataFrame, latest: pd.Series, dismissed_at: datetime) 
 def last_dismissal(
     account_id: str, existing: Sequence[MuleAlert], labels: dict, now: datetime
 ) -> datetime | None:
-    """Когда счёт последний раз отклонён: DISMISSED-алерт (по created_at) или метка NOT_MULE (known_at)."""
+    """When the account was last dismissed: a DISMISSED alert (by created_at) or a NOT_MULE label (known_at)."""
     times = [a.created_at for a in existing if a.account_id == account_id and a.status == MuleAlertStatus.DISMISSED]
     lab = labels.get((SubjectType.ACCOUNT, account_id))
     if lab is not None and lab.label == AccountLabel.NOT_MULE:
@@ -202,15 +202,15 @@ def build_alerts(
             continue
         action = recommend_action(float(score), policy)
         if action is None or not action.at_least(AccountAction.HOLD_INBOUND):
-            continue  # MONITOR — наблюдение без алерта
+            continue  # MONITOR: observation without an alert
         if account_id in open_accounts:
             continue
         lab = eff.get((SubjectType.ACCOUNT, account_id))
         if lab is not None and lab.label == AccountLabel.MULE:
-            continue  # уже подтверждён: решение аналитиком принято
+            continue  # already confirmed: the analyst has decided
         dismissed_at = last_dismissal(account_id, existing, eff, now)
         if dismissed_at is not None and now - dismissed_at < suppress and not _reopened(hist, latest, dismissed_at):
-            continue  # после отказа — не выше MONITOR
+            continue  # after a dismissal: no higher than MONITOR
         candidates.append((float(score), account_id, action, latest))
 
     today = now.date()

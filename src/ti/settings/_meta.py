@@ -1,6 +1,7 @@
-"""Что каталог знает о настройках сверх контракта: раздел, единицы, пределы правки, связь с моделями,
-как менять и когда действует. Тексты настроек конфигурации решений — только в ``description`` полей
-контракта (ti.contracts.artifacts); здесь — тексты разделов и настроек вне DecisionConfig."""
+"""What the catalog knows about settings beyond the contract: section, units, edit limits,
+link to models, how to change and when it takes effect. Decision-configuration setting texts live
+only in the field ``description`` of the contract (ti.contracts.artifacts); here — texts of
+sections and of settings outside DecisionConfig."""
 
 from __future__ import annotations
 
@@ -12,8 +13,10 @@ RETRAIN_ROUTE = {"method": "PUT", "route": "/v1/settings/retraining-policy", "ke
 
 
 MODE_SECTION = "service-mode"
-"""Раздел каталога «режим сервиса» (GET /v1/settings/service-mode; сам режим меняется PUT /v1/settings/mode).
-Не ``mode``: GET /v1/settings/mode — маршрут режима, раздел каталога с ним не совпадает."""
+"""Catalog section "service mode" (GET /v1/settings/service-mode; the mode itself is changed via
+PUT /v1/settings/mode).
+Not ``mode``: GET /v1/settings/mode is the mode route, and the catalog section does not coincide
+with it."""
 
 SECTIONS: list[dict[str, Any]] = [
     {"id": MODE_SECTION, "title": "Service mode",
@@ -96,7 +99,7 @@ GROUP_SECTION: dict[str, str] = {
     "DecisionConfig.challenge": "challenge",
     "DecisionConfig.account_policy": "accounts",
 }
-"""Поля-контейнеры: их описание — описание группы настроек в разделе."""
+"""Container fields: their description is the description of a settings group in the section."""
 
 READ_ONLY = {
     "SegmentPolicy.name", "ChallengePolicy.answers_can_lower",
@@ -107,7 +110,7 @@ VOLATILE = {
     "DecisionConfig.schema_version", "DecisionConfig.version", "DecisionConfig.created_at",
     "DecisionConfig.status", "DecisionConfig.based_on", "DecisionConfig.fit_report",
 }
-"""Не входят в разницу версий: их ставит сервис при каждой новой версии."""
+"""Excluded from version diffs: the service sets them on every new version."""
 
 UNITS: dict[str, str] = {
     "Budgets.challenge_or_above": "share",
@@ -153,7 +156,7 @@ LIMITS: dict[str, dict[str, float]] = {
     "AccountPolicy.alerts_per_day": {"min": 0, "max": 100_000},
     "AccountPolicy.dismissed_suppress_days": {"min": 0, "max": 365},
 }
-"""Пределы правки через API сверх контракта (безопасные значения)."""
+"""API edit limits beyond the contract (safe values)."""
 
 MODEL_DEPENDENCY: dict[str, str] = {
     "Budgets.challenge_or_above": "fraud",
@@ -195,7 +198,7 @@ DEFAULT_APPLIES = _NOW
 READ_ONLY_APPLIES = "Read-only: set by the service (model release, new version)."
 
 
-# --- настройки вне DecisionConfig ---------------------------------------------------------
+# --- settings outside DecisionConfig -----------------------------------------------------
 
 SERVICE_MODE = {
     "title": "Service mode",

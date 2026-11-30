@@ -1,16 +1,16 @@
-"""Интерфейсы хранилищ (без реализации): состояние сервиса, реестр, конфигурации решений,
-журнал решений, запуски обучения, watchlist, аудит.
+"""Storage interfaces (no implementation): service state, registry, decision configs,
+decision log, training runs, watchlist, audit.
 
-Реализации — пакет ``ti.storage`` (``files``: формат файлов в TI_DATA_DIR прежний;
-``postgres``: psycopg 3). Модуль получает нужное хранилище аргументом от слоя сборки и не
-знает, какая реализация за ним. Датасеты, таблицы признаков и пакеты моделей остаются
-файлами в TI_DATA_DIR и сюда не входят.
+Implementations live in the ``ti.storage`` package (``files``: the same file format in TI_DATA_DIR as before;
+``postgres``: psycopg 3). A module receives the store it needs as an argument from the assembly layer and
+does not know which implementation is behind it. Datasets, feature tables and model packages stay
+files in TI_DATA_DIR and are not covered here.
 
-Общие правила:
-- нет записи → :class:`NotFound` (подкласс FileNotFoundError: HTTP 404);
-- запись с уже занятым ключом или нарушение условия (цепочка аудита) → :class:`StorageConflict`;
-- постраничная выдача: ``limit`` записей и ``next_cursor`` (None — страниц больше нет);
-  курсор непрозрачен, передаётся обратно как есть и действует только в той же реализации.
+General rules:
+- no record → :class:`NotFound` (a FileNotFoundError subclass: HTTP 404);
+- writing a key that is already taken, or a violated condition (audit chain) → :class:`StorageConflict`;
+- paging: ``limit`` records and ``next_cursor`` (None: no more pages);
+  the cursor is opaque, is passed back as is and is valid only within the same implementation.
 """
 
 from __future__ import annotations
@@ -32,30 +32,30 @@ MAX_PAGE_LIMIT = 1000
 
 
 class NotFound(FileNotFoundError):
-    """Записи нет."""
+    """The record does not exist."""
 
 
 class StorageConflict(Exception):
-    """Ключ уже занят или нарушено условие записи (например, prev_hash аудита не совпал с последним)."""
+    """The key is already taken or a write condition is violated (for example, the audit prev_hash does not match the last one)."""
 
 
 class Page(BaseModel, Generic[T]):
-    """Страница выборки: записи и курсор следующей страницы (None — это последняя)."""
+    """A page of results: the records and the cursor of the next page (None: this is the last one)."""
 
     items: list[T]
     next_cursor: str | None = None
 
 
 # ---------------------------------------------------------------------------
-# Состояние сервиса
+# Service state
 # ---------------------------------------------------------------------------
 
 SERVICE_MODE_KEY = "service_mode"
-"""Ключ состояния: режим сервиса (:class:`ServiceModeState`)."""
+"""State key: the service mode (:class:`ServiceModeState`)."""
 
 
 class ServiceModeState(BaseModel):
-    """Значение ключа ``service_mode``: режим SHADOW/LIVE, кто и когда поменял."""
+    """Value of the ``service_mode`` key: SHADOW/LIVE mode, who changed it and when."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -67,84 +67,84 @@ class ServiceModeState(BaseModel):
 
 @runtime_checkable
 class ServiceStateStore(Protocol):
-    """Ключ → JSON-значение (dict, list, str, число, bool). Переживает перезапуск."""
+    """Key → JSON value (dict, list, str, number, bool). Survives a restart."""
 
     def get(self, key: str) -> Any | None:
-        """Значение ключа; нет → None."""
+        """The key's value; missing → None."""
         ...
 
     def set(self, key: str, value: Any) -> None:
-        """Записать значение (заменяет прежнее)."""
+        """Write a value (replaces the previous one)."""
         ...
 
     def delete(self, key: str) -> bool:
-        """Удалить ключ; False — его не было."""
+        """Delete a key; False: it did not exist."""
         ...
 
     def items(self) -> dict[str, Any]:
-        """Все ключи и значения."""
+        """All keys and values."""
         ...
 
 
 # ---------------------------------------------------------------------------
-# Реестр моделей
+# Model registry
 # ---------------------------------------------------------------------------
 
 
 @runtime_checkable
 class RegistryStore(Protocol):
-    """Состояние реестра (RegistryState) целиком. Логику статусов ведёт модуль registry."""
+    """The whole registry state (RegistryState). Status logic is handled by the registry module."""
 
     def load(self) -> RegistryState:
-        """Текущее состояние; пусто → RegistryState()."""
+        """The current state; empty → RegistryState()."""
         ...
 
     def transaction(self) -> AbstractContextManager[RegistryState]:
-        """Прочитать → изменить → записать атомарно: ``with store.transaction() as state: ...``.
+        """Read → modify → write atomically: ``with store.transaction() as state: ...``.
 
-        Изменённое ``state`` сохраняется целиком при выходе без исключения; при исключении
-        хранилище не меняется. Одновременные транзакции (потоки, процессы) выполняются по
-        очереди. Повторный вход в том же потоке — та же транзакция (вложенный вызов не
-        сохраняет отдельно)."""
+        The modified ``state`` is saved in full on exit without an exception; on an exception the
+        store does not change. Concurrent transactions (threads, processes) run one at a
+        time. Re-entering in the same thread is the same transaction (a nested call does not
+        save separately)."""
         ...
 
 
 # ---------------------------------------------------------------------------
-# Версии конфигурации решений
+# Decision config versions
 # ---------------------------------------------------------------------------
 
 
 @runtime_checkable
 class DecisionConfigStore(Protocol):
-    """Неизменяемые версии DecisionConfig (``dc-NNNN``)."""
+    """Immutable DecisionConfig versions (``dc-NNNN``)."""
 
     def next_version(self) -> str:
-        """Следующий свободный ``dc-NNNN`` (больше любого сохранённого)."""
+        """The next free ``dc-NNNN`` (greater than any saved one)."""
         ...
 
     def add(self, config: DecisionConfig) -> None:
-        """Сохранить новую версию; версия уже есть → StorageConflict."""
+        """Save a new version; version already exists → StorageConflict."""
         ...
 
     def get(self, version: str) -> DecisionConfig:
-        """Версия; нет → NotFound. Проверяет schema_version (ContractMismatch)."""
+        """A version; missing → NotFound. Checks schema_version (ContractMismatch)."""
         ...
 
     def versions(self) -> list[str]:
-        """Все версии по возрастанию номера."""
+        """All versions in ascending order of number."""
         ...
 
 
 # ---------------------------------------------------------------------------
-# Журнал решений
+# Decision log
 # ---------------------------------------------------------------------------
 
 
 class DecisionLogQuery(BaseModel):
-    """Фильтры выборки журнала. Все условия — через И; None — без условия.
+    """Decision log query filters. All conditions are combined with AND; None: no condition.
 
-    Порядок записей: по дню ``created_at`` (UTC), внутри дня — по порядку добавления
-    (так лежат файлы ``decisions/<YYYY-MM-DD>.jsonl``); ``descending`` — обратный.
+    Record order: by ``created_at`` day (UTC), within a day in order of addition
+    (as the ``decisions/<YYYY-MM-DD>.jsonl`` files are laid out); ``descending``: reversed.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -155,7 +155,7 @@ class DecisionLogQuery(BaseModel):
     """created_at < until."""
     event_type: DecisionEventType | None = None
     decision: PaymentAction | None = None
-    """Decision.decision (что решил сервис)."""
+    """Decision.decision (what the service decided)."""
     applied_action: PaymentAction | None = None
     mode: DecisionMode | None = None
     customer_id: str | None = None
@@ -167,62 +167,62 @@ class DecisionLogQuery(BaseModel):
 
 @runtime_checkable
 class DecisionLogStore(Protocol):
-    """Журнал решений (append-only). Запись — DecisionRecord; на одно решение может быть
-    несколько записей (DECISION, затем CHALLENGE_ANSWERED)."""
+    """Decision log (append-only). A record is a DecisionRecord; one decision may have
+    several records (DECISION, then CHALLENGE_ANSWERED)."""
 
     def append(self, records: Sequence[DecisionRecord]) -> int:
-        """Дописать записи; возвращает число записанных."""
+        """Append records; returns the number written."""
         ...
 
     def get(self, decision_id: str) -> DecisionRecord | None:
-        """Последняя запись решения (с учётом ответов на вопросы); нет → None."""
+        """The latest record of a decision (including answers to questions); missing → None."""
         ...
 
     def by_payment(self, payment_id: str) -> DecisionRecord | None:
-        """Последняя запись первого решения по платежу; нет → None."""
+        """The latest record of the first decision for a payment; missing → None."""
         ...
 
     def query(
         self, query: DecisionLogQuery | None = None, *, cursor: str | None = None, limit: int = DEFAULT_PAGE_LIMIT
     ) -> Page[DecisionRecord]:
-        """Страница записей по фильтрам (порядок — см. DecisionLogQuery). limit ≤ MAX_PAGE_LIMIT."""
+        """A page of records matching the filters (order: see DecisionLogQuery). limit ≤ MAX_PAGE_LIMIT."""
         ...
 
 
 # ---------------------------------------------------------------------------
-# Запуски обучения
+# Training runs
 # ---------------------------------------------------------------------------
 
 
 @runtime_checkable
 class TrainingRunStore(Protocol):
-    """TrainingRun по ``run_id`` (``tr_NNNN``); запуск обновляется по ходу обучения."""
+    """TrainingRun by ``run_id`` (``tr_NNNN``); a run is updated as training progresses."""
 
     def next_id(self) -> str:
-        """Следующий свободный ``tr_NNNN``."""
+        """The next free ``tr_NNNN``."""
         ...
 
     def save(self, run: TrainingRun) -> None:
-        """Записать (создать или заменить) запуск."""
+        """Write (create or replace) a run."""
         ...
 
     def create(self, run: TrainingRun) -> None:
-        """Новый запуск; ``run_id`` уже занят (другой процесс взял тот же номер) → StorageConflict.
-        Проверка и запись атомарны."""
+        """A new run; ``run_id`` already taken (another process took the same number) → StorageConflict.
+        The check and the write are atomic."""
         ...
 
     def get(self, run_id: str) -> TrainingRun:
-        """Запуск; нет → NotFound."""
+        """A run; missing → NotFound."""
         ...
 
     def list(self) -> list[TrainingRun]:
-        """Все запуски по возрастанию номера."""
+        """All runs in ascending order of number."""
         ...
 
     def page(
         self, *, descending: bool = True, cursor: str | None = None, limit: int = DEFAULT_PAGE_LIMIT
     ) -> Page[TrainingRun]:
-        """Страница запусков по номеру: ``descending`` — новые сначала. limit ≤ MAX_PAGE_LIMIT."""
+        """A page of runs by number: ``descending``: newest first. limit ≤ MAX_PAGE_LIMIT."""
         ...
 
 
@@ -234,19 +234,19 @@ WatchlistSubject = Literal["IBAN_HASH", "ACCOUNT"]
 
 
 class WatchlistEntry(BaseModel):
-    """Запись watchlist: хеш IBAN (``hash_iban``) или счёт BoC; для сборных счетов бирж и
-    EMI — связка «IBAN + reference». Открытого IBAN здесь нет."""
+    """A watchlist entry: an IBAN hash (``hash_iban``) or a BoC account; for pooled accounts of exchanges
+    and EMIs, an "IBAN + reference" pair. No plain IBAN is stored here."""
 
     model_config = ConfigDict(extra="forbid")
 
     entry_id: str
     subject_type: WatchlistSubject
     subject_id: str
-    """``ih_…`` для IBAN_HASH, account_id для ACCOUNT."""
+    """``ih_…`` for IBAN_HASH, account_id for ACCOUNT."""
     reference: str | None = None
-    """Reference платежа для сборного счёта (иначе None)."""
+    """Payment reference for a pooled account (otherwise None)."""
     source: str
-    """Откуда запись: operator, mule_alert, external и т. п."""
+    """Where the entry came from: operator, mule_alert, external, etc."""
     note: str | None = None
     created_at: AwareDatetime
     created_by: str
@@ -256,35 +256,35 @@ class WatchlistEntry(BaseModel):
 
 @runtime_checkable
 class WatchlistStore(Protocol):
-    """Хранилище записей watchlist. Логику (кто и когда вносит) ведёт модуль watchlist."""
+    """Watchlist entry store. The logic (who adds entries and when) is handled by the watchlist module."""
 
     def add(self, entry: WatchlistEntry) -> None:
-        """Новая запись; entry_id занят → StorageConflict."""
+        """A new entry; entry_id taken → StorageConflict."""
         ...
 
     def get(self, entry_id: str) -> WatchlistEntry:
-        """Запись (в том числе снятая); нет → NotFound."""
+        """An entry (including a removed one); missing → NotFound."""
         ...
 
     def remove(self, entry_id: str, *, at: datetime, by: str) -> WatchlistEntry:
-        """Снять запись (removed_at, removed_by); нет → NotFound; уже снята — без изменений."""
+        """Remove an entry (removed_at, removed_by); missing → NotFound; already removed: no change."""
         ...
 
     def list(
         self, *, include_removed: bool = False, cursor: str | None = None, limit: int = DEFAULT_PAGE_LIMIT
     ) -> Page[WatchlistEntry]:
-        """Записи в порядке добавления."""
+        """Entries in order of addition."""
         ...
 
 
 # ---------------------------------------------------------------------------
-# Аудит
+# Audit
 # ---------------------------------------------------------------------------
 
 
 class AuditEvent(BaseModel):
-    """Запись аудита. Хеши считает модуль аудита; хранилище только проверяет, что
-    ``prev_hash`` равен ``hash`` последней записи (цепочка не рвётся)."""
+    """An audit record. Hashes are computed by the audit module; the store only checks that
+    ``prev_hash`` equals the ``hash`` of the last record (the chain is not broken)."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -295,22 +295,22 @@ class AuditEvent(BaseModel):
     """decision, upload, commit, training_run, approve, promote, rollback, config, mode, watchlist, erase …"""
     subject: str | None = None
     detail: dict[str, Any] = Field(default_factory=dict)
-    """Без персональных данных."""
+    """No personal data."""
     prev_hash: str | None = None
     hash: str
 
 
 @runtime_checkable
 class AuditStore(Protocol):
-    """Журнал аудита: только добавление."""
+    """Audit log: append only."""
 
     def append(self, event: AuditEvent) -> None:
-        """Дописать; ``event.prev_hash`` ≠ hash последней записи (или не None при пустом
-        журнале) → StorageConflict. Проверка и запись атомарны."""
+        """Append; ``event.prev_hash`` ≠ hash of the last record (or not None for an empty
+        log) → StorageConflict. The check and the write are atomic."""
         ...
 
     def last(self) -> AuditEvent | None:
-        """Последняя запись; пусто → None."""
+        """The last record; empty → None."""
         ...
 
     def list(
@@ -321,5 +321,5 @@ class AuditStore(Protocol):
         cursor: str | None = None,
         limit: int = DEFAULT_PAGE_LIMIT,
     ) -> Page[AuditEvent]:
-        """Записи в порядке добавления; since/until — по ``at`` (since <= at < until)."""
+        """Records in order of addition; since/until filter by ``at`` (since <= at < until)."""
         ...

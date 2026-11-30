@@ -1,9 +1,9 @@
-"""Ход долгих операций для API: шаги и итерации запуска обучения, состояние фиксации датасета.
+"""Progress of long operations for the API: steps and iterations of a training run, the state of a dataset commit.
 
-Модули (ti.training, ti.datasets) сообщают ход через обратные вызовы из ti.contracts и сами ничего не
-пишут; здесь он собирается и пишется в хранилища слоя сборки (запуски обучения, состояние сервиса) —
-не чаще раза в :data:`MIN_SAVE_INTERVAL_S` на итерациях, чтобы не замедлять обучение и проверку.
-Работает одинаково на файлах и на Postgres: только через протоколы ``ti.contracts.storage``.
+The modules (ti.training, ti.datasets) report progress through callbacks from ti.contracts and write nothing
+themselves; here it is collected and written to the assembly layer's stores (training runs, service state) —
+at most once per :data:`MIN_SAVE_INTERVAL_S` on iterations, so as not to slow down training and validation.
+Works the same on files and on Postgres: only through the ``ti.contracts.storage`` protocols.
 """
 
 from __future__ import annotations
@@ -35,9 +35,9 @@ from ti.contracts import (
 )
 
 MIN_SAVE_INTERVAL_S = 2.0
-"""Запись хода итераций (CatBoost, проверка сущностей) в хранилище — не чаще."""
+"""Iteration progress (CatBoost, entity validation) is written to the store no more often than this."""
 ETA_MIN_ITERATIONS = 3
-"""ETA считается, когда пройдено столько итераций текущего обучения (раньше скорость не известна)."""
+"""ETA is computed once this many iterations of the current training have passed (before that the speed is unknown)."""
 
 TIMING_KEYS: dict[TrainingStep, str] = {
     TrainingStep.ACCOUNT_FEATURES: "features",
@@ -50,7 +50,7 @@ TIMING_KEYS: dict[TrainingStep, str] = {
     TrainingStep.CONTROL_CASES: "control_cases",
     TrainingStep.REPORT: "report",
 }
-"""Шаг → ключ ``TrainingRun.timings_s`` (прежние имена; признаки счетов и платежей — вместе)."""
+"""Step → ``TrainingRun.timings_s`` key (legacy names; account and payment features together)."""
 
 
 def _now() -> datetime:
@@ -58,7 +58,7 @@ def _now() -> datetime:
 
 
 # ---------------------------------------------------------------------------
-# Краткая ошибка без персональных данных и секретов
+# Short error without personal data or secrets
 # ---------------------------------------------------------------------------
 
 _IBAN = re.compile(r"\b[A-Z]{2}\d{2}(?:[ ]?[A-Z0-9]){11,30}\b")
@@ -68,8 +68,8 @@ MAX_ERROR_CHARS = 300
 
 
 def short_error(exc: BaseException) -> str:
-    """``Тип: сообщение`` в одну строку, не длиннее MAX_ERROR_CHARS; IBAN, учётные данные в URL и
-    значения вида ``password=…`` вырезаны."""
+    """``Type: message`` on one line, at most MAX_ERROR_CHARS; IBANs, credentials in URLs and
+    values like ``password=…`` are cut out."""
     text = " ".join(f"{type(exc).__name__}: {exc}".split())
     text = _IBAN.sub("[IBAN]", text)
     text = _URL_CREDS.sub(r"\1***@", text)
@@ -78,14 +78,14 @@ def short_error(exc: BaseException) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Запуск обучения: шаги, итерации CatBoost, ETA
+# Training run: steps, CatBoost iterations, ETA
 # ---------------------------------------------------------------------------
 
 
 class RunProgress:
-    """Ход запуска обучения поверх ``save`` (``TrainingRunStore.save``). Все записи запуска идут через
-    :meth:`save`; :meth:`fit` — callback итераций CatBoost (ti.contracts.FitProgressCallback), пишет не
-    чаще MIN_SAVE_INTERVAL_S."""
+    """Training run progress on top of ``save`` (``TrainingRunStore.save``). All writes of the run go through
+    :meth:`save`; :meth:`fit` is the CatBoost iteration callback (ti.contracts.FitProgressCallback), writes no
+    more often than MIN_SAVE_INTERVAL_S."""
 
     def __init__(self, run: TrainingRun, save: Callable[[TrainingRun], None], *,
                  clock: Callable[[], float] = time.monotonic, now: Callable[[], datetime] = _now) -> None:
@@ -106,8 +106,8 @@ class RunProgress:
             self._last_save = self._clock()
 
     def start_heartbeat(self, interval: float | None = None) -> None:
-        """Пульс владельца: запись запуска не реже раза в ``interval``, пока он не закончился (:meth:`finish`) —
-        иначе долгий шаг без итераций (признаки, пороги) выглядел бы как остановившийся процесс."""
+        """Owner heartbeat: the run is written at least once per ``interval`` until it ends (:meth:`finish`) —
+        otherwise a long step without iterations (features, thresholds) would look like a stalled process."""
         interval = HEARTBEAT_S if interval is None else interval
 
         def beat() -> None:
@@ -138,7 +138,7 @@ class RunProgress:
             p.fit, p.eta_seconds = None, None
 
     def finish(self) -> None:
-        """Запуск закончился (успех или сбой): текущего шага больше нет, пульс остановлен."""
+        """The run has ended (success or failure): there is no current step anymore, the heartbeat is stopped."""
         if self._beat is not None:
             self._beat.stop()
             self._beat = None
@@ -146,7 +146,7 @@ class RunProgress:
         p.step, p.step_number, p.step_started_at, p.fit, p.eta_seconds = None, None, None, None, None
 
     def fit(self, phase: str, iteration: int, iterations: int) -> None:
-        """Итерация CatBoost. ETA — по скорости итераций текущего обучения, только на шагах обучения моделей."""
+        """CatBoost iteration. ETA is from the iteration speed of the current training, only on model training steps."""
         p = self.run.progress
         now_m = self._clock()
         key = (phase, iterations)
@@ -164,19 +164,19 @@ class RunProgress:
         if now_m - self._last_save >= MIN_SAVE_INTERVAL_S:
             try:
                 self.save()
-            except Exception:  # noqa: BLE001 - ход не должен ронять обучение; следующая запись повторит
+            except Exception:  # noqa: BLE001 - progress must not crash training; the next write will retry
                 pass
 
 
 # ---------------------------------------------------------------------------
-# Фиксация датасета: состояние в хранилище состояния сервиса
+# Dataset commit: state in the service state store
 # ---------------------------------------------------------------------------
 
 COMMIT_KEY_PREFIX = "dataset_commit:"
 HOST = socket.gethostname()[:64]
 INSTANCE = uuid.uuid4().hex[:12]
 STALE_AFTER_S = 120.0
-"""COMMITTING без пульса дольше — процесс, который вёл commit, считается остановившимся."""
+"""A COMMITTING without a heartbeat for longer than this: the process that ran the commit is considered stalled."""
 HEARTBEAT_S = 10.0
 INTERRUPTED = ("commit interrupted: the service process stopped during checks (restart or crash); "
                "upload unchanged; retry the commit at its pipeline's endpoint: "
@@ -184,9 +184,9 @@ INTERRUPTED = ("commit interrupted: the service process stopped during checks (r
 
 
 SINGLE_INSTANCE_ENV = "TI_SINGLE_INSTANCE"
-"""``1`` — сервис всегда один процесс на TI_DATA_DIR / TI_DATABASE_URL (один контейнер, один воркер): sweep при
-старте сразу помечает FAILED всё активное чужого владельца, не дожидаясь STALE_AFTER_S (после пересоздания
-контейнера hostname новый, и правило «pid не жив» не применимо). С несколькими процессами не включать."""
+"""``1``: the service is always a single process per TI_DATA_DIR / TI_DATABASE_URL (one container, one worker): the
+startup sweep immediately marks FAILED everything active from another owner, without waiting for STALE_AFTER_S (after
+the container is recreated the hostname is new, and the "pid not alive" rule does not apply). Do not enable with several processes."""
 
 
 def single_instance() -> bool:
@@ -202,7 +202,7 @@ def commit_key(upload_id: str) -> str:
 
 
 class CommitBusy(Exception):
-    """Commit этой загрузки уже идёт (HTTP 409)."""
+    """A commit of this upload is already running (HTTP 409)."""
 
 
 def _pid_alive(pid: int) -> bool:
@@ -216,16 +216,16 @@ def _pid_alive(pid: int) -> bool:
 
 
 def owner_gone(st: DatasetCommitState, now: datetime | None = None) -> bool:
-    """COMMITTING, но процесса-владельца нет: на этом хосте — процесс не жив (или это новый процесс с тем же
-    pid); иначе — нет пульса дольше STALE_AFTER_S."""
+    """COMMITTING, but the owner process is gone: on this host, the process is not alive (or it is a new process with the
+    same pid); otherwise, no heartbeat for longer than STALE_AFTER_S."""
     if st.status != DatasetCommitStatus.COMMITTING:
         return False
     return process_gone(st.owner, st.updated_at, now)
 
 
 def process_gone(owner_id: str, updated_at: datetime | None, now: datetime | None = None) -> bool:
-    """Процесса ``owner_id`` (host:pid:instance) нет: на этом хосте — pid не жив (или это новый процесс с тем же
-    pid); иначе — последней записи ``updated_at`` больше STALE_AFTER_S."""
+    """The process ``owner_id`` (host:pid:instance) is gone: on this host, the pid is not alive (or it is a new process with
+    the same pid); otherwise, the last ``updated_at`` write is older than STALE_AFTER_S."""
     host, _, rest = owner_id.partition(":")
     pid_s, _, inst = rest.partition(":")
     if host == HOST and pid_s.isdigit():
@@ -245,7 +245,7 @@ def _interrupted(st: DatasetCommitState) -> DatasetCommitState:
 
 
 def read_commit_state(store: ServiceStateStore, upload_id: str) -> DatasetCommitState | None:
-    """Состояние фиксации; COMMITTING умершего процесса показывается как FAILED (запись не меняется)."""
+    """Commit state; a COMMITTING of a dead process is shown as FAILED (the record is not changed)."""
     raw = store.get(commit_key(upload_id))
     if raw is None:
         return None
@@ -263,8 +263,8 @@ def list_commit_states(store: ServiceStateStore) -> list[DatasetCommitState]:
 
 
 def sweep_interrupted_commits(store: ServiceStateStore, *, single: bool | None = None) -> list[str]:
-    """При старте: COMMITTING остановившихся процессов → FAILED с понятной причиной. При ``single``
-    (по умолчанию — :func:`single_instance`) — всякий COMMITTING не этого процесса."""
+    """At startup: COMMITTING of stalled processes → FAILED with a clear reason. With ``single``
+    (default: :func:`single_instance`), any COMMITTING not owned by this process."""
     single = single_instance() if single is None else single
     me = owner()
     fixed = []
@@ -280,11 +280,11 @@ def sweep_interrupted_commits(store: ServiceStateStore, *, single: bool | None =
 
 
 # ---------------------------------------------------------------------------
-# Запуск обучения: владелец и пульс, оборванные запуски
+# Training run: owner and heartbeat, interrupted runs
 # ---------------------------------------------------------------------------
 
 TRAINING_INTERRUPTED = "service restarted during training: the process running it stopped"
-"""error оборванного запуска; шаг, на котором оборвалось, — в failed_step."""
+"""error of an interrupted run; the step at which it was interrupted is in failed_step."""
 
 
 def _run_active(run: TrainingRun) -> bool:
@@ -292,8 +292,8 @@ def _run_active(run: TrainingRun) -> bool:
 
 
 def run_owner_gone(run: TrainingRun, now: datetime | None = None, *, ownerless: bool = False) -> bool:
-    """QUEUED/RUNNING, но процесса-владельца нет (правило :func:`process_gone`). Запись без владельца (до 1.3)
-    считается оборванной только при ``ownerless`` (sweep при старте): при чтении её не трогаем."""
+    """QUEUED/RUNNING, but the owner process is gone (the :func:`process_gone` rule). A record without an owner (before 1.3)
+    is considered interrupted only with ``ownerless`` (the startup sweep): on reads it is left alone."""
     if not _run_active(run):
         return False
     if run.owner is None:
@@ -302,7 +302,7 @@ def run_owner_gone(run: TrainingRun, now: datetime | None = None, *, ownerless: 
 
 
 def interrupted_run(run: TrainingRun) -> TrainingRun:
-    """Копия оборванного запуска в FAILED: причина, шаг (``failed_step``), ``finished_at`` — время обнаружения."""
+    """Copy of an interrupted run as FAILED: reason, step (``failed_step``), ``finished_at`` = time of detection."""
     p = run.progress
     step = run.failed_step or p.step
     progress = p.model_copy(update={"step": None, "step_number": None, "step_started_at": None, "fit": None,
@@ -312,21 +312,21 @@ def interrupted_run(run: TrainingRun) -> TrainingRun:
 
 
 def resolve_run(store: TrainingRunStore, run: TrainingRun) -> TrainingRun:
-    """Ленивое правило при чтении: запуск без живого владельца переписывается FAILED (сбой записи — всё равно
-    показывается FAILED; запишет следующий читатель или sweep при старте)."""
+    """Lazy rule on read: a run without a live owner is rewritten as FAILED (if the write fails it is still
+    shown as FAILED; the next reader or the startup sweep will write it)."""
     if not run_owner_gone(run):
         return run
     failed = interrupted_run(run)
     try:
         store.save(failed)
-    except Exception:  # noqa: BLE001 - чтение не должно падать из-за записи
+    except Exception:  # noqa: BLE001 - a read must not fail because of a write
         pass
     return failed
 
 
 def sweep_interrupted_runs(store: TrainingRunStore, *, single: bool | None = None) -> list[str]:
-    """При старте: QUEUED/RUNNING без живого владельца и записи без владельца → FAILED. При ``single``
-    (по умолчанию — :func:`single_instance`) — всякий QUEUED/RUNNING не этого процесса."""
+    """At startup: QUEUED/RUNNING without a live owner and records without an owner → FAILED. With ``single``
+    (default: :func:`single_instance`), any QUEUED/RUNNING not owned by this process."""
     single = single_instance() if single is None else single
     me = owner()
     fixed = []
@@ -339,7 +339,7 @@ def sweep_interrupted_runs(store: TrainingRunStore, *, single: bool | None = Non
 
 
 class Heartbeat:
-    """Фоновый пульс: ``beat()`` раз в HEARTBEAT_S, пока не остановлен."""
+    """Background heartbeat: ``beat()`` once per HEARTBEAT_S until stopped."""
 
     def __init__(self, beat: Callable[[], None], name: str, interval: float = HEARTBEAT_S) -> None:
         self._beat, self._interval = beat, interval
@@ -350,7 +350,7 @@ class Heartbeat:
         while not self._stop.wait(self._interval):
             try:
                 self._beat()
-            except Exception:  # noqa: BLE001 - пульс повторится
+            except Exception:  # noqa: BLE001 - the heartbeat will retry
                 pass
 
     def start(self) -> Heartbeat:
@@ -367,7 +367,7 @@ _COMMIT_LOCK = threading.Lock()
 
 
 class CommitTracker:
-    """Состояние одной фиксации: COMMITTING → COMMITTED | FAILED, ход проверки и пульс."""
+    """State of one commit: COMMITTING → COMMITTED | FAILED, validation progress and heartbeat."""
 
     def __init__(self, store: ServiceStateStore, upload_id: str, *,
                  clock: Callable[[], float] = time.monotonic) -> None:
@@ -379,7 +379,7 @@ class CommitTracker:
         self.state: DatasetCommitState | None = None
 
     def begin(self) -> DatasetCommitState:
-        """COMMITTING; уже идёт (живой процесс) → CommitBusy."""
+        """COMMITTING; already running (live process) → CommitBusy."""
         with _COMMIT_LOCK:
             cur = read_commit_state(self.store, self.upload_id)
             if cur is not None and cur.status == DatasetCommitStatus.COMMITTING:
@@ -395,7 +395,7 @@ class CommitTracker:
             while not self._stop.wait(HEARTBEAT_S):
                 try:
                     self.save()
-                except Exception:  # noqa: BLE001 - пульс повторится
+                except Exception:  # noqa: BLE001 - the heartbeat will retry
                     pass
 
         self._beat = threading.Thread(target=beat, name=f"commit-beat-{self.upload_id}", daemon=True)
@@ -414,8 +414,8 @@ class CommitTracker:
             self._write()
 
     def on_progress(self, progress: CommitProgress) -> None:
-        """ti.contracts.CommitProgressCallback: смена фазы или сущности (их единицы) пишется сразу, прочее —
-        не чаще MIN_SAVE_INTERVAL_S."""
+        """ti.contracts.CommitProgressCallback: a change of phase or entity (their units) is written immediately, the
+        rest no more often than MIN_SAVE_INTERVAL_S."""
         assert self.state is not None
         prev = self.state.progress
         self.state.progress = progress

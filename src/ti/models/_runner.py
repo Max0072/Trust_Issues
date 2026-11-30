@@ -1,4 +1,4 @@
-"""CatBoostModelRunner: пакет модели → predict / predict_frame / причины."""
+"""CatBoostModelRunner: model package → predict / predict_frame / reasons."""
 
 from __future__ import annotations
 
@@ -27,8 +27,8 @@ from ti.models._reasons import contributions_to_reasons
 
 
 P_MAX = 1.0 - 1e-6
-"""Верхняя граница P(1) бинарной модели: оценка ровно 1.0 (сигмоида большого логита в float64)
-не отсекается никаким порогом (правило срабатывает при score >= min, порог не больше 1.0)."""
+"""Upper bound of a binary model's P(1): a score of exactly 1.0 (sigmoid of a large logit in
+float64) is not cut by any threshold (the rule fires at score >= min, threshold at most 1.0)."""
 
 
 def subject_for(name: ModelName) -> SubjectType:
@@ -61,14 +61,15 @@ def _to_cat(v: object, missing: str) -> str:
 
 
 class CatBoostModelRunner:
-    """Реализация ti.contracts.ModelRunner над CatBoost (model.cbm).
+    """Implementation of ti.contracts.ModelRunner over CatBoost (model.cbm).
 
-    predict: вектор → DataFrame из одной строки в порядке ``features`` манифеста
-    (отсутствующий признак → NaN/CAT_MISSING) → сырая вероятность CatBoost ``predict_proba``
-    (BINARY — P(1), сигмоида логита; MULTICLASS — softmax по классам) → Prediction. Причины — :func:`contributions_to_reasons` по TreeSHAP
-    (``get_feature_importance(type="ShapValues")``; для MULTICLASS — по top_class).
+    predict: vector → one-row DataFrame in the manifest's ``features`` order
+    (missing feature → NaN/CAT_MISSING) → CatBoost raw probability ``predict_proba``
+    (BINARY: P(1), sigmoid of the logit; MULTICLASS: softmax over classes) → Prediction.
+    Reasons: :func:`contributions_to_reasons` over TreeSHAP
+    (``get_feature_importance(type="ShapValues")``; for MULTICLASS, by top_class).
 
-    Создаётся через :func:`ti.models.load_model` (или напрямую из папки пакета).
+    Created via :func:`ti.models.load_model` (or directly from a package folder).
     """
 
     name: ModelName
@@ -84,7 +85,7 @@ class CatBoostModelRunner:
         model = CatBoostClassifier()
         try:
             model.load_model(str(model_file_path(package_dir)))
-        except Exception as exc:  # noqa: BLE001 - любой сбой CatBoost — несовместимый пакет
+        except Exception as exc:  # noqa: BLE001 - any CatBoost failure means an incompatible package
             raise ContractMismatch(f"model_package {manifest.version}: cannot read {MODEL_FILE}: {exc}") from exc
 
         names = list(model.feature_names_ or [])
@@ -117,7 +118,7 @@ class CatBoostModelRunner:
         self._cat_set = set(self.categorical_features)
         self._cat_idx = [i for i, f in enumerate(self.features) if f in self._cat_set]
 
-    # ------------------------------------------------------------------ вход
+    # ------------------------------------------------------------------ input
     def _frame(self, df: pd.DataFrame) -> pd.DataFrame:
         cols: dict[str, pd.Series] = {}
         for f in self.features:
@@ -142,8 +143,8 @@ class CatBoostModelRunner:
         return pd.DataFrame(cols, index=df.index, columns=self.features)
 
     def _row(self, values: dict[str, object]) -> list[object]:
-        """Одна строка входа в порядке ``features`` — те же значения, что даёт :meth:`_frame`
-        для таблицы из одной строки (категория → str / cat_missing, число → float / NaN), без pandas."""
+        """One input row in ``features`` order — the same values :meth:`_frame` gives for a one-row
+        table (category → str / cat_missing, number → float / NaN), without pandas."""
         cats = self._cat_set
         missing = self.cat_missing
         return [_to_cat(v, missing) if f in cats else _to_float(f, v) for f, v in values.items()]
@@ -154,7 +155,7 @@ class CatBoostModelRunner:
         return Pool(x, cat_features=self._cat_idx)
 
     def _proba(self, pool: Pool) -> np.ndarray:
-        """BINARY → P(1) shape (n,) в [0, P_MAX]; MULTICLASS → softmax shape (n, k) в порядке classes."""
+        """BINARY → P(1) shape (n,) in [0, P_MAX]; MULTICLASS → softmax shape (n, k) in classes order."""
         raw = np.asarray(self.model.predict_proba(pool), dtype=float)
         if self.task == ModelTask.MULTICLASS:
             return raw
@@ -162,8 +163,8 @@ class CatBoostModelRunner:
 
     # ------------------------------------------------------------------ API
     def predict(self, x: FeatureVector) -> Prediction:
-        values = {f: x.get(f) for f in self.features}  # отсутствующий признак = пропуск
-        # один Pool из списка (не DataFrame) — и для predict_proba, и для TreeSHAP
+        values = {f: x.get(f) for f in self.features}  # absent feature = missing
+        # one Pool from a list (not a DataFrame) — for both predict_proba and TreeSHAP
         pool = self._pool([self._row(values)])
         proba = self._proba(pool)
         shap = np.asarray(self.model.get_feature_importance(pool, type="ShapValues"), dtype=float)

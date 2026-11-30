@@ -1,11 +1,11 @@
-"""Аудит и удаление по запросу субъекта (ключ администратора).
+"""Audit and erasure on a subject's request (admin key).
 
-- ``GET /v1/audit`` — журнал: фильтры по событию, объекту, кто, времени; постранично;
-- ``GET /v1/audit/verify`` — проверка цепочки хешей, первая повреждённая запись;
-- ``POST /v1/serving/subjects/{customer_id}/erase`` — удаление субъекта (``dry_run=true`` — только план).
+- ``GET /v1/audit`` — the journal: filters by event, object, actor, time; paginated;
+- ``GET /v1/audit/verify`` — hash chain check, first corrupted record;
+- ``POST /v1/serving/subjects/{customer_id}/erase`` — erase a subject (``dry_run=true`` — plan only).
 
-Сбой записи аудита административного действия → 503 ``audit_unavailable`` (обработчик ниже
-действует для всех маршрутов).
+A failure to write the audit record of an administrative action → 503 ``audit_unavailable`` (the handler below
+applies to all routes).
 """
 
 from __future__ import annotations
@@ -40,7 +40,7 @@ def list_audit(
     cursor: Annotated[str | None, Query(max_length=2000)] = None,
     limit: Annotated[int, Query(ge=1, le=MAX_PAGE_LIMIT)] = DEFAULT_PAGE_LIMIT,
 ) -> dict[str, Any]:
-    """Записи в порядке журнала (старые первыми); ``next_cursor`` — следующая страница."""
+    """Records in journal order (oldest first); ``next_cursor`` is the next page."""
     if event is not None:
         check_id(event, ACTION, "event")
     page = svc.audit.query(action=event, subject=subject, actor=actor,
@@ -51,7 +51,7 @@ def list_audit(
 
 @router.get("/v1/audit/verify", tags=["audit"])
 def verify_audit(svc: AdminSvc) -> dict[str, Any]:
-    """Пересчитать цепочку: ``ok``, сколько проверено, ``first_bad`` — первая повреждённая запись."""
+    """Recompute the chain: ``ok``, how many records were checked, ``first_bad`` — the first corrupted record."""
     return dump(svc.audit.verify())
 
 
@@ -62,16 +62,16 @@ def erase_subject(
     dry_run: bool = False,
     x_actor: Annotated[str | None, Header(alias="X-Actor")] = None,
 ) -> dict[str, Any]:
-    """Удалить клиента: строки — из сырого хранилища, событий и версий датасета; запросы в журнале
-    решений обезличиваются; онлайн-хранилище забывает клиента; в аудит — запись без персональных данных.
-    Повтор идемпотентен (``already_erased``); прерванное удаление повтор продолжает по сохранённому
-    списку идентификаторов (``resumed``). В аудите — план (до изменений) и итог. Решения по платежам на
-    время удаления не останавливаются. ``dry_run=true`` — что будет затронуто, ничего не меняется."""
+    """Erase a customer: rows are removed from the raw store, events and dataset versions; requests in the decision
+    journal are anonymised; the online store forgets the customer; the audit gets a record without personal data.
+    A repeat is idempotent (``already_erased``); an interrupted erasure is continued by a repeat using the saved
+    list of identifiers (``resumed``). The audit gets the plan (before changes) and the result. Payment decisions
+    do not stop during erasure. ``dry_run=true`` shows what would be affected and changes nothing."""
     check_id(customer_id, CUSTOMER_ID, "customer_id")
     with audit.caller("admin", x_actor):
         report = svc.erase_subject(customer_id, actor=x_actor or "api", dry_run=dry_run)
     if not dry_run and report.changed:
-        clear_reference_cache()  # таблица признаков обучения в памяти мониторинга могла содержать субъекта
+        clear_reference_cache()  # the in-memory monitoring training feature table may have contained the subject
     return dump(report)
 
 

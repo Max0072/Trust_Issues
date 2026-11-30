@@ -1,4 +1,4 @@
-"""Таблица признаков платежей на образце ds_0001."""
+"""Payment feature table on the ds_0001 sample."""
 
 from __future__ import annotations
 
@@ -62,7 +62,7 @@ def test_as_of_is_requested_at_and_facts_parse(payment_table: tuple[Path, pd.Dat
     pays = pd.read_parquet(DATASET / "payments.parquet").set_index("payment_id")
     assert (df["as_of"] == pays.loc[df.index, "requested_at"]).all()
     for _, row in df.iterrows():
-        payment_facts_from_row(row)  # валидируется контрактом
+        payment_facts_from_row(row)  # validated by the contract
 
 
 def test_labels_effective_at_cutoff(payment_table: tuple[Path, pd.DataFrame]) -> None:
@@ -72,7 +72,7 @@ def test_labels_effective_at_cutoff(payment_table: tuple[Path, pd.DataFrame]) ->
     assert df.loc["pmt_0001", "label"] == "HONEST"
     assert pd.isna(df.loc["pmt_0001", "scam_type"])
     assert df.loc["pmt_0035", "label"] == "PROBABLE_FRAUD"
-    assert pd.isna(df.loc["pmt_0030", "label"])  # не созрел
+    assert pd.isna(df.loc["pmt_0030", "label"])  # not matured
     assert pd.isna(df.loc["pmt_0030", "label_known_at"])
 
 
@@ -81,14 +81,14 @@ def test_missing_fields_are_nan_and_mule_scores_empty(payment_table: tuple[Path,
     for col in ("remittance_name_mismatch", "session_duration_s", "payee_mule_score", "sender_mule_score"):
         assert df[col].isna().all(), col
     assert df["fact_payee_mule_score"].isna().all()
-    # Неизвестно ≠ нет: on_active_call null в сессии → NaN, true → 1.
+    # Unknown != no: on_active_call null in the session -> NaN, true -> 1.
     assert math.isnan(df.loc["pmt_0001", "on_active_call"])
     assert df.loc["pmt_0022", "on_active_call"] == 1.0
 
 
 def test_history_features_of_personas(payment_table: tuple[Path, pd.DataFrame]) -> None:
     _, df = payment_table
-    # Андреас платит постоянному поставщику: 3 платежа за 60 дней в transactions.
+    # Andreas pays a regular supplier: 3 payments in 60 days in transactions.
     a = df.loc["pmt_0030"]
     assert a["payee_is_new"] == 0.0
     assert a["payee_prior_payments_60d"] == 3.0
@@ -96,9 +96,9 @@ def test_history_features_of_personas(payment_table: tuple[Path, pd.DataFrame]) 
     assert a["supplier_share"] == 1.0
     assert a["n_payees_180d"] == 3.0
     assert a["payee_boc_senders_30d"] == 1.0
-    # Через два дня Андреас видит ту же историю плюс два своих поручения (pmt_0030, pmt_0031).
+    # Two days later Andreas sees the same history plus two of his own orders (pmt_0030, pmt_0031).
     assert df.loc["pmt_0032", "n_payments_180d"] == df.loc["pmt_0030", "n_payments_180d"] + 2
-    # Мошеннический платёж на новый зарубежный IBAN.
+    # A fraudulent payment to a new foreign IBAN.
     f = df.loc["pmt_0022"]
     assert f["payee_is_new"] == 1.0
     assert f["payee_country"] == "LT" and f["payee_country_differs"] == 1.0
@@ -109,7 +109,7 @@ def test_history_features_of_personas(payment_table: tuple[Path, pd.DataFrame]) 
     assert f["count_to_new_payees_24h"] == 1.0 and f["amount_to_new_payees_24h"] == 9500.0
     assert df.loc["pmt_0024", "remittance_keywords"] == "SAFE_ACCOUNT"
     assert df.loc["pmt_0035", "remittance_keywords"] == "TAX"
-    # Платёж на свой счёт.
+    # A payment to an own account.
     own = df.loc["pmt_0036"]
     assert own["fact_is_own_account"] and own["fact_payee_is_internal"]
     assert own["fact_payee_account_id"] == "acc_r05_sav"
@@ -117,7 +117,7 @@ def test_history_features_of_personas(payment_table: tuple[Path, pd.DataFrame]) 
 
 def test_customer_and_amount_features(payment_table: tuple[Path, pd.DataFrame]) -> None:
     _, df = payment_table
-    m = df.loc["pmt_0033"]  # Мария, аптека
+    m = df.loc["pmt_0033"]  # Maria, pharmacy
     assert m["age"] == 78.0
     assert m["income_band"] == 1.0  # 1000-2500
     assert m["amount_vs_income"] == pytest.approx(52.0 / 2500.0)
@@ -140,4 +140,4 @@ def test_without_labels_and_as_of(tmp_path: Path) -> None:
     assert "label" not in df.columns
     assert (df["as_of"] <= pd.Timestamp(cut)).all() and len(df) < 37
     m2 = build_feature_table(DATASET, SubjectType.PAYMENT, tmp_path, as_of=cut, with_labels=False)
-    assert m2.feature_table_id != m.feature_table_id  # следующий ft_NNNN
+    assert m2.feature_table_id != m.feature_table_id  # the next ft_NNNN

@@ -86,7 +86,7 @@
       "type": "string"
     },
     "ModelStatus": {
-      "description": "Статус версии модели в реестре. RETIRED — прошлая рабочая версия.",
+      "description": "Status of a model version in the registry. RETIRED is a former live version.",
       "enum": [
         "CANDIDATE",
         "CHALLENGER",
@@ -133,7 +133,7 @@
     }
   },
   "additionalProperties": false,
-  "description": "data/registry/registry.json. Пишет только модуль registry.",
+  "description": "data/registry/registry.json. Written only by the registry module.",
   "properties": {
     "schema_version": {
       "default": "1.1",

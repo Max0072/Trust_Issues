@@ -1,7 +1,7 @@
-"""Служебные модели: параметры обучения, реестр, запуски обучения, алерты, мониторинг, генератор.
+"""Service models: training parameters, registry, training runs, alerts, monitoring, generator.
 
-Это не артефакты границ, но их читают сразу несколько слоёв (модуль-владелец, cli, api),
-поэтому формат фиксирован здесь.
+These are not boundary artifacts, but several layers read them at once (the owning module, cli, api),
+so the format is fixed here.
 """
 
 from __future__ import annotations
@@ -37,35 +37,35 @@ class _M(BaseModel):
 
 
 # ---------------------------------------------------------------------------
-# Обучение
+# Training
 # ---------------------------------------------------------------------------
 
 
 class TrainingParams(_M):
-    """Параметры обучения одной модели (training.train_*)."""
+    """Training parameters of one model (training.train_*)."""
 
     iterations: int = 500
     depth: int = 6
     learning_rate: float = 0.05
     seed: int = 42
     split_fractions: tuple[float, float, float] = (0.6, 0.2, 0.2)
-    """train / valid / test по времени (as_of)."""
+    """train / valid / test by time (as_of)."""
     maturation_days: int = 30
-    """Платежи моложе labels_cutoff - maturation_days исключаются как UNKNOWN."""
+    """Payments newer than labels_cutoff - maturation_days are excluded as UNKNOWN."""
     include_probable_fraud: bool = False
-    """PROBABLE_FRAUD как класс 1 модели 1."""
+    """Treat PROBABLE_FRAUD as class 1 of model 1."""
     holdout_weight_cap: float = Field(20.0, ge=0)
     """Model 1 only, and only when the payment table carries ``holdout`` (data harvested by
     ``ti datasets export-serving``): a holdout row gets sample weight min(1 / holdout_share, cap), every
     other row 1. 0 turns weighting off. Without the column training is unchanged."""
     oof_folds: int = 3
-    """Число временных фолдов для out-of-fold mule_score."""
+    """Number of time folds for the out-of-fold mule_score."""
     dominant_feature_share: float = 0.5
-    """Порог проверки «подозрительно сильный признак»: доля важности одного признака."""
+    """Threshold of the "suspiciously strong feature" check: importance share of a single feature."""
 
 
 class TrainingStepTiming(_M):
-    """Пройденный шаг запуска."""
+    """A completed step of a run."""
 
     step: TrainingStep
     started_at: AwareDatetime
@@ -74,37 +74,37 @@ class TrainingStepTiming(_M):
 
 
 class ModelFitProgress(_M):
-    """Итерации CatBoost текущего обучения модели: «iteration из iterations»."""
+    """CatBoost iterations of the current model fit: "iteration of iterations"."""
 
     phase: str
-    """fit — основное обучение; oof k/n — модель фолда оценки счетов; without:<признак> — повтор без
-    подозрительного признака (проверка утечки)."""
+    """fit: the main fit; oof k/n: a fold model for scoring accounts; without:<feature>: a rerun without
+    a suspicious feature (leakage check)."""
     iteration: int
     iterations: int
-    """Верхняя граница итераций; early stopping может закончить раньше."""
+    """Upper bound on iterations; early stopping may finish sooner."""
     started_at: AwareDatetime
 
 
 class TrainingProgress(_M):
-    """Ход запуска: текущий шаг, пройденные шаги, итерации CatBoost и оценка оставшегося времени."""
+    """Run progress: current step, completed steps, CatBoost iterations and estimated time remaining."""
 
     step: TrainingStep | None = None
-    """Текущий шаг; None — запуск ещё не начался или уже закончился."""
+    """Current step; None: the run has not started yet or has already finished."""
     step_number: int | None = None
-    """Номер текущего шага, с 1."""
+    """Number of the current step, starting at 1."""
     steps_total: int = len(TRAINING_STEPS)
     step_started_at: AwareDatetime | None = None
     steps_done: list[TrainingStepTiming] = Field(default_factory=list)
     fit: ModelFitProgress | None = None
-    """Только на шагах обучения моделей (MODEL_TRAINING_STEPS), пока идёт обучение CatBoost."""
+    """Only on model training steps (MODEL_TRAINING_STEPS), while CatBoost is fitting."""
     eta_seconds: float | None = None
-    """Оценка оставшегося времени текущего обучения CatBoost по скорости его итераций (до верхней границы
-    итераций; early stopping может закончить раньше). На остальных шагах и между обучениями — None."""
+    """Estimated time remaining for the current CatBoost fit, from its iteration speed (up to the iteration
+    upper bound; early stopping may finish sooner). None on other steps and between fits."""
     updated_at: AwareDatetime | None = None
 
 
 class TrainingRun(_M):
-    """data/training_runs/<run_id>.json — статус и итоги запуска (GET /v1/training/runs/{id})."""
+    """data/training_runs/<run_id>.json: status and results of a training run (GET /v1/training/runs/{id})."""
 
     schema_version: str = TRAINING_RUN_SCHEMA_VERSION
     run_id: str
@@ -121,51 +121,51 @@ class TrainingRun(_M):
     control_cases_passed: bool | None = None
     error: str | None = None
     warnings: list[str] = Field(default_factory=list)
-    """Понятные предупреждения запуска: мало данных, провалы проверок и контрольных случаев,
-    заметки обучения каждой модели (``<version>: ...``)."""
+    """Plain-language run warnings: too little data, failed checks and control cases,
+    training notes of each model (``<version>: ...``)."""
     timings_s: dict[str, float] = Field(default_factory=dict)
-    """Шаг → длительность в секундах (features, mule, mule_oof, fraud, scam_type, thresholds, control_cases,
+    """Step → duration in seconds (features, mule, mule_oof, fraud, scam_type, thresholds, control_cases,
     report)."""
     progress: TrainingProgress = Field(default_factory=TrainingProgress)
     failed_step: TrainingStep | None = None
-    """FAILED: шаг, на котором запуск упал; краткая причина — в ``error`` (без персональных данных)."""
+    """FAILED: the step the run failed at; the short reason is in ``error`` (no personal data)."""
     owner: str | None = None
-    """Процесс, который выполняет запуск (host:pid:instance) — чтобы после падения процесса запуск не висел
-    в QUEUED/RUNNING. None — запись до 1.3 (владелец неизвестен)."""
+    """The process executing the run (host:pid:instance), so that the run does not hang in QUEUED/RUNNING
+    after the process dies. None: a record from before 1.3 (owner unknown)."""
     heartbeat_at: AwareDatetime | None = None
-    """Последняя запись процесса-владельца (пульс не реже раза в 10 с, пока идёт обучение)."""
+    """Last write by the owning process (heartbeat at least every 10 s while training is running)."""
 
 
 # ---------------------------------------------------------------------------
-# Фиксация датасета (POST /v1/training|serving/datasets/{upload_id}/commit в фоне)
+# Dataset commit (POST /v1/training|serving/datasets/{upload_id}/commit in the background)
 # ---------------------------------------------------------------------------
 
 
 class UploadedFile(_M):
-    """Файл сущности в загрузке (или в версии датасета после commit)."""
+    """An entity file in an upload (or in the dataset version after commit)."""
 
     file: str
     bytes: int
     rows: int | None = None
-    """Число строк (по метаданным Parquet); для control_cases.json — число случаев."""
+    """Number of rows (from the Parquet metadata); for control_cases.json, the number of cases."""
 
 
 class CommitProgress(_M):
-    """Ход проверки загрузки (сообщает модуль datasets)."""
+    """Upload validation progress (reported by the datasets module)."""
 
     phase: Literal["entities", "references", "labels", "write"]
-    """entities — проверка сущностей по одной; references — ссылки между сущностями; labels — метки и
-    созревание; write — запись версии датасета."""
+    """entities: checking entities one by one; references: references between entities; labels: labels
+    and maturation; write: writing the dataset version."""
     entity: str | None = None
-    """Сущность, которая проверяется сейчас (phase=entities)."""
+    """The entity being checked now (phase=entities)."""
     entities_done: int = 0
     entities_total: int = 0
     rows_done: int = 0
-    """Строк в уже проверенных сущностях."""
+    """Rows in the entities already checked."""
 
 
 class DatasetCommitState(_M):
-    """Состояние фиксации загрузки в хранилище состояния сервиса (ключ ``dataset_commit:<upload_id>``)."""
+    """Upload commit state in the service state store (key ``dataset_commit:<upload_id>``)."""
 
     schema_version: str = DATASET_COMMIT_SCHEMA_VERSION
     upload_id: str
@@ -173,36 +173,36 @@ class DatasetCommitState(_M):
     started_at: AwareDatetime
     finished_at: AwareDatetime | None = None
     updated_at: AwareDatetime
-    """Последняя запись процесса, который выполняет commit (пульс)."""
+    """Last write by the process executing the commit (heartbeat)."""
     owner: str
-    """Процесс, который выполняет commit (host:pid:instance) — чтобы после падения не висеть в COMMITTING."""
+    """The process executing the commit (host:pid:instance), so that it does not hang in COMMITTING after a crash."""
     progress: CommitProgress | None = None
     dataset_id: str | None = None
     report: ValidationReport | None = None
     error: str | None = None
-    """FAILED без отчёта: краткая причина (прерван, внутренняя ошибка)."""
+    """FAILED without a report: the short reason (interrupted, internal error)."""
 
 
 class DatasetUploadStatus(_M):
-    """GET /v1/training/datasets/{upload_id} и /v1/serving/datasets/{upload_id}."""
+    """Upload status: GET /v1/training/datasets/{upload_id} and /v1/serving/datasets/{upload_id}."""
 
     upload_id: str
     status: DatasetCommitStatus
     files: dict[str, UploadedFile] = Field(default_factory=dict)
-    """Сущность → файл. До commit — файлы загрузки; после — файлы версии датасета."""
+    """Entity → file. Before commit, the upload files; after, the dataset version files."""
     started_at: AwareDatetime | None = None
     finished_at: AwareDatetime | None = None
     progress: CommitProgress | None = None
-    """Только в COMMITTING."""
+    """Only in COMMITTING."""
     dataset_id: str | None = None
     report: ValidationReport | None = None
     error: str | None = None
     purpose: DatasetPurpose = DatasetPurpose.TRAINING
-    """Назначение загрузки (задаётся адресом: POST /v1/training/datasets — TRAINING, /v1/serving/datasets — SERVING) и версии, которую она дала."""
+    """Purpose of the upload (set by the endpoint: POST /v1/training/datasets is TRAINING, /v1/serving/datasets is SERVING) and of the version it produced."""
 
 
 # ---------------------------------------------------------------------------
-# Реестр моделей
+# Model registry
 # ---------------------------------------------------------------------------
 
 
@@ -220,28 +220,28 @@ class ModelEntry(_M):
     version: str
     status: ModelStatus
     package_dir: str
-    """Путь к пакету относительно TI_DATA_DIR."""
+    """Package path relative to TI_DATA_DIR."""
     training_run_id: str | None = None
     feature_set_version: str
     decision_config_version: str | None = None
-    """Черновик порогов, который выпускается вместе с моделью."""
+    """Threshold draft released together with the model."""
     registered_at: AwareDatetime
     metrics: dict[str, float] = Field(default_factory=dict)
     forced_approval: list[str] = Field(default_factory=list)
-    """Блокирующие провалы (проверки, контрольные случаи), с которыми версию одобрили явным
-    force; пусто — одобрена штатно. Само действие — в history (action=approve, detail FORCED)."""
+    """Blocking failures (checks, control cases) the version was approved with via an explicit
+    force; empty: approved normally. The action itself is in history (action=approve, detail FORCED)."""
 
 
 class ActiveRelease(_M):
-    """Что сейчас принимает решения: CHAMPION каждой модели и конфигурация решений."""
+    """What is making decisions now: the CHAMPION of each model and the decision config."""
 
     models: ModelVersions | None
-    """None, пока нет CHAMPION у всех трёх моделей."""
+    """None until all three models have a CHAMPION."""
     decision_config_version: str | None
 
 
 class RegistryState(_M):
-    """data/registry/registry.json. Пишет только модуль registry."""
+    """data/registry/registry.json. Written only by the registry module."""
 
     schema_version: str = REGISTRY_SCHEMA_VERSION
     entries: list[ModelEntry] = Field(default_factory=list)
@@ -250,12 +250,12 @@ class RegistryState(_M):
 
 
 # ---------------------------------------------------------------------------
-# Дропы
+# Mules
 # ---------------------------------------------------------------------------
 
 
 class MuleAlert(_M):
-    """Кейс по счёту для аналитика (data-spec.md, MuleAlert). data/mule/alerts.jsonl."""
+    """An account case for an analyst (data-spec.md, MuleAlert). data/mule/alerts.jsonl."""
 
     alert_id: str
     account_id: str
@@ -263,7 +263,7 @@ class MuleAlert(_M):
     mule_score: float
     reasons: list[Reason] = Field(default_factory=list)
     linked_victims: list[str] = Field(default_factory=list)
-    """payment_id входящих платежей от вероятных жертв."""
+    """payment_id of incoming payments from likely victims."""
     recommended_action: AccountAction
     status: MuleAlertStatus = MuleAlertStatus.OPEN
     analyst_decision: AccountAction | None = None
@@ -271,7 +271,7 @@ class MuleAlert(_M):
 
 
 # ---------------------------------------------------------------------------
-# Мониторинг
+# Monitoring
 # ---------------------------------------------------------------------------
 
 
@@ -283,13 +283,13 @@ class SegmentMonitoring(_M):
     budget_challenge_or_above: float | None = None
     budget_cooling_off_or_above: float | None = None
     shadow_decisions: int = 0
-    """Решения в режиме SHADOW (платёж прошёл); в decisions и долях выше не входят."""
+    """Decisions in SHADOW mode (the payment went through); not included in decisions or the shares above."""
     shadow_challenge_or_above_share: float = 0.0
     shadow_cooling_off_or_above_share: float = 0.0
 
 
 class MonitoringSummary(_M):
-    """GET /v1/monitoring и `ti monitor`: одна сводка по журналу решений и меткам."""
+    """GET /v1/monitoring and `ti monitor`: one summary of the decision log and labels."""
 
     generated_at: AwareDatetime
     decisions_total: int
@@ -302,18 +302,18 @@ class MonitoringSummary(_M):
     degraded_count: int = 0
     override_counts: dict[str, int] = Field(default_factory=dict)
     risk_score_histogram: list[int] = Field(default_factory=list)
-    """10 корзин по 0.1."""
+    """10 bins of 0.1."""
     latency_p50_ms: float | None = None
     latency_p99_ms: float | None = None
     labeled_decisions: int = 0
     fraud_labeled: int = 0
     fraud_protected: int = 0
-    """FRAUD с решением COOLING_OFF и выше."""
+    """FRAUD with a decision of COOLING_OFF or above."""
     honest_intervened: int = 0
-    """HONEST с решением CHALLENGE и выше."""
+    """HONEST with a decision of CHALLENGE or above."""
     shadow_labeled_decisions: int = 0
-    """labeled_decisions, fraud_labeled, fraud_protected, honest_intervened и доли сегментов
-    считаются только по LIVE; то же для SHADOW (платёж не остановлен) — в полях shadow_*."""
+    """labeled_decisions, fraud_labeled, fraud_protected, honest_intervened and the segment shares
+    count LIVE only; the same for SHADOW (payment not stopped) is in the shadow_* fields."""
     shadow_fraud_labeled: int = 0
     shadow_fraud_protected: int = 0
     shadow_honest_intervened: int = 0
@@ -321,7 +321,7 @@ class MonitoringSummary(_M):
 
 
 # ---------------------------------------------------------------------------
-# Генератор
+# Generator
 # ---------------------------------------------------------------------------
 
 
@@ -330,7 +330,7 @@ class GenerationSummary(_M):
     seed: int
     customers: int
     rows: dict[str, int]
-    """entity → число строк."""
+    """entity → number of rows."""
     period_from: AwareDatetime
     period_to: AwareDatetime
     personas: dict[str, str]
@@ -340,7 +340,7 @@ class GenerationSummary(_M):
 
 
 # ---------------------------------------------------------------------------
-# Демо-персонажи: идентификаторы общие для generator, fixtures и контрольных случаев
+# Demo personas: identifiers shared by the generator, fixtures and control cases
 # ---------------------------------------------------------------------------
 
 
@@ -361,5 +361,5 @@ DEMO_PERSONAS: dict[str, DemoPersona] = {
         ),
     )
 }
-# Сберегательный счёт Марии (сбережения €50–60 тыс.).
+# Maria's savings account (savings of €50–60k).
 MARIA_SAVINGS_ACCOUNT_ID = "acc_maria_sav"

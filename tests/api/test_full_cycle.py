@@ -1,4 +1,4 @@
-"""Полный цикл через HTTP: загрузка → файлы образца → commit (TRAINING и SERVING) → обучение → approve →
+"""Full cycle over HTTP: upload → sample files → commit (TRAINING and SERVING) → training → approve →
 promote → decision."""
 
 from __future__ import annotations
@@ -30,7 +30,7 @@ def _wait_run(client: TestClient, run_id: str, timeout: float = 120) -> dict:
 
 
 def test_full_cycle_over_http(client: TestClient, settings: Settings) -> None:
-    # 1. Загрузка: Parquet-файлы образца, одна сущность — CSV, плюс control_cases.json
+    # 1. Upload: the sample's Parquet files, one entity as CSV, plus control_cases.json
     up = client.post("/v1/training/datasets", headers=DATA)
     assert up.status_code == 201
     upload_id = up.json()["upload_id"]
@@ -55,11 +55,11 @@ def test_full_cycle_over_http(client: TestClient, settings: Settings) -> None:
     assert r.status_code == 200, r.text
     dataset_id = r.json()["dataset_id"]
     assert r.json()["status"] == "COMMITTED" and dataset_id == "ds_0001"
-    # те же данные — в контур решений (история движка): контуры независимы, загрузка вторая
+    # the same data goes to the decision track (engine history): tracks are independent, a second upload
     serving = commit_upload(client, upload_files(client, UPLOAD, purpose="SERVING"), purpose="SERVING")
     assert serving["status"] == "COMMITTED" and serving["dataset_id"] == "ds_0002"
 
-    # 2. Обучение в фоне; статус по GET
+    # 2. Training in the background; status via GET
     r = client.post("/v1/training/runs", json={"dataset_id": dataset_id}, headers=ADMIN)
     assert r.status_code == 202 and r.json()["status"] == "QUEUED"
     run = _wait_run(client, r.json()["run_id"])
@@ -67,28 +67,28 @@ def test_full_cycle_over_http(client: TestClient, settings: Settings) -> None:
     assert set(run["models"]) == {"mule", "fraud", "scam_type"} and run["decision_config_version"]
     assert run["timings_s"]["fraud"] >= 0 and run["warnings"]
 
-    # 3. Контрольные случаи образца: механизм виден в отчёте; провал блокирует approve
+    # 3. The sample's control cases: the mechanism is visible in the report; a failure blocks approve
     versions = run["models"]
     fraud_v = versions["fraud"]
     report = read_training_report(paths.model_package_dir(fraud_v, settings.data_root))
     assert len(report.control_cases) == 3
     for c in report.control_cases:
         assert c.risk_score is not None and c.threshold is not None and c.detail.startswith(("OK", "FAIL"))
-    if report.blocking_failures:  # провал контрольного случая блокирует approve без force
+    if report.blocking_failures:  # a failed control case blocks approve without force
         r = client.post(f"/v1/training/models/{fraud_v}/approve", headers=ADMIN)
         assert r.status_code == 409 and "force" in r.json()["message"]
     for v in (versions["mule"], versions["fraud"], versions["scam_type"]):
         r = client.post(f"/v1/training/models/{v}/approve", json={"force": True, "reason": "sample", "actor": "tester"},
                         headers=ADMIN)
         assert r.status_code == 200, r.text
-        # forced_approval непуст, только если были блокирующие провалы (у scam_type их может не быть)
+        # forced_approval is non-empty only if there were blocking failures (scam_type may have none)
         if v == fraud_v and report.blocking_failures:
             assert r.json()["forced_approval"]
     state = load_state(paths.registry_path(settings.data_root))
     approved = [e for e in state.history if e.action == "approve"]
     assert len(approved) == 3 and all(e.actor == "tester" for e in approved)
 
-    # до выпуска решения не принимаются
+    # no decisions are made before a release
     assert client.get("/healthz").json()["ready"] is False
     assert client.get("/readyz").status_code == 503
     assert client.post("/v1/serving/decisions", json=control_requests()["maria_safe_account"], headers=DATA).status_code == 503
@@ -96,14 +96,14 @@ def test_full_cycle_over_http(client: TestClient, settings: Settings) -> None:
         r = client.post(f"/v1/training/models/{v}/promote", headers=ADMIN)
         assert r.status_code == 200, r.text
 
-    # 4. Перезагрузка без рестарта: модели загружены
+    # 4. Reload without restart: models are loaded
     h = client.get("/healthz", headers=DATA).json()
     assert h["ready"] is True and h["models"] == versions and h["decision_config_version"] == run["decision_config_version"]
     assert h["dataset_id"] is not None
     hist = client.get("/v1/status", headers=DATA).json()["history"]
     assert hist["empty"] is False and hist["customers"] > 0
 
-    # 5. Решение с причинами
+    # 5. A decision with reasons
     req = control_requests()["maria_safe_account"]
     r = client.post("/v1/serving/decisions", json=req, headers=DATA)
     assert r.status_code == 200, r.text
@@ -113,7 +113,7 @@ def test_full_cycle_over_http(client: TestClient, settings: Settings) -> None:
     log = read_decision_log(paths.decision_log_dir(settings.data_root))
     assert log[-1].decision_id == d["decision_id"] and log[-1].fraud is not None
 
-    # 6. Конфигурация решений: GET → PUT (новая версия, сразу активна) → simulate
+    # 6. Decision config: GET → PUT (new version, active at once) → simulate
     cfg = client.get("/v1/settings/decision-config", headers=DATA).json()
     cfg["holdout_share"] = 0.0
     r = client.put("/v1/settings/decision-config", json=cfg, headers={**ADMIN, "X-Actor": "tester"})
@@ -127,14 +127,14 @@ def test_full_cycle_over_http(client: TestClient, settings: Settings) -> None:
     r = client.post("/v1/settings/decision-config/simulate", headers=ADMIN)
     assert r.status_code == 200 and r.json()["segments"]
 
-    # 7. Мониторинг и откат (прежней версии нет → понятный отказ)
+    # 7. Monitoring and rollback (no previous version → a clear refusal)
     mon = client.get("/v1/monitoring", headers=DATA).json()
     assert mon["decisions_total"] >= 1
     r = client.post("/v1/training/models/fraud/rollback", headers=ADMIN)
     assert r.status_code == 409 and r.json()["error"] == "registry_error"
     assert client.post("/v1/training/models/fraud-0001/rollback", headers=ADMIN).status_code == 409
 
-    # 8. Второе обучение уже с CHAMPION; одновременно — только одно
+    # 8. A second training run, now with a CHAMPION; only one at a time
     r1 = client.post("/v1/training/runs", headers=ADMIN)
     assert r1.status_code == 202
     r2 = client.post("/v1/training/runs", headers=ADMIN)

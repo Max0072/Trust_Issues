@@ -1,4 +1,4 @@
-"""Общие фикстуры HTTP-тестов: сервис на пустом TI_DATA_DIR в tmp_path, тестовые ключи."""
+"""Shared fixtures for HTTP tests: the service on an empty TI_DATA_DIR in tmp_path, test keys."""
 
 from __future__ import annotations
 
@@ -37,7 +37,7 @@ def settings(tmp_path: Path) -> Settings:
 
 @pytest.fixture
 def client(settings: Settings) -> Iterator[TestClient]:
-    """Сервис без моделей: решения → 503 not_ready, остальное работает."""
+    """Service without models: decisions → 503 not_ready, everything else works."""
     app = create_app(settings, AuthConfig(data_key=DATA_KEY, admin_key=ADMIN_KEY))
     with TestClient(app) as c:
         yield c
@@ -45,7 +45,7 @@ def client(settings: Settings) -> Iterator[TestClient]:
 
 @pytest.fixture
 def released(tmp_path: Path) -> Settings:
-    """Существующая установка: данные образца, выпуск 0001 действует, режима в состоянии ещё нет."""
+    """An existing installation: sample data, release 0001 is active, no mode in the state yet."""
     root = tmp_path / "data"
     shutil.copytree(FIX / "data", root)
     return Settings(data_root=root, iban_hash_key=IBAN_KEY)
@@ -53,27 +53,27 @@ def released(tmp_path: Path) -> Settings:
 
 @pytest.fixture
 def ready_client(released: Settings) -> Iterator[TestClient]:
-    """Сервис с выпущенными моделями образца: решения принимаются."""
+    """Service with the sample's released models: decisions are made."""
     app = create_app(released, AuthConfig(data_key=DATA_KEY, admin_key=ADMIN_KEY))
     with TestClient(app) as c:
         yield c
 
 
 # ---------------------------------------------------------------------------
-# Загрузка в оба контура. Контуры данных независимы: TRAINING — обучение, пороги, мониторинг;
-# SERVING — история движка решений. Тест, который фиксирует данные и потом решает по их клиентам,
-# загружает их дважды (как `ti bootstrap`).
+# Upload to both tracks. The data tracks are independent: TRAINING is for training, thresholds, monitoring;
+# SERVING is the decision engine history. A test that commits data and then decides for its customers
+# uploads it twice (like `ti bootstrap`).
 # ---------------------------------------------------------------------------
 
 
 def datasets_url(purpose: str = "TRAINING") -> str:
-    """Загрузки контура: назначение задаёт адрес (``/v1/training/datasets`` | ``/v1/serving/datasets``)."""
+    """Track uploads: the purpose selects the path (``/v1/training/datasets`` | ``/v1/serving/datasets``)."""
     return {"TRAINING": "/v1/training/datasets", "SERVING": "/v1/serving/datasets"}[purpose]
 
 
 def upload_files(c: TestClient, src: Path = UPLOAD, *, purpose: str = "TRAINING",
                  control_cases: bool = True) -> str:
-    """Новая загрузка контура ``purpose`` с файлами каталога ``src`` (Parquet + control_cases.json) → upload_id."""
+    """New ``purpose`` track upload with the files of directory ``src`` (Parquet + control_cases.json) → upload_id."""
     base = datasets_url(purpose)
     r = c.post(base, headers=DATA)
     assert r.status_code == 201 and r.json()["purpose"] == purpose, r.text
@@ -96,14 +96,14 @@ def commit_upload(c: TestClient, up: str, *, purpose: str = "TRAINING") -> dict:
 
 
 def upload_both(c: TestClient, src: Path = UPLOAD, *, control_cases: bool = True) -> tuple[dict, dict]:
-    """Каталог в оба контура через HTTP: (отчёт TRAINING, отчёт SERVING)."""
+    """The directory into both tracks over HTTP: (TRAINING report, SERVING report)."""
     train = commit_upload(c, upload_files(c, src, purpose="TRAINING", control_cases=control_cases))
     serve = commit_upload(c, upload_files(c, src, purpose="SERVING", control_cases=control_cases), purpose="SERVING")
     return train, serve
 
 
 def commit_both(src: Path, s: Settings, *, source: str = "test"):  # type: ignore[no-untyped-def]
-    """Каталог в оба контура без HTTP (как `ti bootstrap`): (отчёт TRAINING, отчёт SERVING)."""
+    """The directory into both tracks without HTTP (like `ti bootstrap`): (TRAINING report, SERVING report)."""
     from ti.api import pipeline
     from ti.contracts import DatasetPurpose
 

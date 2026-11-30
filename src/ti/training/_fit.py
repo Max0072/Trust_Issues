@@ -1,4 +1,4 @@
-"""Обучение CatBoost и предсказание сырых вероятностей."""
+"""CatBoost training and raw probability prediction."""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ from ti.contracts import TrainingParams
 log = logging.getLogger("ti.training")
 
 MAX_ITERATIONS = 2000
-"""Верхняя граница итераций: обучение на сотнях тысяч строк должно занимать минуты."""
+"""Upper bound on iterations: training on hundreds of thousands of rows should take minutes."""
 EARLY_STOPPING_ROUNDS = 50
 
 
@@ -48,12 +48,12 @@ def catboost_params(params: TrainingParams, *, multiclass: bool, classes: list[s
 
 
 IterationCallback = Callable[[int, int], None]
-"""(итерация с 1, верхняя граница итераций)."""
+"""(iteration starting at 1, upper bound on iterations)."""
 
 
 class _Iterations:
-    """Callback CatBoost: после каждой итерации — ``on_iteration(i, n)``. Дёшево (одно сравнение и вызов);
-    сбой внутри не прерывает обучение."""
+    """CatBoost callback: ``on_iteration(i, n)`` after each iteration. Cheap (one comparison and a
+    call); a failure inside does not interrupt training."""
 
     def __init__(self, on_iteration: IterationCallback, total: int) -> None:
         self.on_iteration, self.total, self.broken = on_iteration, total, False
@@ -62,7 +62,7 @@ class _Iterations:
         if not self.broken:
             try:
                 self.on_iteration(int(info.iteration), self.total)
-            except Exception:  # noqa: BLE001 - ход обучения только для показа
+            except Exception:  # noqa: BLE001 - training progress is display-only
                 self.broken = True
         return True
 
@@ -90,9 +90,9 @@ def fit(
     w_train: np.ndarray | None = None,
     w_valid: np.ndarray | None = None,
 ) -> Fitted:
-    """Обучить CatBoost. Есть valid — early stopping по valid и лучшая итерация.
-    ``on_iteration(i, n)`` — после каждой итерации (ход обучения). ``w_train`` / ``w_valid`` — веса строк
-    (None — все 1, как раньше)."""
+    """Train CatBoost. With valid: early stopping on valid and the best iteration.
+    ``on_iteration(i, n)`` is called after each iteration (training progress). ``w_train`` /
+    ``w_valid`` are row weights (None means all 1, as before)."""
     cb = catboost_params(params, multiclass=multiclass, classes=classes)
     if iterations is not None:
         cb["iterations"] = int(max(1, iterations))
@@ -123,13 +123,13 @@ def fit(
 
 
 _ABSENT_CLASSES_RE = re.compile(r"^Found only \d+ unique classes in the data, but have defined \d+ classes")
-"""Ожидаемое сообщение CatBoost, когда части схем мошенничества нет в train: это не ошибка данных —
-обучение пишет своё пояснение (заметка отчёта «классов нет в train»), а модель даёт таким классам
-вероятность 0."""
+"""Expected CatBoost message when some fraud schemes are absent from train: not a data error —
+training writes its own explanation (report note "classes absent from train"), and the model gives
+such classes probability 0."""
 
 
 def _relay_catboost_stderr(text: str) -> None:
-    """Сообщения CatBoost в stderr — в журнал ``ti.training``; ожидаемое про отсутствующие классы — только debug."""
+    """CatBoost stderr messages go to the ``ti.training`` log; the expected one about absent classes is debug only."""
     for line in text.splitlines():
         if not line.strip():
             continue
@@ -140,7 +140,7 @@ def _relay_catboost_stderr(text: str) -> None:
 
 
 def raw_proba(f: Fitted, x: pd.DataFrame, *, multiclass: bool) -> np.ndarray:
-    """BINARY → P(1) shape (n,); MULTICLASS → shape (n, k) в порядке classes модели."""
+    """BINARY → P(1) shape (n,); MULTICLASS → shape (n, k) in the order of the model's classes."""
     if len(x) == 0:
         return np.zeros((0, len(f.model.classes_))) if multiclass else np.zeros(0)
     proba = np.asarray(f.model.predict_proba(pool(x, f.categorical)), dtype=float)

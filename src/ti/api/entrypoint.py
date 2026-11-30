@@ -1,14 +1,14 @@
-"""Точка входа контейнера: подготовить том TI_DATA_DIR и запустить uvicorn.
+"""Container entry point: prepare the TI_DATA_DIR volume and start uvicorn.
 
-Том, смонтированный в /data, на многих платформах принадлежит root, а сервис работает от
-пользователя ``ti``. Поэтому:
+On many platforms the volume mounted at /data is owned by root, while the service runs as
+user ``ti``. Therefore:
 
-* контейнер запущен от root → ``chown -R ti:ti`` каталога данных (только то, что принадлежит
-  не ti), затем права понижаются до ti (setgroups/setgid/setuid) и запускается uvicorn;
-* запущен не от root и каталог недоступен для записи → понятное сообщение в лог и код выхода 78
-  (EX_CONFIG), а не падение на первой записи.
+* container started as root → ``chown -R ti:ti`` of the data directory (only what is not owned
+  by ti), then privileges are dropped to ti (setgroups/setgid/setuid) and uvicorn is started;
+* started as non-root and the directory is not writable → a clear log message and exit code 78
+  (EX_CONFIG), instead of crashing on the first write.
 
-Запуск: ``python -m ti.api.entrypoint`` (ENTRYPOINT в Dockerfile).
+Run: ``python -m ti.api.entrypoint`` (ENTRYPOINT in the Dockerfile).
 """
 
 from __future__ import annotations
@@ -30,7 +30,7 @@ EXIT_NOT_WRITABLE = 78
 
 
 def _chown_tree(root: Path, uid: int, gid: int) -> int:
-    """Сменить владельца всего, что принадлежит не uid:gid. Возвращает число изменённых путей."""
+    """Change the owner of everything not owned by uid:gid. Returns the number of paths changed."""
     changed = 0
     for dirpath, dirnames, filenames in os.walk(root):
         for name in [dirpath, *(os.path.join(dirpath, n) for n in dirnames + filenames)]:
@@ -42,7 +42,7 @@ def _chown_tree(root: Path, uid: int, gid: int) -> int:
 
 
 def check_writable(data_dir: Path) -> str | None:
-    """None — можно писать; иначе текст причины."""
+    """None if writable; otherwise the reason text."""
     try:
         data_dir.mkdir(parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile(dir=data_dir, prefix=".ti-write-check-"):
@@ -56,8 +56,8 @@ def check_writable(data_dir: Path) -> str | None:
 
 
 def prepare(data_dir: Path, *, user: str = DEFAULT_USER) -> None:
-    """Подготовить каталог данных и (если процесс от root) понизить права до ``user``.
-    Не удалось → SystemExit с ненулевым кодом и сообщением в лог."""
+    """Prepare the data directory and (if the process runs as root) drop privileges to ``user``.
+    On failure → SystemExit with a non-zero code and a log message."""
     if os.geteuid() == 0:
         try:
             pw = pwd.getpwnam(user)

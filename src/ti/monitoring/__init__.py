@@ -1,10 +1,10 @@
-"""Мониторинг (минимум): одна сводка по журналу решений и меткам.
+"""Monitoring (minimal): one summary over the decision journal and labels.
 
-Вход — записи журнала решений (артефакт 5) и метки (артефакт 6), прочитанные слоем сборки
-через ti.contracts.read_decision_log / read_labels; конфигурация решений — для сравнения
-с бюджетами. Выход — ti.contracts.MonitoringSummary.
+Input: decision journal records (artifact 5) and labels (artifact 6), read by the assembly
+layer via ti.contracts.read_decision_log / read_labels; the decision configuration, for
+comparison with budgets. Output: ti.contracts.MonitoringSummary.
 
-Импортирует только ti.contracts.
+Imports only ti.contracts.
 """
 
 from __future__ import annotations
@@ -31,9 +31,9 @@ from ti.monitoring._retrain import (
 )
 
 POLICY_KEY = "monitoring.retrain_policy"
-"""Ключ состояния сервиса: RetrainPolicy (JSON)."""
+"""Service state key: RetrainPolicy (JSON)."""
 STATE_KEY = "monitoring.state"
-"""Ключ состояния сервиса: последняя проверка, отчёт, последний автозапуск и история запусков."""
+"""Service state key: last check, report, last automatic run and run history."""
 
 
 def summarize(
@@ -43,12 +43,12 @@ def summarize(
     *,
     now: datetime | None = None,
 ) -> MonitoringSummary:
-    """Сводка: число решений по действию, режиму и сегменту (с бюджетами из ``config``),
-    holdout и degraded, срабатывания правил (override), гистограмма risk_score (10 корзин),
-    p50/p99 latency_ms, совпадение с метками (действующая метка по payment_id через
-    ti.contracts.effective_labels): FRAUD с COOLING_OFF+ (защищён), HONEST с CHALLENGE+.
-    Записи CHALLENGE_ANSWERED заменяют решение
-    своей DECISION-записи (по decision_id). Эффективность (fraud_protected, honest_intervened,
-    labeled_decisions, fraud_labeled) и доли сегментов — только по LIVE; SHADOW (платёж не
-    останавливался) — отдельно в полях shadow_*."""
+    """Summary: number of decisions by action, mode and segment (with budgets from ``config``),
+    holdout and degraded, rule firings (override), risk_score histogram (10 bins),
+    p50/p99 latency_ms, agreement with labels (the effective label per payment_id via
+    ti.contracts.effective_labels): FRAUD with COOLING_OFF+ (protected), HONEST with CHALLENGE+.
+    CHALLENGE_ANSWERED records replace the decision
+    of their DECISION record (by decision_id). Effectiveness (fraud_protected, honest_intervened,
+    labeled_decisions, fraud_labeled) and segment shares are LIVE only; SHADOW (the payment was
+    not stopped) goes separately in the shadow_* fields."""
     return _summary.summarize(records, labels, config, now=now)

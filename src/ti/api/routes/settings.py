@@ -1,7 +1,7 @@
-"""Каталог настроек: GET /v1/settings, /v1/settings/help, /v1/settings/{section} (ключ чтения).
+"""Settings catalogue: GET /v1/settings, /v1/settings/help, /v1/settings/{section} (read key).
 
-Что есть, что делает, единицы, диапазон, умолчание, текущее значение, как менять. Тексты — из
-``description`` полей контрактов (ti.settings). Без выпущенной конфигурации — умолчания, текущее пусто.
+What exists, what it does, units, range, default, current value, how to change it. Texts come from the
+``description`` of contract fields (ti.settings). Without a released configuration: defaults, current is empty.
 """
 
 from __future__ import annotations
@@ -23,11 +23,11 @@ router = APIRouter(tags=["settings"])
 
 
 DEFAULTS_VERSION = "defaults"
-"""Версия шаблона умолчаний каталога: не конфигурация решений (на диск не пишется, решений по ней нет)."""
+"""Version of the catalogue defaults template: not a decision configuration (never written to disk, no decisions use it)."""
 
 
 def default_config() -> DecisionConfig:
-    """Стартовая конфигурация ``decision.default_config`` — только как источник умолчаний каталога."""
+    """The starting configuration ``decision.default_config``, used only as the source of catalogue defaults."""
     placeholder = ModelVersions(fraud="-", scam_type="-", mule="-")
     return decision.default_config(placeholder, version=DEFAULTS_VERSION)
 
@@ -35,12 +35,12 @@ def default_config() -> DecisionConfig:
 def _retrain(svc: Service) -> tuple[type[BaseModel], BaseModel | None] | None:
     try:
         from ti.monitoring import POLICY_KEY, RetrainPolicy
-    except ImportError:  # маршрута политики ещё нет → раздел «появится»
+    except ImportError:  # the policy route does not exist yet → the section is shown as "coming"
         return None
     raw = svc.storage.state.get(POLICY_KEY)
     try:
         return RetrainPolicy, (RetrainPolicy.model_validate(raw) if raw is not None else RetrainPolicy())
-    except Exception:  # noqa: BLE001 - нечитаемая политика: показываем умолчания
+    except Exception:  # noqa: BLE001 - unreadable policy: show the defaults
         return RetrainPolicy, RetrainPolicy()
 
 
@@ -48,20 +48,20 @@ def build_catalog(svc: Service) -> dict[str, Any]:
     current = None
     try:
         current = pipeline.active_decision_config(svc.settings)
-    except Exception as exc:  # noqa: BLE001 - каталог отвечает и без конфигурации
+    except Exception as exc:  # noqa: BLE001 - the catalogue responds even without a configuration
         log.warning("active config is unreadable: %s", exc)
     return settings.catalog(current, default_config(), service_mode=svc.mode.mode.value, retrain=_retrain(svc))
 
 
 @router.get("/v1/settings")
 def get_settings(svc: ReadSvc) -> dict[str, Any]:
-    """Все настройки по разделам."""
+    """All settings, by section."""
     return build_catalog(svc)
 
 
 @router.get("/v1/settings/help")
 def get_help(_: ReadSvc) -> dict[str, Any]:
-    """Порядок слоя решений, что работает без моделей (всё, кроме решений), типовые сценарии."""
+    """Order of the decision layer, what works without models (everything except decisions), typical scenarios."""
     return settings.help_text()
 
 

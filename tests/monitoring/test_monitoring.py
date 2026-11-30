@@ -1,4 +1,4 @@
-"""Сводка мониторинга на журнале решений образцов, метках ds_0001 + labels/ и dc-0001."""
+"""Monitoring summary on the sample decision log, ds_0001 labels + labels/ and dc-0001."""
 
 from __future__ import annotations
 
@@ -48,7 +48,7 @@ def test_counts_and_budgets(records, labels, config) -> None:
     assert s.by_mode == {DecisionMode.LIVE: 6}
     seg = {x.segment: x for x in s.by_segment}
     assert [x.segment for x in s.by_segment] == ["retail_enhanced", "sme_payment", "retail_payment"]
-    # Андреас (pmt_0030) — RETAIL; в SME только pmt_0026 (HOLD)
+    # Andreas (pmt_0030) is RETAIL; in SME there is only pmt_0026 (HOLD)
     assert seg["retail_payment"].decisions == 5 and seg["sme_payment"].decisions == 1
     assert seg["retail_enhanced"].decisions == 0
     assert seg["retail_payment"].challenge_or_above_share == 0.2
@@ -65,7 +65,7 @@ def test_counts_and_budgets(records, labels, config) -> None:
 
 def test_histogram_and_latency(records) -> None:
     s = MON.summarize(records, now=NOW)
-    # свой счёт без модели в распределение оценок не входит; 0.34 → корзина 3, 0.71 → 7
+    # an own-account payment without a model is not in the score distribution; 0.34 -> bucket 3, 0.71 -> 7
     assert s.risk_score_histogram == [3, 0, 0, 1, 0, 0, 0, 1, 0, 0]
     lat = [r.decision.latency_ms for r in records]
     assert s.latency_p50_ms == pytest.approx(np.percentile(lat, 50))
@@ -75,10 +75,10 @@ def test_histogram_and_latency(records) -> None:
 
 def test_labels(records, labels, config) -> None:
     s = MON.summarize(records, labels, config, now=NOW)
-    # pmt_0022 FRAUD (COOLING_OFF), pmt_0026 FRAUD (HOLD), pmt_0001 — поздняя жалоба FRAUD при ALLOW
+    # pmt_0022 FRAUD (COOLING_OFF), pmt_0026 FRAUD (HOLD), pmt_0001 - a late FRAUD complaint on ALLOW
     assert s.labeled_decisions == 3 and s.fraud_labeled == 3 and s.fraud_protected == 2
     assert s.honest_intervened == 0
-    # до поздней жалобы pmt_0001 считался HONEST
+    # before the late complaint pmt_0001 counted as HONEST
     early = MON.summarize(records, labels, config, now=datetime(2026, 11, 20, tzinfo=timezone.utc))
     assert early.fraud_labeled == 2 and early.labeled_decisions == 3
     assert "calibration" not in s.model_dump()
@@ -124,17 +124,17 @@ def test_empty_log() -> None:
 def test_label_delay(labels) -> None:
     d = MON.label_delay_days(labels)
     assert d["count"] > 0 and 0 <= d["p50"] <= d["p90"] <= d["max"]
-    # поздняя жалоба по pmt_0001: 2026-09-14 → 2026-11-26 = 73 дня
+    # late complaint on pmt_0001: 2026-09-14 -> 2026-11-26 = 73 days
     assert d["max"] == pytest.approx(73.0)
     assert MON.label_delay_days([])["count"] == 0
 
 
 def test_shadow_decisions_are_not_interventions(records, labels, config) -> None:
-    """Ревью decision №5: SHADOW HOLD (платёж прошёл) по FRAUD засчитывался как «защитили»."""
+    """Review decision #5: a SHADOW HOLD (the payment went through) on FRAUD was counted as "protected"."""
     def shadow(r: DecisionRecord) -> DecisionRecord:
         return r.model_copy(update={"decision": r.decision.model_copy(update={"mode": DecisionMode.SHADOW})})
 
-    rec = next(r for r in records if r.payment_id == "pmt_0026")  # SME, HOLD, метка FRAUD
+    rec = next(r for r in records if r.payment_id == "pmt_0026")  # SME, HOLD, label FRAUD
     s = MON.summarize([shadow(rec)], labels, config, now=NOW)
     assert s.by_mode == {DecisionMode.SHADOW: 1}
     assert s.fraud_protected == 0 and s.fraud_labeled == 0 and s.labeled_decisions == 0
@@ -142,7 +142,7 @@ def test_shadow_decisions_are_not_interventions(records, labels, config) -> None
     sme = next(x for x in s.by_segment if x.segment == "sme_payment")
     assert sme.decisions == 0 and sme.cooling_off_or_above_share == 0.0
     assert sme.shadow_decisions == 1 and sme.shadow_cooling_off_or_above_share == 1.0
-    # LIVE и SHADOW вместе: эффективность — по LIVE
+    # LIVE and SHADOW together: effectiveness is by LIVE
     mixed = MON.summarize([*records[:1], shadow(rec), *[r for r in records[1:] if r is not rec]], labels, config,
                           now=NOW)
     assert mixed.fraud_protected == 1 and mixed.shadow_fraud_protected == 1

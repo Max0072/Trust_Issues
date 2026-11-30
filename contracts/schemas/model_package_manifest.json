@@ -59,7 +59,7 @@
     }
   },
   "additionalProperties": false,
-  "description": "manifest.json пакета модели. Пакет неизменяем (кроме report.json, см. TrainingReport).",
+  "description": "manifest.json of a model package. A package is immutable (except report.json, see TrainingReport).",
   "properties": {
     "schema_version": {
       "default": "2.1",

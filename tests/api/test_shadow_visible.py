@@ -1,4 +1,4 @@
-"""Режим SHADOW нельзя не заметить: ответ решения, /healthz, /v1/status, старт сервиса."""
+"""SHADOW mode cannot go unnoticed: the decision response, /healthz, /v1/status, service startup."""
 
 from __future__ import annotations
 

@@ -1,4 +1,4 @@
-"""Таблица признаков счетов (модель 3) на образце ds_0001."""
+"""Account feature table (model 3) on sample ds_0001."""
 
 from __future__ import annotations
 
@@ -57,10 +57,10 @@ def test_schema_matches_fixture(snapshots: tuple[Path, pd.DataFrame]) -> None:
 
 
 def test_daily_snapshots_for_every_open_account(snapshots: tuple[Path, pd.DataFrame]) -> None:
-    """Одна сетка снимков для всех счетов: каждая полночь периода × каждый открытый к ней счёт.
+    """One snapshot grid for all accounts: every midnight of the period × every account open by then.
 
-    По той же сетке оценивает счета онлайн (mule_grid_moment), поэтому mule_score в обучении
-    и в работе берётся из одинаковых снимков (находка №3 ревью).
+    Online account scoring uses the same grid (mule_grid_moment), so mule_score in training
+    and in serving comes from the same snapshots (review finding #3).
     """
     _, df = snapshots
     assert (df["as_of"].dt.hour == 0).all() and (df["as_of"].dt.minute == 0).all()
@@ -69,7 +69,7 @@ def test_daily_snapshots_for_every_open_account(snapshots: tuple[Path, pd.DataFr
     moments = sorted(df["as_of"].unique())
     expected = {(a, m) for m in moments for a, opened in accounts["event_time"].items() if opened <= m}
     assert set(zip(df["account_id"], df["as_of"])) == expected
-    # Счёт без операций за 48 ч тоже получает снимок (раньше его не было).
+    # An account with no activity in 48 h also gets a snapshot (previously it did not).
     assert ((df.account_id == "acc_andreas_biz") & (df.as_of == pd.Timestamp("2026-09-01", tz="UTC"))).any()
     assert ((df.account_id == "acc_student_mule") & (df.as_of == pd.Timestamp("2026-11-21", tz="UTC"))).any()
 
@@ -78,11 +78,11 @@ def test_student_mule_flow_features(snapshots: tuple[Path, pd.DataFrame]) -> Non
     _, df = snapshots
     s = df[df.account_id == "acc_student_mule"].set_index("as_of")
     day = s.loc[pd.Timestamp("2026-11-22", tz="UTC")]
-    assert day["new_senders_48h"] == 2.0  # два отправителя за 48 ч, оба впервые
+    assert day["new_senders_48h"] == 2.0  # two senders in 48 h, both for the first time
     assert day["inflow_24h"] == 270.0
     assert day["inflow_vs_balance"] == pytest.approx(270.0 / 670.0)
-    assert math.isnan(day["passthrough_ratio_24h"])  # приток < 1000
-    assert day["shared_device_clients"] == 1.0  # dev_student_mule у cust_r03
+    assert math.isnan(day["passthrough_ratio_24h"])  # inflow < 1000
+    assert day["shared_device_clients"] == 1.0  # dev_student_mule belongs to cust_r03
     assert day["employment_status"] == "STUDENT" and day["income_band"] == 0.0
     assert day["account_age_days"] == pytest.approx(5.0)
     assert math.isnan(day["hops_to_known_mule"]) and math.isnan(day["contact_change_days"])
@@ -97,7 +97,7 @@ def test_one_row_per_account_at_as_of(at_as_of: pd.DataFrame) -> None:
 
 
 def test_no_feature_from_own_account_labels(at_as_of: pd.DataFrame) -> None:
-    """NOT_MULE — класс 0 цели модели 3: признак «дней с отклонённого алерта» из него не считается."""
+    """NOT_MULE is class 0 of model 3's target: the "days since dismissed alert" feature is not computed from it."""
     assert "analyst_dismissed_days" not in feature_names(SubjectType.ACCOUNT)
     assert "analyst_dismissed_days" not in at_as_of.columns
 
@@ -105,8 +105,8 @@ def test_no_feature_from_own_account_labels(at_as_of: pd.DataFrame) -> None:
 def test_derived_mule_label_and_reported_fraud(
     tmp_path: Path, dataset_copy: Callable[..., Path]
 ) -> None:
-    """FRAUD на платёж, пришедший на счёт BoC → выведенная метка MULE и служебная колонка
-    reported_fraud_count (с fs-1.2 не признак модели: та же жалоба даёт метку — утечка)."""
+    """FRAUD on a payment received by a BoC account → a derived MULE label and the auxiliary column
+    reported_fraud_count (not a model feature since fs-1.2: the same complaint yields the label — a leak)."""
     accounts = pd.read_parquet(DATASET / "accounts.parquet").set_index("account_id")
     student_hash = accounts.loc["acc_student_mule", "iban_hash"]
 
@@ -138,7 +138,7 @@ def test_derived_mule_label_and_reported_fraud(
     assert s["label"] == "MULE" and s["label_derived"]
     assert s["label_known_at"] == pd.Timestamp("2026-11-24 12:00", tz="UTC")
     assert s["reported_fraud_count"] == 1.0
-    # До того, как жалоба стала известна, она не считается.
+    # Before the complaint becomes known, it is not counted.
     early = datetime(2026, 11, 20, tzinfo=timezone.utc)
     m2 = build_feature_table(ds, SubjectType.ACCOUNT, tmp_path / "ft", as_of=early)
     _, df2 = read_feature_table(tmp_path / "ft" / m2.feature_table_id)

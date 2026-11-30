@@ -1,4 +1,4 @@
-"""python -m datalab.evalrun --train <upload_dir> --test <имя>=<upload_dir> [--test ...] --out <dir>"""
+"""python -m datalab.evalrun --train <upload_dir> --test <name>=<upload_dir> [--test ...] --out <dir>"""
 
 from __future__ import annotations
 

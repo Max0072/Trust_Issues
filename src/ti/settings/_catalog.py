@@ -1,4 +1,4 @@
-"""Каталог настроек: обход DecisionConfig и вложенных типов, тексты из ``description`` полей."""
+"""Settings catalog: walks DecisionConfig and nested types, texts from field ``description``."""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ from ti.settings._paths import MISSING, get_path, parse_path, segment_pattern
 
 TITLE_SEP = " — "
 LEAF_MODELS: tuple[type[BaseModel], ...] = (ModelVersions, ThresholdFitReport)
-"""Вложенные модели, которые каталог показывает целиком (только чтение), не по полям."""
+"""Nested models the catalog shows as a whole (read-only), not field by field."""
 
 
 def split_description(desc: str | None) -> tuple[str, str] | None:
@@ -50,7 +50,7 @@ def _enum_values(t: Any) -> list[Any] | None:
 
 
 def type_info(fi: FieldInfo, key: str) -> tuple[str, dict[str, Any], bool]:
-    """(тип, допустимые значения/диапазон, может ли быть null)."""
+    """(type, allowed values/range, whether it can be null)."""
     ann, nullable = _unwrap_optional(fi.annotation)
     allowed: dict[str, Any] = {}
     origin = get_origin(ann)
@@ -105,7 +105,8 @@ def type_info(fi: FieldInfo, key: str) -> tuple[str, dict[str, Any], bool]:
 
 
 def _item_models(fi: FieldInfo) -> list[type[BaseModel]]:
-    """Модели внутри списка/словаря поля (list[Threshold] → [Threshold]; flows → Question, AnswerOption)."""
+    """Models inside a list/dict field (list[Threshold] → [Threshold]; flows → Question,
+    AnswerOption)."""
     out: list[type[BaseModel]] = []
 
     def visit(t: Any) -> None:
@@ -132,7 +133,7 @@ class Leaf:
     model: type[BaseModel]
     field: str
     group: bool = False
-    """True — поле-контейнер (его поля — отдельные настройки)."""
+    """True — a container field (its fields are separate settings)."""
 
     @property
     def key(self) -> str:
@@ -148,7 +149,7 @@ class Leaf:
 
 
 def walk(segment_names: list[str]) -> list[Leaf]:
-    """Все поля DecisionConfig по путям каталога (сегменты — по именам)."""
+    """All DecisionConfig fields by catalog path (segments — by name)."""
     out: list[Leaf] = []
 
     def rec(model: type[BaseModel], prefix: str) -> None:
@@ -270,7 +271,7 @@ def segment_names(current: DecisionConfig | None, defaults: DecisionConfig) -> l
 def config_sections(
     current: DecisionConfig | None, defaults: DecisionConfig
 ) -> dict[str, dict[str, list[dict[str, Any]]]]:
-    """Раздел → {"settings": [...], "groups": [...]} для полей DecisionConfig."""
+    """Section → {"settings": [...], "groups": [...]} for DecisionConfig fields."""
     cur = current.model_dump(mode="json", by_alias=True) if current is not None else None
     dft = defaults.model_dump(mode="json", by_alias=True)
     out: dict[str, dict[str, list[dict[str, Any]]]] = {s: {"settings": [], "groups": []} for s in M.SECTION_IDS}
@@ -289,7 +290,7 @@ def editable_leaves(config: DecisionConfig) -> dict[str, Leaf]:
 
 
 def flatten(config: DecisionConfig, names: list[str] | None = None) -> dict[str, Any]:
-    """Путь → значение по всем настройкам (без служебных полей версии) — для разницы версий."""
+    """Path → value over all settings (without version service fields) — for version diffs."""
     data = config.model_dump(mode="json", by_alias=True)
     out: dict[str, Any] = {}
     for leaf in walk(names if names is not None else [s.name for s in config.segments]):
@@ -301,7 +302,7 @@ def flatten(config: DecisionConfig, names: list[str] | None = None) -> dict[str,
 
 
 def diff(before: DecisionConfig | None, after: DecisionConfig) -> list[dict[str, Any]]:
-    """Разница «было → стало» по путям каталога. Нет ``before`` — пусто."""
+    """The "before → after" difference by catalog path. No ``before`` — empty."""
     if before is None:
         return []
     names = [s.name for s in before.segments]

@@ -1,9 +1,9 @@
-"""Маршруты HTTP API по областям: один файл — один ``router = APIRouter(...)``.
+"""HTTP API routes by area: one file — one ``router = APIRouter(...)``.
 
-Подключение — одна строка в :data:`ROUTE_MODULES` (имя файла без ``.py``). Модуль может
-дополнительно объявить ``EXCEPTION_HANDLERS: dict[type[Exception], handler]`` — app.py
-зарегистрирует их сам, и ``STARTUP(app, service)`` — вызывается после старта сервиса
-(не должен блокировать старт: долгую работу — в фоновый поток). Общие зависимости (ключи, сервис, хранилища) — ``ti.api.deps``.
+Wiring is one line in :data:`ROUTE_MODULES` (file name without ``.py``). A module may
+also declare ``EXCEPTION_HANDLERS: dict[type[Exception], handler]`` — app.py
+registers them itself — and ``STARTUP(app, service)``, called after the service starts
+(it must not block startup: long work goes to a background thread). Shared dependencies (keys, service, stores) live in ``ti.api.deps``.
 """
 
 from __future__ import annotations
@@ -22,5 +22,5 @@ ROUTE_MODULES: tuple[str, ...] = (
     "sources_bank",
     "audit",
     "status",
-    "settings",  # последним: каталог /v1/settings/{section_id} не должен перехватывать маршруты выше
+    "settings",  # last: the /v1/settings/{section_id} catalogue must not intercept the routes above
 )

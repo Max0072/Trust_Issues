@@ -1,4 +1,4 @@
-"""Устройства клиентов (DeviceLink): телефоны, браузеры, общие устройства семей и дроповодов."""
+"""Customer devices (DeviceLink): phones, browsers, devices shared by families and by mule herders."""
 
 from __future__ import annotations
 
@@ -17,13 +17,13 @@ class Devices:
     dev_id: list[str] = field(default_factory=list)
     platform: list[str] = field(default_factory=list)
     sdk: list[bool] = field(default_factory=list)
-    # строки DeviceLink: (устройство, клиент, first_seen, trusted, ip)
+    # DeviceLink rows: (device, customer, first_seen, trusted, ip)
     link_dev: list[int] = field(default_factory=list)
     link_cust: list[int] = field(default_factory=list)
     link_seen: list[int] = field(default_factory=list)
     link_trusted: list[bool] = field(default_factory=list)
     link_ip: list[str] = field(default_factory=list)
-    # линия времени устройств клиента по виду: cust -> kind -> [(first_seen, dev)]
+    # timeline of a customer's devices by kind: cust -> kind -> [(first_seen, dev)]
     timeline: dict[int, dict[int, list[tuple[int, int]]]] = field(default_factory=dict)
     cust_ip: dict[int, str] = field(default_factory=dict)
     _ids: list[str] = field(default_factory=list)
@@ -52,7 +52,7 @@ class Devices:
             self.timeline.setdefault(cust, {}).setdefault(kind, []).append((int(seen), dev))
 
     def device_at(self, cust: int, kind: int, t: int) -> int:
-        """Последнее устройство вида kind, появившееся не позже t (иначе самое первое)."""
+        """The latest device of the given kind that appeared no later than t (otherwise the very first one)."""
         tl = self.timeline.get(cust, {})
         lst = tl.get(kind) or tl.get(1 - kind)
         if not lst:
@@ -104,7 +104,7 @@ def build_devices(w: World) -> Devices:
             for t in np.sort(w.start_t[i] + rng.random(k) * (w.t1 - w.start_t[i])):
                 j = d.new_device(rng, "WEB", False)
                 d.link(j, i, int(t), bool(rng.random() >= hp.new_device_untrusted_share), ip_ids[i], WEB)
-    # общие семейные устройства (планшет / ПК): второй клиент видит то же устройство
+    # shared family devices (tablet / PC): a second customer sees the same device
     pool = w.random_pool()
     pool = pool[w.digital[pool]]
     k = int(len(pool) * pp.household_shared_device_share / 2)
@@ -122,7 +122,7 @@ def build_devices(w: World) -> Devices:
 
 def add_case_device(d: Devices, rng: np.random.Generator, cust: int, t: int, android_share: float, sdk_share: float,
                     untrusted_share: float = 0.6) -> int:
-    """Новое устройство перед мошенническим платежом (жертва поставила приложение заново / на новый телефон)."""
+    """A new device before a fraudulent payment (the victim reinstalled the app / installed it on a new phone)."""
     plat = "ANDROID" if rng.random() < android_share else "IOS"
     j = d.new_device(rng, plat, bool(rng.random() < sdk_share))
     seen = int(t - rng.uniform(0.1, 20) * HOUR)

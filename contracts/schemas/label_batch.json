@@ -2,7 +2,7 @@
   "$defs": {
     "LabelRow": {
       "additionalProperties": false,
-      "description": "Строка метки (data-spec.md, «Метки»; тело POST /v1/serving/labels).",
+      "description": "A label row (data-spec.md, \"Labels\"; body of POST /v1/serving/labels).",
       "properties": {
         "subject_type": {
           "$ref": "#/$defs/SubjectType"
@@ -75,7 +75,7 @@
       "type": "string"
     },
     "ScamType": {
-      "description": "Классы модели 2 (scam_type).",
+      "description": "Classes of model 2 (scam_type).",
       "enum": [
         "SAFE_ACCOUNT",
         "INVESTMENT",
@@ -97,7 +97,7 @@
     }
   },
   "additionalProperties": false,
-  "description": "Обёртка для JSON-схемы и для POST /v1/serving/labels пакетом.",
+  "description": "Wrapper for the JSON schema and for POST /v1/serving/labels as a batch.",
   "properties": {
     "schema_version": {
       "default": "1.0",

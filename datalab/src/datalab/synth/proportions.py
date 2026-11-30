@@ -1,8 +1,8 @@
-"""Сверка мира с целевыми долями: ``python -m datalab.synth.proportions <папка мира> [файл отчёта]``.
+"""Checks a world against target shares: ``python -m datalab.synth.proportions <world folder> [report file]``.
 
-Пишет ``proportions_check.json`` рядом с миром: состав мошенничества по числу случаев и по сумме
-против UK Finance (ключи uk.app.by_type.2025 в ``calibration/findings.json``; структуры по Кипру и
-ЕС нет), средняя потеря на случай, сигналы сессии по схемам и у честных платежей.
+Writes ``proportions_check.json`` next to the world: the fraud mix by case count and by amount
+against UK Finance (keys uk.app.by_type.2025 in ``calibration/findings.json``; there is no breakdown for Cyprus or
+the EU), the average loss per case, session signals by scheme and for honest payments.
 """
 
 from __future__ import annotations

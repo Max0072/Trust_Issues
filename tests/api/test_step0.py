@@ -1,5 +1,5 @@
-"""Шаг 0 второй волны: режим сервиса SHADOW/LIVE, applied_action, ключ чтения, роутеры по
-областям, хранилища за слоем сборки (файлы; Postgres — при TI_TEST_DATABASE_URL)."""
+"""Step 0 of the second wave: service mode SHADOW/LIVE, applied_action, read key, routers per
+area, storage behind the assembly layer (files; Postgres when TI_TEST_DATABASE_URL is set)."""
 
 from __future__ import annotations
 
@@ -45,7 +45,7 @@ def req(case: str = "maria_safe_account", **upd: object) -> dict:
     return {**control_requests()[case], **upd}
 
 
-# --- режим сервиса ---------------------------------------------------------------------
+# --- service mode ----------------------------------------------------------------------
 
 
 def test_new_install_is_shadow_and_live_needs_champion(empty: Settings) -> None:
@@ -58,7 +58,7 @@ def test_new_install_is_shadow_and_live_needs_champion(empty: Settings) -> None:
         assert c.get("/v1/settings/mode", headers=DATA).json()["mode"] == "SHADOW"
 
         r = c.post("/v1/serving/decisions", json=req(), headers=DATA)
-        assert r.status_code == 503 and r.json()["error"] == "not_ready"  # без моделей решений нет
+        assert r.status_code == 503 and r.json()["error"] == "not_ready"  # no models, no decisions
         assert c.get("/healthz", headers=READ).json()["service_mode"] == "SHADOW"
         assert c.put("/v1/settings/mode", json={"mode": "SHADOW", "reason": "test"}, headers=ADMIN).status_code == 200
     assert read_decision_log(paths.decision_log_dir(empty.data_root)) == []
@@ -67,24 +67,24 @@ def test_new_install_is_shadow_and_live_needs_champion(empty: Settings) -> None:
 def test_mode_switch_persists_and_drives_applied_action(released: Settings) -> None:
     with _client(released) as c:
         m = c.get("/v1/settings/mode", headers=DATA).json()
-        assert m["mode"] == "LIVE" and m["changed_by"] == "system"  # выпуск уже действовал: прежнее поведение
+        assert m["mode"] == "LIVE" and m["changed_by"] == "system"  # release was already live: previous behaviour
         live = c.post("/v1/serving/decisions", json=req(), headers=DATA).json()
         assert live["mode"] == "LIVE" and live["applied_action"] == live["decision"]
-        assert live["decision"] != "ALLOW"  # Мария: остановленный платёж
+        assert live["decision"] != "ALLOW"  # Maria: stopped payment
 
         r = c.put("/v1/settings/mode", json={"mode": "SHADOW", "reason": "pilot"}, headers=ADMIN)
         assert r.status_code == 200 and r.json()["mode"] == "SHADOW" and r.json()["reason"] == "pilot"
         shadow = c.post("/v1/serving/decisions", json=req(payment_id="pmt_shadow_1"), headers=DATA).json()
         assert shadow["mode"] == "SHADOW" and shadow["applied_action"] == "ALLOW"
-        assert shadow["decision"] == live["decision"]  # сервис решает так же, банк применяет ALLOW
+        assert shadow["decision"] == live["decision"]  # the service decides the same; the bank applies ALLOW
 
-    with _client(released) as c:  # рестарт: режим из хранилища состояния
+    with _client(released) as c:  # restart: mode comes from the state store
         assert c.get("/v1/settings/mode", headers=READ).json()["mode"] == "SHADOW"
         assert c.put("/v1/settings/mode", json={"mode": "LIVE"}, headers=ADMIN).json()["mode"] == "LIVE"
-        # повтор платежа — прежнее решение, в прежнем режиме
+        # repeated payment: previous decision, in the previous mode
         again = c.post("/v1/serving/decisions", json=req(payment_id="pmt_shadow_1"), headers=DATA).json()
         assert again["decision_id"] == shadow["decision_id"] and again["applied_action"] == "ALLOW"
-        # запрос с mode=SHADOW в LIVE — итог SHADOW
+        # request with mode=SHADOW under LIVE: result is SHADOW
         r = c.post("/v1/serving/decisions", json=req(payment_id="pmt_req_shadow", mode="SHADOW"), headers=DATA).json()
         assert r["mode"] == "SHADOW" and r["applied_action"] == "ALLOW"
 
@@ -94,7 +94,7 @@ def test_mode_switch_persists_and_drives_applied_action(released: Settings) -> N
 
 @pytest.mark.slow
 def test_fresh_install_bootstrapped_by_cli_stays_shadow(empty: Settings) -> None:
-    """Новая установка, выпущенная `ti bootstrap` до первого старта сервиса, — всё равно SHADOW."""
+    """A new installation released by `ti bootstrap` before the service first starts is still SHADOW."""
     from .conftest import UPLOAD
 
     res = pipeline.run_bootstrap(UPLOAD, empty, actor="test", force=True)
@@ -133,11 +133,11 @@ def test_answers_keep_mode_and_applied_action(released: Settings) -> None:
 
 
 def test_live_refused_while_models_not_loaded(released: Settings) -> None:
-    """Выпуск в реестре есть, но не грузится (нет пакета модели) → LIVE нельзя (409), решения 503."""
+    """A release is in the registry but does not load (no model package) → LIVE refused (409), decisions 503."""
     shutil.rmtree(paths.model_package_dir("fraud-0001", released.data_root))
     released.data_root.joinpath("state").mkdir()
     with _client(released) as c:
-        assert c.get("/v1/settings/mode", headers=READ).json()["mode"] == "SHADOW"  # выпуск не загрузился
+        assert c.get("/v1/settings/mode", headers=READ).json()["mode"] == "SHADOW"  # release did not load
         r = c.put("/v1/settings/mode", json={"mode": "LIVE"}, headers=ADMIN)
         assert r.status_code == 409 and "models not loaded" in r.json()["message"]
         r = c.post("/v1/serving/decisions", json=req(), headers=DATA)
@@ -146,14 +146,14 @@ def test_live_refused_while_models_not_loaded(released: Settings) -> None:
 
 
 def test_live_and_models_broken_after_restart(released: Settings) -> None:
-    """LIVE записан, после перезапуска пакет модели не грузится: режим остаётся LIVE, решения 503,
-    готовность — в состоянии сервиса и в аудите (role system)."""
+    """LIVE is stored; after a restart the model package does not load: mode stays LIVE, decisions 503,
+    readiness is in the service state and in the audit (role system)."""
     with _client(released) as c:
         assert c.get("/v1/settings/mode", headers=READ).json()["mode"] == "LIVE"
         assert c.post("/v1/serving/decisions", json=req(), headers=DATA).status_code == 200
     shutil.rmtree(paths.model_package_dir("fraud-0001", released.data_root))
     with _client(released) as c:
-        assert c.get("/v1/settings/mode", headers=READ).json()["mode"] == "LIVE"  # режим не подменён
+        assert c.get("/v1/settings/mode", headers=READ).json()["mode"] == "LIVE"  # mode not replaced
         r = c.post("/v1/serving/decisions", json=req(payment_id="pay_after_restart"), headers=DATA)
         assert r.status_code == 503 and r.json()["reason"] == NotReady.LOAD_FAILED
         h = c.get("/healthz", headers=READ).json()
@@ -176,12 +176,12 @@ def test_initial_mode_without_loadable_release_is_shadow(released: Settings) -> 
 def test_decision_contract_has_applied_action() -> None:
     schema = Decision.model_json_schema(mode="serialization")
     assert "applied_action" in schema["required"]
-    old = read_decision_log(paths.decision_log_dir(FIX))  # журнал 1.2 без поля
+    old = read_decision_log(paths.decision_log_dir(FIX))  # 1.2 log without the field
     assert all(r.decision.applied_action == (r.decision.decision if r.decision.mode == "LIVE" else "ALLOW")
                for r in old)
 
 
-# --- ключи -----------------------------------------------------------------------------
+# --- keys ------------------------------------------------------------------------------
 
 
 def test_read_key_reads_only(released: Settings) -> None:
@@ -212,7 +212,7 @@ def test_read_key_alone_enables_auth(empty: Settings) -> None:
         assert c.post("/v1/training/datasets", headers=READ).status_code == 403
 
 
-# --- роутеры по областям ---------------------------------------------------------------
+# --- routers per area ------------------------------------------------------------------
 
 
 def test_app_py_has_no_routes() -> None:
@@ -224,7 +224,7 @@ def test_app_py_has_no_routes() -> None:
 
 
 def test_new_router_plugs_in_with_one_line(empty: Settings, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Так исполнитель шага 1 добавляет область: свой файл + имя в ROUTE_MODULES."""
+    """This is how the step 1 implementer adds an area: its own file + the name in ROUTE_MODULES."""
 
     class Boom(Exception):
         pass
@@ -252,7 +252,7 @@ def test_new_router_plugs_in_with_one_line(empty: Settings, monkeypatch: pytest.
         assert c.get("/v1/settings/mode", headers=READ).status_code == 200
 
 
-# --- хранилища за слоем сборки ---------------------------------------------------------
+# --- storage behind the assembly layer -------------------------------------------------
 
 
 def test_storage_migrate_requires_database_url(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -270,7 +270,7 @@ def test_settings_repr_hides_database_url() -> None:
 
 @pytest.fixture
 def pg_url() -> Iterator[str]:
-    """TI_TEST_DATABASE_URL с отдельной схемой на тест (search_path через options)."""
+    """TI_TEST_DATABASE_URL with a separate schema per test (search_path via options)."""
     if not PG_URL:
         pytest.skip("TI_TEST_DATABASE_URL not set")
     import psycopg
@@ -285,8 +285,8 @@ def pg_url() -> Iterator[str]:
 
 
 def test_service_on_postgres_after_migrate(released: Settings, pg_url: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    """ti storage migrate переносит файлы; сервис на TI_DATABASE_URL работает с тем же выпуском,
-    журнал и режим — в Postgres, файлы журнала не растут."""
+    """ti storage migrate moves the files; the service on TI_DATABASE_URL works with the same release,
+    the log and mode are in Postgres, and the log files do not grow."""
     monkeypatch.setenv("TI_DATA_DIR", str(released.data_root))
     monkeypatch.setenv("TI_IBAN_HASH_KEY", IBAN_KEY.decode())
     monkeypatch.setenv("TI_DATABASE_URL", pg_url)

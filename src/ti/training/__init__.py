@@ -1,35 +1,36 @@
-"""Обучение трёх моделей (порядок 3 → 1 → 2), автопроверки, отчёт.
+"""Training of the three models (order 3 → 1 → 2), automatic checks, report.
 
-Вход — таблицы признаков (артефакт 2). Выход — пакеты моделей (артефакт 3) в заданной
-папке: ``model.cbm`` (CatBoost), ``manifest.json`` (ModelPackageManifest), ``report.json``
-(TrainingReport). Оценка модели — сырая вероятность CatBoost (Logloss → сигмоида, MultiClass →
-softmax): решения зависят только от порядка оценок (пороги из бюджетов), отдельного шага
-пост-обработки вероятностей нет.
-Порядок вызовов и подстановку mule_score выполняет слой сборки:
+Input: feature tables (artifact 2). Output: model packages (artifact 3) in the given
+folder: ``model.cbm`` (CatBoost), ``manifest.json`` (ModelPackageManifest), ``report.json``
+(TrainingReport). A model's score is CatBoost's raw probability (Logloss → sigmoid, MultiClass →
+softmax): decisions depend only on the order of scores (thresholds from budgets); there is no
+separate probability post-processing step.
+The call order and mule_score substitution are performed by the assembly layer:
 
-1. train_mule(таблица счетов) и mule_oof_scores(таблица счетов) → оценённая таблица счетов;
-2. features.attach_mule_scores(таблица платежей, оценённая таблица) → таблица платежей с mule;
-3. train_fraud(таблица платежей с mule);
-4. train_scam_type(та же таблица).
+1. train_mule(account table) and mule_oof_scores(account table) → scored account table;
+2. features.attach_mule_scores(payment table, scored table) → payment table with mule;
+3. train_fraud(payment table with mule);
+4. train_scam_type(the same table).
 
-Общие правила: CatBoost; категориальные — ``categorical_features`` манифеста таблицы,
-null → ti.contracts.CAT_MISSING; пропуски чисел — NaN; вес примера 1; классы не
-балансируются; разбиение по времени (as_of) на train/valid/test по params.split_fractions;
-метки моложе labels_cutoff − maturation_days исключаются; модель 3 делится по счетам
-(group_overlap — блокирующая проверка), её цель 1 — снимки дропа не раньше label_event_time
-(более ранние исключены); valid — для early stopping. Таблица с point_in_time_violations > 0 → ContractMismatch
-(«признак из будущего» — запуск останавливается).
+Common rules: CatBoost; categorical features are the table manifest's ``categorical_features``,
+null → ti.contracts.CAT_MISSING; missing numbers are NaN; example weight 1; classes are not
+balanced; time-based split (as_of) into train/valid/test by params.split_fractions;
+labels younger than labels_cutoff − maturation_days are excluded; model 3 is split by account
+(group_overlap is a blocking check), its target 1 is mule snapshots no earlier than
+label_event_time (earlier ones excluded); valid is for early stopping. A table with
+point_in_time_violations > 0 → ContractMismatch ("feature from the future" — the run stops).
 
-Проверки в report.checks (blocking=True — одобрить нельзя): log_loss_not_worse и
-pr_auc_not_worse (против ``champion_package_dir``, если задан), future_feature, group_overlap (модель 3);
-dominant_feature (blocking=False), leakage_without_feature для payee_mule_score,
-sender_mule_score, bank_fraud_score (модель 1; blocking=False). Кривая «предсказано против
-фактического» и ECE на test пишутся в report.reliability_curve / reliability_error как справка.
+Checks in report.checks (blocking=True means it cannot be approved): log_loss_not_worse and
+pr_auc_not_worse (against ``champion_package_dir``, if given), future_feature, group_overlap
+(model 3); dominant_feature (blocking=False), leakage_without_feature for payee_mule_score,
+sender_mule_score, bank_fraud_score (model 1; blocking=False). The "predicted vs. actual" curve
+and ECE on test are written to report.reliability_curve / reliability_error for reference.
 
-Ход обучения: необязательный ``progress`` (ti.contracts.FitProgressCallback) получает итерации
-CatBoost «N из M» (фазы ``fit``, ``oof k/n``, ``without:<признак>``); модуль сам ничего не пишет.
+Training progress: the optional ``progress`` (ti.contracts.FitProgressCallback) receives CatBoost
+iterations "N of M" (phases ``fit``, ``oof k/n``, ``without:<feature>``); the module itself writes
+nothing.
 
-Импортирует только ti.contracts.
+Imports only ti.contracts.
 """
 
 from __future__ import annotations
@@ -57,8 +58,9 @@ def train_mule(
     champion_package_dir: Path | None = None,
     progress: FitProgressCallback | None = None,
 ) -> ModelPackageManifest:
-    """Модель 3 (mule, BINARY): цель MULE=1 (снимки с as_of ≥ label_event_time), NOT_MULE=0 по
-    колонке ``label``; строки без метки и снимки дропа до начала активности не используются. Пишет пакет в ``package_dir``; ``version`` — «mule-NNNN» (выдаёт registry)."""
+    """Model 3 (mule, BINARY): target MULE=1 (snapshots with as_of ≥ label_event_time), NOT_MULE=0
+    from column ``label``; unlabelled rows and mule snapshots before activity starts are not used.
+    Writes the package to ``package_dir``; ``version`` is "mule-NNNN" (issued by the registry)."""
     return _train_package(
         account_table_dir, package_dir, name=ModelName.MULE, version=version, training_run_id=training_run_id,
         params=params, champion_package_dir=champion_package_dir, progress=progress,
@@ -72,12 +74,12 @@ def mule_oof_scores(
     params: TrainingParams | None = None,
     progress: FitProgressCallback | None = None,
 ) -> FeatureTableManifest:
-    """Out-of-fold по времени mule_score для каждой строки таблицы счетов.
+    """Time-based out-of-fold mule_score for every row of the account table.
 
-    Период делится на ``params.oof_folds`` + 1 частей по as_of; для части k скор считает
-    модель 3, обученная только на частях < k (сырая вероятность). Первая часть — NaN.
-    Пишет таблицу счетов с дополнительной колонкой ``mule_score`` (extra_columns) в
-    ``<out_root>/<ft_NNNN>/``; derived_from = исходная таблица.
+    The period is split into ``params.oof_folds`` + 1 parts by as_of; part k is scored by
+    model 3 trained only on parts < k (raw probability). The first part is NaN.
+    Writes the account table with an extra column ``mule_score`` (extra_columns) to
+    ``<out_root>/<ft_NNNN>/``; derived_from = the source table.
     """
     return _mule_oof(account_table_dir, out_root, params, progress)
 
@@ -92,9 +94,9 @@ def train_fraud(
     champion_package_dir: Path | None = None,
     progress: FitProgressCallback | None = None,
 ) -> ModelPackageManifest:
-    """Модель 1 (fraud, BINARY): FRAUD=1 (и PROBABLE_FRAUD при params.include_probable_fraud),
-    HONEST=0, остальные метки не используются. Таблица должна иметь mule_scores_from
-    (после attach_mule_scores), иначе ContractMismatch."""
+    """Model 1 (fraud, BINARY): FRAUD=1 (and PROBABLE_FRAUD with params.include_probable_fraud),
+    HONEST=0, other labels are not used. The table must have mule_scores_from
+    (after attach_mule_scores), otherwise ContractMismatch."""
     return _train_package(
         payment_table_dir, package_dir, name=ModelName.FRAUD, version=version, training_run_id=training_run_id,
         params=params, champion_package_dir=champion_package_dir, progress=progress,
@@ -111,10 +113,10 @@ def train_scam_type(
     champion_package_dir: Path | None = None,
     progress: FitProgressCallback | None = None,
 ) -> ModelPackageManifest:
-    """Модель 2 (scam_type, MULTICLASS): только строки с label=FRAUD и заданным scam_type;
-    классы = все значения ScamType (classes манифеста в порядке ScamType). Класса нет
-    в train → CatBoost даёт ему вероятность 0 (top_class его не бывает), в отчёте notes; ожидаемое
-    сообщение CatBoost об этом в stderr не печатается."""
+    """Model 2 (scam_type, MULTICLASS): only rows with label=FRAUD and a set scam_type;
+    classes = all ScamType values (manifest classes in ScamType order). A class absent from
+    train → CatBoost gives it probability 0 (it is never top_class), noted in the report; the
+    expected CatBoost message about this is not printed to stderr."""
     return _train_package(
         payment_table_dir, package_dir, name=ModelName.SCAM_TYPE, version=version,
         training_run_id=training_run_id, params=params, champion_package_dir=champion_package_dir, progress=progress,

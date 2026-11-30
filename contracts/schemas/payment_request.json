@@ -29,7 +29,7 @@
       "type": "string"
     },
     "SessionInfo": {
-      "description": "PaymentRequest.session (data-spec.md, Session + поля для ML-моделей). null = неизвестно.",
+      "description": "The online banking session of the payment (data-spec.md, Session plus fields for the ML models). null means unknown.",
       "properties": {
         "session_id": {
           "title": "Session Id",
@@ -184,7 +184,7 @@
       "type": "string"
     }
   },
-  "description": "Тело POST /v1/serving/decisions. Лишние поля игнорируются (банк может слать больше).",
+  "description": "Payment to decide on: body of POST /v1/serving/decisions. Unknown fields are ignored (the bank may send more).",
   "properties": {
     "payment_id": {
       "title": "Payment Id",

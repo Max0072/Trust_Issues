@@ -1,8 +1,8 @@
-"""guard.cases — одна очередь оператора.
+"""guard.cases — a single operator queue.
 
-Источники: платёж в HOLD, тревожный ответ клиента, алерт ядра по дропу (POST /v1/cases),
-запрос клиента «ускорить паузу» (кейс строит guard.support). Чистые функции: создать, назначить,
-решить кейс и вывести из решения действие с платежом, метку и запись watchlist для ядра.
+Sources: a HOLD payment, an alarming customer answer, a core alert about a mule account (POST /v1/cases),
+the customer's "speed up the pause" request (case built by guard.support). Pure functions: create, assign,
+resolve a case, and derive from the decision the payment action, the label and the watchlist entry for the core.
 """
 
 from __future__ import annotations
@@ -39,7 +39,7 @@ BASE_PRIORITY: dict[CaseKind, int] = {
     CaseKind.PAYMENT_HOLD: 60,
     CaseKind.MULE_ALERT: 40,
 }
-"""Больше — срочнее. Запрос «ускорить паузу» выше обычного HOLD: клиент ждёт на линии."""
+"""Higher means more urgent. A "speed up the pause" request ranks above a regular HOLD: the customer is on the line."""
 
 _MULE_ACTION_BUMP = {"MONITOR": 0, "HOLD_INBOUND": 5, "RESTRICT_OUTBOUND": 10, "FREEZE_AND_REPORT": 20}
 
@@ -47,7 +47,7 @@ _SCAM_TYPES = {"SAFE_ACCOUNT", "INVESTMENT", "ROMANCE", "INVOICE", "PURCHASE", "
 
 
 def payment_case(case_id: str, kind: CaseKind, payment: StoppedPayment, now: datetime) -> Case:
-    """Кейс по платежу: HOLD, тревожный ответ или запрос «ускорить паузу»."""
+    """A payment case: HOLD, alarming answer, or a "speed up the pause" request."""
     if CASE_SUBJECT[kind].value != "PAYMENT":
         raise ValueError(f"{kind} is not a payment case")
     return Case(
@@ -61,7 +61,7 @@ def payment_case(case_id: str, kind: CaseKind, payment: StoppedPayment, now: dat
 
 
 def mule_case(case_id: str, alert: MuleAlert, now: datetime, priority: int | None = None) -> Case:
-    """Кейс по алерту ядра о счёте-дропе."""
+    """A case for a core alert about a mule account."""
     pr = priority if priority is not None else (
         BASE_PRIORITY[CaseKind.MULE_ALERT] + _MULE_ACTION_BUMP.get(alert.recommended_action.value, 0))
     return Case(
@@ -88,8 +88,8 @@ def check_decision(case: Case, decision: OperatorDecision) -> None:
 
 
 def check_operator(case: Case, operator: str, takeover: bool) -> str | None:
-    """Решить кейс может его исполнитель; кейс без исполнителя — любой оператор. Чужой кейс —
-    только с ``takeover=True`` (Forbidden, 403, иначе). Возвращает, у кого кейс перехвачен."""
+    """A case can be resolved by its assignee; an unassigned case by any operator. Someone else's case only
+    with ``takeover=True`` (otherwise Forbidden, 403). Returns whom the case was taken over from."""
     if case.assignee is None or case.assignee == operator:
         return None
     if not takeover:
@@ -108,7 +108,7 @@ def resolve(case: Case, decision: OperatorDecision, operator: str, comment: str,
 
 
 def auto_close(case: Case, reason: str, now: datetime) -> Case:
-    """Закрыть кейс без решения оператора: платёж отменён клиентом или истёк."""
+    """Close a case without an operator decision: the payment was cancelled by the customer or expired."""
     if case.status == CaseStatus.RESOLVED:
         return case
     res = Resolution(operator="guard", comment=reason, at=now, auto=True)
@@ -125,9 +125,9 @@ _PAYMENT_OP = {
 
 
 def effects(case: Case, decision: OperatorDecision, now: datetime, scam_type: str | None = None) -> ResolutionEffects:
-    """Что следует из решения. Метки: fraud_confirmed → FRAUD (+ получатель в watchlist по
-    payment_id), honest_confirmed → HONEST, mule_confirmed → MULE (+ счёт в watchlist),
-    not_mule → NOT_MULE. ``release`` меткой не считается."""
+    """What follows from the decision. Labels: fraud_confirmed → FRAUD (+ payee to the watchlist by
+    payment_id), honest_confirmed → HONEST, mule_confirmed → MULE (+ account to the watchlist),
+    not_mule → NOT_MULE. ``release`` does not count as a label."""
     check_decision(case, decision)
     if case.kind == CaseKind.MULE_ALERT:
         assert case.account_id is not None
@@ -154,7 +154,7 @@ def effects(case: Case, decision: OperatorDecision, now: datetime, scam_type: st
                              event_time=min(case.event_time, now), known_at=now, source="ANALYST")
     wl = None
     if decision == D.FRAUD_CONFIRMED:
-        # Получатель — в watchlist по платежу: IBAN (хеш) ядро находит по payment_id в журнале решений
+        # Payee to the watchlist by payment: the core finds the IBAN (hash) by payment_id in the decision journal
         wl = WatchlistEntry(payment_id=case.payment_id, decision_id=case.decision_id, reason="FRAUD_CONFIRMED",
                             case_id=case.case_id, added_at=now)
     return ResolutionEffects(payment_op=_PAYMENT_OP[decision], label=label_row, watchlist=wl)

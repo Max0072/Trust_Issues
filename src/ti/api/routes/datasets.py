@@ -1,7 +1,7 @@
-"""Данные двух контуров: ``/v1/training/datasets`` и ``/v1/serving/datasets`` — загрузки, commit (в фоне или
-``?wait=true``), статус загрузки, список версий; метки работы — ``POST /v1/serving/labels``.
+"""Data of the two tracks: ``/v1/training/datasets`` and ``/v1/serving/datasets`` — uploads, commit (in the background or
+``?wait=true``), upload status, list of versions; serving labels — ``POST /v1/serving/labels``.
 
-Назначение (``purpose``) задаёт адрес; в запросе его нет, в ответах и манифесте оно остаётся."""
+The purpose (``purpose``) is set by the address; it is not in the request, but stays in responses and the manifest."""
 
 from __future__ import annotations
 
@@ -25,7 +25,7 @@ CONTOURS: dict[DatasetPurpose, str] = {
     DatasetPurpose.TRAINING: "/v1/training",
     DatasetPurpose.SERVING: "/v1/serving",
 }
-"""Назначение загрузки задаёт адрес: контур обучения и контур работы — у каждого свои ``datasets``."""
+"""The upload purpose is set by the address: the training track and the serving track each have their own ``datasets``."""
 
 _CONTOUR_NAME = {DatasetPurpose.TRAINING: "training", DatasetPurpose.SERVING: "serving"}
 
@@ -33,13 +33,13 @@ router = APIRouter()
 
 
 def datasets_url(purpose: DatasetPurpose | str, upload_id: str | None = None) -> str:
-    """Адрес загрузок контура (``/v1/training/datasets`` или ``/v1/serving/datasets``), с ``upload_id`` — её статус."""
+    """Upload address of a track (``/v1/training/datasets`` or ``/v1/serving/datasets``); with ``upload_id``, its status."""
     base = f"{CONTOURS[DatasetPurpose(purpose)]}/datasets"
     return base if upload_id is None else f"{base}/{upload_id}"
 
 
 def _in_contour(upload_id: str, svc: Any, purpose: DatasetPurpose) -> None:
-    """Загрузка другого контура по этому адресу не видна: 404, как несуществующая."""
+    """An upload of the other track is not visible at this address: 404, as if it did not exist."""
     check_id(upload_id, UPLOAD_ID, "upload_id")
     d = paths.upload_dir(upload_id, svc.settings.data_root)
     if not d.is_dir() or datasets.upload_purpose(d) != purpose:
@@ -52,15 +52,15 @@ def _contour_routes(purpose: DatasetPurpose) -> None:
 
     @router.post(base, status_code=201, tags=[tag], name=f"{purpose.value.lower()}_create_upload")
     def create_upload(svc: DataSvc) -> dict[str, str]:
-        """Новая загрузка этого контура. TRAINING — обучение, пороги, мониторинг, автопереобучение;
-        SERVING — история движка решений. Контуры независимы: одни и те же данные для обоих
-        загружаются дважды, каждый раз по адресу своего контура."""
+        """New upload for this track. TRAINING: training, thresholds, monitoring, automatic retraining;
+        SERVING: decision engine history. The tracks are independent: the same data for both
+        is uploaded twice, each time to the address of its own track."""
         upload_id = pipeline.upload_create(svc.settings, purpose)
         return {"upload_id": upload_id, "status": "OPEN", "purpose": purpose.value}
 
     @router.get(base, tags=[tag], name=f"{purpose.value.lower()}_list_datasets")
     def list_datasets(svc: ReadSvc) -> list[dict[str, Any]]:
-        """Версии датасета этого контура."""
+        """Dataset versions of this track."""
         found = datasets.list_datasets(paths.datasets_root(svc.settings.data_root))
         return dump([m for m in found if m.purpose == purpose])
 
@@ -77,9 +77,9 @@ def _contour_routes(purpose: DatasetPurpose) -> None:
 
     @router.post(base + "/{upload_id}/commit", status_code=202, tags=[tag], name=f"{purpose.value.lower()}_commit")
     def commit(upload_id: str, svc: DataSvc, wait: bool = False) -> Any:
-        """По умолчанию 202: проверка идёт в фоне, ход и итог — ``GET …/datasets/{upload_id}`` этого контура.
-        ``?wait=true`` — синхронно: 200 и отчёт проверки (отказ — 422 с отчётом).
-        Commit этой загрузки уже идёт — 409 ``commit_busy``."""
+        """202 by default: validation runs in the background; progress and result via ``GET …/datasets/{upload_id}`` of this track.
+        ``?wait=true``: synchronous — 200 and the validation report (rejection → 422 with the report).
+        A commit of this upload is already running → 409 ``commit_busy``."""
         _in_contour(upload_id, svc, purpose)
         res = commits.commit(upload_id, svc.settings, source=f"api:{upload_id}", wait=wait,
                              on_committed=svc.after_commit)
@@ -91,9 +91,9 @@ def _contour_routes(purpose: DatasetPurpose) -> None:
 
     @router.get(base + "/{upload_id}", tags=[tag], name=f"{purpose.value.lower()}_upload_status")
     def upload_status(upload_id: str, svc: ReadSvc) -> dict[str, Any]:
-        """Состояние загрузки: UPLOADING / COMMITTING / COMMITTED / FAILED; файлы по сущностям (размер, строки);
-        в COMMITTING — какая сущность проверяется и сколько пройдено; по окончании — dataset_id и отчёт
-        (или ошибки)."""
+        """Upload state: UPLOADING / COMMITTING / COMMITTED / FAILED; files per entity (size, rows);
+        in COMMITTING, which entity is being validated and how far it has got; when finished, dataset_id and the report
+        (or errors)."""
         _in_contour(upload_id, svc, purpose)
         return dump(commits.upload_status(upload_id, svc.settings))
 
@@ -106,7 +106,7 @@ async def _put_file(upload_id: str, entity: str, request: Request, svc: Any, for
     declared = request.headers.get("content-length")
     if declared is not None and declared.isdigit() and int(declared) > limit:
         raise too_big
-    # тело пишется потоком во временный файл (не в память), с пределом размера
+    # the body is streamed to a temporary file (not into memory), with a size limit
     tmp_dir = paths.uploads_root(svc.settings.data_root)
     tmp_dir.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=".incoming_", dir=tmp_dir)
@@ -176,9 +176,9 @@ def upload_from_serving(svc: AdminSvc, body: FromServingBody | None = None) -> d
 
 @router.post("/v1/serving/labels", status_code=201, tags=["serving-labels"])
 def post_labels(batch: LabelBatch, svc: DataSvc) -> dict[str, Any]:
-    """Метки приходят из работы (решения оператора, жалобы) и остаются в контуре работы."""
+    """Labels come from serving (operator decisions, complaints) and stay in the serving track."""
     stored = pipeline.run_append_labels(batch.labels, svc.settings)
-    svc.add_labels(batch.labels)  # модели не загружены — метки всё равно в хранилище меток
+    svc.add_labels(batch.labels)  # models not loaded: labels still go to the label store
     return {"file": stored.name, "rows": len(batch.labels)}
 
 

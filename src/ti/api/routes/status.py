@@ -1,7 +1,7 @@
-"""GET /v1/status — сводка для дашборда: что выполняется, режим, готовность моделей, последние итоги.
+"""GET /v1/status: dashboard summary — what is running, the mode, model readiness, latest results.
 
-Только чтение (ключ чтения): ничего не запускает. Единственная запись — запуск обучения без живого владельца
-(процесс остановился в QUEUED/RUNNING) переписывается FAILED, как при старте сервиса (ti.api.progress).
+Read-only (read key): starts nothing. The only write: a training run without a live owner
+(the process stopped in QUEUED/RUNNING) is rewritten as FAILED, as on service start (ti.api.progress).
 """
 
 from __future__ import annotations
@@ -20,7 +20,7 @@ from ti.contracts import DatasetPurpose, ModelName, TrainingRun, TrainingRunStat
 router = APIRouter(tags=["status"])
 
 SCAN_RUNS = 200
-"""Сколько последних запусков обучения просматривается в поисках идущего и последнего завершённого."""
+"""How many recent training runs are scanned for a running one and the last finished one."""
 ACTIVE = {TrainingRunStatus.QUEUED, TrainingRunStatus.RUNNING}
 
 
@@ -47,7 +47,7 @@ def _runs(svc: ReadSvc) -> tuple[list[TrainingRun], TrainingRun | None]:
     while seen < SCAN_RUNS:
         page = store.page(descending=True, cursor=cursor, limit=50)
         for r in page.items:
-            r = progress.resolve_run(store, r)  # оборванный (владельца нет) → FAILED
+            r = progress.resolve_run(store, r)  # abandoned (no owner) → FAILED
             if r.status in ACTIVE:
                 active.append(r)
             elif last is None:
@@ -66,11 +66,11 @@ def _history_init(request: Request) -> dict[str, Any] | None:
 
 @router.get("/v1/status")
 def status(request: Request, svc: ReadSvc) -> dict[str, Any]:
-    """Что идёт сейчас (commit датасетов, обучение с шагом и ходом), режим сервиса, готовность моделей
-    (ready/reason, версии CHAMPION), последний завершённый запуск обучения, последний датасет, версии по
-    контурам (``datasets``: TRAINING / SERVING) и история движка (``history``: пуста ли, клиентов и счетов);
-    ``history_loaded`` — есть ли SERVING-версии, ``history_init`` — инициализация из базы банка в этом процессе
-    (``RUNNING`` — история клиентов ещё не загружена)."""
+    """What is running now (dataset commit, training with its step and progress), service mode, model readiness
+    (ready/reason, CHAMPION versions), the last finished training run, the latest dataset, versions per
+    track (``datasets``: TRAINING / SERVING) and the engine history (``history``: whether it is empty, customers and accounts);
+    ``history_loaded``: whether SERVING versions exist; ``history_init``: initialisation from the bank database in this process
+    (``RUNNING`` means customer history is not loaded yet)."""
     s = svc.settings
     active, last = _runs(svc)
     engine = svc.status_view()
@@ -100,13 +100,13 @@ def status(request: Request, svc: ReadSvc) -> dict[str, Any]:
             "dataset_id": ds.dataset_id, "created_at": ds.created_at, "source": ds.source, "purpose": ds.purpose.value,
             "rows": {e: f.rows for e, f in ds.entities.items()}, "period": ds.period.model_dump(mode="json", by_alias=True),
         },
-        "datasets": {  # загруженные версии по контурам (без собранных merge:)
+        "datasets": {  # loaded versions per track (without assembled merge:)
             p.value: [m.dataset_id for m in bases if m.purpose == p] for p in DatasetPurpose
         },
         "serving_datasets_loaded": engine.get("serving_datasets", []),
         "history_loaded": bool(bases and any(m.purpose == DatasetPurpose.SERVING for m in bases)),
         "history_init": _history_init(request),
-        "history": None if not engine.get("ready") else {  # история движка решений (только SERVING)
+        "history": None if not engine.get("ready") else {  # decision engine history (SERVING only)
             "empty": bool(engine.get("history_empty", True)),
             "dataset_id": engine.get("dataset_id"),
             "customers": int(engine.get("history_customers", 0)),

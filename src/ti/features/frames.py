@@ -1,4 +1,4 @@
-"""Загрузка сущностей версии датасета в Arrow с полным набором колонок stored-схемы."""
+"""Loading of dataset version entities into Arrow with the full column set of the stored schema."""
 
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ from ti.contracts import (
 )
 from ti.contracts import paths
 
-# Сущности, которые нужны расчёту признаков (decisions в модели не идут).
+# Entities needed for feature computation (decisions do not go into the model).
 FEATURE_ENTITIES: tuple[str, ...] = (
     "customers",
     "accounts",
@@ -37,7 +37,7 @@ def empty_entity(entity: str) -> pa.Table:
 
 
 def complete_entity(table: pa.Table, entity: str) -> pa.Table:
-    """Добавить отсутствующие необязательные колонки (NULL) и упорядочить по схеме."""
+    """Add missing optional columns (NULL) and order columns by the schema."""
     schema = arrow_schema(entity, stored=True)
     cols = []
     for field in schema:
@@ -49,7 +49,7 @@ def complete_entity(table: pa.Table, entity: str) -> pa.Table:
 
 
 def load_entities(dataset_dir: Path) -> tuple[dict[str, pa.Table], dict[str, set[str]]]:
-    """Прочитать сущности датасета. Возвращает (таблицы, присутствующие колонки по сущности)."""
+    """Read the dataset entities. Returns (tables, present columns per entity)."""
     tables: dict[str, pa.Table] = {}
     present: dict[str, set[str]] = {}
     for entity in FEATURE_ENTITIES:
@@ -65,14 +65,15 @@ def load_entities(dataset_dir: Path) -> tuple[dict[str, pa.Table], dict[str, set
     return tables, present
 
 
-# Сущность-снимок: строка счёта несёт остаток на known_at, а атрибуты счёта (владелец, IBAN,
-# тип, валюта, opened_at) известны с открытия (event_time). Поэтому счёт виден с event_time,
-# а остаток accounts.balance признаки берут, только если known_at <= момента (см. sql.py).
+# Snapshot entity: an account row carries the balance at known_at, while the account attributes
+# (owner, IBAN, type, currency, opened_at) are known from opening (event_time). So the account is
+# visible from event_time, and features use accounts.balance only if known_at <= the moment
+# (see sql.py).
 VISIBLE_FROM: dict[str, str] = {"accounts": "event_time"}
 
 
 def filter_known(table: pa.Table, as_of: datetime | None, entity: str | None = None) -> pa.Table:
-    """Только строки, видимые на as_of (known_at <= as_of; для accounts — event_time <= as_of)."""
+    """Only rows visible at as_of (known_at <= as_of; for accounts, event_time <= as_of)."""
     if as_of is None or table.num_rows == 0:
         return table
     import pyarrow.compute as pc
@@ -89,15 +90,15 @@ def to_utc(t: datetime) -> datetime:
 
 
 MEMORY_LIMIT_ENV = "TI_DUCKDB_MEMORY_LIMIT"
-"""Лимит памяти DuckDB на одно соединение: строка DuckDB ('8GB', '512MiB') или доля памяти
-машины ('60%'). По умолчанию — :data:`DEFAULT_MEMORY_SHARE` памяти машины (или контейнера)."""
+"""DuckDB memory limit per connection: a DuckDB string ('8GB', '512MiB') or a share of machine
+memory ('60%'). Default: :data:`DEFAULT_MEMORY_SHARE` of machine (or container) memory."""
 TEMP_DIR_ENV = "TI_DUCKDB_TEMP_DIR"
-"""Каталог сброса промежуточных данных на диск. По умолчанию ``<TI_DATA_DIR>/tmp/duckdb``."""
+"""Directory for spilling intermediate data to disk. Default: ``<TI_DATA_DIR>/tmp/duckdb``."""
 DEFAULT_MEMORY_SHARE = 0.6
 
 
 def _total_memory_bytes() -> int | None:
-    """Память машины; в контейнере — лимит cgroup, если он меньше."""
+    """Machine memory; in a container, the cgroup limit if it is smaller."""
     total: int | None = None
     try:
         total = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
@@ -114,7 +115,7 @@ def _total_memory_bytes() -> int | None:
 
 
 def memory_limit() -> str | None:
-    """Значение ``memory_limit`` для DuckDB из окружения (None — оставить умолчание DuckDB)."""
+    """DuckDB ``memory_limit`` value from the environment (None: keep the DuckDB default)."""
     raw = os.environ.get(MEMORY_LIMIT_ENV, "").strip()
     share = DEFAULT_MEMORY_SHARE
     if raw and not raw.endswith("%"):
@@ -130,11 +131,11 @@ def memory_limit() -> str | None:
 
 
 def cpu_limit() -> int | None:
-    """Число CPU контейнера по квоте cgroup (``cpu.max``), если она меньше числа ядер машины.
+    """Container CPU count from the cgroup quota (``cpu.max``), if it is below the machine's cores.
 
-    DuckDB берёт число потоков по ядрам хоста: в контейнере с квотой 8 vCPU на хосте с десятками
-    ядер это десятки потоков на 8 vCPU — у каждого свои буферы хеш-таблиц, их делит один
-    ``memory_limit``, и запрос уходит в сброс на диск. None — квоты нет, умолчание DuckDB.
+    DuckDB sizes its thread count by host cores: in a container with an 8 vCPU quota on a host with
+    dozens of cores, that is dozens of threads on 8 vCPU — each with its own hash table buffers,
+    all sharing one ``memory_limit``, and the query spills to disk. None: no quota, DuckDB default.
     """
     cores = os.cpu_count()
     quota: int | None = None
@@ -167,12 +168,12 @@ def _quote(value: str) -> str:
 
 
 def connect(*, threads: int | None = None) -> duckdb.DuckDBPyConnection:
-    """Соединение DuckDB в памяти: UTC, лимит памяти, сброс на диск, без сохранения порядка вставки.
+    """In-memory DuckDB connection: UTC, memory limit, disk spilling, no insertion-order preservation.
 
-    У каждого соединения свой подкаталог сброса: DuckDB создаёт его при первом сбросе и удаляет
-    при закрытии, поэтому параллельные соединения (процессы, потоки) не мешают друг другу.
-    Порядок строк результата запросы задают явно (ORDER BY), поэтому ``preserve_insertion_order``
-    выключен: так DuckDB меньше держит в памяти.
+    Each connection has its own spill subdirectory: DuckDB creates it on the first spill and deletes
+    it on close, so parallel connections (processes, threads) do not interfere with each other.
+    Queries set the result row order explicitly (ORDER BY), so ``preserve_insertion_order`` is
+    off: this way DuckDB holds less in memory.
     """
     con = duckdb.connect(":memory:")
     con.execute("SET TimeZone = 'UTC'")
@@ -182,7 +183,7 @@ def connect(*, threads: int | None = None) -> duckdb.DuckDBPyConnection:
     base = temp_directory()
     try:
         base.mkdir(parents=True, exist_ok=True)
-    except OSError:  # TI_DATA_DIR только для чтения: системная временная папка
+    except OSError:  # TI_DATA_DIR is read-only: use the system temp directory
         base = Path(tempfile.gettempdir()) / "ti-duckdb"
         base.mkdir(parents=True, exist_ok=True)
     spill = base / f"duckdb-{os.getpid()}-{uuid.uuid4().hex[:12]}"

@@ -1,4 +1,4 @@
-"""Сводка «train vs test» и report.md из report.json."""
+"""The "train vs test" summary and report.md built from report.json."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ def _get(d: Any, *path: str) -> Any:
 
 
 def _train_split(rep: dict[str, Any] | None) -> str | None:
-    """Часть обучения для сравнения: test (последняя по времени), иначе valid."""
+    """The training split used for comparison: test (the latest in time), otherwise valid."""
     if not rep:
         return None
     for s in ("test", "valid"):
@@ -37,7 +37,7 @@ def _train_metric(release: dict[str, Any], model: str, key: str) -> Any:
 
 
 def _fit_share(release: dict[str, Any], key: str) -> Any:
-    """Доля честных с действием по отчёту подбора порогов (in-sample train), взвешенно по сегментам."""
+    """Share of honest payments acted on, per the threshold-tuning report (in-sample train), weighted by segment."""
     segs = _get(release, "threshold_fit", "segments") or []
     n = sum(s.get("honest_payments") or 0 for s in segs)
     if not n:
@@ -45,7 +45,7 @@ def _fit_share(release: dict[str, Any], key: str) -> Any:
     return sum((s.get(key) or 0) * (s.get("honest_payments") or 0) for s in segs) / n
 
 
-# (раздел, метрика, train-значение, путь в test)
+# (section, metric, train value, path in test)
 _ROWS: list[tuple[str, str, Callable[[dict[str, Any]], Any], tuple[str, ...]]] = [
     ("model 1", "PR-AUC", lambda r: _train_metric(r, "fraud", "pr_auc"), ("fraud_model", "labels", "pr_auc")),
     ("model 1", "ROC-AUC", lambda r: _train_metric(r, "fraud", "roc_auc"), ("fraud_model", "labels", "roc_auc")),
@@ -73,7 +73,8 @@ _ROWS: list[tuple[str, str, Callable[[dict[str, Any]], Any], tuple[str, ...]]] =
 
 
 def summary_rows(report: dict[str, Any]) -> list[dict[str, Any]]:
-    """Сводная таблица: значение train (отчёт обучения: часть test/valid; трение — подбор порогов) и каждого test с разрывом."""
+    """Summary table: the train value (training report: test/valid split; friction from threshold tuning) and each test
+    with its gap."""
     rel = report["train"]
     out = []
     for section, metric, train_fn, path in _ROWS:

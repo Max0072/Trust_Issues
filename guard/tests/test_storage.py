@@ -1,4 +1,4 @@
-"""guard.storage: файловое хранилище за протоколом GuardStore."""
+"""guard.storage: the file store behind the GuardStore protocol."""
 
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ def payment():
 
 
 def test_protocol(store: FileStore) -> None:
-    s: GuardStore = store  # проверка типа протоколом (mypy) и наличия методов
+    s: GuardStore = store  # type check against the protocol (mypy) and presence of the methods
     for name in ("transaction", "get_payment", "put_payment", "unsettled_payments", "next_case_id", "get_case",
                  "put_case", "find_case", "payment_cases", "list_cases", "append_log", "read_log", "ping"):
         assert callable(getattr(s, name))
@@ -37,7 +37,7 @@ def test_payment_roundtrip_and_reopen(store: FileStore) -> None:
 def test_ids_are_safe(store: FileStore) -> None:
     with pytest.raises(ValueError):
         store.get_payment("../etc/passwd")
-    with pytest.raises(ValueError):  # «$» пропускал перевод строки в конце: файл «abc\n.json»
+    with pytest.raises(ValueError):  # "$" let a trailing newline through: file "abc\n.json"
         store.get_payment("abc\n")
     with pytest.raises(ValueError):
         store.put_payment(stopped_payment(payment_id="pay_1\n"))

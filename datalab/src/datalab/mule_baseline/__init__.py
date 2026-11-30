@@ -1,15 +1,16 @@
-"""Базовая модель 3 (дроп) на датасете в upload-форме — пока штатный пайплайн сервиса не готов.
+"""Baseline model 3 (mule) on a dataset in upload form, until the service's regular pipeline is ready.
 
-Вход — только файлы upload-папки (``transactions``, ``accounts``, ``customers``, ``labels``).
-Признаки носят имена реестра ``ACCOUNT_FEATURES``; чего нельзя посчитать из проводок — NaN.
-Это оценка «есть ли сигнал в данных», а не пакет модели сервиса: его выпускает ``ti train``.
+Input is only the upload folder files (``transactions``, ``accounts``, ``customers``, ``labels``).
+Features carry the names from the ``ACCOUNT_FEATURES`` registry; whatever cannot be computed from postings is NaN.
+This is an estimate of "is there a signal in the data", not a service model package: that one is released by
+``ti train``.
 
-Строка выборки — счёт на конец суток, в которые по нему были операции (``as_of``).
-Признаки берут только проводки раньше ``as_of``. Счёт-дроп даёт строки с 1 только начиная
-с первой проводки схемы (``labels.event_time``); более ранние его строки не используются.
+A sample row is an account at the end of a day on which it had operations (``as_of``).
+Features use only postings before ``as_of``. A mule account gives rows with 1 only starting
+from the scheme's first posting (``labels.event_time``); its earlier rows are not used.
 
-Разбиение: счета делятся на train / valid / test по хешу id, и одновременно по времени:
-train и valid — ранние ``as_of``, test — поздние. Ни один счёт теста модель не видела.
+Split: accounts are divided into train / valid / test by id hash and, at the same time, by time:
+train and valid are early ``as_of``, test is late. The model has not seen any test account.
 """
 
 from __future__ import annotations
@@ -34,7 +35,7 @@ __all__ = ["build_features", "train", "NOT_COMPUTED"]
 FEATURES = feature_names(SubjectType.ACCOUNT)
 CATEGORICAL = categorical_feature_names(SubjectType.ACCOUNT)
 
-# Признаки реестра, которые здесь намеренно NaN, и почему.
+# Registry features that are deliberately NaN here, and why.
 NOT_COMPUTED: dict[str, str] = {
     "outflow_crypto_share": "no recipient institution type",
     "inflow_remittance_keywords": "no payment purpose",
@@ -51,7 +52,7 @@ NOT_COMPUTED: dict[str, str] = {
 
 
 def build_features(upload_dir: Path, out_path: Path) -> pd.DataFrame:
-    """Таблица «счёт × конец суток» с признаками и целью ``y``. Пишет Parquet, возвращает DataFrame."""
+    """The "account × end of day" table with features and target ``y``. Writes Parquet, returns a DataFrame."""
     con = duckdb.connect()
     con.execute("SET TimeZone = 'UTC'")
     for name in ("transactions", "accounts", "customers", "labels"):
@@ -88,7 +89,7 @@ def build_features(upload_dir: Path, out_path: Path) -> pd.DataFrame:
            WHERE t.ts < s.as_of
            GROUP BY s.account_id, s.as_of"""
     )
-    # dwell_minutes: для каждого вывода — минуты от ближайшего предшествующего притока.
+    # dwell_minutes: for each cash-out, the minutes since the nearest preceding inflow.
     con.execute(
         """CREATE TABLE dwell AS
            SELECT s.account_id, s.as_of, median(date_diff('minute', c.ts, o.ts)) AS dwell_minutes
@@ -152,7 +153,8 @@ def _metrics(y: np.ndarray, p: np.ndarray) -> dict[str, float]:
 
 
 def _account_level(test: pd.DataFrame, p: np.ndarray) -> dict[str, Any]:
-    """Счёт пойман, если его максимальный скор выше порога, при котором алерт получает заданная доля честных счетов."""
+    """An account is caught if its maximum score is above the threshold at which the given share of honest accounts
+    gets an alert."""
     acc = test.assign(p=p).groupby("account_id").agg(p=("p", "max"), y=("y", "max"))
     honest, mules = acc.loc[acc["y"] == 0, "p"], acc.loc[acc["y"] == 1, "p"]
     out: dict[str, Any] = {"accounts": int(len(acc)), "mule_accounts": int(len(mules))}
@@ -172,7 +174,7 @@ def train(
     iterations: int = 600,
     seed: int = 42,
 ) -> dict[str, Any]:
-    """Обучить CatBoost, откалибровать isotonic на valid, оценить на test. Пишет model.cbm и report.json."""
+    """Train CatBoost, calibrate isotonic on valid, evaluate on test. Writes model.cbm and report.json."""
     df = pd.read_parquet(features_path)
     df = df[df["y"].notna()].copy()
     cut = df["as_of"].sort_values().iloc[int(len(df) * time_cut_quantile)]

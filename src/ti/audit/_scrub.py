@@ -1,5 +1,5 @@
-"""Удаление и обезличивание субъекта в данных, которые передал владелец: таблицы Arrow, JSON,
-строки. Хранилищ не открывает — владелец читает и пишет свои файлы сам."""
+"""Deletion and pseudonymization of the subject in data handed over by an owner: Arrow tables, JSON,
+strings. Opens no storage — the owner reads and writes its own files."""
 
 from __future__ import annotations
 
@@ -13,24 +13,24 @@ import pyarrow.compute as pc
 from pydantic import BaseModel, Field
 
 OWNED_CATEGORIES = ("customers", "accounts", "payments", "sessions", "payees", "transactions")
-"""Идентификаторы, которыми субъект владеет: строка с таким значением в колонке-владельце удаляется."""
+"""Identifiers the subject owns: a row with such a value in an owner column is deleted."""
 REPLACE_ONLY_CATEGORIES = ("devices", "iban_hashes")
-"""Идентификаторы, которые встречаются в чужих строках (устройство только этого клиента, хеш IBAN его
-счёта у получателя чужого платежа): заменяются псевдонимом, строка остаётся."""
+"""Identifiers that appear in other people's rows (a device used only by this customer, the IBAN hash
+of their account as the payee of someone else's payment): replaced by a pseudonym, the row stays."""
 CATEGORIES = OWNED_CATEGORIES + REPLACE_ONLY_CATEGORIES
 
 OWNER_COLUMNS = frozenset({
     "customer_id", "account_id", "debtor_account_id", "payment_id", "session_id", "payee_id",
     "transaction_id", "subject_id",
 })
-"""Колонки (и ключи JSON), значение которых определяет, чья строка."""
+"""Columns (and JSON keys) whose value determines whose row it is."""
 
 PSEUDONYM_PREFIX = "anon_"
 
 
 class SubjectIds(BaseModel):
-    """Идентификаторы субъекта по категориям (:data:`CATEGORIES`). Значения в ответы и аудит не идут —
-    только :meth:`counts`."""
+    """The subject's identifiers by category (:data:`CATEGORIES`). Values never go into responses or
+    the audit — only :meth:`counts`."""
 
     customer_id: str
     ids: dict[str, set[str]] = Field(default_factory=dict)
@@ -62,9 +62,9 @@ class SubjectIds(BaseModel):
 
 
 class Pseudonymizer:
-    """Необратимый псевдоним: HMAC-SHA256 с секретным ключом сервиса. Один и тот же идентификатор →
-    один и тот же псевдоним (повторное удаление ничего не меняет, связи внутри обезличенных записей
-    сохраняются)."""
+    """Irreversible pseudonym: HMAC-SHA256 with the service's secret key. The same identifier → the
+    same pseudonym (a repeated erasure changes nothing, links inside pseudonymized records are
+    preserved)."""
 
     def __init__(self, key: bytes) -> None:
         self._key = b"ti-erase\x00" + key
@@ -72,7 +72,7 @@ class Pseudonymizer:
     def __call__(self, value: str) -> str:
         return PSEUDONYM_PREFIX + hmac.new(self._key, value.encode(), hashlib.sha256).hexdigest()[:24]
 
-    def __repr__(self) -> str:  # ключ не попадает в логи
+    def __repr__(self) -> str:  # the key never reaches logs
         return "Pseudonymizer(***)"
 
 
@@ -92,8 +92,8 @@ def _is_dict_str(t: pa.DataType) -> bool:
 
 
 class Scrubber:
-    """Замена идентификаторов субъекта псевдонимами (целым словом: ``acc_1`` не трогает ``acc_10``)
-    и удаление строк, которыми субъект владеет."""
+    """Replacement of the subject's identifiers with pseudonyms (whole word: ``acc_1`` does not touch
+    ``acc_10``) and deletion of rows the subject owns."""
 
     def __init__(self, ids: SubjectIds, pseudonymize: Pseudonymizer) -> None:
         self.owned = ids.owned
@@ -101,10 +101,10 @@ class Scrubber:
         keys = sorted(self.mapping, key=len, reverse=True)
         self._re = (re.compile(r"(?<![A-Za-z0-9_])(?:" + "|".join(map(re.escape, keys)) + r")(?![A-Za-z0-9_])")
                     if keys else None)
-        # предфильтр для Arrow (RE2): без границ слова, только «есть ли подстрока»
+        # prefilter for Arrow (RE2): no word boundaries, only "is the substring present"
         self._prefilter = "|".join(_re2_escape(k) for k in keys) if keys else None
 
-    # --- строки ---------------------------------------------------------------
+    # --- strings ----------------------------------------------------------------
     def text(self, s: str) -> tuple[str, int]:
         if self._re is None or not s:
             return s, 0
@@ -115,7 +115,7 @@ class Scrubber:
 
     # --- JSON -----------------------------------------------------------------
     def belongs(self, obj: Any) -> bool:
-        """Объект JSON принадлежит субъекту: в нём (на любой глубине) есть ключ-владелец со значением субъекта."""
+        """The JSON object belongs to the subject: it has (at any depth) an owner key with the subject's value."""
         if isinstance(obj, dict):
             for k, v in obj.items():
                 if k in OWNER_COLUMNS and isinstance(v, str) and v in self.owned:
@@ -127,8 +127,8 @@ class Scrubber:
         return False
 
     def json(self, obj: Any, *, drop_owned: bool = False) -> tuple[Any, int, int]:
-        """(новый объект, удалено элементов списков, заменено значений). ``drop_owned`` — элементы
-        списков, принадлежащие субъекту (например, контрольный случай с его запросом), удаляются."""
+        """(new object, list items deleted, values replaced). ``drop_owned`` — list items belonging
+        to the subject (e.g. a control case with their request) are deleted."""
         deleted = replaced = 0
 
         def walk(x: Any) -> Any:
@@ -156,9 +156,9 @@ class Scrubber:
 
         return walk(obj), deleted, replaced
 
-    # --- таблицы Arrow --------------------------------------------------------
+    # --- Arrow tables ---------------------------------------------------------
     def table(self, t: pa.Table, *, drop_owned: bool = True) -> tuple[pa.Table, int, int]:
-        """(новая таблица, удалено строк, заменено значений). Схема и её метаданные сохраняются."""
+        """(new table, rows deleted, values replaced). The schema and its metadata are preserved."""
         if not self.mapping or t.num_rows == 0:
             return t, 0, 0
         deleted = 0

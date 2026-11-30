@@ -1,9 +1,9 @@
-"""Онлайн-хранилище признаков в памяти процесса.
+"""In-process online feature store.
 
-Снимок считается тем же SQL, что и офлайн-таблица (:mod:`ti.features.sql`), но по срезу
-данных: клиент запроса, его счета и проводки, получатель (по iban_hash), устройство, метки
-счёта получателя. Срез выбирается по индексам «значение ключа → номера строк», поэтому
-время снимка не растёт с размером датасета.
+A snapshot is computed by the same SQL as the offline table (:mod:`ti.features.sql`), but over a
+data slice: the request's customer, their accounts and transactions, the payee (by iban_hash), the
+device, the payee account's labels. The slice is selected via "key value → row numbers" indexes,
+so snapshot time does not grow with dataset size.
 """
 
 from __future__ import annotations
@@ -47,8 +47,9 @@ from ti.features.frames import FEATURE_ENTITIES, complete_entity, connect, empty
 _TS = pa.timestamp("us", tz="UTC")
 log = logging.getLogger(__name__)
 
-# Решения, при которых платёж уходит сразу: только он входит в историю клиента и получателя
-# без подтверждения исполнения (офлайн неисполненные исходы тоже исключены — EXCLUDED_OUTCOMES).
+# Decisions under which the payment leaves immediately: only such a payment enters customer and
+# payee history without execution confirmation (offline, non-executed outcomes are excluded too —
+# EXCLUDED_OUTCOMES).
 RECORD_IMMEDIATELY: frozenset[PaymentAction] = frozenset({PaymentAction.ALLOW, PaymentAction.WARN})
 _MULE_WINDOW = timedelta(hours=MULE_SCORE_WINDOW_HOURS)
 
@@ -88,12 +89,13 @@ def _index(table: pa.Table, key: str) -> dict[str, np.ndarray]:
 
 
 class _IndexedTable:
-    """Arrow-таблица с индексами по нескольким ключам и дописыванием строк."""
+    """Arrow table with indexes on several keys and row appending."""
 
     _COMPACT_AT = 5000
 
     _COMBINE_AT = 32
-    """Сколько кусков держит хвост дописанных строк до склейки (take по многим кускам медленнее)."""
+    """How many chunks the tail of appended rows holds before combining (take over many chunks is
+    slower)."""
 
     def __init__(self, table: pa.Table, keys: Sequence[str]) -> None:
         self.schema = table.schema
@@ -123,14 +125,14 @@ class _IndexedTable:
             return
         if self._delta.column(0).num_chunks > self._COMBINE_AT:
             self._delta = self._delta.combine_chunks()
-        for k in self.keys:  # индекс хвоста дописывается, а не строится заново
+        for k in self.keys:  # the tail index is appended to, not rebuilt
             idx = self._delta_idx[k]
             for i, v in enumerate(rows.column(k).to_pylist()):
                 if v is not None:
                     idx.setdefault(v, []).append(offset + i)
 
     def select(self, **criteria: Iterable[str | None]) -> pa.Table:
-        """Строки, у которых значение хотя бы одного ключа входит в переданный набор."""
+        """Rows where the value of at least one key is in the given set."""
         parts = []
         for table, idx in ((self._base, self._base_idx), (self._delta, self._delta_idx)):
             pos: set[int] = set()
@@ -163,34 +165,35 @@ _INDEX_KEYS: dict[str, tuple[str, ...]] = {
 
 
 class InMemoryOnlineStore:
-    """Реализация ti.contracts.OnlineStore в памяти процесса.
+    """In-process implementation of ti.contracts.OnlineStore.
 
-    Строится из версии датасета (все строки с known_at <= as_of), затем обновляется
-    каждым решением (record_decision), метками (add_labels) и оценками модели 3
-    (load_mule_scores). Хранит профили клиентов, статистику получателей (по iban_hash),
-    устройства, сессии, watchlist (iban_hash счетов с действующей меткой MULE).
+    Built from a dataset version (all rows with known_at <= as_of), then updated by every
+    decision (record_decision), labels (add_labels) and model 3 scores (load_mule_scores).
+    Holds customer profiles, payee statistics (by iban_hash), devices, sessions, and the watchlist
+    (iban_hash of accounts with an active MULE label).
 
-    mule_score хранится историей ``account_id → [(as_of, score)]``; в снимок идёт максимум оценок
-    с as_of в (t − 24 ч, t] — то же правило, что у attach_mule_scores офлайн.
+    mule_score is stored as a history ``account_id → [(as_of, score)]``; the snapshot gets the
+    maximum of scores with as_of in (t − 24 h, t] — the same rule as attach_mule_scores offline.
 
-    record_decision пишет в историю сразу только ALLOW / WARN; CHALLENGE, COOLING_OFF, HOLD ждут
-    confirm_execution(payment_id, executed_at) (платёж исполнен; known_at = executed_at) или
-    cancel_payment(payment_id) (отменён / отклонён: снимается ожидание или платёж исключается из истории).
+    record_decision writes to history immediately only for ALLOW / WARN; CHALLENGE, COOLING_OFF,
+    HOLD wait for confirm_execution(payment_id, executed_at) (payment executed;
+    known_at = executed_at) or cancel_payment(payment_id) (cancelled / rejected: the wait is
+    dropped or the payment is excluded from history).
 
-    Входящий creditor_iban хешируется тем же ключом, что и при commit
-    (сверка через DatasetManifest.iban_key_fingerprint, иначе ContractMismatch).
-    Признаки snapshot() должны совпадать с build_feature_table на том же моменте.
+    The incoming creditor_iban is hashed with the same key as at commit
+    (checked via DatasetManifest.iban_key_fingerprint, otherwise ContractMismatch).
+    snapshot() features must match build_feature_table at the same moment.
 
-    Снимок считается :func:`ti.features.point.payment_record` (тот же расчёт, что SQL, на Python:
-    SQL в DuckDB стоит ~100 мс на запрос); срез, который тот не считает, — SQL
-    (:attr:`sql_fallbacks`). ``snapshot_engine = "sql"`` — всегда SQL.
+    A snapshot is computed by :func:`ti.features.point.payment_record` (the same computation as
+    SQL, in Python: SQL in DuckDB costs ~100 ms per request); a slice it does not handle goes to
+    SQL (:attr:`sql_fallbacks`). ``snapshot_engine = "sql"``: always SQL.
 
-    Методы сериализуются собственной блокировкой (одно соединение DuckDB на хранилище не
-    используется из двух потоков сразу); слой сборки и так вызывает их под своей.
+    Methods are serialized by the store's own lock (one DuckDB connection per store is not used
+    from two threads at once); the assembly layer already calls them under its own lock.
     """
 
     snapshot_engine: str = "auto"
-    """``"auto"`` — Python, при ``Unsupported`` — SQL; ``"sql"`` — только SQL; ``"python"`` — только Python."""
+    """``"auto"``: Python, SQL on ``Unsupported``; ``"sql"``: SQL only; ``"python"``: Python only."""
 
     feature_set_version: str
 
@@ -203,23 +206,24 @@ class InMemoryOnlineStore:
         }
         self._out_all = _IndexedTable(self._empty_out_all(), ("customer_id", "iban", "account_id"))
         self._bank_payees: _IndexedTable = _IndexedTable(self._tables["payees"].schema.empty_table(), ("bank_code",))
-        """Для типа по банку получателя: по строке payees на (bank_code, institution_type) — с
-        наименьшим known_at. Результат шага на любой момент t зависит только от них."""
+        """For the type by payee bank: one payees row per (bank_code, institution_type), the one
+        with the smallest known_at. The step's result at any moment t depends only on these."""
         self._recorded: set[str] = set()
         self._pending: dict[str, PaymentRequest] = {}
         self._withdrawn: set[str] = set()
-        """Платежи из истории с неисполненным исходом: строки out_all с этим ref_id не видны."""
+        """History payments with a non-executed outcome: out_all rows with this ref_id are hidden."""
         self._mule: dict[str, list[tuple[datetime, float]]] = {}
         self._fx: dict[str, float] = {}
         self._clock: datetime | None = None
         self._lock = threading.RLock()
         self.sql_fallbacks = 0
-        """Сколько снимков посчитано SQL, потому что point.payment_record их не считает."""
+        """How many snapshots were computed by SQL because point.payment_record does not handle
+        them."""
         self._empty_payments = complete_entity(empty_entity("payments"), "payments")
-        # Онлайн-запрос маленький: один поток быстрее (нет ожидания планировщика потоков).
+        # An online query is small: one thread is faster (no waiting on the thread scheduler).
         self._con = connect(threads=1)
 
-    # ------------------------------------------------------------------ загрузка
+    # ------------------------------------------------------------------ loading
     def _empty_out_all(self) -> pa.Table:
         con = connect()
         try:
@@ -248,17 +252,17 @@ class InMemoryOnlineStore:
         self._fx = _fx_rates(tables["payments"], tables["transactions"])
         self._clock = clock
 
-    # ------------------------------------------------------------------ протокол
+    # ------------------------------------------------------------------ protocol
     def snapshot(self, request: PaymentRequest) -> OnlineSnapshot:
         with self._lock:
             return self._snapshot(request)
 
     def snapshot_record(self, request: PaymentRequest, engine: str | None = None) -> dict:
-        """Строка признаков снимка (как строка SQL) без изменения состояния, кроме часов хранилища.
+        """Snapshot feature row (like an SQL row) without changing state, except the store clock.
 
-        ``engine``: ``"python"`` — :mod:`ti.features.point` (``Unsupported``, если срез ему не
-        по силам), ``"sql"`` — :func:`ti.features.sql.payment_features_sql` в DuckDB, ``None`` —
-        :attr:`snapshot_engine`. Для тестов паритета двух расчётов."""
+        ``engine``: ``"python"`` — :mod:`ti.features.point` (``Unsupported`` if the slice is beyond
+        it), ``"sql"`` — :func:`ti.features.sql.payment_features_sql` in DuckDB, ``None`` —
+        :attr:`snapshot_engine`. For parity tests of the two computations."""
         with self._lock:
             return self._record(request, engine or self.snapshot_engine)
 
@@ -331,8 +335,8 @@ class InMemoryOnlineStore:
         )
 
     def record_decision(self, request: PaymentRequest, decision: Decision) -> None:
-        """После решения: ALLOW / WARN — поручение сразу входит в историю клиента и получателя
-        (known_at = requested_at); CHALLENGE / COOLING_OFF / HOLD — ждёт confirm_execution."""
+        """After a decision: ALLOW / WARN — the order enters customer and payee history at once
+        (known_at = requested_at); CHALLENGE / COOLING_OFF / HOLD — waits for confirm_execution."""
         with self._lock:
             self._record_decision(request, decision)
 
@@ -352,12 +356,13 @@ class InMemoryOnlineStore:
         executed_at: datetime | None = None,
         request: PaymentRequest | None = None,
     ) -> bool:
-        """Платёж, остановленный решением, исполнен: он входит в историю клиента и получателя.
+        """A payment stopped by a decision was executed: it enters customer and payee history.
 
-        ``executed_at`` — когда об исполнении узнали (known_at строки; по умолчанию requested_at):
-        так же его видит офлайн-расчёт по записи исхода в хранилище событий. ``request`` — запрос
-        на случай, если ожидание не пережило перезагрузку хранилища (из журнала, можно с хешем IBAN).
-        False — платёж уже в истории или о нём ничего не известно.
+        ``executed_at`` is when the execution became known (the row's known_at; defaults to
+        requested_at): the offline computation sees it the same way from the outcome record in the
+        event store. ``request`` is the request in case the wait did not survive a store reload
+        (from the journal, may carry the IBAN hash).
+        False: the payment is already in history or nothing is known about it.
         """
         with self._lock:
             return self._confirm_execution(payment_id, executed_at, request)
@@ -373,9 +378,9 @@ class InMemoryOnlineStore:
         return True
 
     def cancel_payment(self, payment_id: str) -> bool:
-        """Платёж не исполнен (отменён, отклонён): ожидание снимается; если он уже был в истории
-        (ALLOW / WARN), он из неё исключается — офлайн такие исходы не входят в историю
-        (EXCLUDED_OUTCOMES). False — платёж не ожидал и не был в истории."""
+        """The payment was not executed (cancelled, rejected): the wait is dropped; if it was
+        already in history (ALLOW / WARN), it is excluded from it — offline such outcomes are not
+        in history (EXCLUDED_OUTCOMES). False: the payment was neither waiting nor in history."""
         with self._lock:
             return self._cancel_payment(payment_id)
 
@@ -387,11 +392,11 @@ class InMemoryOnlineStore:
         return was_pending
 
     def is_recorded(self, payment_id: str) -> bool:
-        """Платёж уже входит в историю клиента и получателя."""
+        """The payment is already in customer and payee history."""
         return payment_id in self._recorded
 
     def pending_payments(self) -> list[str]:
-        """payment_id остановленных платежей, которые ждут подтверждения исполнения."""
+        """payment_id of stopped payments waiting for execution confirmation."""
         return list(self._pending)
 
     def _append_payment(self, request: PaymentRequest, *, known_at: datetime | None = None) -> None:
@@ -401,17 +406,18 @@ class InMemoryOnlineStore:
         iban, country, bank = self._payee(request)
         amount_eur, _ = self._to_eur(request.amount, request.currency)
         payment = self._payment_dict(request, iban, country, bank, amount_eur, t, known, self._supplier(request))
-        # out_all_sql по одному поручению без проводок — одна строка из него самого
-        # (tests/features/test_point.py сверяет с SQL)
+        # out_all_sql for a single order without transactions is one row from the order itself
+        # (tests/features/test_point.py checks it against SQL)
         rows = point.payment_out_row(payment)
         self._out_all.append(pa.Table.from_pylist(rows, schema=self._out_all.schema))
         self._recorded.add(request.payment_id)
 
     def load_mule_scores(self, scores: Mapping[str, float], as_of: datetime | None = None) -> None:
-        """Оценки модели 3 по снимку счетов на ``as_of`` (по умолчанию — текущий момент хранилища).
+        """Model 3 scores from the account snapshot at ``as_of`` (default: the store's current
+        moment).
 
-        Слой сборки передаёт момент сетки снимков (``mule_grid_moment``), на который считалась
-        таблица счетов. Оценка видна снимкам платежей с t в [as_of, as_of + 24 ч).
+        The assembly layer passes the snapshot grid moment (``mule_grid_moment``) the account table
+        was computed at. A score is visible to payment snapshots with t in [as_of, as_of + 24 h).
         """
         with self._lock:
             if as_of is None:
@@ -426,7 +432,8 @@ class InMemoryOnlineStore:
                 history.sort(key=lambda mv: mv[0])
 
     def drop_mule_scores_before(self, t: datetime) -> int:
-        """Удалить оценки с as_of < t (в снимки после t + 24 ч они уже не попадут). Число удалённых."""
+        """Delete scores with as_of < t (they no longer reach snapshots after t + 24 h). Returns
+        the number deleted."""
         t = to_utc(t)
         n = 0
         with self._lock:
@@ -441,12 +448,12 @@ class InMemoryOnlineStore:
         return n
 
     def mule_scores_as_of(self) -> datetime | None:
-        """Самый поздний момент загруженных оценок модели 3 (None — оценок нет)."""
+        """Latest moment of loaded model 3 scores (None: no scores)."""
         latest = [h[-1][0] for h in self._mule.values() if h]
         return max(latest) if latest else None
 
     def mule_score_at(self, account_id: str | None, t: datetime) -> float | None:
-        """Максимум оценок счёта с as_of в (t − 24 ч, t]; нет таких — None."""
+        """Maximum of the account's scores with as_of in (t − 24 h, t]; None if there are none."""
         if account_id is None:
             return None
         t = to_utc(t)
@@ -473,14 +480,14 @@ class InMemoryOnlineStore:
             schema = self._tables["labels"].schema
             self._tables["labels"].append(pa.Table.from_pylist(rows, schema=schema))
 
-    # ------------------------------------------------------------------ внутреннее
+    # ------------------------------------------------------------------ internals
     def _tick(self, t: datetime) -> None:
         if self._clock is None or t > self._clock:
             self._clock = t
 
     def _payee(self, request: PaymentRequest) -> tuple[str, str | None, str | None]:
-        """(iban_hash, страна, код банка) получателя. Запрос из журнала или контрольного случая
-        (LoggedPaymentRequest) несёт хеш вместо открытого IBAN — он берётся как есть."""
+        """Payee (iban_hash, country, bank code). A request from the journal or a control case
+        (LoggedPaymentRequest) carries a hash instead of the plain IBAN — it is used as is."""
         if request.creditor_iban:
             return (hash_iban(request.creditor_iban, self._iban_key), iban_country(request.creditor_iban),
                     iban_bank_code(request.creditor_iban))
@@ -490,11 +497,11 @@ class InMemoryOnlineStore:
         return iban_hash, getattr(request, "creditor_country", None), getattr(request, "creditor_bank_code", None)
 
     def _supplier(self, request: PaymentRequest) -> tuple[str | None, str | None]:
-        """(supplier_id_hash, supplier_name_hash) запроса — так же, как при commit.
+        """The request's (supplier_id_hash, supplier_name_hash) — same as at commit.
 
-        Открытые реквизиты хешируются ключом хранилища; запрос из журнала или контрольного случая
-        (LoggedPaymentRequest) несёт готовые хеши. Рег. номер принимается и под именем
-        ``supplier_registration_number``."""
+        Plain identifiers are hashed with the store key; a request from the journal or a control
+        case (LoggedPaymentRequest) carries ready hashes. The registration number is also accepted
+        under the name ``supplier_registration_number``."""
         reg_no = request.supplier_reg_no or getattr(request, "supplier_registration_number", None)
         id_hash, name_hash = supplier_hashes(
             request.supplier_tin, request.supplier_vat, reg_no, request.creditor_name, self._iban_key
@@ -512,7 +519,8 @@ class InMemoryOnlineStore:
         return float(amount) * rate, False
 
     def _payees_slice(self, customer_id: str, iban: str, bank: str | None) -> pa.Table:
-        """Строки payees клиента и IBAN плюс представители банка получателя (без повторов)."""
+        """payees rows of the customer and IBAN plus representatives of the payee's bank (no
+        duplicates)."""
         main = self._tables["payees"].select(customer_id=[customer_id], iban_hash=[iban])
         if bank is None:
             return main
@@ -534,7 +542,7 @@ class InMemoryOnlineStore:
         hashes = accounts.column("iban_hash").to_pylist()
         own_accounts = [a for a, c in zip(ids, cust_ids) if c == request.customer_id]
         payee_accounts = [a for a, h in zip(ids, hashes) if h == iban]
-        return {  # sessions (из запроса) и payments (пусто) добавляет расчёт SQL
+        return {  # sessions (from the request) and payments (empty) are added by the SQL step
             "customers": self._tables["customers"].select(customer_id=[request.customer_id]),
             "accounts": accounts,
             "devices": self._tables["devices"].select(device_id=[request.device_id]),
@@ -638,8 +646,8 @@ class InMemoryOnlineStore:
             "requested_at": t,
             "mode": request.mode.value if request.mode else None,
             "bank_fraud_score": request.bank_fraud_score,
-            # В историю попадают только ушедшие платежи (ALLOW / WARN сразу, остановленные — после
-            # confirm_execution): для признаков поставщика это исполненный платёж.
+            # Only payments that left enter history (ALLOW / WARN at once, stopped ones after
+            # confirm_execution): for supplier features this is an executed payment.
             "outcome": "EXECUTED",
             "transaction_id": None,
             "supplier_id_hash": supplier[0],
@@ -651,7 +659,7 @@ class InMemoryOnlineStore:
 
 
 def _earliest_per_bank_type(payees: pa.Table) -> pa.Table:
-    """Строки payees с наименьшим known_at на каждую пару (bank_code, institution_type)."""
+    """payees rows with the smallest known_at for each (bank_code, institution_type) pair."""
     if payees.num_rows == 0:
         return payees
     frame = pd.DataFrame({
@@ -667,7 +675,7 @@ def _earliest_per_bank_type(payees: pa.Table) -> pa.Table:
 
 
 def _fx_rates(payments: pa.Table, transactions: pa.Table) -> dict[str, float]:
-    """Курс валюта → EUR по последней (по known_at) операции в этой валюте."""
+    """Currency → EUR rate from the latest (by known_at) operation in that currency."""
     frames = []
     for table in (payments, transactions):
         if table.num_rows:
@@ -689,10 +697,11 @@ def build_online_store(
     iban_hash_key: bytes,
     as_of: datetime | None = None,
 ) -> OnlineStore:
-    """Построить онлайн-хранилище из версии датасета на момент ``as_of`` (None — конец данных).
+    """Build an online store from a dataset version at ``as_of`` (None: end of data).
 
-    Сессия запроса берётся из PaymentRequest.session; устройство — из devices по
-    (request.device_id, customer_id); нет записи → признаки устройства NaN, snapshot.missing непуст.
+    The request session is taken from PaymentRequest.session; the device from devices by
+    (request.device_id, customer_id); no record → device features are NaN, snapshot.missing is
+    non-empty.
     """
     dataset_dir = Path(dataset_dir)
     manifest = read_dataset_manifest(dataset_dir)
@@ -711,7 +720,7 @@ def build_online_store(
     finally:
         con.close()
     flags = Flags.from_present(present)
-    # В онлайне назначение платежа всегда приходит полем запроса (null = пустое).
+    # Online, the remittance text always arrives as a request field (null = empty).
     flags = Flags(
         has_remittance=True,
         has_trusted_contact=flags.has_trusted_contact,
@@ -729,8 +738,8 @@ def build_online_store(
 
 
 def empty_online_store(*, iban_hash_key: bytes, as_of: datetime | None = None) -> OnlineStore:
-    """Онлайн-хранилище без истории (движок без SERVING-версий): каждый клиент — без истории,
-    признаки истории — как для нового клиента (snapshot.missing непуст)."""
+    """Online store without history (engine with no SERVING versions): every customer has no
+    history, history features are as for a new customer (snapshot.missing is non-empty)."""
     store = InMemoryOnlineStore()
     tables = {name: complete_entity(empty_entity(name), name) for name in FEATURE_ENTITIES}
     store._load(

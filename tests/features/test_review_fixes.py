@@ -1,4 +1,4 @@
-"""Регрессии по ревью features (находки №3–№6): сценарии из отчёта ревью."""
+"""Regressions from the features review (findings #3–#6): scenarios from the review report."""
 
 from __future__ import annotations
 
@@ -46,7 +46,7 @@ def _decision(payment_id: str, action: PaymentAction) -> Decision:
 
 
 # ---------------------------------------------------------------------------
-# №3: payee/sender_mule_score — одно правило онлайн и офлайн
+# #3: payee/sender_mule_score follow one rule online and offline
 # ---------------------------------------------------------------------------
 
 
@@ -57,7 +57,7 @@ def _score(account_id: str, as_of: pd.Timestamp) -> float:
 
 @pytest.fixture(scope="module")
 def scored_tables(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, pd.DataFrame, pd.DataFrame]:
-    """Таблица счетов по сетке снимков + mule_score (свой у каждого снимка) и платежи с mule."""
+    """An account table on the snapshot grid + mule_score (one per snapshot) and payments involving the mule."""
     root = tmp_path_factory.mktemp("mule")
     am = build_feature_table(DATASET, SubjectType.ACCOUNT, root)
     manifest, acc = read_feature_table(root / am.feature_table_id, FEATURE_SET_VERSION)
@@ -71,7 +71,7 @@ def scored_tables(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, pd.Da
 
 
 def test_mule_score_parity_online_offline(scored_tables: tuple[Path, pd.DataFrame, pd.DataFrame]) -> None:
-    """Хранилище с историей оценок даёт те же payee/sender_mule_score, что attach_mule_scores."""
+    """A store with score history gives the same payee/sender_mule_score as attach_mule_scores."""
     _, acc, pay = scored_tables
     store = build_online_store(DATASET, iban_hash_key=IBAN_KEY)
     for as_of, part in acc.groupby("as_of"):
@@ -88,7 +88,7 @@ def test_mule_score_parity_online_offline(scored_tables: tuple[Path, pd.DataFram
 
 
 def test_mule_score_parity_pipeline_style(scored_tables: tuple[Path, pd.DataFrame, pd.DataFrame]) -> None:
-    """Как слой сборки: хранилище на момент платежа, оценки одного снимка на mule_grid_moment(t)."""
+    """As the assembly layer does: the store at the payment moment, scores of one snapshot at mule_grid_moment(t)."""
     _, acc, pay = scored_tables
     for payment_id, row in pay.iterrows():
         req = request_from_upload(payment_id)
@@ -104,7 +104,7 @@ def test_mule_score_parity_pipeline_style(scored_tables: tuple[Path, pd.DataFram
 def test_offline_mule_score_present_when_account_scored(
     scored_tables: tuple[Path, pd.DataFrame, pd.DataFrame],
 ) -> None:
-    """Сценарий ревью: у каждого снимка счёта есть оценка → офлайн не NaN (было: payee 1.0, sender 0.86)."""
+    """Review scenario: every account snapshot has a score → offline is not NaN (was: payee 1.0, sender 0.86)."""
     _, _, pay = scored_tables
     internal = pay["payee_account_id"].notna()
     assert internal.any()
@@ -114,9 +114,9 @@ def test_offline_mule_score_present_when_account_scored(
 
 
 def test_online_stale_score_not_used() -> None:
-    """Оценка видна только 24 ч после своего снимка — как офлайн (раньше бралась навсегда)."""
+    """A score is visible only for 24 h after its snapshot, as offline (it used to be taken forever)."""
     store = build_online_store(DATASET, iban_hash_key=IBAN_KEY)
-    req = read_control_cases(DATASET / "control_cases.json").cases[0].request  # Мария → студент
+    req = read_control_cases(DATASET / "control_cases.json").cases[0].request  # Maria → student
     grid = mule_grid_moment(req.requested_at)
     store.load_mule_scores({"acc_student_mule": 0.4}, as_of=grid - timedelta(days=1))
     store.load_mule_scores({"acc_student_mule": 0.9}, as_of=grid)
@@ -128,13 +128,13 @@ def test_online_stale_score_not_used() -> None:
 
 
 # ---------------------------------------------------------------------------
-# №4: остановленный платёж не входит в историю до подтверждения исполнения
+# #4: a stopped payment does not enter history until execution is confirmed
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize("action", [PaymentAction.CHALLENGE, PaymentAction.COOLING_OFF, PaymentAction.HOLD])
 def test_stopped_payment_not_in_history(action: PaymentAction) -> None:
-    """Мария платит дропу → HOLD; через час MULE на счёт; через 2 ч повтор на 800 EUR."""
+    """Maria pays a mule → HOLD; an hour later MULE on the account; after 2 h a repeat for 800 EUR."""
     store = build_online_store(DATASET, iban_hash_key=IBAN_KEY)
     first = read_control_cases(DATASET / "control_cases.json").cases[0].request
     t = first.requested_at
@@ -156,7 +156,7 @@ def test_stopped_payment_not_in_history(action: PaymentAction) -> None:
     assert snap.facts.payee_on_watchlist and not snap.facts.payee_established
     assert store.pending_payments() == [first.payment_id]
 
-    # Подтверждение исполнения: платёж входит в историю.
+    # Execution confirmed: the payment enters history.
     assert store.confirm_execution(first.payment_id)
     assert not store.confirm_execution(first.payment_id)
     after = store.snapshot(repeat.model_copy(update={"payment_id": "cc_repeat2"}))
@@ -175,7 +175,7 @@ def test_allowed_payment_recorded_at_once(action: PaymentAction) -> None:
 
 
 # ---------------------------------------------------------------------------
-# №5: payees/accounts из будущего не меняют историю; счётчик нарушений настоящий
+# #5: payees/accounts from the future do not change history; the violation counter is real
 # ---------------------------------------------------------------------------
 
 
@@ -184,7 +184,7 @@ LATE_KNOWN = pd.Timestamp("2026-11-26 12:00", tz="UTC")
 
 
 def _late_own_payee(df: pd.DataFrame) -> pd.DataFrame:
-    """Поздняя строка payees: IBAN коммунальной службы Марии помечен как свой счёт (known_at позже всех платежей)."""
+    """A late payees row: the IBAN of Maria's utility is marked as an own account (known_at after all payments)."""
     row = df[df.payee_id == MARIA_UTILITY_PAYEE].iloc[0].copy()
     row["payee_id"] = "pay_maria_util0_own"
     row["is_own_account"] = True
@@ -207,12 +207,12 @@ def test_late_payee_row_does_not_change_history(dataset_copy: Callable[..., Path
         for c in cols
         if base.loc[pid, "as_of"] < LATE_KNOWN and not same_value(base.loc[pid, c], late.loc[pid, c])
     }
-    assert not diffs  # было: pmt_0033 n_payments_180d 6→4, n_payees_180d 3→2, out_count_30d 3→2
+    assert not diffs  # was: pmt_0033 n_payments_180d 6→4, n_payees_180d 3→2, out_count_30d 3→2
     assert m.point_in_time_violations == 0
 
 
 def test_late_payee_row_does_not_change_account_snapshots(dataset_copy: Callable[..., Path], tmp_path: Path) -> None:
-    """Снимок счёта Марии через час после её платежа коммунальной службе (tx_0010, 2026-11-03 11:00)."""
+    """A snapshot of Maria's account an hour after her payment to the utility (tx_0010, 2026-11-03 11:00)."""
     ds = dataset_copy({"payees": _late_own_payee})
     early = datetime(2026, 11, 3, 12, tzinfo=timezone.utc)
     a = build_feature_table(DATASET, SubjectType.ACCOUNT, tmp_path / "a", as_of=early)
@@ -226,7 +226,7 @@ def test_late_payee_row_does_not_change_account_snapshots(dataset_copy: Callable
 
 
 def test_pit_counter_counts(tmp_path: Path) -> None:
-    """Счётчик считает расхождения с пересчётом на filter_known(as_of), а не пишет константу 0."""
+    """The counter counts mismatches against a recomputation on filter_known(as_of) rather than writing a constant 0."""
     from ti.features.engine import Flags, compute_out_all, register_all
     from ti.features.frames import connect, load_entities
 
@@ -238,7 +238,7 @@ def test_pit_counter_counts(tmp_path: Path) -> None:
         register_all(con, tables)
         con.register("out_all", compute_out_all(con))
         tampered = df.copy()
-        first = tampered["as_of"] == tampered["as_of"].min()  # первый момент всегда в выборке
+        first = tampered["as_of"] == tampered["as_of"].min()  # the first moment is always in the sample
         tampered.loc[first, "n_payments_180d"] = tampered.loc[first, "n_payments_180d"] + 1
         n = count_pit_violations(con, tables, Flags.from_present(present), SubjectType.PAYMENT, tampered)
     finally:
@@ -249,7 +249,7 @@ def test_pit_counter_counts(tmp_path: Path) -> None:
 
 
 # ---------------------------------------------------------------------------
-# №6: поздняя выведенная MULE побеждает раннюю прямую NOT_MULE
+# #6: a late derived MULE beats an earlier direct NOT_MULE
 # ---------------------------------------------------------------------------
 
 
@@ -282,7 +282,7 @@ def _account_label(ds: Path, out: Path, account_id: str) -> pd.Series:
 
 
 def test_later_derived_mule_beats_earlier_not_mule(dataset_copy: Callable[..., Path], tmp_path: Path) -> None:
-    """acc_r06: NOT_MULE от 2026-10-21; FRAUD на платёж к нему подтверждён 2026-11-10 → MULE."""
+    """acc_r06: NOT_MULE as of 2026-10-21; FRAUD on a payment to it confirmed 2026-11-10 → MULE."""
     ds = dataset_copy(_fraud_to("acc_r06", known_at="2026-11-10 12:00"))
     s = _account_label(ds, tmp_path / "ft", "acc_r06")
     assert s["label"] == "MULE" and s["label_derived"]
@@ -290,7 +290,7 @@ def test_later_derived_mule_beats_earlier_not_mule(dataset_copy: Callable[..., P
 
 
 def test_later_direct_label_beats_earlier_derived(dataset_copy: Callable[..., Path], tmp_path: Path) -> None:
-    """FRAUD известен раньше прямой NOT_MULE (2026-10-21) → действует NOT_MULE."""
+    """FRAUD known before the direct NOT_MULE (2026-10-21) → NOT_MULE applies."""
     ds = dataset_copy(_fraud_to("acc_r06", known_at="2026-10-20 12:00"))
     s = _account_label(ds, tmp_path / "ft", "acc_r06")
     assert s["label"] == "NOT_MULE" and not s["label_derived"]

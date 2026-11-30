@@ -1,9 +1,9 @@
-"""HTTP API: FastAPI-приложение, собирающее модули в один процесс.
+"""HTTP API: the FastAPI application that assembles the modules into one process.
 
-Маршруты BUILD.md («HTTP API») — в ti.api.app поверх функций ti.api.pipeline (те же
-цепочки, что у CLI). Состояние процесса (ключи, движок решений, фоновое обучение) —
-ti.api.service. Запуск: ``uvicorn ti.api:app``; настройки и ключи читаются из окружения
-при старте.
+The BUILD.md routes ("HTTP API") live in ti.api.app on top of the ti.api.pipeline functions (the
+same chains the CLI uses). Process state (keys, decision engine, background training) lives in
+ti.api.service. Run: ``uvicorn ti.api:app``; settings and keys are read from the environment
+at startup.
 """
 
 from __future__ import annotations

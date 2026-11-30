@@ -1,9 +1,9 @@
-"""guard.support — запрос клиента «ускорить паузу».
+"""guard.support — the customer's "speed up the pause" request.
 
-Клиент на COOLING_OFF просит проверку. Запрос сам ничего не снимает: он создаёт кейс
-REVIEW_REQUEST с повышенным приоритетом (повторный запрос — тот же кейс). Решает только
-оператор: release / keep / hold (guard.contracts.ALLOWED_DECISIONS). Мошенники учат жертв
-звонить в поддержку и настаивать, поэтому автоматического снятия паузы нет.
+A customer in COOLING_OFF asks for a review. The request itself lifts nothing: it creates a
+REVIEW_REQUEST case with raised priority (a repeated request returns the same case). Only an
+operator decides: release / keep / hold (guard.contracts.ALLOWED_DECISIONS). Scammers coach victims
+to call support and insist, so there is no automatic lifting of the pause.
 """
 
 from __future__ import annotations
@@ -20,7 +20,7 @@ from guard.contracts import (
 )
 
 REVIEW_PRIORITY = 80
-"""Выше обычного кейса HOLD (60), ниже тревожного ответа (100)."""
+"""Above a regular HOLD case (60), below an alarming answer (100)."""
 
 
 def review_case(
@@ -32,10 +32,10 @@ def review_case(
     now: datetime,
     reason: str = "",
 ) -> tuple[Case, bool]:
-    """Кейс проверки по запросу клиента. Второе — создан ли новый кейс.
+    """Review case on the customer's request. The second value: whether a new case was created.
 
-    ``in_cooling_off`` — платёж сейчас на паузе (вычисляет lifecycle); иначе Conflict (409).
-    ``existing`` — открытый кейс REVIEW_REQUEST этого платежа: возвращается он же.
+    ``in_cooling_off`` — the payment is currently paused (computed by lifecycle); otherwise Conflict (409).
+    ``existing`` — an open REVIEW_REQUEST case of this payment: that same case is returned.
     """
     if existing is not None and existing.status != CaseStatus.RESOLVED:
         return existing, False

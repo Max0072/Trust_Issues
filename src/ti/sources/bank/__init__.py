@@ -1,18 +1,20 @@
-"""Источник «база банка»: ядро забирает выгрузку клиентской базы банка для истории контура работы.
+"""Source "bank database": the core pulls an export of the bank's customer base for the serving
+history.
 
-Банк — владелец данных; сервис держит производную рабочую копию (SERVING). Направление — сервис
-забирает, банк не толкает (как BoC: ядро само ходит за счетами и выписками).
+The bank owns the data; the service keeps a derived working copy (SERVING). Direction: the service
+pulls, the bank does not push (like BoC: the core itself fetches accounts and statements).
 
-Протокол выгрузки банка (только чтение, ключ в ``X-API-Key``):
+Bank export protocol (read-only, key in ``X-API-Key``):
 
 * ``GET <TI_BANK_URL>/bank/export/manifest`` →
   ``{"fingerprint": "<sha256>", "files": [{"name": "customers.parquet", "sha256": "…", "bytes": n,
-  "rows": n}, …]}`` — файлы в формате загрузки ядра (``<сущность>.parquet`` и ``control_cases.json``);
-  ``fingerprint`` — отпечаток содержимого всей выгрузки;
-* ``GET <TI_BANK_URL>/bank/export/files/<name>`` — байты файла; сверяются с ``sha256`` манифеста.
+  "rows": n}, …]}`` — files in the core upload format (``<entity>.parquet`` and ``control_cases.json``);
+  ``fingerprint`` is a fingerprint of the whole export's content;
+* ``GET <TI_BANK_URL>/bank/export/files/<name>`` — the file's bytes; checked against the manifest's
+  ``sha256``.
 
-Транспорт подменяемый (``Transport``): по умолчанию urllib, в тестах — подставной. В тексты ошибок и
-журнал не попадают ключ, IBAN и содержимое файлов.
+The transport is pluggable (``Transport``): urllib by default, a fake in tests. The key, IBANs and
+file contents never get into error texts or the log.
 """
 
 from __future__ import annotations
@@ -44,15 +46,15 @@ _SHA = re.compile(r"^[0-9a-f]{64}$")
 
 
 class BankError(Exception):
-    """Базовая ошибка источника банка."""
+    """Base error of the bank source."""
 
 
 class BankConfigError(BankError):
-    """Не заданы или неверны TI_BANK_*."""
+    """TI_BANK_* are not set or invalid."""
 
 
 class BankNetworkError(BankError):
-    """Банк недоступен или не ответил вовремя."""
+    """The bank is unavailable or did not respond in time."""
 
 
 class BankHTTPError(BankError):
@@ -62,7 +64,7 @@ class BankHTTPError(BankError):
 
 
 class BankResponseError(BankError):
-    """Ответ банка не в ожидаемом формате (или файл не совпал с манифестом)."""
+    """The bank's response is not in the expected format (or a file did not match the manifest)."""
 
 
 @dataclass(frozen=True)
@@ -72,7 +74,7 @@ class Response:
 
 
 Transport = Callable[[str, Mapping[str, str], float], Response]
-"""(url, headers, timeout_s) → ответ. Только GET."""
+"""(url, headers, timeout_s) → response. GET only."""
 
 
 @dataclass(frozen=True)
@@ -83,7 +85,7 @@ class BankSettings:
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> "BankSettings | None":
-        """``TI_BANK_URL`` не задан → None (источник не настроен). Без ``TI_BANK_KEY`` — ошибка настройки."""
+        """``TI_BANK_URL`` not set → None (source not configured). Without ``TI_BANK_KEY``: a configuration error."""
         e = os.environ if env is None else env
         url = (e.get(ENV_URL) or "").strip().rstrip("/")
         if not url:
@@ -106,7 +108,7 @@ class BankSettings:
 def _urllib(url: str, headers: Mapping[str, str], timeout: float) -> Response:
     req = urllib.request.Request(url, headers=dict(headers), method="GET")
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:  # noqa: S310 — адрес из настроек сервиса
+        with urllib.request.urlopen(req, timeout=timeout) as r:  # noqa: S310 — URL from the service settings
             return Response(r.status, r.read(MAX_FILE_BYTES + 1))
     except urllib.error.HTTPError as e:
         return Response(e.code, e.read(64 * 1024))
@@ -180,7 +182,7 @@ def _opt_int(v: Any) -> int | None:
 
 
 def fingerprint(files: Mapping[str, str]) -> str:
-    """Отпечаток выгрузки: sha256 по парам «имя → sha256 файла» (порядок не важен). Банк и ядро считают одинаково."""
+    """Export fingerprint: sha256 over "name → file sha256" pairs (order-independent). Bank and core compute it alike."""
     h = hashlib.sha256()
     for name in sorted(files):
         h.update(f"{name}\0{files[name]}\n".encode())
@@ -189,8 +191,8 @@ def fingerprint(files: Mapping[str, str]) -> str:
 
 def download(client: BankClient, manifest: Manifest, out_dir: Path,
              accept: Callable[[str], bool] = lambda _: True) -> tuple[dict[str, Path], list[str]]:
-    """Скачать файлы манифеста, которые ``accept`` (по имени сущности), в ``out_dir``.
-    → (сущность → файл, пропущенные имена). Отпечаток манифеста сверяется с файлами."""
+    """Download the manifest files that ``accept`` (by entity name) into ``out_dir``.
+    → (entity → file, skipped names). The manifest fingerprint is checked against the files."""
     if fingerprint({f.name: f.sha256 for f in manifest.files}) != manifest.fingerprint:
         raise BankResponseError("export fingerprint does not match the manifest file list")
     out_dir.mkdir(parents=True, exist_ok=True)

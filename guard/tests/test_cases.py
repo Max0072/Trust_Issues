@@ -1,4 +1,4 @@
-"""guard.cases: создание, назначение, решения и что уходит в ядро."""
+"""guard.cases: creation, assignment, decisions and what goes to the core."""
 
 from __future__ import annotations
 
@@ -97,7 +97,7 @@ def test_check_operator_and_takeover() -> None:
     from guard.contracts import Forbidden
 
     c = cases.payment_case("case_1", CaseKind.PAYMENT_HOLD, payment(), T0)
-    assert cases.check_operator(c, "olga", False) is None  # без исполнителя — любой
+    assert cases.check_operator(c, "olga", False) is None  # unassigned — anyone
     c = cases.assign(c, "ivan", T0)
     assert cases.check_operator(c, "ivan", False) is None
     with pytest.raises(Forbidden):

@@ -1,11 +1,12 @@
-"""Out-of-fold по времени mule_score для таблицы счетов (вход модели 1 без утечки).
+"""Time-based out-of-fold mule_score for the account table (model 1 input without leakage).
 
-Таблица делится по времени на ``oof_folds + 1`` частей; часть k оценивает модель, обученная на
-строках частей < k, у которых метка известна до начала части k (``label_known_at`` < начала):
-у такой строки метка таблицы и есть действующая на этот момент (позже неё меток нет). Счета,
-которые есть в части k, в обучение её модели не входят (группа = account_id): иначе модель
-запоминает счёт и его будущую метку. Внутри истории train/valid делятся так же по счетам. Цель — как в train_mule (select_rows):
-снимки дропа раньше label_event_time в обучение фолдов не входят (оценку получают, как все строки).
+The table is split by time into ``oof_folds + 1`` parts; part k is scored by a model trained on
+rows of parts < k whose label is known before part k starts (``label_known_at`` < start):
+for such a row the table label is the one in effect at that moment (there are no later labels).
+Accounts present in part k are excluded from training its model (group = account_id): otherwise
+the model memorises the account and its future label. Within history, train/valid are split by
+account the same way. The target is as in train_mule (select_rows): mule snapshots earlier than
+label_event_time are excluded from fold training (they still get a score, like all rows).
 """
 
 from __future__ import annotations
@@ -45,12 +46,12 @@ def _fold_score(
     params: TrainingParams,
     on_iteration=None,  # type: ignore[no-untyped-def]
 ) -> np.ndarray | None:
-    """Обучить модель 3 на истории (train/valid по счетам и времени) и оценить часть сырой вероятностью."""
+    """Train model 3 on history (train/valid by account and time) and score the part with raw probability."""
     f_train, f_valid = params.split_fractions[0], params.split_fractions[1]
     split = group_time_split(hist_rows, [f_train, f_valid], names=["train", "valid"], target=hist_y)
     tr, va = split.parts["train"], split.parts["valid"]
     if hist_y.iloc[tr].nunique() < 2:
-        # в train после деления один класс — учим на всей истории без valid
+        # after the split train has a single class — train on all history without valid
         tr, va = np.arange(len(hist_y)), np.arange(0)
         if hist_y.nunique() < 2:
             return None
@@ -60,7 +61,7 @@ def _fold_score(
 
 
 def time_parts(times: pd.Series, n_parts: int) -> list[np.ndarray]:
-    """Позиции отсортированной по времени таблицы → n_parts частей (границы между разными as_of)."""
+    """Positions of the time-sorted table → n_parts parts (boundaries between distinct as_of)."""
     split = split_by_time(times, [1.0] * n_parts, names=[str(i) for i in range(n_parts)])
     return [split.parts[str(i)] for i in range(n_parts)]
 
@@ -95,9 +96,9 @@ def mule_oof(
         start = as_of[part].min()
         hist = np.concatenate(parts[:k])
         hist = hist[is_labeled[hist]]
-        # метка известна до начала части k → она и действует на этот момент
+        # label known before part k starts → it is the one in effect at that moment
         hist = hist[known[hist] < start] if known is not None else hist[:0]
-        # счета части k в обучение её модели не входят
+        # accounts of part k are excluded from training its model
         hist = hist[~np.isin(groups[hist], np.unique(groups[part]))]
         if len(hist) == 0:
             continue

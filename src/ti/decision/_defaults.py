@@ -1,4 +1,4 @@
-"""Стартовая конфигурация решений (system-design.md, YAML decision_config)."""
+"""Starting decision configuration (system-design.md, YAML decision_config)."""
 
 from __future__ import annotations
 
@@ -42,7 +42,7 @@ def _thresholds() -> list[Threshold]:
 
 
 def _q(question_id: str, text: str, answers: list[str]) -> Question:
-    """Ответ с «!» в YAML системного дизайна — тревожный."""
+    """An answer marked with "!" in the system-design YAML is alarming."""
     return Question(
         question_id=question_id,
         text=text,

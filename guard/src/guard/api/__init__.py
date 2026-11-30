@@ -1,4 +1,4 @@
-"""guard.api — слой сборки. ``uvicorn guard.api:app`` или ``guard serve``."""
+"""guard.api — the assembly layer. ``uvicorn guard.api:app`` or ``guard serve``."""
 
 from guard.api.app import GuardService, Runtime, create_app
 from guard.api.settings import GuardSettings

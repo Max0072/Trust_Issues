@@ -1,4 +1,5 @@
-"""Правка конфигурации решений списком ``{path, value}``: проверка пути, пределов и контракта."""
+"""Editing the decision configuration by a list of ``{path, value}``: path, limit and contract
+checks."""
 
 from __future__ import annotations
 
@@ -23,7 +24,7 @@ class Change(BaseModel):
 
 
 class SettingsError(Exception):
-    """Правка не прошла проверку: ``errors`` — [{path, message, allowed, value}] (HTTP 422)."""
+    """The edit failed validation: ``errors`` — [{path, message, allowed, value}] (HTTP 422)."""
 
     def __init__(self, errors: list[dict[str, Any]]) -> None:
         super().__init__("; ".join(f"{e['path']}: {e['message']}" for e in errors))
@@ -33,13 +34,14 @@ class SettingsError(Exception):
 @dataclass
 class PatchResult:
     config: DecisionConfig
-    """Новая конфигурация (версия и даты — прежние; новую версию выдаёт слой сборки)."""
+    """The new configuration (version and dates unchanged; the assembly layer issues the new
+    version)."""
     paths: list[str] = field(default_factory=list)
-    """Изменённые пути (segments[*] раскрыт по сегментам)."""
+    """Changed paths (segments[*] expanded per segment)."""
     budget_segments: list[str] = field(default_factory=list)
-    """Сегменты, где менялись бюджеты, а пороги — нет: пороги надо пересчитать."""
+    """Segments where budgets changed but thresholds did not: the thresholds must be refitted."""
     threshold_segments: list[str] = field(default_factory=list)
-    """Сегменты с ручной правкой порогов."""
+    """Segments with manually edited thresholds."""
 
     @property
     def manual_thresholds(self) -> bool:
@@ -47,7 +49,7 @@ class PatchResult:
 
 
 _NOTE = ".expected_unreported_fraud_source"
-"""Пометка в бюджетах, не влияющая на подбор: её правка пороги не пересчитывает."""
+"""A budgets annotation that does not affect fitting: editing it does not refit thresholds."""
 
 
 def _expand(path: str, config: DecisionConfig) -> list[str]:
@@ -89,7 +91,7 @@ def _check_value(path: str, leaf: Leaf, value: Any) -> str | None:
 
 
 def _cross_checks(cfg: DecisionConfig, touched: list[str], leaves: dict[str, Leaf]) -> list[dict[str, Any]]:
-    """Согласованность, которую контракт не проверяет: только для затронутых мест."""
+    """Consistency the contract does not check: only for the affected places."""
     errors: list[dict[str, Any]] = []
     for seg in cfg.segments:
         pre = f"segments[{seg.name}]"
@@ -125,7 +127,8 @@ def _cross_checks(cfg: DecisionConfig, touched: list[str], leaves: dict[str, Lea
 
 
 def apply_changes(config: DecisionConfig, changes: list[Change]) -> PatchResult:
-    """Применить изменения к копии ``config``. Любая ошибка → SettingsError со всеми ошибками сразу."""
+    """Apply the changes to a copy of ``config``. Any error → SettingsError with all errors
+    at once."""
     if not changes:
         raise SettingsError([{"path": "changes", "message": "no changes", "allowed": None, "unit": None,
                               "value": None}])
@@ -174,9 +177,9 @@ def apply_changes(config: DecisionConfig, changes: list[Change]) -> PatchResult:
 
 
 def check_config(config: DecisionConfig, base: DecisionConfig | None = None) -> list[str]:
-    """Проверки PATCH для конфигурации целиком (PUT /v1/settings/decision-config): пределы каталога и
-    согласованность — для настроек, отличающихся от ``base`` (нет ``base`` — для всех). Ошибка →
-    SettingsError со всеми ошибками сразу. Возвращает проверенные пути."""
+    """PATCH checks for a whole configuration (PUT /v1/settings/decision-config): catalog limits and
+    consistency — for settings that differ from ``base`` (no ``base`` — for all). Error →
+    SettingsError with all errors at once. Returns the checked paths."""
     leaves = editable_leaves(config)
     data = config.model_dump(mode="json", by_alias=True)
     if base is None:
@@ -203,7 +206,7 @@ def _all_paths(config: DecisionConfig) -> list[str]:
 
 
 def with_thresholds(config: DecisionConfig, fitted: DecisionConfig, segments: list[str]) -> DecisionConfig:
-    """``config`` с порогами из ``fitted`` для перечисленных сегментов (остальные — как были)."""
+    """``config`` with thresholds from ``fitted`` for the listed segments (the rest unchanged)."""
     by_name = {s.name: s for s in fitted.segments}
     segs = [s.model_copy(update={"thresholds": by_name[s.name].thresholds}) if s.name in segments and s.name in by_name
             else s for s in config.segments]

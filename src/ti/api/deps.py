@@ -1,6 +1,6 @@
-"""Общие зависимости маршрутов: доступ к сервису и хранилищам, ключи, ошибки, проверка id.
+"""Shared route dependencies: access to the service and stores, keys, errors, id validation.
 
-Роутер области (``ti/api/routes/<область>.py``) берёт отсюда всё общее и не правит app.py:
+An area router (``ti/api/routes/<area>.py``) takes everything shared from here and does not edit app.py:
 
     from ti.api.deps import AdminSvc, DataSvc, ReadSvc, ApiError
 
@@ -8,7 +8,7 @@
 
     @router.get("/v1/serving/watchlist")
     def list_watchlist(svc: ReadSvc) -> dict: ...
-        # svc.storage.watchlist — хранилище (файлы или Postgres), svc.settings, svc.engine
+        # svc.storage.watchlist: the store (files or Postgres), svc.settings, svc.engine
 """
 
 from __future__ import annotations
@@ -23,7 +23,7 @@ from ti.api.service import Scope, Service
 
 
 class ApiError(Exception):
-    """Ошибка с HTTP-статусом: ответ ``{"error": error, "message": message, **extra}``."""
+    """Error with an HTTP status: response ``{"error": error, "message": message, **extra}``."""
 
     def __init__(self, status: int, error: str, message: str, **extra: Any) -> None:
         super().__init__(message)
@@ -44,12 +44,13 @@ _FORBIDDEN = {
 
 
 def require(scope: Scope) -> Callable[..., Any]:
-    """Зависимость: заголовок X-API-Key с правами не ниже ``scope`` (read < data < admin).
+    """Dependency: an X-API-Key header with rights no lower than ``scope`` (read < data < admin).
 
-    Заодно — кто действует, для аудита (``ti.audit.CALLER``): роль ключа (read | data | admin; без
-    авторизации — уровень маршрута) и заголовок ``X-Actor``. Зависимость асинхронная: значение ставится
-    в контексте запроса, а синхронный маршрут выполняется в пуле потоков с копией этого контекста —
-    все записи аудита маршрута (реестр, watchlist, режим, конфигурация …) берут роль и имя отсюда."""
+    Also records who is acting, for audit (``ti.audit.CALLER``): the key's role (read | data | admin; with
+    auth off, the route's level) and the ``X-Actor`` header. The dependency is async: the value is set in
+    the request context, and a sync route runs in the thread pool with a copy of that context, so all
+    of the route's audit records (registry, watchlist, mode, configuration …) take role and name from
+    here."""
 
     async def dep(
         request: Request,
@@ -73,11 +74,11 @@ def require(scope: Scope) -> Callable[..., Any]:
 
 
 require_read = require("read")
-"""Маршруты чтения (GET, кроме отдающих секреты и требующих администратора): любой из трёх ключей."""
+"""Read routes (GET, except those that return secrets or need an admin): any of the three keys."""
 require_data = require("data")
-"""Загрузка данных, /v1/serving/decisions, ответы, исходы: ключ данных или администратора."""
+"""Data uploads, /v1/serving/decisions, answers, outcomes: the data key or the admin key."""
 require_admin = require("admin")
-"""Одобрение моделей, конфигурация, режим, обучение: только ключ администратора."""
+"""Model approval, configuration, mode, training: admin key only."""
 
 ReadSvc = Annotated[Service, Depends(require_read)]
 DataSvc = Annotated[Service, Depends(require_data)]

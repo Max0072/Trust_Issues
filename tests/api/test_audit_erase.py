@@ -1,5 +1,5 @@
-"""POST /v1/serving/subjects/{customer_id}/erase: после удаления customer_id и его идентификаторы не находятся
-нигде в TI_DATA_DIR (включая Parquet); dry_run ничего не меняет; повтор идемпотентен."""
+"""POST /v1/serving/subjects/{customer_id}/erase: after erasure customer_id and its identifiers are not found
+anywhere in TI_DATA_DIR (including Parquet); dry_run changes nothing; a repeat is idempotent."""
 
 from __future__ import annotations
 
@@ -55,7 +55,7 @@ def strings_in_parquet(path: Path) -> Iterator[str]:
 
 
 def find(root: Path, needles: set[str]) -> list[tuple[str, str]]:
-    """Все вхождения: байты любого файла и строковые значения Parquet (сжатые страницы байтами не видны)."""
+    """All occurrences: the bytes of any file and Parquet string values (compressed pages are not visible as bytes)."""
     out = []
     for p in sorted(root.rglob("*")):
         if not p.is_file():
@@ -73,7 +73,7 @@ def find(root: Path, needles: set[str]) -> list[tuple[str, str]]:
 
 
 def subject_activity(c: TestClient) -> dict:
-    """Решение, исход (строки в хранилище событий), метка и запись watchlist по клиенту."""
+    """A decision, an outcome (rows in the event store), a label and a watchlist entry for the customer."""
     req = control_requests()["maria_safe_account"]
     d = c.post("/v1/serving/decisions", json=req, headers=DATA)
     assert d.status_code == 200, d.text
@@ -108,7 +108,7 @@ def test_dry_run_changes_nothing(c: TestClient, fx: Settings) -> None:
     assert owners["datasets"]["rows_deleted"] > 0 and owners["decisions"]["records_pseudonymized"] >= 1
     assert CUSTOMER not in r.text and act["request"]["payment_id"] not in r.text
     assert snapshot(fx.data_root) == before
-    assert find(fx.data_root, {CUSTOMER})  # клиент на месте
+    assert find(fx.data_root, {CUSTOMER})  # the customer is present
 
 
 def test_erase_removes_subject_everywhere(c: TestClient, fx: Settings) -> None:
@@ -125,14 +125,14 @@ def test_erase_removes_subject_everywhere(c: TestClient, fx: Settings) -> None:
     left = find(fx.data_root, needles)
     assert left == [], left[:20]
 
-    # журнал решений: запись осталась, обезличена
+    # decision log: the record remains, pseudonymised
     rec = c.get(f"/v1/serving/decisions/{act['decision']['decision_id']}", headers=DATA)
     assert rec.status_code == 200, rec.text
     req = rec.json()["request"]
     assert req["customer_id"].startswith("anon_") and req["creditor_name"] == "" and req["remittance_info"] is None
     assert c.get("/v1/serving/decisions", headers=DATA, params={"customer_id": CUSTOMER}).json()["items"] == []
 
-    # отметки: манифест версии датасета, модели «требуют переобучения»
+    # markers: the dataset version manifest, models "require retraining"
     m = read_dataset_manifest(paths.dataset_dir("ds_0001", fx.data_root))
     marks = [w for e in m.report.entities.values() for w in e.warnings if w.check == pipeline.ERASED_CHECK]
     assert marks and all(w.expected == rep["erasure_id"] for w in marks)
@@ -140,14 +140,14 @@ def test_erase_removes_subject_everywhere(c: TestClient, fx: Settings) -> None:
     assert {"fraud-0001", "mule-0001", "scam_type-0001"} <= set(retrain)
     assert rep["erasure_id"] in retrain["fraud-0001"]["erasures"]
 
-    # аудит: план (до изменений) и итог, без персональных данных; цепочка цела
+    # audit: plan (before changes) and result, without personal data; the chain is intact
     evs = c.get("/v1/audit", headers=ADMIN, params={"event": "erase"}).json()["items"]
     assert sorted(e["detail"]["phase"] for e in evs) == ["done", "plan"]
     assert all(e["subject"] == rep["subject"] and e["actor"] == "admin:dpo" for e in evs)
     assert all(e["detail"]["erasure_id"] == rep["erasure_id"] and e["detail"]["resumed"] is False for e in evs)
     assert c.get("/v1/audit/verify", headers=ADMIN).json()["ok"] is True
 
-    # повтор идемпотентен: ничего не меняется, новой записи аудита нет
+    # a repeat is idempotent: nothing changes, no new audit record
     before = snapshot(fx.data_root)
     r2 = c.post(f"/v1/serving/subjects/{CUSTOMER}/erase", headers=ADMIN)
     assert r2.status_code == 200, r2.text
@@ -155,7 +155,7 @@ def test_erase_removes_subject_everywhere(c: TestClient, fx: Settings) -> None:
     assert len(c.get("/v1/audit", headers=ADMIN, params={"event": "erase"}).json()["items"]) == len(evs)
     assert snapshot(fx.data_root) == before
 
-    # онлайн-хранилище и память процесса забыли клиента: прежний платёж — новое решение, сервис отвечает
+    # the online store and process memory forgot the customer: the old payment gets a new decision, service answers
     d = c.post("/v1/serving/decisions", json=act["request"], headers=DATA)
     assert d.status_code == 200, d.text
     assert d.json()["decision_id"] != act["decision"]["decision_id"]

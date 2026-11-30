@@ -1,8 +1,8 @@
-"""FastAPI: маршруты BUILD.md («HTTP API») поверх тех же функций ti.api.pipeline, что вызывает CLI.
+"""FastAPI: the BUILD.md routes ("HTTP API") on top of the same ti.api.pipeline functions the CLI calls.
 
-Маршруты разложены по областям в ``ti/api/routes/<область>.py`` и подключаются списком
-``ti.api.routes.ROUTE_MODULES``; общие зависимости (ключи, сервис, хранилища) — ``ti.api.deps``.
-Этот файл — только сборка приложения: lifespan, общие обработчики ошибок, подключение роутеров.
+Routes are split by area into ``ti/api/routes/<area>.py`` and are mounted from the list
+``ti.api.routes.ROUTE_MODULES``; shared dependencies (keys, service, stores) are in ``ti.api.deps``.
+This file only assembles the application: lifespan, shared error handlers, router mounting.
 """
 
 from __future__ import annotations
@@ -93,17 +93,17 @@ def _install_error_handlers(app: FastAPI) -> None:
 
 
 def create_app(settings: Settings | None = None, auth: AuthConfig | None = None) -> FastAPI:
-    """Без аргументов настройки и ключи читаются из окружения при старте (lifespan)."""
+    """Without arguments, settings and keys are read from the environment at startup (lifespan)."""
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         svc = Service(settings or Settings.from_env(), auth_cfg)
-        svc.start()  # без ключей и без TI_ALLOW_NO_AUTH=1 — RuntimeError, процесс не стартует
+        svc.start()  # no keys and no TI_ALLOW_NO_AUTH=1 -> RuntimeError, the process does not start
         app.state.service = svc
         for hook in startup:
             try:
                 hook(app, svc)
-            except Exception:  # noqa: BLE001 - сбой дополнительного шага старта не роняет сервис
+            except Exception:  # noqa: BLE001 - a failing optional startup step does not bring the service down
                 log.exception("startup step %s failed", getattr(hook, "__module__", hook))
         try:
             yield
@@ -111,8 +111,8 @@ def create_app(settings: Settings | None = None, auth: AuthConfig | None = None)
             svc.stop()
 
     auth_cfg = auth or AuthConfig.from_env()
-    # /docs, /redoc и /openapi.json описывают API (то же, что docs/REFERENCE.md и contracts/schemas) и
-    # данных не отдают: каждый вызов из них требует своего ключа. Включены по умолчанию; TI_API_DOCS=0 — выключить.
+    # /docs, /redoc and /openapi.json describe the API (same as docs/REFERENCE.md and contracts/schemas) and
+    # serve no data: every call made from them needs its own key. On by default; TI_API_DOCS=0 turns them off.
     docs = {} if api_docs_enabled() else {"docs_url": None, "redoc_url": None, "openapi_url": None}
     app = FastAPI(title="Trust Issues", version="0.1.0", lifespan=lifespan, **docs)
     _install_error_handlers(app)

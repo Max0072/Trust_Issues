@@ -1,4 +1,4 @@
-"""Перечисления общего словаря. Значения совпадают с docs/spec/data-spec.md."""
+"""Enumerations of the shared vocabulary. Values match docs/spec/data-spec.md."""
 
 from __future__ import annotations
 
@@ -6,32 +6,32 @@ from enum import StrEnum
 
 
 class _Ordered(StrEnum):
-    """Перечисление с порядком: порядок объявления = порядок строгости."""
+    """An ordered enumeration: declaration order = order of severity."""
 
     @property
     def rank(self) -> int:
         return list(type(self)).index(self)
 
     def at_least(self, other: "_Ordered") -> bool:
-        """self не мягче other (например, decision.at_least(PaymentAction.COOLING_OFF))."""
+        """self is not milder than other (for example, decision.at_least(PaymentAction.COOLING_OFF))."""
         return self.rank >= other.rank
 
     @classmethod
     def max(cls, *items: "_Ordered"):
-        """Самое строгое из переданных значений."""
+        """The strictest of the given values."""
         return max(items, key=lambda a: a.rank)
 
     @classmethod
     def min(cls, *items: "_Ordered"):
-        """Самое мягкое из переданных значений."""
+        """The mildest of the given values."""
         return min(items, key=lambda a: a.rank)
 
 
-# --- Действия ---------------------------------------------------------------
+# --- Actions ----------------------------------------------------------------
 
 
 class PaymentAction(_Ordered):
-    """Решение по платежу. Порядок: ALLOW < WARN < CHALLENGE < COOLING_OFF < HOLD."""
+    """Decision on a payment. Order: ALLOW < WARN < CHALLENGE < COOLING_OFF < HOLD."""
 
     ALLOW = "ALLOW"
     WARN = "WARN"
@@ -41,7 +41,7 @@ class PaymentAction(_Ordered):
 
 
 class AccountAction(_Ordered):
-    """Рекомендация по счёту-дропу. Порядок: MONITOR < HOLD_INBOUND < RESTRICT_OUTBOUND < FREEZE_AND_REPORT."""
+    """Recommendation for a mule account. Order: MONITOR < HOLD_INBOUND < RESTRICT_OUTBOUND < FREEZE_AND_REPORT."""
 
     MONITOR = "MONITOR"
     HOLD_INBOUND = "HOLD_INBOUND"
@@ -50,17 +50,17 @@ class AccountAction(_Ordered):
 
 
 class OverrideCode(StrEnum):
-    """Какое правило на фактах слоя решений изменило решение по порогам (поле Decision.override)."""
+    """Which fact-based decision layer rule changed the threshold decision (the Decision.override field)."""
 
-    OWN_ACCOUNT = "OWN_ACCOUNT"  # перевод на собственный счёт → ALLOW
-    MATERIALITY_CAP = "MATERIALITY_CAP"  # сумма ниже порога существенности → не выше WARN
-    PAYEE_ON_WATCHLIST = "PAYEE_ON_WATCHLIST"  # получатель в watchlist → HOLD
-    WATCHLIST_ESTABLISHED_PAYEE = "WATCHLIST_ESTABLISHED_PAYEE"  # давний получатель в watchlist → COOLING_OFF
-    HOLDOUT = "HOLDOUT"  # платёж в holdout: действуют только правила на фактах
-    CUSTOMER_ANSWER = "CUSTOMER_ANSWER"  # тревожный ответ клиента повысил решение
+    OWN_ACCOUNT = "OWN_ACCOUNT"  # transfer to the customer's own account → ALLOW
+    MATERIALITY_CAP = "MATERIALITY_CAP"  # amount below the materiality threshold → no higher than WARN
+    PAYEE_ON_WATCHLIST = "PAYEE_ON_WATCHLIST"  # payee on the watchlist → HOLD
+    WATCHLIST_ESTABLISHED_PAYEE = "WATCHLIST_ESTABLISHED_PAYEE"  # long-standing payee on the watchlist → COOLING_OFF
+    HOLDOUT = "HOLDOUT"  # payment in holdout: only fact-based rules apply
+    CUSTOMER_ANSWER = "CUSTOMER_ANSWER"  # a concerning customer answer escalated the decision
 
 
-# --- Метки и схемы ----------------------------------------------------------
+# --- Labels and schemes -----------------------------------------------------
 
 
 class SubjectType(StrEnum):
@@ -105,7 +105,7 @@ class CancelledAfterWarning(StrEnum):
 
 
 class ScamType(StrEnum):
-    """Классы модели 2 (scam_type)."""
+    """Classes of model 2 (scam_type)."""
 
     SAFE_ACCOUNT = "SAFE_ACCOUNT"
     INVESTMENT = "INVESTMENT"
@@ -116,7 +116,7 @@ class ScamType(StrEnum):
 
 
 class ScamTypeGuess(StrEnum):
-    """Поле Decision.scam_type_guess: классы модели 2 плюс UNKNOWN (модель 2 не вызывалась)."""
+    """The Decision.scam_type_guess field: the classes of model 2 plus UNKNOWN (model 2 was not called)."""
 
     SAFE_ACCOUNT = "SAFE_ACCOUNT"
     INVESTMENT = "INVESTMENT"
@@ -128,7 +128,7 @@ class ScamTypeGuess(StrEnum):
 
 
 class FraudLabel(StrEnum):
-    """Transaction.fraud_label — разметка синтетики, сервис её не видит."""
+    """Transaction.fraud_label: labelling of the synthetic data; the service does not see it."""
 
     LEGIT = "LEGIT"
     FRAUD_SAFE_ACCOUNT = "FRAUD_SAFE_ACCOUNT"
@@ -138,17 +138,17 @@ class FraudLabel(StrEnum):
     FRAUD_OTHER = "FRAUD_OTHER"
 
 
-# --- Модели и режимы --------------------------------------------------------
+# --- Models and modes -------------------------------------------------------
 
 
 class ModelName(StrEnum):
-    FRAUD = "fraud"  # модель 1
-    SCAM_TYPE = "scam_type"  # модель 2
-    MULE = "mule"  # модель 3
+    FRAUD = "fraud"  # model 1
+    SCAM_TYPE = "scam_type"  # model 2
+    MULE = "mule"  # model 3
 
 
 class ModelStatus(_Ordered):
-    """Статус версии модели в реестре. RETIRED — прошлая рабочая версия."""
+    """Status of a model version in the registry. RETIRED is a former live version."""
 
     CANDIDATE = "CANDIDATE"
     CHALLENGER = "CHALLENGER"
@@ -167,7 +167,7 @@ class DecisionMode(StrEnum):
 
 
 class ConfigStatus(StrEnum):
-    DRAFT = "DRAFT"  # черновик порогов под новую модель, ждёт одобрения
+    DRAFT = "DRAFT"  # draft thresholds for a new model, awaiting approval
     PUBLISHED = "PUBLISHED"
 
 
@@ -177,14 +177,14 @@ class DatasetStatus(StrEnum):
 
 
 class DatasetPurpose(StrEnum):
-    """Назначение версии датасета (контур данных). Контуры независимы и друг друга не видят: одни и те же
-    данные для обоих загружаются дважды (так делает ``ti bootstrap``)."""
+    """Purpose of a dataset version (data circuit). The circuits are independent and do not see each other: the same
+    data for both is uploaded twice (this is what ``ti bootstrap`` does)."""
 
     TRAINING = "TRAINING"
-    """Только обучение, подбор порогов, мониторинг и автопереобучение; в историю движка решений не идёт."""
+    """Only training, threshold fitting, monitoring and automatic retraining; does not go into the decision engine history."""
     SERVING = "SERVING"
-    """Только история движка решений (онлайн-признаки, получатели, устройства, граф счетов, оценки модели 3
-    для этих счетов); в обучение, пороги и мониторинг не идёт."""
+    """Only the decision engine history (online features, payees, devices, the account graph, model 3 scores
+    for these accounts); does not go into training, thresholds or monitoring."""
 
 
 class TrainingRunStatus(StrEnum):
@@ -195,46 +195,46 @@ class TrainingRunStatus(StrEnum):
 
 
 class TrainingStep(StrEnum):
-    """Шаги запуска обучения в порядке выполнения (слой сборки, ``run_training``)."""
+    """Steps of a training run in execution order (assembly layer, ``run_training``)."""
 
     ACCOUNT_FEATURES = "ACCOUNT_FEATURES"
-    """Таблица признаков счетов."""
+    """Account feature table."""
     PAYMENT_FEATURES = "PAYMENT_FEATURES"
-    """Таблица признаков платежей."""
+    """Payment feature table."""
     MULE = "MULE"
-    """Обучение модели 3 (mule)."""
+    """Training model 3 (mule)."""
     MULE_SCORES = "MULE_SCORES"
-    """Оценка счетов out-of-fold моделями 3 и подстановка mule_score в таблицу платежей."""
+    """Scoring accounts with out-of-fold model 3 instances and filling mule_score into the payment table."""
     FRAUD = "FRAUD"
-    """Обучение модели 1 (fraud)."""
+    """Training model 1 (fraud)."""
     SCAM_TYPE = "SCAM_TYPE"
-    """Обучение модели 2 (scam_type)."""
+    """Training model 2 (scam_type)."""
     THRESHOLDS = "THRESHOLDS"
-    """Черновик порогов из бюджетов."""
+    """Draft thresholds from the budgets."""
     CONTROL_CASES = "CONTROL_CASES"
-    """Контрольные случаи."""
+    """Control cases."""
     REPORT = "REPORT"
-    """Отчёты моделей: контрольные случаи, предупреждения запуска."""
+    """Model reports: control cases, run warnings."""
 
 
 TRAINING_STEPS: tuple[TrainingStep, ...] = tuple(TrainingStep)
-"""Все шаги по порядку; номер шага — позиция + 1."""
+"""All steps in order; the step number is position + 1."""
 MODEL_TRAINING_STEPS: frozenset[TrainingStep] = frozenset(
     {TrainingStep.MULE, TrainingStep.MULE_SCORES, TrainingStep.FRAUD, TrainingStep.SCAM_TYPE}
 )
-"""Шаги, на которых обучается CatBoost: только у них есть итерации и ``eta_seconds``."""
+"""Steps that train CatBoost: only they have iterations and ``eta_seconds``."""
 
 
 class DatasetCommitStatus(StrEnum):
-    """Состояние загрузки (GET /v1/training|serving/datasets/{upload_id})."""
+    """Upload state (GET /v1/training|serving/datasets/{upload_id})."""
 
     UPLOADING = "UPLOADING"
-    """Загрузка открыта, commit не запускался."""
+    """The upload is open; commit has not been started."""
     COMMITTING = "COMMITTING"
-    """Идёт проверка и запись версии датасета."""
+    """The dataset version is being validated and written."""
     COMMITTED = "COMMITTED"
     FAILED = "FAILED"
-    """Отклонена проверками или прервана."""
+    """Rejected by the checks or interrupted."""
 
 
 class MuleAlertStatus(StrEnum):
@@ -248,7 +248,7 @@ class DecisionEventType(StrEnum):
     CHALLENGE_ANSWERED = "CHALLENGE_ANSWERED"
 
 
-# --- Сущности загрузки ------------------------------------------------------
+# --- Upload entities --------------------------------------------------------
 
 
 class CustomerType(StrEnum):
@@ -272,7 +272,7 @@ class EmploymentStatus(StrEnum):
 
 
 class IncomeBand(_Ordered):
-    """Месячный доход. Признак income_band — rank (0..3); верхняя граница — INCOME_BAND_UPPER_EUR."""
+    """Monthly income. The income_band feature is the rank (0..3); the upper bound is INCOME_BAND_UPPER_EUR."""
 
     LT_1000 = "<1000"
     B_1000_2500 = "1000-2500"
@@ -280,8 +280,8 @@ class IncomeBand(_Ordered):
     GE_5000 = "5000+"
 
 
-# Верхняя граница месячного дохода для amount_vs_income и turnover_30d_vs_income.
-# У 5000+ границы нет; берём 10000 как условную (решение фазы 1, см. docs/MODULES.md).
+# Upper bound of monthly income for amount_vs_income and turnover_30d_vs_income.
+# 5000+ has no bound; we take 10000 as a nominal one (phase 1 decision, see docs/MODULES.md).
 INCOME_BAND_UPPER_EUR: dict[IncomeBand, float] = {
     IncomeBand.LT_1000: 1000.0,
     IncomeBand.B_1000_2500: 2500.0,
@@ -307,7 +307,7 @@ class AccountType(StrEnum):
     DEPOSIT = "DEPOSIT"
     BUSINESS = "BUSINESS"
     LOAN = "LOAN"
-    CARD = "CARD"  # карточный счёт (в песочнице BoC — часто без IBAN); для признаков — как текущий
+    CARD = "CARD"  # card account (in the BoC sandbox often without IBAN); treated as a current account for features
 
 
 class Platform(StrEnum):
@@ -340,7 +340,7 @@ class PaymentType(StrEnum):
     SEPA_INSTANT = "SEPA_INSTANT"
     INTERNAL = "INTERNAL"
     SWIFT = "SWIFT"
-    CARD = "CARD"  # только в transactions; в PaymentRequest не используется
+    CARD = "CARD"  # only in transactions; not used in PaymentRequest
 
 
 class TransactionCategory(StrEnum):
@@ -365,7 +365,7 @@ class VopResult(StrEnum):
 
 
 class PaymentOutcome(StrEnum):
-    """Необязательная колонка payments.outcome: что стало с поручением."""
+    """Optional payments.outcome column: what happened to the payment order."""
 
     EXECUTED = "EXECUTED"
     CANCELLED_BY_CUSTOMER = "CANCELLED_BY_CUSTOMER"

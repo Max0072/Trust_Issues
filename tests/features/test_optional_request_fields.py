@@ -1,10 +1,10 @@
-"""Необязательные сигналы запроса можно не присылать: vop_result, vop_overridden, device_id."""
+"""Optional request signals may be omitted: vop_result, vop_overridden, device_id."""
 
 from __future__ import annotations
 
 from ti.contracts import PaymentRequest, VopResult
 
-from .test_point import _base_requests, assert_same, store  # noqa: F401 - фикстура store
+from .test_point import _base_requests, assert_same, store  # noqa: F401 - store fixture
 
 
 def _minimal(req: PaymentRequest) -> PaymentRequest:

@@ -1,10 +1,10 @@
-"""Хранилища сервиса за интерфейсами ``ti.contracts.storage``: реализации ``files`` и ``postgres``.
+"""Service storages behind the ``ti.contracts.storage`` interfaces: ``files`` and ``postgres`` implementations.
 
-Выбор делает слой сборки (``ti.api.pipeline.storage``): задан ``TI_DATABASE_URL`` — Postgres,
-иначе файлы в TI_DATA_DIR (формат прежний). Модули получают отдельные хранилища из
-:class:`Storage` аргументом и не знают, какая реализация за ними.
+The assembly layer chooses (``ti.api.pipeline.storage``): with ``TI_DATABASE_URL`` set — Postgres,
+otherwise files in TI_DATA_DIR (the existing format). Modules receive individual storages from
+:class:`Storage` as arguments and do not know which implementation is behind them.
 
-Импортирует только ti.contracts.
+Imports only ti.contracts.
 """
 
 from __future__ import annotations
@@ -30,7 +30,7 @@ __all__ = ["Storage", "open_files", "open_postgres", "open_storage", "copy_stora
 
 @dataclass
 class Storage:
-    """Набор хранилищ одного процесса."""
+    """The set of storages of one process."""
 
     kind: Literal["files", "postgres"]
     state: ServiceStateStore
@@ -63,7 +63,7 @@ def open_files(data_root: Path) -> Storage:
 
 
 def open_postgres(database_url: str, *, schema: str | None = None) -> Storage:
-    """Пул соединений + миграции схемы при открытии."""
+    """Connection pool + schema migrations on open."""
     from ti.storage import postgres as pg
 
     db = pg.PostgresDatabase(database_url, schema=schema)
@@ -81,17 +81,17 @@ def open_postgres(database_url: str, *, schema: str | None = None) -> Storage:
 
 
 def open_storage(data_root: Path, database_url: str | None = None, *, schema: str | None = None) -> Storage:
-    """``database_url`` задан → Postgres, иначе файлы в ``data_root``."""
+    """``database_url`` set → Postgres, otherwise files in ``data_root``."""
     return open_postgres(database_url, schema=schema) if database_url else open_files(data_root)
 
 
 def copy_storage(src: Storage, dst: Storage, *, iban_hash_key: bytes | None = None) -> dict[str, Any]:
-    """Перенести данные ``src`` → ``dst`` (``ti storage migrate``: файлы → Postgres). Повторяемо:
-    переносится только то, чего в ``dst`` ещё нет; реестр и аудит — только в пустой ``dst``.
-    С ``iban_hash_key`` записи журнала решений переносятся без открытых IBAN и реквизитов поставщика
-    (старые файлы журнала их содержат): ``redact_payment_request`` тем же ключом, что у сервиса;
-    результат детерминирован, поэтому повтор переноса записи не дублирует.
-    Возвращает число перенесённых записей по хранилищам (или причину пропуска)."""
+    """Move data ``src`` → ``dst`` (``ti storage migrate``: files → Postgres). Repeatable:
+    only what is not yet in ``dst`` is moved; the registry and the audit log only into an empty ``dst``.
+    With ``iban_hash_key``, decision-journal records are moved without plain IBANs and supplier bank details
+    (old journal files contain them): ``redact_payment_request`` with the same key as the service;
+    the result is deterministic, so repeating the migration does not duplicate records.
+    Returns the number of moved records per storage (or the reason it was skipped)."""
     out: dict[str, Any] = {}
 
     def clean(records: list[Any]) -> list[Any]:
@@ -135,8 +135,8 @@ def copy_storage(src: Storage, dst: Storage, *, iban_hash_key: bytes | None = No
             n += 1
     out["training_runs"] = n
 
-    # Postgres не дублирует запись, совпадающую байт в байт (повтор переноса безопасен);
-    # в файловое назначение журнал переносится только целиком, в пустое.
+    # Postgres does not duplicate a record that matches byte for byte (repeating the migration is safe);
+    # into a file destination the journal is moved only as a whole, into an empty one.
     if dst.kind == "postgres" or not dst.decisions.query(limit=1).items:
         n, cursor = 0, None
         while True:

@@ -1,4 +1,4 @@
-"""Общее для реализаций: блокировки файлов, атомарная запись, фильтр журнала решений."""
+"""Shared by the implementations: file locks, atomic writes, the decision-journal filter."""
 
 from __future__ import annotations
 
@@ -34,7 +34,7 @@ def _thread_lock(key: str) -> threading.RLock:
 
 @contextmanager
 def file_lock(lock_path: Path) -> Iterator[None]:
-    """Блокировка потоков и процессов (fcntl.flock на ``lock_path``); в потоке — повторно входимая."""
+    """Thread and process lock (fcntl.flock on ``lock_path``); re-entrant within a thread."""
     lock_path = Path(lock_path)
     key = os.path.abspath(lock_path)
     held: dict[str, int] = getattr(_HELD, "d", None) or {}
@@ -62,7 +62,7 @@ def file_lock(lock_path: Path) -> Iterator[None]:
 
 
 def atomic_write_text(path: Path, text: str) -> None:
-    """Временный файл в той же папке → fsync → os.replace."""
+    """Temporary file in the same folder → fsync → os.replace."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
@@ -91,7 +91,7 @@ def parse_decision_line(line: str, where: str) -> DecisionRecord:
 
 
 def record_matches(r: DecisionRecord, q: DecisionLogQuery) -> bool:
-    """Фильтры DecisionLogQuery для реализаций без SQL."""
+    """DecisionLogQuery filters for implementations without SQL."""
     checks: list[tuple[Any, Any]] = [
         (q.event_type, r.event_type),
         (q.decision, r.decision.decision),

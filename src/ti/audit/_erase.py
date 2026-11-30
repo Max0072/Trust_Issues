@@ -1,8 +1,8 @@
-"""Удаление по запросу субъекта: сбор идентификаторов, план (dry_run), запись в аудит, исполнение.
+"""Erasure at the subject's request: identifier discovery, plan (dry_run), audit record, execution.
 
-Модуль не знает, где лежат данные. Слой сборки передаёт список :class:`Eraser` — по одному на
-владельца данных (сырое хранилище и версии датасета, таблицы признаков, журнал решений, …);
-каждый умеет найти связанные идентификаторы и удалить или обезличить субъекта у себя.
+The module does not know where data lives. The assembly layer passes a list of :class:`Eraser` — one
+per data owner (raw storage and dataset versions, feature tables, decision log, …); each can find
+related identifiers and delete or pseudonymize the subject in its own data.
 """
 
 from __future__ import annotations
@@ -18,16 +18,16 @@ from ti.audit._scrub import Pseudonymizer, Scrubber, SubjectIds
 
 
 class OwnerResult(BaseModel):
-    """Итог одного владельца данных (или план при dry_run)."""
+    """Result for one data owner (or the plan under dry_run)."""
 
     owner: str
     files: int = 0
-    """Файлов или записей хранилища изменено (будет изменено)."""
+    """Files or store records changed (to be changed)."""
     rows_deleted: int = 0
     records_pseudonymized: int = 0
     values_pseudonymized: int = 0
     affected: dict[str, list[str]] = Field(default_factory=dict)
-    """Затронутые объекты по видам: datasets, feature_tables, models, uploads … (без персональных данных)."""
+    """Affected objects by kind: datasets, feature_tables, models, uploads … (no personal data)."""
     notes: list[str] = Field(default_factory=list)
 
     @property
@@ -37,8 +37,8 @@ class OwnerResult(BaseModel):
 
 @dataclass
 class ErasureContext:
-    """Что получает владелец данных: идентификаторы, обезличивание, режим. ``affected`` — общий для всех
-    владельцев по порядку списка (датасеты, затронутые первым, нужны реестру для отметок)."""
+    """What a data owner receives: identifiers, pseudonymization, mode. ``affected`` is shared by all
+    owners in list order (datasets affected by the first owner are needed by the registry for marks)."""
 
     ids: SubjectIds
     pseudonymize: Pseudonymizer
@@ -58,36 +58,36 @@ EraseFn = Callable[[ErasureContext], OwnerResult]
 
 @dataclass
 class Eraser:
-    """«Удалить субъекта» у одного владельца данных."""
+    """'Erase the subject' at one data owner."""
 
     owner: str
     erase: EraseFn
-    """dry_run → только посчитать; иначе удалить/обезличить и вернуть то же, что посчитано."""
+    """dry_run → only count; otherwise delete/pseudonymize and return the same as was counted."""
     discover: Discover | None = None
-    """Связанные идентификаторы субъекта у этого владельца (категория → значения)."""
+    """The subject's related identifiers at this owner (category → values)."""
 
 
 class ErasureReport(BaseModel):
     erasure_id: str | None
-    """None — dry_run."""
+    """None means dry_run."""
     subject: str
-    """Псевдоним customer_id (необратимый)."""
+    """Pseudonym of customer_id (irreversible)."""
     dry_run: bool
     changed: bool
     already_erased: bool = False
-    """Повторный запрос: менять уже нечего, возвращена прежняя запись."""
+    """Repeated request: nothing left to change, the earlier record is returned."""
     at: datetime
     identifiers: dict[str, int]
-    """Сколько идентификаторов субъекта найдено по категориям (сами значения не возвращаются)."""
+    """How many of the subject's identifiers were found per category (values are not returned)."""
     owners: list[OwnerResult]
     affected: dict[str, list[str]] = Field(default_factory=dict)
     previous: list[str] = Field(default_factory=list)
-    """Прежние erasure_id этого субъекта."""
+    """Earlier erasure_id values for this subject."""
     resumed: bool = False
-    """Продолжение прерванного удаления: идентификаторы взяты из сохранённого списка, erasure_id — прежний."""
+    """Resumption of an interrupted erasure: identifiers come from the saved list, erasure_id is the earlier one."""
 
     def summary(self) -> dict[str, object]:
-        """Краткие параметры для аудита (без персональных данных)."""
+        """Short parameters for the audit (no personal data)."""
         return {
             "erasure_id": self.erasure_id,
             "identifiers": self.identifiers,
@@ -102,7 +102,7 @@ MAX_DISCOVERY_ROUNDS = 5
 
 
 def discover_ids(customer_id: str, erasers: Iterable[Eraser]) -> SubjectIds:
-    """Идентификаторы субъекта: обход владельцев, пока находится новое (счёт → его проводки → …)."""
+    """The subject's identifiers: walk the owners while new ones turn up (account → its postings → …)."""
     ids = SubjectIds(customer_id=customer_id)
     finders = [e.discover for e in erasers if e.discover is not None]
     for _ in range(MAX_DISCOVERY_ROUNDS):
@@ -162,21 +162,22 @@ def erase_subject(
     finalize: Finalize | None = None,
     record_done: Callable[[ErasureReport], object] | None = None,
 ) -> ErasureReport:
-    """Удалить субъекта у всех владельцев.
+    """Erase the subject at all owners.
 
-    1. Идентификаторы: ``ids`` (сохранённые прерванным удалением) или :func:`discover_ids`;
-       план — каждый владелец в режиме dry_run.
-    2. ``dry_run`` → план, ничего не меняется.
-    3. Менять нечего, субъект уже удалялся (``previous(subject)``) и это не продолжение → прежний
-       erasure_id, ``already_erased``; аудит не пишется (повтор идемпотентен).
-    4. ``persist(erasure_id, ids)`` — сохранить список идентификаторов до первого изменения: после
-       сбоя посередине повтор берёт его (``ids``, ``erasure_id``), а не ищет заново — часть
-       идентификаторов уже не найти (датасеты чистятся первыми).
-    5. ``record(план)`` — запись в аудит до изменений; исключение отменяет удаление целиком.
-    6. Исполнение у каждого владельца по порядку списка; ``finalize(ctx)`` — последний шаг слоя сборки
-       (например, короткая блокировка решений: дочистить записанное за время удаления, сбросить память);
-       его результаты добавляются к владельцам.
-    7. ``record_done(итог)`` — итог в аудит.
+    1. Identifiers: ``ids`` (saved by an interrupted erasure) or :func:`discover_ids`;
+       the plan is every owner in dry_run mode.
+    2. ``dry_run`` → the plan, nothing changes.
+    3. Nothing to change, the subject was already erased (``previous(subject)``) and this is not a
+       resumption → the earlier erasure_id, ``already_erased``; no audit is written (the repeat is
+       idempotent).
+    4. ``persist(erasure_id, ids)`` — save the identifier list before the first change: after a
+       failure midway, the retry takes it (``ids``, ``erasure_id``) instead of searching again — some
+       identifiers can no longer be found (datasets are cleaned first).
+    5. ``record(plan)`` — audit record before changes; an exception cancels the whole erasure.
+    6. Execution at each owner in list order; ``finalize(ctx)`` is the assembly layer's last step
+       (e.g. a short lock on decisions: clean up what was written during erasure, reset memory);
+       its results are added to the owners.
+    7. ``record_done(result)`` — the result goes to the audit.
     """
     if not customer_id:
         raise ValueError("empty customer_id")

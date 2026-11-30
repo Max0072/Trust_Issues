@@ -60,7 +60,7 @@ HARVEST_REPORT_FILE = "harvest_report.json"
 
 class ServingExport(BaseModel):
     serving_dataset_id: str
-    """Собранная история работы (SERVING-версии + хранилища меток и событий), из которой выгружено."""
+    """The assembled serving history (SERVING versions + label and event stores) the export was taken from."""
     out_dir: str
     rows: dict[str, int] = Field(default_factory=dict)
     as_of: datetime
@@ -112,7 +112,7 @@ def _holdout_shares(s: Settings, recs: dict[str, DecisionRecord]) -> dict[str, f
             continue
         try:
             shares[v] = float(pipeline.storage(s).decision_configs.get(v).holdout_share)
-        except Exception:  # noqa: BLE001 - нет конфигурации: доля неизвестна, вес не назначается
+        except Exception:  # noqa: BLE001 - no configuration: share unknown, no weight assigned
             shares[v] = None
     return shares
 
@@ -161,7 +161,7 @@ def export_serving(
         raw = pipeline.storage(s).state.get(POLICY_KEY)
         try:
             cancelled_after_warning = RetrainPolicy.model_validate(raw or {}).cancelled_after_warning
-        except Exception:  # noqa: BLE001 - политика не читается: значение по умолчанию
+        except Exception:  # noqa: BLE001 - policy unreadable: use the default
             cancelled_after_warning = CancelledAfterWarning.EXCLUDE
     policy = CancelledAfterWarning(cancelled_after_warning)
 

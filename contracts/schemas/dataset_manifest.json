@@ -2,7 +2,7 @@
   "$defs": {
     "CheckIssue": {
       "additionalProperties": false,
-      "description": "Строка отчёта проверки (errors / warnings).",
+      "description": "A validation report row (errors / warnings).",
       "properties": {
         "check": {
           "title": "Check",
@@ -95,7 +95,7 @@
       "type": "object"
     },
     "DatasetPurpose": {
-      "description": "Назначение версии датасета (контур данных). Контуры независимы и друг друга не видят: одни и те же\nданные для обоих загружаются дважды (так делает ``ti bootstrap``).",
+      "description": "Purpose of a dataset version (data circuit). The circuits are independent and do not see each other: the same\ndata for both is uploaded twice (this is what ``ti bootstrap`` does).",
       "enum": [
         "TRAINING",
         "SERVING"
@@ -208,7 +208,7 @@
     },
     "ValidationReport": {
       "additionalProperties": false,
-      "description": "Отчёт commit (формат из data-spec.md, «Проверки при commit»).",
+      "description": "Commit report (format from data-spec.md, \"Checks on commit\").",
       "properties": {
         "schema_version": {
           "default": "1.5",
@@ -287,7 +287,7 @@
     }
   },
   "additionalProperties": false,
-  "description": "manifest.json версии датасета. Версия неизменяема.",
+  "description": "manifest.json of a dataset version. A version is immutable.",
   "properties": {
     "schema_version": {
       "default": "1.5",

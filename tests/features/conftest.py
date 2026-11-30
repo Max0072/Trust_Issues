@@ -1,4 +1,4 @@
-"""Общие помощники тестов features: пути образцов, копия датасета, PaymentRequest из образца."""
+"""Shared helpers for features tests: sample paths, a dataset copy, a PaymentRequest from the sample."""
 
 from __future__ import annotations
 
@@ -43,7 +43,7 @@ def _clean(v: Any) -> Any:
 
 
 def request_from_upload(payment_id: str) -> PaymentRequest:
-    """PaymentRequest платежа образца: открытый IBAN из upload-формы, сессия из sessions."""
+    """PaymentRequest of a sample payment: the plain IBAN from the upload form, the session from sessions."""
     pays = pd.read_parquet(UPLOAD / "payments.parquet").set_index("payment_id")
     sessions = pd.read_parquet(UPLOAD / "sessions.parquet").set_index("session_id")
     r = pays.loc[payment_id]
@@ -73,7 +73,7 @@ def same_value(a: Any, b: Any) -> bool:
 
 @pytest.fixture
 def dataset_copy(tmp_path: Path) -> Callable[..., Path]:
-    """Копия ds_0001 в tmp_path; ``edit(entity, fn)`` меняет сущность (DataFrame → DataFrame)."""
+    """A copy of ds_0001 in tmp_path; ``edit(entity, fn)`` changes an entity (DataFrame -> DataFrame)."""
 
     def make(edits: dict[str, Callable[[pd.DataFrame], pd.DataFrame]] | None = None, name: str = "ds") -> Path:
         dst = tmp_path / name

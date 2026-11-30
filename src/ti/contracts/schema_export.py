@@ -1,4 +1,4 @@
-"""Генерация contracts/schemas/*.json из pydantic-моделей (`ti contracts export`)."""
+"""Generate contracts/schemas/*.json from the pydantic models (`ti contracts export`)."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from ti.contracts.features import ACCOUNT_FEATURES, FEATURE_SET_VERSION, PAYMENT
 from ti.contracts.reasons import REASON_CATALOG
 from ti.contracts.versions import ARTIFACT_SCHEMA_VERSIONS
 
-# Файл → модель. Шесть артефактов + вход/выход /v1/serving/decisions + служебные.
+# File -> model. The six artifacts + the input/output of /v1/serving/decisions + service files.
 SCHEMA_MODELS: dict[str, type[BaseModel]] = {
     "dataset_manifest.json": A.DatasetManifest,
     "validation_report.json": A.ValidationReport,
@@ -40,7 +40,7 @@ def _dump(path: Path, obj: object) -> None:
 
 
 def export_json_schemas(out_dir: Path) -> list[Path]:
-    """Пересоздать все схемы в ``out_dir``. Возвращает список записанных файлов."""
+    """Recreate all schemas in ``out_dir``. Returns the list of written files."""
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     written: list[Path] = []

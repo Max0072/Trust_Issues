@@ -10,7 +10,7 @@
     }
   },
   "additionalProperties": false,
-  "description": "manifest.json таблицы признаков. Колонки data.parquet = ``columns`` в этом порядке.",
+  "description": "manifest.json of a feature table. The data.parquet columns are ``columns``, in this order.",
   "properties": {
     "schema_version": {
       "default": "1.0",

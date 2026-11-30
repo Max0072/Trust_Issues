@@ -1,15 +1,15 @@
-"""Шесть артефактов границ модулей: pydantic-модели, чтение и запись.
+"""The six module-boundary artifacts: pydantic models, reading and writing.
 
-| Артефакт            | Модель                                   | Файлы                                   |
+| Artifact            | Model                                    | Files                                   |
 | ------------------- | ---------------------------------------- | --------------------------------------- |
-| Версия датасета     | DatasetManifest (+ ValidationReport)     | <dir>/manifest.json, <dir>/<entity>.parquet, [control_cases.json] |
-| Таблица признаков   | FeatureTableManifest                     | <dir>/manifest.json, <dir>/data.parquet |
-| Пакет модели        | ModelPackageManifest, TrainingReport     | <dir>/manifest.json, model.cbm, report.json |
-| Конфигурация решений| DecisionConfig                           | config/decision/<version>.json          |
-| Журнал решений      | DecisionRecord                           | decisions/<YYYY-MM-DD>.jsonl            |
-| Метки               | LabelRow                                 | labels.parquet (сущность labels)        |
+| Dataset version     | DatasetManifest (+ ValidationReport)     | <dir>/manifest.json, <dir>/<entity>.parquet, [control_cases.json] |
+| Feature table       | FeatureTableManifest                     | <dir>/manifest.json, <dir>/data.parquet |
+| Model package       | ModelPackageManifest, TrainingReport     | <dir>/manifest.json, model.cbm, report.json |
+| Decision config     | DecisionConfig                           | config/decision/<version>.json          |
+| Decision log        | DecisionRecord                           | decisions/<YYYY-MM-DD>.jsonl            |
+| Labels              | LabelRow                                 | labels.parquet (entity labels)          |
 
-Каждое чтение сначала проверяет ``schema_version`` (ContractMismatch), потом валидирует поля.
+Every read first checks ``schema_version`` (ContractMismatch), then validates the fields.
 """
 
 from __future__ import annotations
@@ -92,25 +92,25 @@ class _Artifact(BaseModel):
 
 
 def write_json(path: Path, model: BaseModel) -> None:
-    """Записать pydantic-модель в JSON (UTF-8, с отступами, по алиасам)."""
+    """Write a pydantic model to JSON (UTF-8, indented, by alias)."""
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(model.model_dump_json(indent=2, by_alias=True) + "\n", encoding="utf-8")
 
 
 def read_json(path: Path, cls: type[M], supported: str, artifact: str) -> M:
-    """Прочитать JSON-артефакт: сначала проверка schema_version, затем валидация."""
+    """Read a JSON artifact: check schema_version first, then validate."""
     raw = json.loads(Path(path).read_text(encoding="utf-8"))
     check_schema_version(raw.get("schema_version"), supported, artifact)
     return cls.model_validate(raw)
 
 
 # ===========================================================================
-# 1. Версия датасета
+# 1. Dataset version
 # ===========================================================================
 
 
 class CheckIssue(_Artifact):
-    """Строка отчёта проверки (errors / warnings)."""
+    """A validation report row (errors / warnings)."""
 
     check: str
     """schema | required | reference | duplicate_key | known_at_before_event_time |
@@ -134,22 +134,22 @@ class Period(_Artifact):
     from_: AwareDatetime | None = Field(default=None, alias="from")
     to: AwareDatetime | None = None
     gaps: list[str] = Field(default_factory=list)
-    """Даты (YYYY-MM-DD) без данных внутри периода."""
+    """Dates (YYYY-MM-DD) with no data inside the period."""
 
 
 class ValidationReport(_Artifact):
-    """Отчёт commit (формат из data-spec.md, «Проверки при commit»)."""
+    """Commit report (format from data-spec.md, "Checks on commit")."""
 
     schema_version: str = DATASET_SCHEMA_VERSION
     dataset_id: str | None
-    """None, если загрузка отклонена."""
+    """None if the upload was rejected."""
     upload_id: str | None = None
     status: DatasetStatus
     version: int | None = None
     entities: dict[str, EntityReport] = Field(default_factory=dict)
     missing_entities: list[str] = Field(default_factory=list)
     missing_optional_fields: list[str] = Field(default_factory=list)
-    """В формате entity.field."""
+    """In entity.field format."""
     period: Period = Field(default_factory=Period)
 
     @property
@@ -159,13 +159,13 @@ class ValidationReport(_Artifact):
 
 class EntityFile(_Artifact):
     file: str
-    """Имя файла внутри папки датасета (<entity>.parquet)."""
+    """File name inside the dataset folder (<entity>.parquet)."""
     rows: int
     columns: list[str]
 
 
 class DatasetManifest(_Artifact):
-    """manifest.json версии датасета. Версия неизменяема."""
+    """manifest.json of a dataset version. A version is immutable."""
 
     schema_version: str = DATASET_SCHEMA_VERSION
     dataset_id: str
@@ -173,22 +173,22 @@ class DatasetManifest(_Artifact):
     version: int
     created_at: AwareDatetime
     source: str | None = None
-    """generator | bank_upload | ... (свободная строка)."""
+    """generator | bank_upload | ... (free-form string)."""
     entities: dict[str, EntityFile]
     period: Period
     report: ValidationReport
     iban_key_fingerprint: str
-    """entities.iban_key_fingerprint(ключ), которым хешированы IBAN."""
+    """entities.iban_key_fingerprint(key) of the key the IBANs were hashed with."""
     control_cases_file: str | None = None
-    """control_cases.json, если источник его прислал."""
+    """control_cases.json, if the source sent one."""
     purpose: DatasetPurpose = DatasetPurpose.TRAINING
-    """TRAINING — только обучение, пороги, мониторинг; SERVING — только история движка решений
-    (контуры независимы). Манифест без поля (схема ≤ 1.1) — TRAINING. Собранная версия (source ``merge:``)
-    из SERVING-версий — SERVING: обучаться на ней нельзя."""
+    """TRAINING: training, thresholds and monitoring only; SERVING: decision engine history only
+    (the two tracks are independent). A manifest without the field (schema ≤ 1.1) is TRAINING. A merged version
+    (source ``merge:``) built from SERVING versions is SERVING: it cannot be trained on."""
     content_sha256: str | None = None
-    """SHA-256 содержимого загрузки (файлы сущностей и контрольных случаев как прислано, назначение,
-    отпечаток ключа IBAN и др.): commit того же содержимого из того же источника, что у последней версии
-    контура, новой версии не создаёт. Нет поля (схема ≤ 1.4, собранные версии) — не сравнивается."""
+    """SHA-256 of the upload content (entity and control case files as sent, purpose, IBAN key
+    fingerprint, etc.): committing the same content from the same source as the track's latest version does
+    not create a new version. No field (schema ≤ 1.4, merged versions): not compared."""
 
 
 def write_dataset_manifest(dataset_dir: Path, manifest: DatasetManifest) -> None:
@@ -200,17 +200,17 @@ def read_dataset_manifest(dataset_dir: Path) -> DatasetManifest:
 
 
 def dataset_entity_path(dataset_dir: Path, entity: str) -> Path:
-    """Путь к Parquet сущности в версии датасета (stored-схема)."""
+    """Path to an entity's Parquet file in a dataset version (stored schema)."""
     return Path(dataset_dir) / f"{entity}.parquet"
 
 
 def read_dataset_entity(dataset_dir: Path, entity: str) -> pa.Table:
-    """Прочитать сущность из версии датасета и проверить по stored-схеме."""
+    """Read an entity from a dataset version and check it against the stored schema."""
     return read_entity(dataset_entity_path(dataset_dir, entity), entity, stored=True)
 
 
 # ===========================================================================
-# Контрольные случаи (прикладываются к датасету источником)
+# Control cases (attached to the dataset by the source)
 # ===========================================================================
 
 
@@ -218,9 +218,9 @@ class ControlCase(_Artifact):
     case_id: str
     description: str
     request: LoggedPaymentRequest
-    """Запрос случая. В загрузке — с открытым ``creditor_iban``; в версии датасета (схема 1.1) —
-    без него: хеш тем же ключом, что датасет, страна и код банка (:func:`redact_control_cases`).
-    Онлайн-хранилище принимает оба вида."""
+    """The case request. In an upload, with a plain ``creditor_iban``; in a dataset version (schema 1.1),
+    without it: a hash under the same key as the dataset, the country and the bank code
+    (:func:`redact_control_cases`). The online store accepts both forms."""
     expect_at_least: PaymentAction | None = None
     expect_at_most: PaymentAction | None = None
 
@@ -244,7 +244,7 @@ class ControlCase(_Artifact):
 class ControlCaseSet(_Artifact):
     schema_version: str = CONTROL_CASES_SCHEMA_VERSION
     as_of: AwareDatetime
-    """Момент, на который строится онлайн-хранилище для прогона случаев (конец истории)."""
+    """Point in time the online store is built at for running the cases (end of history)."""
     cases: list[ControlCase]
 
 
@@ -257,7 +257,7 @@ def read_control_cases(path: Path) -> ControlCaseSet:
 
 
 def redact_control_cases(cases: ControlCaseSet, iban_hash_key: bytes) -> ControlCaseSet:
-    """Контрольные случаи для версии датасета: запросы без открытого IBAN (redact_payment_request)."""
+    """Control cases for a dataset version: requests without a plain IBAN (redact_payment_request)."""
     return cases.model_copy(update={
         "schema_version": CONTROL_CASES_SCHEMA_VERSION,
         "cases": [c.model_copy(update={"request": redact_payment_request(c.request, iban_hash_key)})
@@ -273,26 +273,26 @@ class ControlCaseResult(_Artifact):
     expect_at_most: PaymentAction | None = None
     risk_score: float
     threshold_action: PaymentAction | None = None
-    """Решение по порогам до правил."""
+    """Threshold decision before rules."""
     override: OverrideCode | None = None
     segment: str | None = None
     threshold: float | None = None
-    """Порог risk_score сегмента на границе ожидания: для expect_at_least — минимум, с которого
-    по порогам выходит ожидаемое действие; для expect_at_most — минимум следующего, более
-    строгого действия (risk_score должен быть ниже). None — порог не применим (свой счёт и т. п.)."""
+    """The segment's risk_score threshold at the expectation boundary: for expect_at_least, the minimum
+    from which the thresholds give the expected action; for expect_at_most, the minimum of the next, stricter
+    action (risk_score must be below it). None: no threshold applies (own account, etc.)."""
     decision_config_version: str | None = None
-    """Версия конфигурации решений, на которой посчитан случай (схема пакета 2.1): по ней видно, чья
-    вина в провале — модели (risk_score) или настроек (порог, сегмент)."""
+    """Decision config version the case was computed with (package schema 2.1): shows whether a failure
+    is due to the model (risk_score) or the settings (threshold, segment)."""
     detail: str = ""
 
 
 # ===========================================================================
-# 2. Таблица признаков
+# 2. Feature table
 # ===========================================================================
 
 
 class FeatureTableManifest(_Artifact):
-    """manifest.json таблицы признаков. Колонки data.parquet = ``columns`` в этом порядке."""
+    """manifest.json of a feature table. The data.parquet columns are ``columns``, in this order."""
 
     schema_version: str = FEATURE_TABLE_SCHEMA_VERSION
     feature_table_id: str
@@ -303,23 +303,23 @@ class FeatureTableManifest(_Artifact):
     created_at: AwareDatetime
     key_columns: list[str]
     fact_columns: list[str] = Field(default_factory=list)
-    """Только PAYMENT: fact_<поле PaymentFacts>."""
+    """PAYMENT only: fact_<PaymentFacts field>."""
     feature_columns: list[str]
     categorical_features: list[str]
     label_columns: list[str] = Field(default_factory=list)
     extra_columns: list[str] = Field(default_factory=list)
-    """Например mule_score у оценённой таблицы счетов."""
+    """For example mule_score in a scored account table."""
     rows: int
     as_of_from: AwareDatetime | None = None
     as_of_to: AwareDatetime | None = None
     labels_cutoff: AwareDatetime | None = None
-    """На какой момент взяты метки (обычно конец периода датасета); None — меток нет."""
+    """Point in time the labels were taken at (usually the end of the dataset period); None: no labels."""
     point_in_time_violations: int = 0
-    """Сколько строк источника с known_at > as_of попало в расчёт. Должно быть 0."""
+    """How many source rows with known_at > as_of were used in the computation. Must be 0."""
     derived_from: str | None = None
-    """feature_table_id исходной таблицы (attach_mule_scores, score_accounts)."""
+    """feature_table_id of the source table (attach_mule_scores, score_accounts)."""
     mule_scores_from: str | None = None
-    """Версия модели или feature_table_id, откуда взяты mule_score."""
+    """Model version or feature_table_id the mule_score values were taken from."""
 
     @property
     def columns(self) -> list[str]:
@@ -333,17 +333,17 @@ class FeatureTableManifest(_Artifact):
 
 
 def fact_columns() -> list[str]:
-    """Колонки фактов платежа в таблице признаков, в порядке полей PaymentFacts."""
+    """Payment fact columns in the feature table, in PaymentFacts field order."""
     return [FACT_PREFIX + name for name in PaymentFacts.model_fields]
 
 
 def payment_facts_to_row(facts: PaymentFacts) -> dict[str, Any]:
-    """PaymentFacts → {fact_<поле>: значение} (enum как строка) для строки таблицы признаков."""
+    """PaymentFacts → {fact_<field>: value} (enums as strings) for a feature table row."""
     return {FACT_PREFIX + k: v for k, v in facts.model_dump(mode="json").items()}
 
 
 def _clean(v: Any) -> Any:
-    # NaN/NA из pandas → None
+    # NaN/NA from pandas → None
     try:
         if v is None or pd.isna(v):
             return None
@@ -353,13 +353,13 @@ def _clean(v: Any) -> Any:
 
 
 def payment_facts_from_row(row: Any) -> PaymentFacts:
-    """Строка таблицы признаков (dict или pandas.Series) → PaymentFacts."""
+    """Feature table row (dict or pandas.Series) → PaymentFacts."""
     get = row.get if hasattr(row, "get") else row.__getitem__
     return PaymentFacts.model_validate({k: _clean(get(FACT_PREFIX + k)) for k in PaymentFacts.model_fields})
 
 
 def write_feature_table(table_dir: Path, data: pd.DataFrame, manifest: FeatureTableManifest) -> None:
-    """Записать data.parquet и manifest.json. Колонки ``data`` должны совпасть с manifest.columns."""
+    """Write data.parquet and manifest.json. The ``data`` columns must match manifest.columns."""
     table_dir = Path(table_dir)
     if list(data.columns) != manifest.columns:
         raise ContractMismatch(
@@ -383,7 +383,7 @@ def read_feature_table_manifest(table_dir: Path, expected_feature_set_version: s
 def read_feature_table(
     table_dir: Path, expected_feature_set_version: str | None = None
 ) -> tuple[FeatureTableManifest, pd.DataFrame]:
-    """Прочитать таблицу признаков; проверить версию схемы, feature_set_version и колонки."""
+    """Read a feature table; check the schema version, feature_set_version and columns."""
     m = read_feature_table_manifest(table_dir, expected_feature_set_version)
     df = pq.read_table(Path(table_dir) / FEATURE_DATA_FILE).to_pandas()
     if list(df.columns) != m.columns:
@@ -392,36 +392,36 @@ def read_feature_table(
 
 
 # ===========================================================================
-# 3. Пакет модели
+# 3. Model package
 # ===========================================================================
 
 
 class ModelPackageManifest(_Artifact):
-    """manifest.json пакета модели. Пакет неизменяем (кроме report.json, см. TrainingReport)."""
+    """manifest.json of a model package. A package is immutable (except report.json, see TrainingReport)."""
 
     schema_version: str = MODEL_PACKAGE_SCHEMA_VERSION
     name: ModelName
     version: str
-    """<name>-<NNNN>, например fraud-0003."""
+    """<name>-<NNNN>, for example fraud-0003."""
     task: ModelTask
     feature_set_version: str
     features: list[str]
-    """Признаки в порядке входа модели."""
+    """Features in model input order."""
     categorical_features: list[str]
     classes: list[str]
-    """BINARY: ["0", "1"]; MULTICLASS: значения ScamType в порядке выходов модели."""
+    """BINARY: ["0", "1"]; MULTICLASS: ScamType values in model output order."""
     metrics: dict[str, float] = Field(default_factory=dict)
-    """Главные метрики на test: log_loss, brier, pr_auc (для краткого вывода в list)."""
+    """Main test metrics: log_loss, brier, pr_auc (for the short output of list)."""
     dataset_id: str
     feature_table_id: str
     training_run_id: str | None = None
-    """Общий для трёх моделей одного запуска обучения."""
+    """Shared by the three models of one training run."""
     trained_at: AwareDatetime
     train_period: Period = Field(default_factory=Period)
     params: dict[str, Any] = Field(default_factory=dict)
-    """Параметры CatBoost."""
+    """CatBoost parameters."""
     cat_missing_token: str
-    """features.CAT_MISSING на момент обучения."""
+    """features.CAT_MISSING at training time."""
 
 
 class SplitInfo(_Artifact):
@@ -437,12 +437,12 @@ class Metrics(_Artifact):
     brier: float | None = None
     pr_auc: float | None = None
     accuracy: float | None = None
-    """Для MULTICLASS."""
+    """For MULTICLASS."""
     extra: dict[str, float] = Field(default_factory=dict)
 
 
 class ReliabilityBin(_Artifact):
-    """Корзина кривой «предсказано против фактического» (справка в отчёте, не проверка)."""
+    """A bin of the "predicted vs actual" curve (for reference in the report, not a check)."""
 
     bin_lo: float
     bin_hi: float
@@ -457,25 +457,25 @@ class FeatureImportance(_Artifact):
 
 
 class CheckResult(_Artifact):
-    """Автопроверка обучения (models-and-features.md, таблица проверок)."""
+    """Automatic training check (models-and-features.md, checks table)."""
 
     check_id: str
     """log_loss_not_worse | pr_auc_not_worse | future_feature | group_overlap | dominant_feature |
     leakage_without_feature"""
     passed: bool
     blocking: bool
-    """True — при провале одобрить нельзя."""
+    """True: the model cannot be approved if this check fails."""
     value: float | None = None
     threshold: float | None = None
     detail: str = ""
 
 
 class TrainingReport(_Artifact):
-    """report.json пакета модели.
+    """report.json of a model package.
 
-    Пишет training. Поля ``control_cases`` и ``decision_config_version`` дописывает слой
-    сборки после подбора порогов и прогона контрольных случаев (единственное
-    допустимое изменение пакета после обучения).
+    Written by training. The ``control_cases`` and ``decision_config_version`` fields are added by the
+    assembly layer after threshold fitting and the control case run (the only change allowed to a package
+    after training).
     """
 
     schema_version: str = MODEL_PACKAGE_SCHEMA_VERSION
@@ -486,15 +486,15 @@ class TrainingReport(_Artifact):
     splits: dict[str, SplitInfo] = Field(default_factory=dict)
     """train / valid / test."""
     metrics: dict[str, Metrics] = Field(default_factory=dict)
-    """Сплит → метрики по сырой вероятности модели."""
+    """Split → metrics on the raw model probability."""
     reliability_curve: list[ReliabilityBin] = Field(default_factory=list)
-    """Справка: предсказанная вероятность против фактической доли на test (10 равных корзин;
-    у MULTICLASS — уверенность в top_class против доли верных). Ни на что не влияет."""
+    """Reference: predicted probability vs actual share on test (10 equal bins; for MULTICLASS, confidence
+    in top_class vs share correct). Affects nothing."""
     reliability_error: float | None = None
-    """Справка: ECE на test по reliability_curve (Σ n_i/N · |mean_predicted_i − fraction_positive_i|)."""
+    """Reference: ECE on test from reliability_curve (Σ n_i/N · |mean_predicted_i − fraction_positive_i|)."""
     feature_importance: list[FeatureImportance] = Field(default_factory=list)
     comparison: dict[str, float] | None = None
-    """Метрики текущего CHAMPION на том же test (если был)."""
+    """Metrics of the current CHAMPION on the same test split (if there was one)."""
     checks: list[CheckResult] = Field(default_factory=list)
     control_cases: list[ControlCaseResult] = Field(default_factory=list)
     decision_config_version: str | None = None
@@ -516,7 +516,7 @@ def write_model_manifest(package_dir: Path, manifest: ModelPackageManifest) -> N
 
 
 def read_model_manifest(package_dir: Path, expected_feature_set_version: str | None = None) -> ModelPackageManifest:
-    """Прочитать manifest пакета; проверить, что все файлы на месте и feature_set_version совпадает."""
+    """Read a package manifest; check that all files are present and feature_set_version matches."""
     package_dir = Path(package_dir)
     m = read_json(package_dir / MANIFEST_FILE, ModelPackageManifest, MODEL_PACKAGE_SCHEMA_VERSION, "model_package")
     for f in (MODEL_FILE, REPORT_FILE):
@@ -536,7 +536,7 @@ def read_training_report(package_dir: Path) -> TrainingReport:
 
 
 # ===========================================================================
-# 4. Конфигурация решений
+# 4. Decision config
 # ===========================================================================
 
 
@@ -546,35 +546,35 @@ class Budgets(_Artifact):
         "CHALLENGE or a stricter action. Fraction 0–1: 0.05 = 5 %. Raising it catches more fraud but "
         "questions more customers; lowering it means fewer questions and more missed fraud. Segment thresholds "
         "are refitted from this budget (plus the unreported fraud share)."))]
-    """Доля платежей сегмента без жалобы с CHALLENGE и выше (без поправки на незаявленное мошенничество)."""
+    """Share of the segment's payments without a complaint that get CHALLENGE or above (without the unreported fraud adjustment)."""
     cooling_off_or_above: Annotated[float, Field(ge=0, le=1, description=(
         "Pause budget — Share of payments not reported as fraud (label HONEST) in the segment that may get "
         "COOLING_OFF or HOLD. Fraction 0–1, not above the challenge budget. Raising it pauses more customers; "
         "lowering it keeps pauses for the riskiest payments and sends the rest to questions."))]
-    """Доля платежей сегмента без жалобы с COOLING_OFF и выше (без поправки на незаявленное мошенничество)."""
+    """Share of the segment's payments without a complaint that get COOLING_OFF or above (without the unreported fraud adjustment)."""
     hold_cases_per_day: Annotated[float, Field(ge=0, description=(
         "HOLD cases per day — How many held payments per day analysts can review for this segment. 0 or more. "
         "Raising it holds more payments for an analyst; lowering it keeps HOLD for very high risk only."))]
-    """Ёмкость аналитиков: HOLD в день."""
+    """Analyst capacity: HOLDs per day."""
     expected_unreported_fraud_share: Annotated[float, Field(ge=0, le=1, description=(
         "Unreported fraud share — Expected share of payments not reported as fraud in the segment that are in "
         "fact fraud nobody reported. Fraction 0–1; 0 means no adjustment. Stopping such a payment is the goal, "
         "not friction, so this share is added to the challenge and pause budgets when thresholds are fitted "
         "(total capped at 1); HOLD capacity is unchanged. Raising it lowers the challenge and pause "
         "thresholds."))] = 0.0
-    """С 1.2; в старых файлах нет — 0 (поведение как раньше)."""
+    """Since 1.2; absent in older files, meaning 0 (behaviour as before)."""
     expected_unreported_fraud_source: str | None = Field(None, max_length=2000, description=(
         "Unreported fraud source — Free-text note on where the unreported fraud share comes from (study, "
         "holdout estimate, expert judgement). Up to 2000 characters. Does not affect the fit."))
 
     @property
     def effective_challenge_or_above(self) -> float:
-        """Бюджет CHALLENGE+ для подбора: допустимое трение + незаявленное мошенничество, не больше 1."""
+        """CHALLENGE+ budget for fitting: accepted friction + unreported fraud, at most 1."""
         return min(1.0, self.challenge_or_above + self.expected_unreported_fraud_share)
 
     @property
     def effective_cooling_off_or_above(self) -> float:
-        """Бюджет COOLING_OFF+ для подбора: допустимое трение + незаявленное мошенничество, не больше 1."""
+        """COOLING_OFF+ budget for fitting: accepted friction + unreported fraud, at most 1."""
         return min(1.0, self.cooling_off_or_above + self.expected_unreported_fraud_share)
 
 
@@ -609,12 +609,12 @@ class SegmentPolicy(_Artifact):
         "The first step whose floor is at or below the score decides. Higher floors mean fewer interventions; "
         "lower floors mean more. Tied to the current fraud model; normally fitted from budgets, manual edits "
         "are flagged."))
-    """По убыванию min; последний — {min: 0, action: ALLOW}. Решение = первый порог с risk_score >= min."""
+    """In descending order of min; the last is {min: 0, action: ALLOW}. Decision = first threshold with risk_score >= min."""
     materiality_min_amount_eur: float = Field(description=(
         "Materiality floor — Amount in EUR (0–10,000,000) below which the decision is at most WARN, unless an "
         "exception applies (crypto/EMI, foreign payee, suspicious payee). Raising it means fewer interventions "
         "on small payments; lowering it is stricter on small payments."))
-    """Ниже: решение не выше WARN (кроме MaterialityExceptions)."""
+    """Below it: the decision is at most WARN (except MaterialityExceptions)."""
     cooling_off_hours: int = Field(description=(
         "Pause length — Hours (1–720) a COOLING_OFF payment waits before the customer can confirm it. Longer "
         "gives a victim more time to reconsider but delays genuine payments; shorter is faster but protects "
@@ -632,7 +632,7 @@ class SegmentPolicy(_Artifact):
 
 
 class MaterialityExceptions(_Artifact):
-    """Когда потолок существенности не действует (models-and-features.md, слой решений, п. 3)."""
+    """When the materiality cap does not apply (models-and-features.md, decision layer, item 3)."""
 
     institution_types: list[InstitutionType] = Field(
         default_factory=lambda: [InstitutionType.CRYPTO_VASP, InstitutionType.EMI], description=(
@@ -655,7 +655,7 @@ class WatchlistRule(_Artifact):
         "Established watchlisted payee — Milder action for a familiar payee: account in our bank, paid before "
         "the alert, amount below the materiality floor. A stricter action means less risk but more friction on "
         "regular payments."))
-    """Давний получатель, счёт BoC, сумма ниже порога существенности."""
+    """Established payee, BoC account, amount below the materiality floor."""
 
 
 class AnswerOption(_Artifact):
@@ -663,7 +663,7 @@ class AnswerOption(_Artifact):
         "Answer code — Answer option shown to the customer and returned when chosen."))
     alarming: bool = Field(False, description=(
         "Alarming answer — If chosen, the decision is raised to the alarming answer action (usually HOLD)."))
-    """В YAML системного дизайна помечен «!»: тревожный ответ → ESCALATED и HOLD."""
+    """Marked "!" in the system design YAML: alarming answer → ESCALATED and HOLD."""
 
 
 class Question(_Artifact):
@@ -690,7 +690,7 @@ class ChallengePolicy(_Artifact):
         "Question flows — Question sets per scam type (romance, safe account, investment…)."))
     scam_type_flows: dict[ScamType, FlowId] = Field(description=(
         "Scam type → flow — Which question flow to show for the scam type predicted by model 2."))
-    """Класс модели 2 → сценарий; PURCHASE и OTHER → general_scam."""
+    """Model 2 class → flow; PURCHASE and OTHER → general_scam."""
     default_flow: FlowId = Field(FlowId.GENERAL_SCAM, description=(
         "Default flow — Flow used when the scam type is unknown or model 2 is unavailable."))
 
@@ -707,7 +707,7 @@ class AccountPolicy(_Artifact):
         "Mule thresholds — Ladder 'model 3 score → account action' with floors 0–1 in descending order; below "
         "the last floor there is no action. Lower floors mean more alerts; higher floors mean fewer. "
         "Restrictions always need an analyst decision."))
-    """По убыванию min. mule_score ниже последнего — без действия."""
+    """In descending order of min. A mule_score below the last one: no action."""
     alerts_per_day: float = Field(20, description=(
         "Mule alerts per day — Analyst capacity for mule account alerts (0–100,000 per day). Raising it queues "
         "more alerts; lowering it keeps only the most suspicious accounts."))
@@ -718,7 +718,7 @@ class AccountPolicy(_Artifact):
 
 
 class ThresholdFitPolicy(_Artifact):
-    """Как подбор порогов обращается с хвостом почти нулевых оценок и малыми сегментами (1.2)."""
+    """How threshold fitting handles the tail of near-zero scores and small segments (1.2)."""
 
     min_challenge_score: Annotated[float, Field(gt=0, le=1, description=(
         "Challenge floor — Lowest score (0–1) the fit may set for the CHALLENGE threshold, even if the budget "
@@ -747,36 +747,36 @@ class ThresholdFitPolicy(_Artifact):
 
 
 class ThresholdFitLevel(_Artifact):
-    """Откуда взят порог одного действия при подборе (1.2)."""
+    """Where the threshold of one action came from during fitting (1.2)."""
 
     action: PaymentAction
     min: float | None = None
-    """Назначенный порог; None — действие порогами в сегменте не назначается."""
+    """The assigned threshold; None: the thresholds do not assign this action in the segment."""
     budget_min: float | None = None
-    """Наименьший порог, при котором выполняется бюджет на истории; None — бюджет не ограничивает
-    (или подбора не было)."""
+    """Lowest threshold at which the budget holds on history; None: the budget does not constrain
+    (or there was no fit)."""
     floor: float | None = None
-    """Нижняя граница порога (ThresholdFitPolicy)."""
+    """Lower bound of the threshold (ThresholdFitPolicy)."""
     basis: str
-    """budget — порог из бюджета; floor — бюджет позволял ниже, взята нижняя граница;
-    not_separable — бюджет не отделяет действие от более мягкого соседа, действие не назначено;
-    above_cooling_off — только HOLD: порог из бюджета/границы не выше предыдущего, поставлен строго выше него;
-    budget_unreachable — бюджет не выполняется ни при каком пороге, действие не назначено;
-    base — порог базовой конфигурации (данных для подбора нет); config — порог как в конфигурации (simulate)."""
+    """budget: threshold from the budget; floor: the budget allowed lower, the lower bound was taken;
+    not_separable: the budget does not separate the action from its milder neighbour, the action is not assigned;
+    above_cooling_off: HOLD only: the threshold from the budget/floor was not above the previous one, set strictly
+    above it; budget_unreachable: the budget does not hold at any threshold, the action is not assigned;
+    base: threshold of the base config (no data to fit on); config: threshold as in the config (simulate)."""
 
 
 class ThresholdFitBudget(_Artifact):
-    """Бюджеты сегмента, с которыми сравниваются доли: исходные, поправка, эффективные (1.2)."""
+    """Segment budgets the shares are compared with: original, adjustment, effective (1.2)."""
 
     challenge_or_above: float
-    """Исходный бюджет CHALLENGE+ (допустимое трение для честных)."""
+    """Original CHALLENGE+ budget (accepted friction for honest customers)."""
     cooling_off_or_above: float
     hold_cases_per_day: float
     expected_unreported_fraud_share: float = 0.0
-    """Поправка: ожидаемая доля незаявленного мошенничества среди платежей без жалобы."""
+    """Adjustment: expected share of unreported fraud among payments without a complaint."""
     expected_unreported_fraud_source: str | None = None
     effective_challenge_or_above: float
-    """Бюджет + поправка (не больше 1): с ним сравнивается challenge_or_above_share."""
+    """Budget + adjustment (at most 1): challenge_or_above_share is compared with it."""
     effective_cooling_off_or_above: float
 
 
@@ -793,29 +793,29 @@ def fit_budget(b: Budgets) -> ThresholdFitBudget:
 class ThresholdFitSegment(_Artifact):
     segment: str
     honest_payments: int
-    """Платежей без жалобы (метка HONEST) в окне истории: база бюджетов."""
+    """Payments without a complaint (label HONEST) in the history window: the base for the budgets."""
     challenge_or_above_share: float
-    """Доля платежей без жалобы с итогом CHALLENGE и выше."""
+    """Share of payments without a complaint with a final decision of CHALLENGE or above."""
     cooling_off_or_above_share: float
-    """Доля платежей без жалобы с итогом COOLING_OFF и выше."""
+    """Share of payments without a complaint with a final decision of COOLING_OFF or above."""
     hold_per_day: float
     saved_eur: float | None = None
     fraud_payments: int | None = None
     unreachable_budgets: list[str] = Field(default_factory=list)
-    """Бюджеты сегмента (имена полей Budgets), которые на истории не выполняются ни при
-    каком пороге: доля/число по итоговым решениям выше бюджета (1.1)."""
+    """Segment budgets (Budgets field names) that do not hold on history at any threshold: the share/count
+    from the final decisions is above the budget (1.1)."""
     payments: int | None = None
-    """Платежей сегмента в окне истории (все метки) (1.2)."""
+    """Payments of the segment in the history window (all labels) (1.2)."""
     threshold_source: str | None = None
-    """Откуда пороги (1.2): segment — свой подбор; customer_type — общий подбор по сегментам того же типа
-    клиента (сегмент мал); all — по всем сегментам; base — базовая конфигурация (данных мало везде);
-    config — пороги заданы в конфигурации (simulate без отчёта подбора)."""
+    """Where the thresholds came from (1.2): segment: its own fit; customer_type: a shared fit over segments
+    of the same customer type (the segment is small); all: over all segments; base: the base config (little
+    data everywhere); config: thresholds set in the config (simulate without a fit report)."""
     fitted_on: list[str] = Field(default_factory=list)
-    """Сегменты, чьи платежи использованы для подбора порогов этого сегмента (1.2)."""
+    """Segments whose payments were used to fit this segment's thresholds (1.2)."""
     levels: list[ThresholdFitLevel] = Field(default_factory=list)
-    """CHALLENGE, COOLING_OFF, HOLD: порог и почему он такой (1.2)."""
+    """CHALLENGE, COOLING_OFF, HOLD: the threshold and why it is what it is (1.2)."""
     budget: ThresholdFitBudget | None = None
-    """Бюджеты сегмента: исходные, поправка на незаявленное мошенничество, эффективные (1.2)."""
+    """Segment budgets: original, unreported fraud adjustment, effective (1.2)."""
 
 
 class ThresholdFitReport(_Artifact):
@@ -823,11 +823,11 @@ class ThresholdFitReport(_Artifact):
     feature_table_id: str
     segments: list[ThresholdFitSegment]
     warnings: list[str] = Field(default_factory=list)
-    """Понятные предупреждения подбора: недостижимый бюджет и т. п. (1.1)."""
+    """Plain-language fit warnings: unreachable budget, etc. (1.1)."""
 
 
 class DecisionConfig(_Artifact):
-    """config/decision/<version>.json — бюджеты, пороги, правила, holdout, сценарии вопросов."""
+    """config/decision/<version>.json: budgets, thresholds, rules, holdout, question flows."""
 
     schema_version: str = Field(DECISION_CONFIG_SCHEMA_VERSION, description=(
         "Schema version — Version of the config file format. Internal."))
@@ -841,10 +841,10 @@ class DecisionConfig(_Artifact):
     mode: DecisionMode = Field(DecisionMode.LIVE, description=(
         "Config mode — SHADOW: decisions are computed and logged, but the bank applies ALLOW. The final mode "
         "is SHADOW if it is set here, in the service mode or in the request."))
-    """Режим конфигурации; запрос его не снимает (PaymentRequest.mode=SHADOW может только понизить до SHADOW)."""
+    """Config mode; a request cannot lift it (PaymentRequest.mode=SHADOW can only lower it to SHADOW)."""
     models: ModelVersions = Field(description=(
         "Model versions — Models the thresholds were fitted for; changed only by a model release."))
-    """Пороги действуют только с этими версиями моделей."""
+    """The thresholds are valid only with these model versions."""
     holdout_share: Annotated[float, Field(ge=0, le=1, description=(
         "Holdout share — Fraction (0–1, usually 0.01–0.05) of payments where only fact-based rules (own "
         "account, watchlist) apply and the model decision is only logged. Gives unbiased labels for "
@@ -852,7 +852,7 @@ class DecisionConfig(_Artifact):
     segments: list[SegmentPolicy] = Field(description=(
         "Segments — Payment groups with their own budgets, thresholds, materiality and pause. Order matters: "
         "the first match wins."))
-    """Порядок важен: берётся первый подходящий сегмент."""
+    """Order matters: the first matching segment is used."""
     own_account_action: PaymentAction = Field(PaymentAction.ALLOW, description=(
         "Own account transfer — Action for a transfer to the customer's own account; the model is not called."))
     materiality_exceptions: MaterialityExceptions = Field(default_factory=MaterialityExceptions, description=(
@@ -866,17 +866,17 @@ class DecisionConfig(_Artifact):
     threshold_fit: ThresholdFitPolicy = Field(default_factory=ThresholdFitPolicy, description=(
         "Threshold fit — Score floors for stopping actions and the minimum segment size for its own fit. "
         "Applied at the next threshold fit."))
-    """С 1.2; в старых файлах нет — значения по умолчанию."""
+    """Since 1.2; absent in older files, meaning the defaults."""
     based_on: str | None = Field(None, description=(
         "Based on — Version this one was derived from."))
-    """Версия конфигурации, из которой собран черновик."""
+    """Config version the draft was built from."""
     fit_report: ThresholdFitReport | None = Field(None, description=(
         "Fit report — Result of threshold fitting or simulation on history: intervention shares, HOLD per day, "
         "euros saved, unreachable budgets. Internal."))
 
 
 def check_config_models(config: DecisionConfig, loaded: ModelVersions) -> None:
-    """Конфигурация решений называет версии моделей. Несовпадение → ContractMismatch."""
+    """A decision config names model versions. Mismatch → ContractMismatch."""
     if config.models != loaded:
         raise ContractMismatch(
             f"decision_config {config.version}: built for {config.models.as_dict()}, "
@@ -896,12 +896,12 @@ def read_decision_config(path: Path, expected_models: ModelVersions | None = Non
 
 
 # ===========================================================================
-# 5. Журнал решений
+# 5. Decision log
 # ===========================================================================
 
 
 class DecisionRecord(_Artifact):
-    """Одна запись журнала решений (append-only). Снимок всего, что нужно для повтора решения."""
+    """One decision log record (append-only). A snapshot of everything needed to replay the decision."""
 
     schema_version: str = DECISION_LOG_SCHEMA_VERSION
     event_type: DecisionEventType = DecisionEventType.DECISION
@@ -909,28 +909,28 @@ class DecisionRecord(_Artifact):
     payment_id: str
     created_at: AwareDatetime
     request: LoggedPaymentRequest
-    """Запрос; в журнал пишется без открытого IBAN (redact_payment_request), с 1.2."""
+    """The request; logged without a plain IBAN (redact_payment_request), since 1.2."""
     feature_set_version: str
     features: FeatureVector
-    """Снимок признаков на момент решения (NaN пишется как null)."""
+    """Feature snapshot at decision time (NaN is written as null)."""
     facts: PaymentFacts
     degraded: bool = False
     fraud: Prediction | None = None
-    """None — модель не вызывалась (свой счёт)."""
+    """None: the model was not called (own account)."""
     scam_type: Prediction | None = None
     segment: str | None = None
     threshold_action: PaymentAction | None = None
-    """Решение по порогам до правил."""
+    """Threshold decision before rules."""
     applied_rules: list[OverrideCode] = Field(default_factory=list)
     holdout: bool = False
-    """Платёж в holdout: исполняются только правила на фактах, оценка модели только пишется."""
+    """Holdout payment: only fact-based rules are enforced, the model score is only logged."""
     model_action: PaymentAction | None = None
-    """Что решила бы модель с правилами (для holdout отличается от decision.decision)."""
+    """What the model with rules would have decided (differs from decision.decision for holdout)."""
     decision: Decision
     models: ModelVersions | None = None
     decision_config_version: str | None = None
     challenge_answers: list[dict[str, Any]] = Field(default_factory=list)
-    """Для event_type=CHALLENGE_ANSWERED: ответы (ChallengeAnswer.model_dump())."""
+    """For event_type=CHALLENGE_ANSWERED: the answers (ChallengeAnswer.model_dump())."""
 
     @model_validator(mode="before")
     @classmethod
@@ -943,7 +943,7 @@ class DecisionRecord(_Artifact):
 
 
 def redact_payment_request(request: PaymentRequest, iban_hash_key: bytes) -> LoggedPaymentRequest:
-    """Запрос для журнала: creditor_iban → creditor_iban_hash, creditor_country, creditor_bank_code."""
+    """Request for the log: creditor_iban → creditor_iban_hash, creditor_country, creditor_bank_code."""
     raw = request.model_dump()
     iban = raw.pop("creditor_iban", None)
     has_raw_ids = any(raw.get(f) for f in (*SUPPLIER_ID_FIELDS, "supplier_registration_number"))
@@ -956,8 +956,8 @@ def redact_payment_request(request: PaymentRequest, iban_hash_key: bytes) -> Log
             creditor_country=iban_country(iban),
             creditor_bank_code=iban_bank_code(iban),
         )
-    # Реквизиты поставщика → хеши; открытые значения в журнал не пишутся. Подкласс запроса
-    # может называть рег. номер supplier_registration_number (принимаются оба имени).
+    # Supplier identifiers → hashes; plain values are not logged. A request subclass may call the
+    # registration number supplier_registration_number (both names are accepted).
     reg_no = raw.get("supplier_reg_no") or raw.get("supplier_registration_number")
     id_hash, name_hash = supplier_hashes(raw.get("supplier_tin"), raw.get("supplier_vat"), reg_no,
                                          raw.get("creditor_name"), iban_hash_key)
@@ -970,19 +970,19 @@ def redact_payment_request(request: PaymentRequest, iban_hash_key: bytes) -> Log
 
 
 def redact_decision_record(record: "DecisionRecord", iban_hash_key: bytes) -> "DecisionRecord":
-    """Запись журнала без открытого IBAN (см. redact_payment_request)."""
+    """Log record without a plain IBAN (see redact_payment_request)."""
     if record.request.creditor_iban is None:
         return record
     return record.model_copy(update={"request": redact_payment_request(record.request, iban_hash_key)})
 
 
 def decision_log_file(log_dir: Path, created_at: datetime) -> Path:
-    """Файл журнала за день: <log_dir>/<YYYY-MM-DD>.jsonl (по created_at в UTC)."""
+    """Log file for a day: <log_dir>/<YYYY-MM-DD>.jsonl (by created_at in UTC)."""
     return Path(log_dir) / f"{created_at.date().isoformat()}.jsonl"
 
 
 def append_decision_records(log_dir: Path, records: Iterable[DecisionRecord]) -> int:
-    """Дописать записи в журнал (по файлу на день). Возвращает число записей."""
+    """Append records to the log (one file per day). Returns the number of records."""
     n = 0
     for r in records:
         path = decision_log_file(log_dir, r.created_at)
@@ -994,7 +994,7 @@ def append_decision_records(log_dir: Path, records: Iterable[DecisionRecord]) ->
 
 
 def read_decision_log(log_dir: Path) -> list[DecisionRecord]:
-    """Прочитать весь журнал (все *.jsonl по порядку имён)."""
+    """Read the whole log (all *.jsonl in name order)."""
     out: list[DecisionRecord] = []
     for path in sorted(Path(log_dir).glob("*.jsonl")):
         for line_no, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
@@ -1007,17 +1007,17 @@ def read_decision_log(log_dir: Path) -> list[DecisionRecord]:
 
 
 # ===========================================================================
-# 6. Метки
+# 6. Labels
 # ===========================================================================
 
 
 class LabelRow(_Artifact):
-    """Строка метки (data-spec.md, «Метки»; тело POST /v1/serving/labels)."""
+    """A label row (data-spec.md, "Labels"; body of POST /v1/serving/labels)."""
 
     subject_type: SubjectType
     subject_id: str
     label: str
-    """PaymentLabel для PAYMENT, AccountLabel для ACCOUNT (проверяется валидатором)."""
+    """PaymentLabel for PAYMENT, AccountLabel for ACCOUNT (checked by the validator)."""
     scam_type: ScamType | None = None
     case_id: str | None = None
     event_time: AwareDatetime
@@ -1037,7 +1037,7 @@ class LabelRow(_Artifact):
 
 
 class LabelBatch(_Artifact):
-    """Обёртка для JSON-схемы и для POST /v1/serving/labels пакетом."""
+    """Wrapper for the JSON schema and for POST /v1/serving/labels as a batch."""
 
     schema_version: str = LABELS_SCHEMA_VERSION
     labels: list[LabelRow]
@@ -1047,7 +1047,7 @@ _LABEL_META_KEY = b"ti_schema_version"
 
 
 def write_labels(path: Path, rows: Iterable[LabelRow]) -> int:
-    """Записать метки в Parquet (схема сущности labels) с schema_version в метаданных файла."""
+    """Write labels to Parquet (labels entity schema) with schema_version in the file metadata."""
     cols = ["subject_type", "subject_id", "label", "scam_type", "case_id", "source", "event_time", "known_at"]
     records = []
     for r in rows:
@@ -1070,7 +1070,7 @@ def write_labels(path: Path, rows: Iterable[LabelRow]) -> int:
 
 
 def read_labels(path: Path) -> list[LabelRow]:
-    """Прочитать метки из файла или из всех *.parquet папки."""
+    """Read labels from a file or from all *.parquet files in a folder."""
     path = Path(path)
     files = sort_numbered(path.glob("*.parquet")) if path.is_dir() else [path]
     out: list[LabelRow] = []
@@ -1085,7 +1085,7 @@ def read_labels(path: Path) -> list[LabelRow]:
 
 
 def effective_labels(rows: Iterable[LabelRow], cutoff: datetime | None = None) -> dict[tuple[SubjectType, str], LabelRow]:
-    """Действующая метка по субъекту: строка с самым поздним known_at (не позже cutoff)."""
+    """Effective label per subject: the row with the latest known_at (not after cutoff)."""
     best: dict[tuple[SubjectType, str], LabelRow] = {}
     for r in rows:
         if cutoff is not None and r.known_at > cutoff:

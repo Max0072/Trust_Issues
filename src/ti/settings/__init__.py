@@ -1,16 +1,19 @@
-"""Настройки сервиса: каталог (что есть, что делает, как менять) и безопасная правка конфигурации решений.
+"""Service settings: the catalog (what exists, what it does, how to change it) and safe editing
+of the decision configuration.
 
-Тексты настроек конфигурации решений — ``description`` полей контрактов (ti.contracts.artifacts),
-формат ``"<Title> — <text>"``, только английский. Модуль ничего не хранит и не читает:
-конфигурации, режим и политику переобучения передаёт слой сборки.
+Decision-configuration setting texts are the ``description`` of contract fields
+(ti.contracts.artifacts), in the form ``"<Title> — <text>"``, English only. The module stores and
+reads nothing: configurations, the mode and the retraining policy are passed in by the assembly layer.
 
-- :func:`catalog` / :func:`section` — каталог для ``GET /v1/settings``;
-- :func:`help_text` — справка ``GET /v1/settings/help``;
-- :func:`apply_changes` — правка списком :class:`Change` (``PATCH /v1/settings/decision-config``);
-- :func:`check_config` — те же проверки для конфигурации целиком (``PUT /v1/settings/decision-config``);
-- :func:`diff` — разница двух версий по путям каталога.
+- :func:`catalog` / :func:`section` — the catalog for ``GET /v1/settings``;
+- :func:`help_text` — the help for ``GET /v1/settings/help``;
+- :func:`apply_changes` — editing by a list of :class:`Change`
+  (``PATCH /v1/settings/decision-config``);
+- :func:`check_config` — the same checks for a whole configuration
+  (``PUT /v1/settings/decision-config``);
+- :func:`diff` — the difference between two versions by catalog paths.
 
-Импортирует только ti.contracts.
+Imports only ti.contracts.
 """
 
 from __future__ import annotations
@@ -78,11 +81,13 @@ def catalog(
     service_mode: str | None = None,
     retrain: tuple[type[BaseModel], BaseModel | None] | None = None,
 ) -> dict[str, Any]:
-    """Каталог всех настроек по разделам.
+    """Catalog of all settings by section.
 
-    ``current`` — активная конфигурация (None — не выпущена: «текущее» пусто, умолчания из ``defaults``);
-    ``defaults`` — стартовая конфигурация (decision.default_config); ``service_mode`` — режим сервиса;
-    ``retrain`` — (класс политики переобучения, текущее значение); None — раздел «появится».
+    ``current`` — the active configuration (None — not released: "current" is empty, defaults from
+    ``defaults``);
+    ``defaults`` — the starting configuration (decision.default_config); 
+    ``service_mode`` — service mode;
+    ``retrain`` — (retraining policy class, current value); None — the section is "coming later".
     """
     by_section = config_sections(current, defaults)
     sections = []

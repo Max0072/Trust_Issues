@@ -1,5 +1,5 @@
-"""Правки по прогонам на больших данных: цель модели 3 по времени, разбиение по счетам,
-сырая вероятность модели 2 (без пост-обработки), метрики на чужой таблице."""
+"""Fixes from runs on large data: time-aware target for model 3, split by account,
+raw probability of model 2 (no post-processing), metrics on a foreign table."""
 
 from __future__ import annotations
 
@@ -35,10 +35,10 @@ def _accounts_table(
     out: Path, *, n_accounts: int = 120, days: int = 30, event_day: int | None = 15, no_event_mules: int = 0,
     span: int | None = None, seed: int = 0, table_id: str = "ft_0500",
 ) -> Path:
-    """Ежедневные снимки счетов; треть счетов — MULE с началом активности на event_day-й день
-    жизни счёта (у первых no_event_mules дропов label_event_time пуст). span — сколько дней живёт
-    счёт (по умолчанию весь период; меньше — счета сменяют друг друга во времени). Сигнал:
-    passthrough_ratio_24h высокий только у дропа после начала активности."""
+    """Daily account snapshots; a third of the accounts are MULE, with activity starting on day event_day
+    of the account's life (the first no_event_mules mules have an empty label_event_time). span is how many
+    days an account lives (the whole period by default; shorter means accounts replace each other over
+    time). Signal: passthrough_ratio_24h is high only for a mule after its activity starts."""
     span = span or days
     rng = np.random.default_rng(seed)
     manifest, _ = read_feature_table(FT_ACCOUNTS)
@@ -67,7 +67,7 @@ def _accounts_table(
         if spec.name in df.columns:
             continue
         df[spec.name] = None if spec.kind == FeatureKind.CATEGORY else np.nan
-    for c in manifest.extra_columns:  # служебные колонки таблицы счетов (reported_fraud_count)
+    for c in manifest.extra_columns:  # service columns of the account table (reported_fraud_count)
         df[c] = 0.0
     for c in ("as_of", "label_event_time", "label_known_at"):
         df[c] = pd.to_datetime(df[c], utc=True).astype("datetime64[us, UTC]")
@@ -83,7 +83,7 @@ def _accounts_table(
 
 
 # ---------------------------------------------------------------------------
-# 1. Цель модели 3 по времени
+# 1. Time-aware target for model 3
 # ---------------------------------------------------------------------------
 
 
@@ -94,14 +94,14 @@ def test_mule_target_respects_label_event_time(tmp_path: Path) -> None:
     as_of = pd.to_datetime(rows["as_of"], utc=True)
     event = pd.to_datetime(rows["label_event_time"], utc=True)
     mule = rows["label"] == "MULE"
-    # ранних снимков дропа с известным началом активности нет; все оставшиеся снимки дропа — цель 1
+    # no early snapshots of a mule with a known activity start remain; all remaining mule snapshots are target 1
     assert not (mule & event.notna() & (as_of < event)).any()
     assert (target[mule] == 1).all() and (target[~mule] == 0).all()
     n_mules = df.loc[df["label"] == "MULE", "account_id"].nunique()
     excluded = (df["label"] == "MULE") & df["label_event_time"].notna() & (df["as_of"] < df["label_event_time"])
     assert len(rows) == len(df) - int(excluded.sum())
     assert int(excluded.sum()) == (n_mules - 2) * 4
-    # дропы без label_event_time — прежнее поведение (все снимки = 1) и пометка
+    # mules without label_event_time keep the old behaviour (all snapshots = 1) and get a note
     assert any("2 mule accounts have no label_event_time" in n for n in notes)
     assert any("before label_event_time" in n for n in notes)
 
@@ -118,7 +118,7 @@ def test_train_mule_uses_event_time(tmp_path: Path) -> None:
 
 
 def test_oof_history_excludes_early_mule_snapshots(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    # счета живут по 10 дней и сменяют друг друга: у фолдов есть история из других счетов
+    # accounts live 10 days each and replace each other: folds have history from other accounts
     table = _accounts_table(tmp_path / "ft", n_accounts=200, event_day=4, days=60, span=10)
     seen: list[pd.DataFrame] = []
     real = _oof._fold_score
@@ -128,7 +128,7 @@ def test_oof_history_excludes_early_mule_snapshots(tmp_path: Path, monkeypatch: 
         return real(hist_x, hist_y, hist_rows, score_x, categorical, params)
 
     monkeypatch.setattr(_oof, "_fold_score", spy)
-    # метки известны сразу, иначе история фолдов пуста
+    # labels are known immediately, otherwise the folds' history is empty
     manifest, df = read_feature_table(table)
     df["label_known_at"] = df["as_of"]
     write_feature_table(table, df, manifest)
@@ -141,7 +141,7 @@ def test_oof_history_excludes_early_mule_snapshots(tmp_path: Path, monkeypatch: 
 
 
 # ---------------------------------------------------------------------------
-# 2. Разбиение по счетам
+# 2. Split by account
 # ---------------------------------------------------------------------------
 
 
@@ -176,7 +176,7 @@ def test_fraud_report_notes_customer_overlap(tmp_path: Path, payment_table: Path
 
 
 # ---------------------------------------------------------------------------
-# 3. Модель 2: сырые softmax-вероятности, справка вместо проверки
+# 3. Model 2: raw softmax probabilities, a note instead of a check
 # ---------------------------------------------------------------------------
 
 
@@ -193,7 +193,7 @@ def test_scam_type_raw_softmax_and_reliability_note(tmp_path: Path, payment_tabl
 
 
 # ---------------------------------------------------------------------------
-# 4. Метрики на чужой таблице (ti models score)
+# 4. Metrics on a foreign table (ti models score)
 # ---------------------------------------------------------------------------
 
 
@@ -208,7 +208,7 @@ def test_evaluate_scores_on_foreign_table(tmp_path: Path) -> None:
     assert any("before label_event_time" in x for x in notes)
 
     with pytest.raises(Exception):
-        training.evaluate_scores(table, ModelName.FRAUD, good)  # таблица счетов, модель платежей
+        training.evaluate_scores(table, ModelName.FRAUD, good)  # account table, payment model
     with pytest.raises(ValueError):
         training.evaluate_scores(table, ModelName.MULE, good.iloc[:5])
 
@@ -221,8 +221,9 @@ def test_evaluate_scores_on_foreign_table(tmp_path: Path) -> None:
 
 def test_scam_type_absent_classes_get_zero_and_no_catboost_noise(
         tmp_path: Path, payment_table: Path, capfd: pytest.CaptureFixture[str]) -> None:
-    """В образце есть не все схемы: CatBoost писал в stderr «Found only N unique classes ... Probably something
-    is wrong with data». Это ожидаемо; у отсутствующих классов вероятность 0, top_class — из присутствующих."""
+    """The sample does not contain every scheme: CatBoost wrote "Found only N unique classes ... Probably
+    something is wrong with data" to stderr. This is expected; absent classes get probability 0, top_class
+    is one of the present ones."""
     from ti.contracts import ScamType
     from ti.models import load_model
 
@@ -244,8 +245,8 @@ def test_scam_type_absent_classes_get_zero_and_no_catboost_noise(
 @pytest.mark.parametrize("full", [False, True])
 def test_scam_type_single_prediction_explains_with_absent_classes(
         tmp_path: Path, payment_table: Path, full: bool) -> None:
-    """Объяснение одного платежа (SHAP) не падает, когда в train были не все схемы: SHAP CatBoost есть только
-    для выученных классов, а вероятности — для всех объявленных."""
+    """Explaining a single payment (SHAP) does not crash when train lacked some schemes: CatBoost SHAP exists
+    only for the learned classes, while probabilities exist for all declared ones."""
     from ti.models import load_model
 
     pkg = tmp_path / "scam_type-0001"

@@ -1,47 +1,47 @@
-"""Стенд оценки: обучить сервис на одном наборе и измерить его на других, которых он не видел.
+"""Evaluation bench: train the service on one set and measure it on others it has not seen.
 
-Что делает ``run_eval`` (и ``python -m datalab.evalrun``):
+What ``run_eval`` (and ``python -m datalab.evalrun``) does:
 
-1. **Обучение.** Отдельный ``TI_DATA_DIR`` (``<work>/train``): ``ti bootstrap <train>``. Если
-   approve остановлен блокирующими проверками (код 2), провалы записываются в отчёт, а модели
-   одобряются ``ti models approve --force`` и выпускаются ``ti models promote`` — отчёт помечает
-   это как принудительный выпуск.
-2. **Тестовый набор** — свой ``TI_DATA_DIR`` (``<work>/test-<имя>``): в него копируется только
-   выпуск (реестр, пакеты моделей, конфигурации решений), данные train не копируются;
-   ``ti datasets commit <test>`` делает тестовый набор единственной версией датасета.
-   Переобучения нет.
+1. **Training.** A separate ``TI_DATA_DIR`` (``<work>/train``): ``ti bootstrap <train>``. If
+   approve is stopped by blocking checks (code 2), the failures are written to the report, and the models
+   are approved with ``ti models approve --force`` and released with ``ti models promote``; the report marks
+   this as a forced release.
+2. **Test set**: its own ``TI_DATA_DIR`` (``<work>/test-<name>``). Only the release is copied into it
+   (registry, model packages, decision configs); train data is not copied;
+   ``ti datasets commit <test>`` makes the test set the only dataset version.
+   There is no retraining.
 
-   *Платежи — поток ``POST /v1/serving/decisions``* (ближе всего к живой работе). Поднимается
-   ``ti serve``; по каждому платежу набора в порядке ``requested_at`` отправляется
-   ``PaymentRequest`` (платёж + его сессия из ``sessions``). Ответы и журнал решений
-   (``decisions/*.jsonl``: признаки, оценки моделей 1 и 2, holdout) — источник всех метрик
-   модели 1, модели 2 и слоя решений. Признаки онлайн-хранилища считаются на момент
-   ``requested_at`` (в SQL сервиса строка видна при ``known_at <= t``) только по истории
-   тестового набора; метки получателя (watchlist) — тоже на момент платежа.
+   *Payments: a ``POST /v1/serving/decisions`` stream* (the closest to live operation). ``ti serve``
+   is started; for each payment of the set, in ``requested_at`` order, a
+   ``PaymentRequest`` is sent (the payment + its session from ``sessions``). The responses and the decision journal
+   (``decisions/*.jsonl``: features, model 1 and 2 scores, holdout) are the source of all metrics for
+   model 1, model 2 and the decision layer. Online store features are computed as of
+   ``requested_at`` (in the service's SQL a row is visible when ``known_at <= t``) from the history of
+   the test set only; payee labels (watchlist) are also as of the payment time.
 
-   Чем это отличается от живого потока:
-   - хранилище сразу содержит весь набор, а не наполняется событиями по ходу (видимость
-     ограничивает ``known_at``, поэтому будущего признаки не видят);
-   - ``payee_mule_score`` / ``sender_mule_score`` сервис считает **один раз при старте** по
-     снимку счетов на текущее время часов (как живой сервис после перезапуска). Для
-     исторического набора это не момент платежа: снимок позже платежа (утечка будущего) и
-     окна «24/48 ч» относительно сегодняшнего дня. Поэтому модель 1 дополнительно
-     пересчитывается тем же пакетом с mule_score на момент платежа (максимум оценок
-     модели 3 по снимкам счёта в (t − 24 ч, t], как при обучении) — раздел ``fraud_model_pit_mule``;
-     слой решений на этих оценках не перезапускается;
-   - ответы клиента на вопросы, таймеры паузы и разбор аналитиком не симулируются: метрики
-     считаются по первому решению.
+   How this differs from a live stream:
+   - the store contains the whole set from the start instead of filling up with events as they come (visibility
+     is limited by ``known_at``, so features do not see the future);
+   - the service computes ``payee_mule_score`` / ``sender_mule_score`` **once at startup** from
+     the accounts snapshot at the current clock time (like a live service after a restart). For
+     a historical set this is not the payment time: the snapshot is later than the payment (future leakage) and
+     the "24/48 h" windows are relative to today. Therefore model 1 is additionally
+     rescored with the same package using mule_score as of the payment time (the maximum of
+     model 3 scores over the account's snapshots in (t − 24 h, t], as in training), section ``fraud_model_pit_mule``;
+     the decision layer is not rerun on these scores;
+   - customer answers to questions, pause timers and analyst review are not simulated: metrics
+     are computed on the first decision.
 
-   *Счета — таблица признаков + пакет модели 3.* ``ti features build --for accounts``
-   (ежедневные снимки на полночь, на момент снимка) и оценка пакетом ``mule-NNNN`` из выпуска
-   (``model.cbm`` + ``calibrator.json`` по контракту). Маршрута «оценить счета другого набора»
-   в сервисе нет, поэтому оценка — по артефакту пакета; совпадение со скорером сервиса
-   проверяется на модели 1 (``scorer_check``: пересчёт risk_score по признакам из журнала).
-3. **Отчёт** ``report.json`` + ``report.md``: модель 1, слой решений, модель 2, модель 3 и
-   сводка «train vs test». Метки — действующая строка (самый поздний ``known_at``) из
-   ``labels`` версии тестового датасета (вместе с созреванием HONEST, которое делает
-   сервис); ``transactions.fraud_label`` — второй вариант, если он связан с платежами.
-   Нет платежей / меток / счетов — раздел «нет данных», а не падение.
+   *Accounts: feature table + model 3 package.* ``ti features build --for accounts``
+   (daily snapshots at midnight, as of the snapshot time) and scoring with the ``mule-NNNN`` package from the release
+   (``model.cbm`` + ``calibrator.json`` per the contract). The service has no route "score another set's accounts",
+   so scoring uses the package artifact; agreement with the service's scorer
+   is checked on model 1 (``scorer_check``: risk_score recomputed from the journal's features).
+3. **Report** ``report.json`` + ``report.md``: model 1, decision layer, model 2, model 3 and
+   the "train vs test" summary. Labels are the effective row (the latest ``known_at``) from
+   ``labels`` of the test dataset version (together with the HONEST maturation that the
+   service does); ``transactions.fraud_label`` is the fallback, if it is linked to payments.
+   No payments / labels / accounts means a "no data" section, not a crash.
 """
 
 from __future__ import annotations
@@ -78,8 +78,8 @@ log = logging.getLogger("datalab.evalrun")
 
 
 def default_work_dir(out: Path) -> Path:
-    """Рабочая папка по умолчанию: новая временная (``$TMPDIR/ti-evalrun-<имя out>-*``). Прогоны — это
-    полные TI_DATA_DIR сервиса (сотни МБ); в репозитории им не место."""
+    """Default working folder: a new temporary one (``$TMPDIR/ti-evalrun-<out name>-*``). Runs are
+    full service TI_DATA_DIRs (hundreds of MB); they do not belong in the repository."""
     return Path(tempfile.mkdtemp(prefix=f"ti-evalrun-{Path(out).name}-"))
 NO_DATA = "no data"
 ALERT_BUDGETS = (0.001, 0.01)
@@ -103,7 +103,7 @@ def _json_default(o: Any) -> Any:
 
 
 def _clean(o: Any) -> Any:
-    """NaN/inf → None по всему дереву (JSON без NaN)."""
+    """NaN/inf → None across the whole tree (JSON without NaN)."""
     if isinstance(o, float):
         return o if np.isfinite(o) else None
     if isinstance(o, dict):
@@ -114,12 +114,12 @@ def _clean(o: Any) -> Any:
 
 
 # ---------------------------------------------------------------------------
-# Шаг 1: обучение
+# Step 1: training
 # ---------------------------------------------------------------------------
 
 
 def train_release(train_dir: Path, ti: Ti) -> dict[str, Any]:
-    """bootstrap → (при остановке) approve --force + promote. Итог: версии, провалы, метрики обучения."""
+    """bootstrap → (if stopped) approve --force + promote. Result: versions, failures, training metrics."""
     rc, res, err = ti.run("bootstrap", str(train_dir), ok=(0, 2))
     if not isinstance(res, dict) or not res.get("run"):
         raise ServiceError(f"ti bootstrap returned no result: {err.strip()[-1000:]}")
@@ -158,7 +158,7 @@ def train_release(train_dir: Path, ti: Ti) -> dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
-# Шаг 2: тестовый набор
+# Step 2: test set
 # ---------------------------------------------------------------------------
 
 
@@ -185,12 +185,13 @@ def _records_frame(records: list[DecisionRecord]) -> pd.DataFrame:
             "features": r.features,
         })
     df = pd.DataFrame(rows)
-    # Повтор платежа в журнале (не должен быть) — берём последнее решение.
+    # A repeated payment in the journal (should not happen): take the latest decision.
     return df.drop_duplicates("payment_id", keep="last") if not df.empty else df
 
 
 def _pit_mule(df: pd.DataFrame, snaps: pd.DataFrame, col: str) -> pd.Series:
-    """mule_score счёта ``col`` на момент платежа: последний снимок в (t − 24 ч, t] (снимки — полночь, так что он один)."""
+    """mule_score of account ``col`` as of the payment time: the latest snapshot in (t − 24 h, t] (snapshots are at
+    midnight, so there is exactly one)."""
     left = df[["payment_id", col, "requested_at"]].rename(columns={col: "account_id"}).copy()
     left["requested_at"] = left["requested_at"].astype("datetime64[us, UTC]")
     has = left["account_id"].notna()
@@ -240,7 +241,7 @@ def _decision_eval(sub: pd.DataFrame, cls_col: str, scheme_col: str, case_col: s
 
 def eval_payments(test_dir: Path, ti: Ti, dataset_dir: Path, snaps: pd.DataFrame | None,
                   fraud_pkg: Path, eval_from: datetime | None) -> dict[str, Any]:
-    """Поток /v1/serving/decisions по платежам набора → модель 1, модель 2, слой решений."""
+    """A /v1/serving/decisions stream over the set's payments → model 1, model 2, decision layer."""
     requests, skipped = D.build_requests(test_dir, eval_from)
     if not requests:
         reason = "no payments in the dataset" if not skipped else f"no payments to build a request from: {skipped}"
@@ -249,7 +250,7 @@ def eval_payments(test_dir: Path, ti: Ti, dataset_dir: Path, snaps: pd.DataFrame
                 "scam_type_model": nd, "fraud_model_pit_mule": nd, "truth": nd}
 
     with serve(ti) as (client, health):
-        if not (health.get("ready") is True or health.get("mode") == "full"):  # c33c13b: ready вместо mode
+        if not (health.get("ready") is True or health.get("mode") == "full"):  # c33c13b: ready instead of mode
             nd = _nodata(f"service not ready: {health.get('reason') or health.get('degraded_reason')}")
             return {"replay": {"requests": len(requests), "health": health}, "fraud_model": nd,
                     "decision_layer": nd, "scam_type_model": nd, "fraud_model_pit_mule": nd}
@@ -270,12 +271,12 @@ def eval_payments(test_dir: Path, ti: Ti, dataset_dir: Path, snaps: pd.DataFrame
         nd = _nodata("decision journal is empty")
         return {"replay": replay_info, "fraud_model": nd, "decision_layer": nd, "scam_type_model": nd,
                 "fraud_model_pit_mule": nd}
-    # Сверка: ответ HTTP и журнал — одно и то же решение.
+    # Check: the HTTP response and the journal are the same decision.
     journal = dict(zip(df["payment_id"], df["decision"]))
     replay_info["response_vs_journal_mismatch"] = sum(
         1 for pid, body in rep["responses"].items() if journal.get(pid) != body.get("decision"))
 
-    # Метки, правда, атрибуты клиентов
+    # Labels, ground truth, customer attributes
     labels = D.payment_label_frame(D.dataset_labels(dataset_dir))
     df = df.merge(labels, on="payment_id", how="left")
     df["cls"] = df["cls"].fillna("unknown")
@@ -294,7 +295,7 @@ def eval_payments(test_dir: Path, ti: Ti, dataset_dir: Path, snaps: pd.DataFrame
     if truth is not None:
         df = df.merge(truth, on="payment_id", how="left")
         df["truth_cls"] = df["truth_cls"].fillna("unknown")
-        # Вывод дропов по меткам — не жертва и в правде.
+        # Mule cash-outs per the labels are not victims in the ground truth either.
         df.loc[df["cls"] == "mule_withdrawal", "truth_cls"] = "mule_withdrawal"
         df["truth_case"] = df["case_id"].where(df["case_id"].notna(),
                                                df["customer_id"].astype(str) + ":" + df["truth_scheme"].fillna(""))
@@ -309,7 +310,7 @@ def eval_payments(test_dir: Path, ti: Ti, dataset_dir: Path, snaps: pd.DataFrame
     else:
         out["truth"] = _nodata("no transactions.fraud_label linked to payments (payments.transaction_id)")
 
-    # Сверка скорера с сервисом и модель 1 с mule_score на момент платежа
+    # Check of the scorer against the service, and model 1 with mule_score as of the payment time
     scorer = PackageScorer(fraud_pkg)
     scored = df[df["risk"].notna()]
     if not scored.empty:
@@ -350,7 +351,7 @@ def eval_payments(test_dir: Path, ti: Ti, dataset_dir: Path, snaps: pd.DataFrame
 
 
 def eval_accounts(ti: Ti, dataset_id: str, mule_pkg: Path, policy: AccountPolicy) -> tuple[dict[str, Any], pd.DataFrame | None]:
-    """Таблица признаков счетов набора → модель 3: снимки, счета, алерты на бюджет, рекомендации."""
+    """The set's account feature table → model 3: snapshots, accounts, alerts within budget, recommendations."""
     t0 = time.perf_counter()
     man = ti.features(dataset_id, "accounts")
     if not man or not man.get("rows"):
@@ -376,7 +377,7 @@ def eval_accounts(ti: Ti, dataset_id: str, mule_pkg: Path, policy: AccountPolicy
     else:
         out["snapshot_level"] = M.binary_metrics((labelled["label"] == "MULE").astype(int).to_numpy(),
                                                  labelled["mule_score"].to_numpy(float))
-        # Счёт: максимум оценки по снимкам до того, как банк узнал метку.
+        # Account: the maximum score over snapshots before the bank learned the label.
         known = pd.to_datetime(labelled["label_known_at"], utc=True)
         before = labelled[known.isna() | (labelled["as_of"] < known)]
         acc = before.groupby("account_id").agg(score=("mule_score", "max"), label=("label", "first"))
@@ -386,7 +387,7 @@ def eval_accounts(ti: Ti, dataset_id: str, mule_pkg: Path, policy: AccountPolicy
         pos = acc.loc[acc["label"] == "MULE", "score"].to_numpy(float)
         neg = acc.loc[acc["label"] == "NOT_MULE", "score"].to_numpy(float)
         out["account_level"]["alerts"] = [M.alert_recall(pos, neg, b) for b in ALERT_BUDGETS]
-    # Рекомендации сервиса на конец периода (последний снимок) по account_policy выпуска.
+    # Service recommendations at the end of the period (the latest snapshot) per the release's account_policy.
     last = snaps.sort_values("as_of").drop_duplicates("account_id", keep="last")
     ladder = sorted(policy.thresholds, key=lambda t: t.min, reverse=True)
 
@@ -439,7 +440,7 @@ def evaluate_test(name: str, test_dir: Path, train_data_dir: Path, work: Path, r
 
 
 # ---------------------------------------------------------------------------
-# Вход
+# Entry point
 # ---------------------------------------------------------------------------
 
 
@@ -451,11 +452,11 @@ def run_eval(
     work_dir: Path | None = None,
     eval_from: datetime | None = None,
 ) -> dict[str, Any]:
-    """Обучить сервис на ``train`` и оценить на каждом ``tests[name]``; отчёт в ``out``.
+    """Train the service on ``train`` and evaluate on each ``tests[name]``; the report goes to ``out``.
 
-    ``work_dir`` — где лежат TI_DATA_DIR прогонов (по умолчанию — новая временная папка
-    ``$TMPDIR/ti-evalrun-*``, не внутри репозитория; путь — в ``report["work_dir"]``);
-    ``eval_from`` — оценивать только платежи с ``requested_at >= eval_from`` (окно оценки).
+    ``work_dir``: where the runs' TI_DATA_DIRs live (by default a new temporary folder
+    ``$TMPDIR/ti-evalrun-*``, not inside the repository; the path is in ``report["work_dir"]``);
+    ``eval_from``: evaluate only payments with ``requested_at >= eval_from`` (the evaluation window).
     """
     train, out = Path(train).resolve(), Path(out).resolve()
     work = Path(work_dir).resolve() if work_dir else default_work_dir(out)
@@ -484,7 +485,7 @@ def run_eval(
         tdir = Path(tdir).resolve()
         try:
             res = evaluate_test(name, tdir, train_ti.data_dir, work, release, eval_from)
-        except Exception as exc:  # noqa: BLE001 - один набор не должен ронять весь отчёт
+        except Exception as exc:  # noqa: BLE001 - one set must not bring down the whole report
             res = {"upload_dir": str(tdir), "error": f"{type(exc).__name__}: {exc}"}
         res["same_as_train"] = tdir == train
         pay = res.pop("_payments", None)

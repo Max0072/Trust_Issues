@@ -1,4 +1,4 @@
-"""ti.watchlist на подставных хранилищах (без соседних модулей)."""
+"""ti.watchlist on stub stores (without neighbouring modules)."""
 
 from __future__ import annotations
 
@@ -145,7 +145,7 @@ def test_cache_reloads_after_invalidate() -> None:
     cache = wl.WatchlistCache(store, ttl_s=3600)
     assert len(cache.index()) == 0
     wl.add(store, wl.WatchlistAdd(account_id="acc_m"), iban_hash_key=KEY)
-    assert len(cache.index()) == 0  # кеш ещё действует
+    assert len(cache.index()) == 0  # the cache is still in effect
     cache.invalidate()
     assert len(cache.index()) == 1
     reads = store.lists

@@ -1,4 +1,4 @@
-"""Состояние процесса HTTP-сервиса: ключи доступа, текущий DecisionEngine, фоновое обучение."""
+"""State of the HTTP service process: access keys, the current DecisionEngine, background training."""
 
 from __future__ import annotations
 
@@ -49,25 +49,25 @@ API_DOCS_ENV = "TI_API_DOCS"
 
 
 def api_docs_enabled() -> bool:
-    """Интерактивная документация API (/docs, /redoc, /openapi.json): по умолчанию есть; ``TI_API_DOCS=0`` — нет."""
+    """Interactive API docs (/docs, /redoc, /openapi.json): on by default; ``TI_API_DOCS=0`` turns them off."""
     return os.environ.get(API_DOCS_ENV, "1").strip().lower() not in ("0", "false", "no", "off")
 
 Scope = Literal["read", "data", "admin"]
 SCOPE_RANK: dict[str, int] = {"read": 0, "data": 1, "admin": 2}
-"""Права по возрастанию: ключ администратора может всё, что ключ данных; оба — всё, что ключ чтения."""
+"""Permissions in ascending order: the admin key can do everything the data key can; both can do all the read key can."""
 
 
 @dataclass(frozen=True)
 class AuthConfig:
-    """Ключи X-API-Key. TI_READ_KEY — только чтение (дашборды); TI_DATA_KEY — данные и
-    /v1/serving/decisions (и чтение); TI_ADMIN_KEY — всё."""
+    """X-API-Key keys. TI_READ_KEY: read only (dashboards); TI_DATA_KEY: data and
+    /v1/serving/decisions (and reads); TI_ADMIN_KEY: everything."""
 
     data_key: str | None = None
     admin_key: str | None = None
     allow_no_auth: bool = False
     read_key: str | None = None
 
-    def __repr__(self) -> str:  # ключи не попадают в логи и трассировки
+    def __repr__(self) -> str:  # keys do not end up in logs or tracebacks
         def mark(k: str | None) -> str | None:
             return "set" if k else None
 
@@ -95,7 +95,7 @@ class AuthConfig:
             )
 
     def scope_of(self, key: str | None) -> Scope | None:
-        """Права ключа. Сравнение постоянного времени (hmac.compare_digest), проверяются все ключи."""
+        """Permissions of a key. Constant-time comparison (hmac.compare_digest); all keys are checked."""
         if not key:
             return None
         given = key.encode()
@@ -111,7 +111,7 @@ class AuthConfig:
         return None
 
     def allows(self, key: str | None, scope: Scope) -> bool | None:
-        """None — ключ неверный (401); False — прав мало (403); True — можно."""
+        """None: wrong key (401); False: insufficient permissions (403); True: allowed."""
         granted = self.scope_of(key)
         if granted is None:
             return None
@@ -119,11 +119,11 @@ class AuthConfig:
 
 
 class TrainingBusy(Exception):
-    """Обучение уже идёт: одновременно — один запуск."""
+    """Training is already running: one run at a time."""
 
 
 ReleaseKey = tuple[Any, str | None, tuple[str, ...]]
-"""(модели выпуска, конфигурация, SERVING-версии истории): сменилось что-то из этого — движок пересобирается."""
+"""(release models, configuration, SERVING history versions): if any of these changes, the engine is rebuilt."""
 
 
 def _release_key(rel: Any, serving: Sequence[str] = ()) -> ReleaseKey:
@@ -131,16 +131,16 @@ def _release_key(rel: Any, serving: Sequence[str] = ()) -> ReleaseKey:
 
 
 class Service:
-    """Один на процесс. Решения идут через ``engine``; promote/rollback/PUT конфигурации
-    вызывают :meth:`reload` — новый движок собирается и подменяет старый без рестарта.
+    """One per process. Decisions go through ``engine``; promote/rollback/PUT of the configuration
+    call :meth:`reload`: a new engine is built and replaces the old one without a restart.
 
-    Модели выпуска не загружены (нет CHAMPION, пакет не загрузился, несовместимая версия) — сервис
-    «не готов»: ``engine`` бросает :class:`NotReady` (решения → 503), остальное работает.
+    If the release models are not loaded (no CHAMPION, the package failed to load, incompatible version), the
+    service is "not ready": ``engine`` raises :class:`NotReady` (decisions → 503), everything else works.
 
-    Состояние, которое может поменять другой экземпляр на том же хранилище (Postgres), живёт в памяти
-    недолго: режим сервиса перечитывается не реже чем раз в :attr:`MODE_TTL_S`, выпуск в реестре
-    сверяется не реже чем раз в :attr:`RELEASE_TTL_S` (сменился — движок пересобирается в фоне;
-    решения до конца пересборки идут на прежнем). Не загрузившийся выпуск пробуется снова не чаще
+    State that another instance on the same storage (Postgres) may change lives in memory only
+    briefly: the service mode is re-read at least once per :attr:`MODE_TTL_S`, the release in the registry
+    is checked at least once per :attr:`RELEASE_TTL_S` (if it changed, the engine is rebuilt in the background;
+    until the rebuild finishes, decisions run on the old one). A release that failed to load is retried at most once per
     :attr:`RETRY_NOT_READY_S`."""
 
     MODE_TTL_S = 15.0
@@ -153,7 +153,7 @@ class Service:
         self._engine: DecisionEngine | None = None
         self._not_ready: NotReady | None = None
         self._loaded_key: ReleaseKey | None = None
-        """Выпуск, который загружен (или пробовали загрузить) — для сверки с реестром."""
+        """The release that is loaded (or that loading was attempted for), for checking against the registry."""
         self._release_checked_at = 0.0
         self._load_attempt_at: float | None = None
         self._bg_reload: threading.Thread | None = None
@@ -163,22 +163,22 @@ class Service:
         self._train_thread: threading.Thread | None = None
         self.training_run_id: str | None = None
         self.storage: Storage = pipeline.storage(settings)
-        """Хранилища процесса (файлы или Postgres по TI_DATABASE_URL); маршруты берут их отсюда."""
+        """The process's stores (files or Postgres via TI_DATABASE_URL); routes take them from here."""
         self._mode_lock = threading.Lock()
         self._mode: ServiceModeState | None = None
         self._mode_at = 0.0
         self.memory = DecisionMemory(self.storage.decisions, limit=DecisionEngine.RECENT_LIMIT)
-        """Недавние решения: общие для всех движков процесса и восстанавливаются из журнала."""
+        """Recent decisions: shared by all engines of the process and restored from the log."""
         self.outcomes = OutcomeLog(paths.events_dir(settings.data_root))
-        """Записанные исходы поручений (идемпотентность POST /v1/serving/payments/{id}/outcome)."""
+        """Recorded payment order outcomes (idempotency of POST /v1/serving/payments/{id}/outcome)."""
         self.watchlist = watchlist_pkg.WatchlistCache(self.storage.watchlist,
                                                       alias=audit_pkg.Pseudonymizer(settings.iban_hash_key))
-        """Действующие записи watchlist для правила watchlist; после записи — ``invalidate()``. Ищет и по
-        псевдониму (записи удалённых субъектов продолжают срабатывать)."""
+        """Active watchlist entries for the watchlist rule; after a write, call ``invalidate()``. Also searches by
+        pseudonym (entries of erased subjects keep firing)."""
         self.after_erase: list[Callable[[], None]] = []
-        """Что сбросить после удаления субъекта (кэши маршрутов: таблица признаков мониторинга)."""
+        """What to reset after a subject is erased (route caches: the monitoring feature table)."""
 
-    # --- готовность и движок --------------------------------------------------
+    # --- readiness and engine --------------------------------------------------
     @property
     def ready(self) -> bool:
         self._maybe_follow_release()
@@ -186,14 +186,14 @@ class Service:
 
     @property
     def not_ready(self) -> NotReady | None:
-        """Почему решения не принимаются (None — принимаются)."""
+        """Why decisions are not being made (None: they are)."""
         if self._engine is None and self._not_ready is None and self._load_attempt_at is None:
             self.reload("first use")
         return None if self._engine is not None else self._not_ready
 
     @property
     def engine(self) -> DecisionEngine:
-        """Движок решений; модели не загружены → :class:`NotReady` (HTTP 503 ``not_ready``)."""
+        """Decision engine; models not loaded → :class:`NotReady` (HTTP 503 ``not_ready``)."""
         if self._engine is None and self._load_attempt_at is None:
             self.reload("first use")
         self._maybe_follow_release()
@@ -218,8 +218,8 @@ class Service:
         self._release_checked_at = time.monotonic()
 
     def _maybe_follow_release(self) -> None:
-        """Выпуск в реестре сменил другой экземпляр (или CLI) → пересборка в фоне; не загружался —
-        повтор не чаще RETRY_NOT_READY_S. Решения не ждут."""
+        """Another instance (or the CLI) changed the release in the registry → rebuild in the background; if it did not
+        load, retry no more often than RETRY_NOT_READY_S. Decisions do not wait."""
         now = time.monotonic()
         if now - self._release_checked_at < self.RELEASE_TTL_S or self._load_attempt_at is None:
             return
@@ -227,7 +227,7 @@ class Service:
         try:
             key = _release_key(registry.active_release(self.storage.registry),
                                pipeline.serving_dataset_ids(self.settings))
-        except Exception:  # noqa: BLE001 - реестр недоступен: работаем на загруженном
+        except Exception:  # noqa: BLE001 - registry unavailable: keep running on the loaded one
             log.exception("registry not read while reconciling the release")
             return
         retry = (self._engine is None and self._not_ready is not None
@@ -255,27 +255,27 @@ class Service:
             log.exception("background engine reload failed")
 
     def wait_reload(self, timeout: float | None = None) -> None:
-        """Дождаться фоновой перезагрузки движка, если она идёт (тесты, остановка)."""
+        """Wait for the background engine reload, if one is running (tests, shutdown)."""
         th = self._bg_reload
         if th is not None:
             th.join(timeout)
 
     def status_view(self) -> dict[str, Any]:
-        """Что принимает решения — для ответов маршрутов (``engine``)."""
+        """What makes the decisions, for route responses (``engine``)."""
         nr = self.not_ready
         if self._engine is None:
             return {"ready": False, "reason": nr.reason if nr else NotReady.NO_RELEASE,
                     "detail": nr.detail if nr else None}
         return {"ready": True, **pipeline.dump(self._engine.status)}
 
-    # --- режим сервиса SHADOW / LIVE ----------------------------------------
+    # --- service mode SHADOW / LIVE ----------------------------------------
     def _current_mode(self) -> DecisionMode:
         return self.mode.mode
 
     @property
     def mode(self) -> ServiceModeState:
-        """Режим сервиса: источник — хранилище состояния; в памяти не дольше MODE_TTL_S (смену на другом
-        экземпляре этот увидит через столько секунд)."""
+        """Service mode: the source is the state store; kept in memory no longer than MODE_TTL_S (a change made on
+        another instance is seen by this one within that many seconds)."""
         now = time.monotonic()
         cached = self._mode
         if cached is not None and now - self._mode_at <= self.MODE_TTL_S:
@@ -288,7 +288,7 @@ class Service:
             return self._mode
 
     def set_mode(self, mode: DecisionMode, *, actor: str, reason: str = "") -> ServiceModeState:
-        """LIVE без выпуска или без загруженных моделей → ModeConflict (HTTP 409)."""
+        """LIVE without a release or without loaded models → ModeConflict (HTTP 409)."""
         nr = self.not_ready
         with self._mode_lock:
             new = pipeline.set_service_mode(self.settings, mode, actor=actor, reason=reason, not_ready=nr)
@@ -300,15 +300,15 @@ class Service:
 
     def start(self) -> None:
         self.auth.validate()
-        self.settings.validate()  # пустой TI_IBAN_HASH_KEY — только с TI_ALLOW_EMPTY_IBAN_KEY=1
+        self.settings.validate()  # an empty TI_IBAN_HASH_KEY only with TI_ALLOW_EMPTY_IBAN_KEY=1
         if not self.settings.iban_hash_key:
             log.warning("TI_IBAN_HASH_KEY is empty (allowed by TI_ALLOW_EMPTY_IBAN_KEY=1): development only")
         self.settings.data_root.mkdir(parents=True, exist_ok=True)
         log.info("data: %s; storage: %s; auth: %s", self.settings.data_root, self.storage.kind,
                  "by keys" if self.auth.enabled else "DISABLED (TI_ALLOW_NO_AUTH=1)")
-        from ti.api import commits  # прерванные commit датасетов (процесс упал в COMMITTING) → FAILED
+        from ti.api import commits  # interrupted dataset commits (process died in COMMITTING) → FAILED
         commits.sweep(self.settings)
-        pipeline.sweep_training_runs(self.settings)  # оборванные запуски обучения (QUEUED/RUNNING) → FAILED
+        pipeline.sweep_training_runs(self.settings)  # interrupted training runs (QUEUED/RUNNING) → FAILED
         self.reload("startup")
         log.info("service mode: %s; decisions %s", self.mode.mode.value,
                  "accepted" if self._engine is not None else f"not accepted ({self._not_ready})")
@@ -324,7 +324,7 @@ class Service:
     def _record_readiness(self) -> None:
         try:
             pipeline.record_readiness(self.settings, None if self._engine is not None else self._not_ready)
-        except Exception:  # noqa: BLE001 - след готовности не мешает работе
+        except Exception:  # noqa: BLE001 - the readiness trace does not interfere with operation
             log.exception("readiness not recorded")
 
     def _load(self) -> tuple[DecisionEngine | None, NotReady | None, ReleaseKey | None]:
@@ -338,12 +338,12 @@ class Service:
             return DecisionEngine.load(self.settings, memory=self.memory), None, key
         except NotReady as exc:
             return None, exc, key
-        except Exception as exc:  # noqa: BLE001 - сервис должен стартовать и без моделей
+        except Exception as exc:  # noqa: BLE001 - the service must start even without models
             log.exception("decision engine not built")
             return None, NotReady(NotReady.LOAD_FAILED, f"{type(exc).__name__}: {exc}"), key
 
     def reload(self, why: str) -> DecisionEngine | None:
-        """Пересобрать движок текущего выпуска. Не собрался → сервис не готов (решения 503), None."""
+        """Rebuild the engine for the current release. If it fails to build → the service is not ready (decisions 503), None."""
         with self._reload_lock:
             engine, exc, key = self._load()
             was_ready = self._engine is not None
@@ -361,11 +361,11 @@ class Service:
         return engine
 
     def after_commit(self, report: ValidationReport) -> None:
-        """Зафиксирована SERVING-версия → движок пересобирается сразу (история новых клиентов, их получатели,
-        устройства и оценки модели 3 — без переобучения и рестарта). Сбой пересборки commit не отменяет:
-        решения идут на прежнем движке, повтор — при сверке выпуска (RELEASE_TTL_S)."""
+        """A SERVING version was committed → the engine is rebuilt immediately (history of new customers, their payees,
+        devices and model 3 scores, without retraining or a restart). A failed rebuild does not undo the commit:
+        decisions run on the previous engine, retried at the release check (RELEASE_TTL_S)."""
         if not report.dataset_id or self._load_attempt_at is None:
-            return  # движок ещё не собирался: соберётся при первом решении уже с новой историей
+            return  # the engine has not been built yet: it will be built at the first decision, already with the new history
         try:
             m = read_dataset_manifest(paths.dataset_dir(report.dataset_id, self.settings.data_root))
             if m.purpose == DatasetPurpose.SERVING:
@@ -374,7 +374,7 @@ class Service:
             log.exception("engine not rebuilt after commit %s", report.dataset_id)
 
     def promote(self, version: str, *, actor: str) -> ReleaseChange:
-        """Выпуск целиком; не грузится → ReleaseNotLoadable, движок прежний."""
+        """The whole release; if it does not load → ReleaseNotLoadable, the engine stays as it was."""
         with self._reload_lock:
             was_ready = self._engine is not None
             change = pipeline.run_promote(version, self.settings, actor=actor, memory=self.memory)
@@ -393,10 +393,10 @@ class Service:
         log.info("rollback %s: release replaced", name.value)
         return change
 
-    # --- аудит и удаление по запросу субъекта ---------------------------------
+    # --- audit and erasure at the subject's request ---------------------------------
     @property
     def audit(self) -> audit_pkg.AuditLog:
-        """Журнал аудита поверх ``storage.audit`` (цепочка хешей)."""
+        """Audit log on top of ``storage.audit`` (hash chain)."""
         return pipeline.audit_log(self.settings)
 
     def _forget_after_erase(self) -> None:
@@ -410,20 +410,20 @@ class Service:
                 log.exception("reset after subject erasure failed")
 
     def erase_subject(self, customer_id: str, *, actor: str, dry_run: bool = False) -> audit_pkg.ErasureReport:
-        """Удалить субъекта у всех владельцев данных; затем память решений и исходов процесса
-        сбрасывается, движок пересобирается — онлайн-хранилище забывает клиента. Во время обучения
-        нельзя (новые таблицы признаков могли бы снова содержать клиента) → TrainingBusy (409).
+        """Erase the subject from all data owners; then the process's memory of decisions and outcomes
+        is reset and the engine is rebuilt, so the online store forgets the customer. Not allowed during
+        training (new feature tables could contain the customer again) → TrainingBusy (409).
 
-        Решения по платежам на время переписывания файлов не останавливаются: новый движок собирается
-        заранее, а под короткой блокировкой решений только дочищается журнал (записи, сделанные за время
-        удаления), сбрасывается память и подменяется движок."""
+        Payment decisions are not stopped while the files are rewritten: the new engine is built
+        in advance, and only under a short decision lock is the log cleaned up (records made while the
+        erasure ran), the memory reset and the engine swapped."""
         if dry_run:
             return pipeline.run_erase(self.settings, customer_id, actor=actor, dry_run=True)
         swapped = False
 
         def finalize(rerun_journal: Callable[[], Any]) -> None:
             nonlocal swapped
-            engine, exc, key = self._load()  # долго (признаки, оценки счетов) — без блокировки решений
+            engine, exc, key = self._load()  # slow (features, account scores), without the decision lock
             with self._reload_lock, self.memory.lock:
                 rerun_journal()
                 self._forget_after_erase()
@@ -440,7 +440,7 @@ class Service:
             try:
                 report = pipeline.run_erase(self.settings, customer_id, actor=actor, dry_run=False, finalize=finalize)
             except BaseException:
-                if not swapped:  # часть данных могла измениться: память и движок не должны помнить клиента
+                if not swapped:  # part of the data may have changed: memory and the engine must not remember the customer
                     with self.memory.lock:
                         self._forget_after_erase()
                     self.reload("erase interrupted")
@@ -450,8 +450,8 @@ class Service:
         return report
 
     def record_outcome(self, payment_id: str, outcome: OutcomeKind, occurred_at: datetime) -> OutcomeResult:
-        """Исход поручения: хранилище событий + онлайн-хранилище текущего движка. Модели не загружены —
-        исход всё равно записывается (в события: актуальный датасет и следующее обучение его увидят)."""
+        """Payment order outcome: event store + the current engine's online store. If models are not loaded,
+        the outcome is still recorded (in events: the current dataset and the next training will see it)."""
         events = paths.events_dir(self.settings.data_root)
         try:
             engine = self.engine
@@ -462,12 +462,12 @@ class Service:
         return engine.record_outcome(payment_id, outcome, occurred_at, events_dir=events, outcomes=self.outcomes)
 
     def add_labels(self, rows: Sequence[LabelRow]) -> None:
-        """Метки → онлайн-хранилище текущего движка (если модели загружены; в хранилище меток они уже есть)."""
+        """Labels → the current engine's online store (if models are loaded; they are already in the label store)."""
         engine = self._engine
         if engine is not None:
             engine.add_labels(rows)
 
-    # --- обучение в фоне -------------------------------------------------
+    # --- background training -------------------------------------------------
     @property
     def training_active(self) -> bool:
         return self._train_thread is not None and self._train_thread.is_alive()
@@ -493,7 +493,7 @@ class Service:
         try:
             pipeline.run_training(dataset_id, self.settings, params=params, run_id=run_id)
             log.info("training %s finished", run_id)
-        except Exception as exc:  # noqa: BLE001 - статус FAILED уже записан в запуск
+        except Exception as exc:  # noqa: BLE001 - status FAILED is already recorded in the run
             log.warning("training %s failed: %s: %s", run_id, type(exc).__name__, exc)
 
     def wait_training(self, timeout: float | None = None) -> None:

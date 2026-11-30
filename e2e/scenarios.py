@@ -7,12 +7,12 @@ Environment:
   E2E_CORE_URL, E2E_GUARD_URL — service addresses;
   E2E_READ_KEY, E2E_DATA_KEY, E2E_ADMIN_KEY — core keys;
   E2E_BANK_KEY, E2E_OPERATOR_KEY — guard keys (bank routes, operator routes);
-  E2E_CORE_PGID — группа процессов ядра (сценарий «ядро остановлено» её гасит: guard в режиме
-                  GUARD_FAIL_MODE=open пропускает новый платёж без проверки, остановленные не трогает);
-  E2E_FIXTURE — путь к control_cases.json образца;
-  E2E_RESULTS — куда записать результаты JSON (необязательно).
+  E2E_CORE_PGID — the core's process group (the "core stopped" scenario kills it: guard in
+                  GUARD_FAIL_MODE=open lets a new payment through unscreened, leaves held ones alone);
+  E2E_FIXTURE — path to the sample's control_cases.json;
+  E2E_RESULTS — where to write the JSON results (optional).
 
-Код выхода: 0 — все сценарии PASS, 1 — есть FAIL.
+Exit code: 0 — all scenarios PASS, 1 — there is a FAIL.
 """
 
 from __future__ import annotations
@@ -49,7 +49,7 @@ RANK = {"ALLOW": 0, "WARN": 1, "CHALLENGE": 2, "COOLING_OFF": 3, "HOLD": 4}
 
 
 class Fail(Exception):
-    """Проверка не прошла: сообщение идёт в таблицу."""
+    """A check failed: the message goes into the table."""
 
 
 # ---------------------------------------------------------------------------
@@ -88,12 +88,12 @@ def http(method: str, url: str, body: Any = None, headers: dict[str, str] | None
 
 
 def bank(method: str, path: str, body: Any = None) -> Resp:
-    """guard, маршруты банка (/v1/payments*), ключ банка."""
+    """guard, bank routes (/v1/payments*), bank key."""
     return http(method, GUARD + path, body, {"X-API-Key": BANK_KEY})
 
 
 def operator(method: str, path: str, body: Any = None) -> Resp:
-    """guard, маршруты оператора (/v1/cases*, /v1/payments/unscreened), ключ оператора и X-Operator."""
+    """guard, operator routes (/v1/cases*, /v1/payments/unscreened), operator key and X-Operator."""
     return http(method, GUARD + path, body, {"X-API-Key": OPERATOR_KEY, "X-Operator": OPERATOR})
 
 
@@ -119,7 +119,7 @@ def expect(cond: bool, msg: str) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Запросы платежей
+# Payment requests
 # ---------------------------------------------------------------------------
 
 
@@ -137,8 +137,9 @@ def maria_template() -> dict[str, Any]:
 
 
 def request(base: dict[str, Any], payment_id: str, **over: Any) -> dict[str, Any]:
-    """Копия запроса с новым payment_id и временем «сейчас» (паузы guard считаются от текущего времени,
-    иначе пауза по запросу из образца могла бы уже истечь). Сессия — с тем же сдвигом входа."""
+    """Copy of the request with a new payment_id and the time set to "now" (guard pauses are counted
+    from the current time, otherwise a pause on a sample request could already have expired). The
+    session gets the same login shift."""
     req = copy.deepcopy(base)
     session_over = over.pop("session", {})
     now = datetime.now(timezone.utc).replace(microsecond=0)
@@ -203,14 +204,14 @@ def resolve(case_id: str, decision: str, comment: str) -> dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
-# Сценарии
+# Scenarios
 # ---------------------------------------------------------------------------
 
 STATE: dict[str, Any] = {}
 
 
 def s_honest() -> str:
-    """Честный платёж привычному получателю: Деспина, 55 EUR аптеке из своей истории, своё устройство."""
+    """Honest payment to a familiar payee: Despina, 55 EUR to a pharmacy from her own history, own device."""
     req = request(maria_template(), pid("honest"), amount=55.0,
                   creditor_iban="CY31002001280000000000000110", creditor_name="Pharmacy Kyriakou",
                   payment_type="SEPA_CT", device_id="dev_maria",
@@ -226,8 +227,8 @@ def s_honest() -> str:
 
 
 def alarming_answers(v: dict[str, Any]) -> list[dict[str, Any]]:
-    """Ответы на вопросы платежа: тревожный вариант, где он есть (по конфигурации решений ядра —
-    клиенту пометка не видна), иначе первый. Ответы только повышают решение."""
+    """Answers to the payment's questions: the alarming option where there is one (per the core's
+    decision config — the customer does not see the flag), otherwise the first. Answers only raise the decision."""
     cfg = ok(core("GET", "/v1/settings/decision-config", READ_KEY), "GET /v1/settings/decision-config")
     ch = cfg.get("challenge") or {}
     show = v.get("show") or {}
@@ -242,11 +243,11 @@ def alarming_answers(v: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def s_maria() -> str:
-    """Контрольный случай Деспины → остановлен (любое останавливающее действие) → по фактическому
-    состоянию до HOLD → оператор fraud_confirmed → метка и watchlist в ядре.
+    """Despina's control case → stopped (any stopping action) → driven to HOLD from its actual
+    state → operator fraud_confirmed → label and watchlist in the core.
 
-    CHALLENGE — тревожные ответы (повышают до HOLD, кейс ALARMING_ANSWER); COOLING_OFF — «ускорить»
-    (кейс REVIEW_REQUEST) → оператор hold; HOLD — «ускорить» отклоняется (409), кейс уже в очереди."""
+    CHALLENGE — alarming answers (raise to HOLD, case ALARMING_ANSWER); COOLING_OFF — "expedite"
+    (case REVIEW_REQUEST) → operator hold; HOLD — "expedite" is rejected (409), the case is already queued."""
     req = request(maria_template(), pid("maria"))
     STATE["maria_req"] = req
     p = req["payment_id"]
@@ -258,7 +259,7 @@ def s_maria() -> str:
         expect(v.get("passes") is False, f"{when}: stopped payment goes through: {short(v)}")
 
     stopped(v, "after decision")
-    for _ in range(4):  # CHALLENGE → HOLD или COOLING_OFF → HOLD; больше шагов не бывает
+    for _ in range(4):  # CHALLENGE → HOLD or COOLING_OFF → HOLD; there are never more steps
         act = v.get("applied_action")
         if act == "HOLD":
             break
@@ -299,14 +300,14 @@ def s_maria() -> str:
     notes.append(f"fraud_confirmed ({fraud_case}) → {v.get('status')}, label=FRAUD")
     STATE["fraud_case"] = fraud_case
 
-    # Ядро: запись watchlist по этому кейсу
+    # Core: the watchlist entry for this case
     wl = ok(core("GET", "/v1/serving/watchlist", READ_KEY), "GET /v1/serving/watchlist")
     entries = [e for e in wl.get("items") or [] if e.get("case_id") == fraud_case and e.get("active", True)]
     expect(bool(entries), f"watchlist has no active entry for case {fraud_case}: "
                           f"{[(e.get('case_id'), e.get('subject_type')) for e in wl.get('items') or []]}")
     notes.append(f"watchlist {entries[0].get('entry_id')} ({entries[0].get('subject_type')})")
 
-    # Ядро: аудит и цепочка
+    # Core: audit and chain
     actions: dict[str, int] = {}
     cursor = None
     for _ in range(100):
@@ -326,7 +327,7 @@ def s_maria() -> str:
 
 
 def s_watchlist_repeat() -> str:
-    """Тот же получатель, другой клиент (Андреас, своё устройство, без сигналов сессии) → HOLD по watchlist."""
+    """Same payee, different customer (Andreas, own device, no session signals) → HOLD by watchlist."""
     base = STATE.get("maria_req") or request(maria_template(), "x")
     req = request(base, pid("wl_repeat"), customer_id="cust_andreas", debtor_account_id="acc_andreas_biz",
                   amount=2000.0, payment_type="SEPA_CT", device_id="dev_andreas",
@@ -341,7 +342,7 @@ def s_watchlist_repeat() -> str:
 
 
 def s_shadow() -> str:
-    """SHADOW: тот же рискованный платёж → decision высокий, applied_action ALLOW, проходит, без состояния."""
+    """SHADOW: the same risky payment → high decision, applied_action ALLOW, goes through, no state."""
     r = core("PUT", "/v1/settings/mode", ADMIN_KEY, {"mode": "SHADOW", "reason": "e2e: shadow"})
     ok(r, "PUT /v1/settings/mode SHADOW")
     m = ok(core("GET", "/v1/settings/mode", READ_KEY), "GET /v1/settings/mode")
@@ -360,14 +361,14 @@ def s_shadow() -> str:
     rec = ok(core("GET", "/v1/serving/decisions", READ_KEY, params={"payment_id": req["payment_id"]}), "GET /v1/serving/decisions")
     items = rec.get("items") or []
     expect(bool(items), "core journal has no decision for the SHADOW payment")
-    d = items[0].get("decision") or {}  # запись журнала: решение — во вложенном decision
+    d = items[0].get("decision") or {}  # journal entry: the decision is in the nested decision
     expect(d.get("mode") == "SHADOW" and d.get("applied_action") == "ALLOW",
            f"core journal: mode={d.get('mode')} applied={d.get('applied_action')}")
     return f"{note}; journal: mode=SHADOW applied=ALLOW"
 
 
 def s_reads() -> str:
-    """Маршруты чтения ядра ключом чтения."""
+    """Core read routes with the read key."""
     out = []
     d = ok(core("GET", "/v1/serving/decisions", READ_KEY, params={"limit": 50}), "GET /v1/serving/decisions")
     expect(len(d.get("items") or []) > 0, "GET /v1/serving/decisions: empty")
@@ -384,14 +385,14 @@ DOWN_STATES = ("core_unavailable", "core_not_ready", "core_timeout")
 
 
 def s_core_down() -> str:
-    """Ядро остановлено → guard (GUARD_FAIL_MODE=open) не останавливает банк: новый платёж проходит без
-    проверки (PASSED_UNSCREENED), счётчик в /healthz guard растёт, оператор видит его
-    в списке «пропущено без проверки», кейса нет. Ранее остановленный платёж при остановленном ядре
-    не проходит: ответы — 503, подтверждение — 409, состояние и сроки прежние."""
+    """Core stopped → guard (GUARD_FAIL_MODE=open) does not block the bank: a new payment goes through
+    unscreened (PASSED_UNSCREENED), the counter in guard's /healthz grows, the operator sees it
+    in the "passed unscreened" list, no case. A previously held payment does not go through while
+    the core is down: answers — 503, confirmation — 409, state and deadlines unchanged."""
     expect(CORE_PGID > 0, "E2E_CORE_PGID not set: no way to stop core")
     notes: list[str] = []
 
-    # Остановленный платёж — пока ядро живо (предыдущий сценарий оставил SHADOW)
+    # The held payment — while the core is alive (the previous scenario left SHADOW on)
     ok(core("PUT", "/v1/settings/mode", ADMIN_KEY, {"mode": "LIVE", "reason": "e2e: back to LIVE"}),
        "PUT /v1/settings/mode LIVE")
     stopped_req = request(maria_template(), pid("core_down_stopped"))
@@ -410,13 +411,13 @@ def s_core_down() -> str:
     while time.time() < deadline:
         try:
             urllib.request.urlopen(CORE + "/healthz", timeout=1)
-        except Exception:  # noqa: BLE001 — любое отсутствие ответа = ядро лежит
+        except Exception:  # noqa: BLE001 — any missing answer = core is down
             break
         time.sleep(0.3)
     else:
         raise Fail("core did not stop within 20 s")
 
-    # Новый платёж: проходит без проверки
+    # New payment: goes through unscreened
     req = request(maria_template(), pid("core_down"), amount=55.0,
                   creditor_iban="CY31002001280000000000000110", creditor_name="Pharmacy Kyriakou",
                   payment_type="SEPA_CT", device_id="dev_maria",
@@ -443,7 +444,7 @@ def s_core_down() -> str:
     notes.append(f"healthz: unscreened {n0}→{hz.get('unscreened_since_start')}, core_link={hz['core_link']['state']}; "
                  f"in the operator list, no outcome sent to core, no case")
 
-    # Ранее остановленный платёж: не проходит
+    # Previously held payment: does not go through
     if sv.get("can_answer"):
         qs = (sv.get("show") or {}).get("questions") or []
         answers = [{"question_id": q["question_id"], "value": q["options"][0],
@@ -467,7 +468,7 @@ SCENARIOS: list[tuple[str, Callable[[], str]]] = [
     ("another customer → same recipient (watchlist)", s_watchlist_repeat),
     ("SHADOW: risky payment goes through", s_shadow),
     ("reads: decisions, timeseries, settings", s_reads),
-    ("core stopped", s_core_down),  # последним: дальше ядра нет
+    ("core stopped", s_core_down),  # last: the core is gone after this
 ]
 
 
@@ -479,7 +480,7 @@ def main() -> int:
             detail, status = fn(), "PASS"
         except Fail as e:
             detail, status = str(e), "FAIL"
-        except Exception as e:  # noqa: BLE001 — неожиданная ошибка сценария тоже FAIL
+        except Exception as e:  # noqa: BLE001 — an unexpected scenario error is also a FAIL
             detail, status = f"{type(e).__name__}: {e}", "FAIL"
             traceback.print_exc(file=sys.stderr)
         results.append({"scenario": name, "status": status, "detail": detail, "seconds": f"{time.time() - t0:.1f}"})

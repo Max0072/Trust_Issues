@@ -1,4 +1,4 @@
-"""Инфраструктура мира: время, генераторы случайных чисел, контрагенты, буфер операций."""
+"""World infrastructure: time, random number generators, counterparties, the operations buffer."""
 
 from __future__ import annotations
 
@@ -29,17 +29,17 @@ CH = {n: i for i, n in enumerate(CHANNELS)}
 VO = {n: i for i, n in enumerate(VOPS)}
 SC = {n: i for i, n in enumerate(SCHEMES)}
 
-# Режим получателя (как появился в справочнике клиента).
+# Payee mode (how the payee appeared in the customer's payee list).
 PAYEE_ESTABLISHED, PAYEE_NEW_HONEST, PAYEE_NEW_IN_SESSION, PAYEE_NEW_EARLIER = 0, 1, 2, 3
 
 
 def stream(seed: int, name: str) -> np.random.Generator:
-    """Независимый поток случайных чисел на компонент: правка одного не сдвигает другие."""
+    """An independent random number stream per component: changing one does not shift the others."""
     return np.random.default_rng([seed, zlib.crc32(name.encode())])
 
 
 def hour_times(rng: np.random.Generator, day_start: np.ndarray, lo: float, hi: float) -> np.ndarray:
-    """Момент внутри дня: час ~ нормаль в [lo, hi), минуты и секунды равномерно."""
+    """A moment within the day: hour ~ normal in [lo, hi), minutes and seconds uniform."""
     n = len(day_start)
     mid, sd = (lo + hi) / 2, max(1.0, (hi - lo) / 4)
     h = np.clip(rng.normal(mid, sd, n), lo, hi - 1e-3)
@@ -58,7 +58,7 @@ class Bank:
 
 
 class Parties:
-    """Контрагенты: внешние (люди, компании, учреждения) и счета BoC."""
+    """Counterparties: external ones (people, companies, institutions) and BoC accounts."""
 
     def __init__(self, params: WorldParams, seed: int) -> None:
         self.banks: list[Bank] = []
@@ -70,7 +70,7 @@ class Parties:
         self.euro = set(params.refdata.euro_countries)
         self.sepa = set(params.refdata.sepa_countries)
         rng = stream(seed, "iban-serials")
-        # Счётчик номеров по банку: биекция i → i·k mod 10^m даёт уникальные «случайные» номера.
+        # Per-bank number counter: the bijection i → i·k mod 10^m gives unique "random" numbers.
         self._serial = {i: int(rng.integers(10_000, 1_000_000)) for i in range(len(self.banks))}
         self._mult = 7_919_311
         self.name: list[str] = []
@@ -105,7 +105,7 @@ class Parties:
         return np.arange(start, len(self.name), dtype=np.int64)
 
     def add_same_name(self, src_party: int, bank: int, name: str, kind: str) -> int:
-        """Новый IBAN под тем же (или похожим) именем: подмена реквизитов или честная смена банка."""
+        """A new IBAN under the same (or a similar) name: swapped payment details or an honest change of bank."""
         return int(self.add([name], [bank], self.name_type[src_party], kind)[0])
 
     def country(self, p: int) -> str:
@@ -115,7 +115,7 @@ class Parties:
         return self.banks[self.bank[p]].type
 
 
-# Колонки буфера операций и значения по умолчанию.
+# Operations buffer columns and their default values.
 OP_DEFAULTS: dict[str, Any] = {
     "t": 0, "src": -1, "dst": -1, "src_party": -1, "dst_party": -1,
     "amount": np.nan, "share": np.nan, "cap": np.nan, "flex": False, "flex_u": 0.9, "min_amt": 1.0,
@@ -148,7 +148,7 @@ def proc_id(name: str) -> int:
 
 @dataclass
 class Ops:
-    """Буфер операций: каждая операция — перевод src → dst (счёт BoC или внешний контрагент)."""
+    """Operations buffer: every operation is a transfer src → dst (a BoC account or an external counterparty)."""
 
     chunks: list[dict[str, np.ndarray]] = field(default_factory=list)
     remits: list[str] = field(default_factory=list)
@@ -202,7 +202,7 @@ def pick(rng: np.random.Generator, options: dict[str, float], n: int) -> np.ndar
 
 
 def random_ids(rng: np.random.Generator, prefix: str, n: int, taken: set[str] | None = None) -> list[str]:
-    """Случайные уникальные идентификаторы: в них нет ни порядка, ни метки."""
+    """Random unique identifiers: they carry neither order nor label."""
     out: list[str] = []
     seen = set() if taken is None else taken
     while len(out) < n:

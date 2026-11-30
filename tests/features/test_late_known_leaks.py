@@ -1,7 +1,7 @@
-"""Две возможные утечки из отчёта features (раздел «Что осталось»), воспроизведённые на копии образца.
+"""Two possible leaks from the features report (section "What remains"), reproduced on a copy of the sample.
 
-Проверка — та же, что у счётчика point_in_time_violations: строка таблицы на момент t должна
-совпасть с пересчётом по данным, отфильтрованным ``filter_known(t)`` (так строится онлайн-хранилище).
+The check is the same as for the point_in_time_violations counter: a table row at time t must
+match a recomputation on data filtered by ``filter_known(t)`` (this is how the online store is built).
 """
 
 from __future__ import annotations
@@ -21,7 +21,7 @@ from .conftest import ts
 
 
 def _violations(ds: Path, subject: SubjectType, as_of: datetime, key: str, subject_id: str) -> int:
-    """Нарушения point-in-time для одной строки таблицы на момент as_of."""
+    """Point-in-time violations for one table row at time as_of."""
     df, *_ = compute_table(ds, subject, as_of=as_of, with_labels=False)
     rows = df[(df[key] == subject_id) & (pd.to_datetime(df["as_of"], utc=True) == pd.Timestamp(as_of))]
     assert len(rows) == 1
@@ -36,7 +36,7 @@ def _violations(ds: Path, subject: SubjectType, as_of: datetime, key: str, subje
 
 
 def _late_transaction(df: pd.DataFrame) -> pd.DataFrame:
-    """Проводка Марии от 2026-10-20, о которой узнали только 2026-11-20 (между tx_0008 и tx_0009)."""
+    """Maria's transaction of 2026-10-20 that became known only on 2026-11-20 (between tx_0008 and tx_0009)."""
     row = df[df.transaction_id == "tx_0008"].iloc[0].copy()
     row["transaction_id"] = "tx_late"
     row["event_time"] = ts("2026-10-20 11:00")
@@ -45,9 +45,9 @@ def _late_transaction(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def test_dormant_then_active_ignores_transactions_known_later(dataset_copy: Callable[..., Path]) -> None:
-    """Снимок счёта Марии на 2026-11-01: первая проводка окна 48 ч — tx_0009 (31.10). Предыдущая
-    видимая — tx_0008 (06.10, 24,9 дня), а не tx_late (20.10), о которой на 01.11 ещё не знали.
-    До исправления txl брал lag по всем проводкам: 10,9 дня вместо 24,9, нарушение point-in-time."""
+    """Snapshot of Maria's account on 2026-11-01: the first transaction in the 48 h window is tx_0009 (31.10). The
+    previous visible one is tx_0008 (06.10, 24.9 days), not tx_late (20.10), which was not yet known on 01.11.
+    Before the fix, txl took the lag over all transactions: 10.9 days instead of 24.9, a point-in-time violation."""
     ds = dataset_copy({"transactions": _late_transaction})
     t = datetime(2026, 11, 1, tzinfo=timezone.utc)
     df, *_ = compute_table(ds, SubjectType.ACCOUNT, as_of=t, with_labels=False)
@@ -57,7 +57,7 @@ def test_dormant_then_active_ignores_transactions_known_later(dataset_copy: Call
 
 
 def _payment_linked_late(df: pd.DataFrame) -> pd.DataFrame:
-    """Поручение Марии pmt_0034 ссылается на проводку tx_0010 (03.11 11:00), но стало известно 10.11."""
+    """Maria's payment order pmt_0034 refers to transaction tx_0010 (03.11 11:00), but became known on 10.11."""
     df = df.copy()
     i = df.index[df.payment_id == "pmt_0034"][0]
     df.loc[i, "transaction_id"] = "tx_0010"
@@ -66,9 +66,9 @@ def _payment_linked_late(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def test_linked_transaction_counts_until_payment_is_known(dataset_copy: Callable[..., Path]) -> None:
-    """Снимок счёта Марии на 03.11 12:00: поручения ещё не знают, поэтому проводка tx_0010 —
-    единственный исходящий перевод за 24 ч (cash_withdrawal_share = 0, а не NaN). До исправления
-    проводку исключали как связанную с поручением, которого на этот момент ещё не видно."""
+    """Snapshot of Maria's account on 03.11 12:00: the payment order is not known yet, so transaction tx_0010 is
+    the only outgoing transfer in 24 h (cash_withdrawal_share = 0, not NaN). Before the fix the
+    transaction was excluded as linked to a payment order that is not yet visible at that time."""
     ds = dataset_copy({"payments": _payment_linked_late})
     t = datetime(2026, 11, 3, 12, tzinfo=timezone.utc)
     df, *_ = compute_table(ds, SubjectType.ACCOUNT, as_of=t, with_labels=False)
@@ -77,9 +77,9 @@ def test_linked_transaction_counts_until_payment_is_known(dataset_copy: Callable
 
 
 def test_linked_pair_is_counted_once(dataset_copy: Callable[..., Path]) -> None:
-    """Пара «поручение — проводка» в истории одна: представляет её та сторона, о которой узнали
-    раньше (здесь проводка). Правило не зависит от момента признака, поэтому пересчёт на
-    filter_known(t) даёт ту же строку при любом t."""
+    """A "payment order — transaction" pair appears once in the history: it is represented by the side that
+    became known first (here the transaction). The rule does not depend on the feature time, so recomputing
+    on filter_known(t) gives the same row for any t."""
     ds = dataset_copy({"payments": _payment_linked_late})
     tables, _ = load_entities(ds)
     con = connect()

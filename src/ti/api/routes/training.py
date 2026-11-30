@@ -1,4 +1,4 @@
-"""Обучение: запуск в фоне, список запусков и статус запуска с ходом (шаг, итерации CatBoost, ETA)."""
+"""Training: start a run in the background, list runs, and get run status with progress (step, CatBoost iterations, ETA)."""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ router = APIRouter(tags=["training-runs"])
 
 class TrainingRunRequest(BaseModel):
     dataset_id: str | None = None
-    """None — актуальный датасет (все версии + метки)."""
+    """None means the current dataset (all versions + labels)."""
     params: TrainingParams | None = None
 
 
@@ -35,7 +35,7 @@ def list_training_runs(
     cursor: Annotated[str | None, Query(pattern=r"^\d{1,9}$")] = None,
     limit: Annotated[int, Query(ge=1, le=MAX_PAGE_LIMIT)] = DEFAULT_PAGE_LIMIT,
 ) -> dict[str, Any]:
-    """Запуски обучения, новые сверху; ``next_cursor`` — следующая страница."""
+    """Training runs, newest first; ``next_cursor`` is the next page."""
     page = pipeline.list_training_runs(svc.settings, cursor=cursor, limit=limit)
     return {"items": dump(page.items), "next_cursor": page.next_cursor}
 

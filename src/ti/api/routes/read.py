@@ -1,6 +1,6 @@
-"""Чтение для дашборда и экрана оператора (ключ чтения и выше). Открытых IBAN в ответах нет:
-запросы журнала — с хешем IBAN (старые записи с открытым IBAN хешируются при выдаче), граф счёта —
-по хешам IBAN и account_id."""
+"""Reads for the dashboard and the operator screen (read key or higher). Responses contain no plain IBANs:
+journal requests carry the IBAN hash (old records with a plain IBAN are hashed on output), the account graph
+uses IBAN hashes and account_id."""
 
 from __future__ import annotations
 
@@ -37,7 +37,7 @@ ACCOUNT_ID = re.compile(r"^[A-Za-z0-9_.:\-]{1,128}$")
 DECISION_ID = re.compile(r"^[A-Za-z0-9_.:\-]{1,128}$")
 FRAUD_LABELS = {"FRAUD", "PROBABLE_FRAUD"}
 MAX_SCAN = 200_000
-"""Предел записей журнала, которые читает /v1/monitoring/timeseries за один запрос."""
+"""Maximum number of journal records that /v1/monitoring/timeseries reads per request."""
 
 
 def _aware(t: datetime | None) -> datetime | None:
@@ -54,7 +54,7 @@ def record_view(rec: DecisionRecord, key: bytes, *, include_features: bool = Fal
 
 
 # ---------------------------------------------------------------------------
-# Журнал решений
+# Decision journal
 # ---------------------------------------------------------------------------
 
 
@@ -76,8 +76,8 @@ def list_decisions(
     cursor: str | None = None,
     limit: Limit = DEFAULT_PAGE_LIMIT,
 ) -> dict[str, Any]:
-    """Записи журнала по фильтрам (через И), по умолчанию новые сначала; ``next_cursor`` — следующая страница.
-    Векторы признаков — только с ``include_features=true``."""
+    """Journal records matching the filters (combined with AND), newest first by default; ``next_cursor`` is the next page.
+    Feature vectors are included only with ``include_features=true``."""
     q = DecisionLogQuery(since=_aware(since), until=_aware(until), event_type=event_type, decision=decision,
                          applied_action=applied_action, mode=mode, customer_id=customer_id, payment_id=payment_id,
                          segment=segment, degraded=degraded, descending=descending)
@@ -89,7 +89,7 @@ def list_decisions(
 
 @router.get("/v1/serving/decisions/{decision_id}", tags=["serving-decisions"])
 def get_decision(decision_id: str, svc: ReadSvc, include_features: bool = True) -> dict[str, Any]:
-    """Последняя запись решения (с ответами клиента, если они были)."""
+    """Latest record of the decision (with the customer's answers, if any)."""
     check_id(decision_id, DECISION_ID, "decision_id")
     rec = svc.storage.decisions.get(decision_id)
     if rec is None:
@@ -98,7 +98,7 @@ def get_decision(decision_id: str, svc: ReadSvc, include_features: bool = True) 
 
 
 # ---------------------------------------------------------------------------
-# Алерты по дропам
+# Mule alerts
 # ---------------------------------------------------------------------------
 
 
@@ -113,7 +113,7 @@ def list_mule_alerts(
     cursor: Annotated[str | None, Query(pattern=r"^\d{1,9}$")] = None,
     limit: Limit = DEFAULT_PAGE_LIMIT,
 ) -> dict[str, Any]:
-    """Алерты новые сначала. Статус учитывает метки после алерта (NOT_MULE → DISMISSED, MULE → CONFIRMED)."""
+    """Alerts, newest first. The status takes labels after the alert into account (NOT_MULE → DISMISSED, MULE → CONFIRMED)."""
     alerts = pipeline.effective_alerts(mule.read_alerts(paths.mule_alerts_path(svc.settings.data_root)),
                                        pipeline.all_labels(svc.settings))
     s, u = _aware(since), _aware(until)
@@ -130,7 +130,7 @@ def list_mule_alerts(
 
 
 # ---------------------------------------------------------------------------
-# Граф счёта
+# Account graph
 # ---------------------------------------------------------------------------
 
 
@@ -165,7 +165,7 @@ def _iso(v: Any) -> str | None:
 
 def _edges(df: pd.DataFrame, key: str, amount: str, time: str, account_of: dict[str, str],
            limit: int, extra: Iterable[str] = ()) -> list[dict[str, Any]]:
-    """Сгруппировать связи по контрагенту: число, сумма EUR, первая и последняя дата; топ по сумме."""
+    """Group links by counterparty: count, EUR amount, first and last date; top by amount."""
     if df.empty:
         return []
     df = df[df[key].notna()]
@@ -192,12 +192,12 @@ def account_graph(
     until: datetime | None = None,
     limit: Annotated[int, Query(ge=1, le=500)] = 50,
 ) -> dict[str, Any]:
-    """Связи счёта по актуальному датасету: отправители (входящие проводки и поручения клиентов BoC
-    на его IBAN), получатели (исходящие), общие устройства владельца с другими клиентами.
-    Контрагенты — хеш IBAN (и account_id, если это счёт BoC); в каждом списке не больше ``limit``
-    связей с наибольшей суммой."""
+    """Links of the account in the current dataset: senders (incoming postings and BoC customer orders
+    to its IBAN), recipients (outgoing), devices the owner shares with other customers.
+    Counterparties are given as an IBAN hash (plus account_id if it is a BoC account); each list holds at most ``limit``
+    links with the largest amounts."""
     check_id(account_id, ACCOUNT_ID, "account_id")
-    ds = pipeline.serving_dataset_id(svc.settings)  # история движка решений: SERVING
+    ds = pipeline.serving_dataset_id(svc.settings)  # decision engine history: SERVING
     if ds is None:
         raise ApiError(404, "not_found", "engine history is empty: no SERVING dataset versions")
     ds_dir = paths.dataset_dir(ds, svc.settings.data_root)
@@ -249,7 +249,7 @@ def account_graph(
 
 
 # ---------------------------------------------------------------------------
-# Отчёт модели
+# Model report
 # ---------------------------------------------------------------------------
 
 
@@ -263,7 +263,7 @@ def model_report(version: str, svc: ReadSvc) -> dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
-# Временные ряды
+# Time series
 # ---------------------------------------------------------------------------
 
 
@@ -282,12 +282,12 @@ def timeseries(
     mode: DecisionMode | None = None,
     segment: str | None = None,
 ) -> dict[str, Any]:
-    """Решения по действиям, спасённые евро и трение по дням или часам (UTC). По умолчанию — 30 дней.
+    """Decisions by action, euros saved and friction per day or per hour (UTC). Default: 30 days.
 
-    Решение берётся в последнем состоянии (с ответами клиента). ``stopped`` — applied_action не ниже
-    CHALLENGE; ``saved_eur`` — сумма остановленных платежей с меткой FRAUD/PROBABLE_FRAUD;
-    ``would_save_eur`` — то же по ``decision`` (что решил сервис, в том числе в SHADOW);
-    ``friction_rate`` — доля остановленных среди платежей без метки мошенничества.
+    The decision is taken in its latest state (with the customer's answers). ``stopped``: applied_action at least
+    CHALLENGE; ``saved_eur``: total of stopped payments labelled FRAUD/PROBABLE_FRAUD;
+    ``would_save_eur``: the same by ``decision`` (what the service decided, including in SHADOW);
+    ``friction_rate``: share of stopped payments among payments without a fraud label.
     """
     u = _aware(until) or datetime.now(timezone.utc)
     s = _aware(since) or (u - timedelta(days=30))
@@ -302,7 +302,7 @@ def timeseries(
         for r in page.items:
             prev = latest.get(r.decision_id)
             if prev is None or r.created_at >= prev.created_at:
-                # время решения — первая запись; состояние — последняя
+                # decision time is the first record; state is the last one
                 latest[r.decision_id] = r if prev is None else r.model_copy(update={"created_at": prev.created_at})
         scanned += len(page.items)
         if page.next_cursor is None or scanned >= MAX_SCAN:

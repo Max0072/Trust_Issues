@@ -1,10 +1,10 @@
-"""Два независимых контура данных: TRAINING (обучение, пороги, мониторинг, автопереобучение) и SERVING
-(только история движка решений). Контуры друг друга не видят; одинаковые id в них допустимы.
+"""Two independent data scopes: TRAINING (training, thresholds, monitoring, automatic retraining) and SERVING
+(only the decision engine's history). The scopes do not see each other; the same ids in both are allowed.
 
-Образец (tests/fixtures/data): ds_0001 — старый манифест без ``purpose`` (= TRAINING), ds_0002 — те же
-данные как SERVING. Отдельная загрузка — клиент Андреас из образца под новыми идентификаторами
-(``*_srv``): его история (получатели, устройства, платежи) не входит в обучение, а движок после commit
-её видит без переобучения и перезапуска.
+Fixture (tests/fixtures/data): ds_0001 is an old manifest without ``purpose`` (= TRAINING), ds_0002 is the same
+data as SERVING. A separate upload holds the fixture customer Andreas under new identifiers
+(``*_srv``): his history (payees, devices, payments) is not used for training, while the engine sees it after
+commit without retraining or a restart.
 """
 
 from __future__ import annotations
@@ -57,7 +57,7 @@ def _rename(table: pa.Table) -> pa.Table:
 
 
 def persona_upload(dst: Path, *, with_control_case: bool = False) -> Path:
-    """Папка загрузки: все строки клиента ``PERSONA`` под новыми id, метки пустые (назначение — при commit)."""
+    """Upload folder: all rows of customer ``PERSONA`` under new ids, labels empty (purpose is set at commit)."""
     dst.mkdir(parents=True, exist_ok=True)
     t = {e: pq.read_table(UPLOAD / f"{e}.parquet") for e in
          ("customers", "accounts", "devices", "sessions", "payees", "transactions", "payments", "labels")}
@@ -109,7 +109,7 @@ def released(tmp_path: Path) -> Settings:
 
 @pytest.fixture
 def stand(tmp_path: Path) -> Settings:
-    """Как стенд до выкладки: только ds_0001 со старым манифестом (без purpose) и выпущенные модели."""
+    """Like the stand before the rollout: only ds_0001 with the old manifest (no purpose) and released models."""
     return _settings(tmp_path, drop=("ds_0002",))
 
 
@@ -124,7 +124,7 @@ def c(released: Settings) -> Iterator[TestClient]:
 
 
 def _commit(c: TestClient, src: Path, purpose: str) -> dict:
-    """Загрузка ``src`` в контур ``purpose`` через HTTP; ответ commit + upload_id."""
+    """Upload ``src`` into scope ``purpose`` over HTTP; returns the commit response + upload_id."""
     up = upload_files(c, src, purpose=purpose)
     return {"upload_id": up, **commit_upload(c, up, purpose=purpose)}
 
@@ -149,7 +149,7 @@ def _ft_rows(s: Settings, dataset_id: str | None) -> dict[SubjectType, int]:
 
 
 def test_training_customer_unknown_to_engine(c: TestClient, tmp_path: Path) -> None:
-    """Клиент только из TRAINING-версии для движка решений неизвестен; обучение его видит."""
+    """A customer only present in a TRAINING version is unknown to the decision engine; training sees them."""
     s = c.app.state.service.settings
     serving_before = pipeline.serving_dataset_id(s)
     res = _commit(c, persona_upload(tmp_path / "trn"), "TRAINING")
@@ -157,7 +157,7 @@ def test_training_customer_unknown_to_engine(c: TestClient, tmp_path: Path) -> N
     assert c.get(f"/v1/training/datasets/{res['upload_id']}", headers=DATA).json()["purpose"] == "TRAINING"
 
     assert _rows(s, pipeline.current_dataset_id(s))["customers"] == _rows(s, "ds_0001")["customers"] + 1
-    assert pipeline.serving_dataset_id(s) == serving_before  # история движка не изменилась
+    assert pipeline.serving_dataset_id(s) == serving_before  # the engine's history did not change
     assert c.app.state.service.engine.status.serving_datasets == ["ds_0002"]
     snap = _snapshot(c, persona_request("p_trn"))
     assert "customer" in snap.missing and snap.features["payee_is_new"] == 1
@@ -165,35 +165,35 @@ def test_training_customer_unknown_to_engine(c: TestClient, tmp_path: Path) -> N
 
 
 def test_same_ids_in_both_contours_do_not_conflict(c: TestClient, tmp_path: Path) -> None:
-    """Одинаковые customer_id/account_id в TRAINING и SERVING допустимы; движок видит только SERVING,
-    обучение — только TRAINING; повторная загрузка внутри контура — обновление, не ошибка."""
+    """The same customer_id/account_id in TRAINING and SERVING are allowed; the engine sees only SERVING,
+    training only TRAINING; a repeated upload within a scope is an update, not an error."""
     s = c.app.state.service.settings
     svc = c.app.state.service
     train_before, serve_before = pipeline.current_dataset_id(s), pipeline.serving_dataset_id(s)
     root = paths.datasets_root(s.data_root)
     assert [m.dataset_id for m in datasets.base_datasets(root, [DatasetPurpose.TRAINING])] == ["ds_0001"]
     assert [m.dataset_id for m in datasets.base_datasets(root, [DatasetPurpose.SERVING])] == ["ds_0002"]
-    assert train_before != serve_before  # образец: те же id в обоих контурах, сборки раздельные
+    assert train_before != serve_before  # fixture: the same ids in both scopes, separate builds
     ft_before = _ft_rows(s, train_before)
     src = persona_upload(tmp_path / "p")
 
     srv = _commit(c, src, "SERVING")
     assert srv["status"] == "COMMITTED"
-    assert pipeline.current_dataset_id(s) == train_before  # обучение SERVING-строк не видит
+    assert pipeline.current_dataset_id(s) == train_before  # training does not see SERVING rows
     assert _ft_rows(s, train_before) == ft_before
     hist = pipeline.serving_dataset_id(s)
     assert _rows(s, hist)["customers"] == _rows(s, serve_before)["customers"] + 1
     assert svc.engine.status.serving_datasets == ["ds_0002", srv["dataset_id"]]
     assert _snapshot(c, persona_request("p1")).features["payee_is_new"] == 0
 
-    trn = _commit(c, src, "TRAINING")  # те же id уже есть в SERVING — не конфликт
+    trn = _commit(c, src, "TRAINING")  # the same ids already exist in SERVING: not a conflict
     assert trn["status"] == "COMMITTED"
     train_now = pipeline.current_dataset_id(s)
     assert _rows(s, train_now)["customers"] == _rows(s, train_before)["customers"] + 1
     assert read_dataset_manifest(paths.dataset_dir(train_now, s.data_root)).purpose == DatasetPurpose.TRAINING
-    assert pipeline.serving_dataset_id(s) == hist  # история движка не изменилась
+    assert pipeline.serving_dataset_id(s) == hist  # the engine's history did not change
 
-    again = _commit(c, src, "SERVING")  # повтор внутри контура — обновление
+    again = _commit(c, src, "SERVING")  # a repeat within the scope is an update
     assert again["status"] == "COMMITTED"
     assert _rows(s, pipeline.serving_dataset_id(s))["customers"] == _rows(s, hist)["customers"]
     assert _rows(s, pipeline.current_dataset_id(s))["customers"] == _rows(s, train_now)["customers"]
@@ -206,7 +206,7 @@ def test_same_ids_in_both_contours_do_not_conflict(c: TestClient, tmp_path: Path
 def test_serving_history_used_without_retraining(c: TestClient, tmp_path: Path) -> None:
     svc = c.app.state.service
     snap = _snapshot(c, persona_request("p_before"))
-    assert "customer" in snap.missing  # клиента ещё нет в истории
+    assert "customer" in snap.missing  # the customer is not in the history yet
     assert snap.features["payee_is_new"] == 1
     assert c.post("/v1/serving/decisions", json=persona_request("p_before"), headers=DATA).status_code == 200
     models_before = svc.engine.status.models
@@ -217,12 +217,12 @@ def test_serving_history_used_without_retraining(c: TestClient, tmp_path: Path) 
     st = c.get(f"/v1/serving/datasets/{res['upload_id']}", headers=DATA).json()
     assert st["purpose"] == "SERVING" and st["dataset_id"] == res["dataset_id"]
 
-    # движок пересобран сразу после commit: те же модели, история с новой SERVING-версией
+    # the engine is rebuilt right after commit: same models, history with the new SERVING version
     assert svc.engine.status.models == models_before
     assert svc.engine.status.serving_datasets == ["ds_0002", res["dataset_id"]]
     snap = _snapshot(c, persona_request("p_after"))
     assert "customer" not in snap.missing and "debtor_account" not in snap.missing
-    assert snap.features["payee_is_new"] == 0  # привычный поставщик — известный получатель
+    assert snap.features["payee_is_new"] == 0  # a regular supplier is a known payee
     assert snap.features["payee_prior_payments_60d"] > 0
     after = c.post("/v1/serving/decisions", json=persona_request("p_after"), headers=DATA)
     assert after.status_code == 200, after.text
@@ -242,7 +242,7 @@ def test_serving_history_used_without_retraining(c: TestClient, tmp_path: Path) 
 
 
 def test_purpose_is_set_by_address(c: TestClient) -> None:
-    """Назначение задаёт адрес контура; загрузка другого контура по этому адресу не видна (404)."""
+    """The purpose sets the scope's address; an upload of the other scope is not visible at this address (404)."""
     ups = {}
     for purpose in ("TRAINING", "SERVING"):
         r = c.post(datasets_url(purpose), headers=DATA)
@@ -260,11 +260,11 @@ def test_purpose_is_set_by_address(c: TestClient) -> None:
 
 
 def test_engine_follows_serving_commit_from_cli(c: TestClient, tmp_path: Path) -> None:
-    """Commit мимо сервиса (CLI, другой процесс): движок пересобирается при сверке выпуска, без рестарта."""
+    """A commit bypassing the service (CLI, another process): the engine is rebuilt on the release check, no restart."""
     svc = c.app.state.service
     assert svc.engine.status.serving_datasets == ["ds_0002"]
     rep = pipeline.run_commit(persona_upload(tmp_path / "srv"), svc.settings, purpose=DatasetPurpose.SERVING)
-    svc._release_checked_at = 0.0  # не ждать RELEASE_TTL_S
+    svc._release_checked_at = 0.0  # do not wait for RELEASE_TTL_S
     assert svc.ready
     svc.wait_reload(timeout=120)
     assert svc.engine.status.serving_datasets == ["ds_0002", rep.dataset_id]
@@ -272,11 +272,11 @@ def test_engine_follows_serving_commit_from_cli(c: TestClient, tmp_path: Path) -
 
 
 def test_control_cases_from_all_versions_on_serving_history(released: Settings, tmp_path: Path) -> None:
-    """Случаи берутся из всех версий и считаются на SERVING-истории; клиента нет в истории — случай
-    пропускается с предупреждением, а не проваливается."""
+    """Cases are taken from all versions and evaluated on the SERVING history; if the customer is not in the history,
+    the case is skipped with a warning rather than failed."""
     rel = pipeline.registry.active_release(pipeline._reg(released))
     cfg = pipeline.active_decision_config(released)
-    # случай в TRAINING-версии, клиент только в TRAINING → пропуск
+    # case in a TRAINING version, customer only in TRAINING → skipped
     pipeline.run_commit(persona_upload(tmp_path / "trn", with_control_case=True), released,
                         purpose=DatasetPurpose.TRAINING)
     ids = [c.case_id for s in pipeline.control_case_sets(released) for c in s.cases]
@@ -288,7 +288,7 @@ def test_control_cases_from_all_versions_on_serving_history(released: Settings, 
     assert "maria_safe_account" in {r.case_id for r in results}
     assert any("andreas_srv_usual_supplier" in w and "skipped" in w for w in skipped)
 
-    # тот же клиент в SERVING → случай считается
+    # the same customer in SERVING → the case is evaluated
     pipeline.run_commit(persona_upload(tmp_path / "srv", with_control_case=True), released,
                         purpose=DatasetPurpose.SERVING)
     skipped = []
@@ -301,7 +301,7 @@ def test_control_cases_from_all_versions_on_serving_history(released: Settings, 
 def test_old_manifest_without_purpose_is_training(released: Settings) -> None:
     p = paths.dataset_dir("ds_0001", released.data_root) / MANIFEST_FILE
     raw = json.loads(p.read_text())
-    assert "purpose" not in raw  # образец записан до появления поля
+    assert "purpose" not in raw  # the fixture was written before the field existed
     by = {m.dataset_id: m for m in datasets.list_datasets(paths.datasets_root(released.data_root))}
     assert by["ds_0001"].purpose == DatasetPurpose.TRAINING and by["ds_0002"].purpose == DatasetPurpose.SERVING
     train, serve = pipeline.current_dataset_id(released), pipeline.serving_dataset_id(released)
@@ -310,9 +310,9 @@ def test_old_manifest_without_purpose_is_training(released: Settings) -> None:
 
 
 def test_stand_with_old_manifest_only(stand: Settings, tmp_path: Path) -> None:
-    """Стенд после выкладки: старый датасет стал TRAINING, история движка пуста; модели и пороги на месте,
-    сервис готов, PATCH настроек пересчитывает пороги на своих данных. Загрузка тех же данных как
-    SERVING (те же id) — не конфликт, история появляется без переобучения."""
+    """The stand after the rollout: the old dataset became TRAINING, the engine's history is empty; models and
+    thresholds are in place, the service is ready, a settings PATCH refits thresholds on its own data. Uploading
+    the same data as SERVING (same ids) is not a conflict; the history appears without retraining."""
     train = pipeline.current_dataset_id(stand)
     assert train is not None and pipeline.serving_dataset_id(stand) is None
     maria = control_requests()["maria_safe_account"]
@@ -324,7 +324,7 @@ def test_stand_with_old_manifest_only(stand: Settings, tmp_path: Path) -> None:
         assert st["datasets"] == {"TRAINING": ["ds_0001"], "SERVING": []}
         assert {d["purpose"] for d in c.get("/v1/training/datasets", headers=DATA).json()} == {"TRAINING"}
         snap = _snapshot(c, maria)
-        assert "customer" in snap.missing  # решение — как для клиента без истории
+        assert "customer" in snap.missing  # the decision is as for a customer with no history
         assert c.post("/v1/serving/decisions", json=maria, headers=DATA).status_code == 200
 
         cfg_before = c.get("/v1/settings/decision-config", headers=DATA).json()["version"]
@@ -339,4 +339,4 @@ def test_stand_with_old_manifest_only(stand: Settings, tmp_path: Path) -> None:
         st = c.get("/v1/status", headers=DATA).json()["history"]
         assert st["empty"] is False and st["customers"] == _rows(stand, "ds_0001")["customers"]
         assert "customer" not in _snapshot(c, maria).missing
-        assert pipeline.current_dataset_id(stand) == train  # обучающий контур не изменился
+        assert pipeline.current_dataset_id(stand) == train  # the training scope did not change

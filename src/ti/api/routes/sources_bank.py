@@ -1,20 +1,20 @@
-"""Источник «база банка»: инициализация истории клиентов (контур работы) из базы банка.
+"""Source "bank database": initialising customer history (serving track) from the bank database.
 
-Банк — владелец данных клиентов; сервис забирает его выгрузку (``ti.sources.bank``) и держит
-производную рабочую копию — SERVING-версию датасета. Сначала инициализация из базы банка, потом работа.
+The bank owns the customer data; the service pulls its export (``ti.sources.bank``) and keeps
+a derived working copy — a SERVING dataset version. First initialisation from the bank database, then serving.
 
-* ``POST /v1/serving/sources/bank/datasets`` (ключ данных) — забрать выгрузку банка → новая загрузка
-  SERVING → фиксация (синхронно). Тот же отпечаток содержимого, что у уже загруженной SERVING-версии
-  этого источника, — ``UNCHANGED``, новой версии нет (файлы даже не скачиваются). Данные отклонены
-  проверками — 422 с отчётом, как у commit.
-* ``GET /v1/serving/sources/bank`` (ключ чтения) — настроен ли источник и итог последней инициализации.
+* ``POST /v1/serving/sources/bank/datasets`` (data key) — pull the bank export → a new SERVING
+  upload → commit (synchronous). If the content fingerprint matches the already loaded SERVING version
+  of this source → ``UNCHANGED``, no new version (the files are not even downloaded). Data rejected
+  by validation → 422 with the report, as for commit.
+* ``GET /v1/serving/sources/bank`` (read key) — whether the source is configured and the result of the last initialisation.
 
-При старте ядра: источник настроен (``TI_BANK_URL``, ``TI_BANK_KEY``) и SERVING-версий нет → инициализация
-сама, в фоне. Пока она идёт, ``/readyz`` отвечает 503 («история клиентов ещё не загружена»), ``/v1/status``
-и ``/healthz`` показывают её ход. Банк недоступен — ядро работает дальше, итог FAILED виден здесь же;
-повтор — этим POST или ``ti sources bank init``.
+At core startup: if the source is configured (``TI_BANK_URL``, ``TI_BANK_KEY``) and there are no SERVING versions → initialisation
+runs by itself, in the background. While it runs, ``/readyz`` responds 503 ("customer history not loaded yet"); ``/v1/status``
+and ``/healthz`` show its progress. Bank unavailable → the core keeps working, the FAILED result is visible here;
+retry with this POST or ``ti sources bank init``.
 
-Подставной транспорт для тестов — ``app.state.bank_transport``.
+Fake transport for tests: ``app.state.bank_transport``.
 """
 
 from __future__ import annotations
@@ -43,11 +43,11 @@ log = logging.getLogger("ti.api.sources.bank")
 router = APIRouter(tags=["serving-sources-bank"])
 
 SOURCE_PREFIX = pipeline.BANK_SOURCE_PREFIX
-"""``source`` SERVING-версии из базы банка: ``bank:<отпечаток содержимого>``. Новая версия из банка заменяет
-прежнюю в истории клиентов (``pipeline.serving_bases``); версии из других источников (BoC) остаются."""
+"""``source`` of a SERVING version from the bank database: ``bank:<content fingerprint>``. A new version from the bank replaces
+the previous one in customer history (``pipeline.serving_bases``); versions from other sources (BoC) remain."""
 NOT_LOADED = "customer history not loaded yet: initialising from the bank database"
 
-# итоги инициализации
+# initialisation results
 RUNNING, COMMITTED, UNCHANGED, FAILED = "RUNNING", "COMMITTED", "UNCHANGED", "FAILED"
 
 
@@ -60,8 +60,8 @@ def source_of(fp: str) -> str:
 
 
 def loaded_version(s: Settings, fp: str) -> str | None:
-    """Действующая версия из базы банка (последняя ``bank:``), если у неё этот отпечаток содержимого. Более
-    ранняя версия с тем же отпечатком уже заменена другой выгрузкой — её надо загрузить снова."""
+    """The current version from the bank database (the latest ``bank:``), if it has this content fingerprint. An earlier
+    version with the same fingerprint has already been replaced by another export, so it must be loaded again."""
     loaded = _bank_versions(s)
     return loaded[-1].dataset_id if loaded and loaded[-1].source == source_of(fp) else None
 
@@ -72,11 +72,11 @@ def _bank_versions(s: Settings) -> list:
 
 
 Commit = Callable[[str, str], ValidationReport]
-"""(upload_id, source) → отчёт commit; отказ проверок — DatasetRejected."""
+"""(upload_id, source) → commit report; validation rejection → DatasetRejected."""
 
 
 def init_from_bank(s: Settings, client: bank.BankClient, commit: Commit | None = None) -> dict[str, Any]:
-    """Забрать базу банка → загрузка SERVING → фиксация. Общая для API, старта сервиса и CLI."""
+    """Pull the bank database → SERVING upload → commit. Shared by the API, service startup and the CLI."""
     m = client.manifest()
     existing = loaded_version(s, m.fingerprint)
     if existing is not None:
@@ -101,7 +101,7 @@ def init_from_bank(s: Settings, client: bank.BankClient, commit: Commit | None =
 
 
 # ---------------------------------------------------------------------------
-# Состояние источника в процессе
+# Source state within the process
 # ---------------------------------------------------------------------------
 
 
@@ -153,7 +153,7 @@ def _settings() -> bank.BankSettings:
 
 
 def _run(app: FastAPI, svc: Any, trigger: str) -> dict[str, Any]:
-    """Одна инициализация (вызывающий уже поставил RUNNING и держит право на запуск)."""
+    """One initialisation (the caller has already set RUNNING and holds the right to run)."""
     st = state(app)
     try:
         client = bank.BankClient(_settings(), getattr(app.state, "bank_transport", None))
@@ -188,7 +188,7 @@ STARTUP_RETRY_DELAY_S = 15.0
 
 
 def on_startup(app: FastAPI, svc: Any) -> None:
-    """Источник настроен и история клиентов пуста → инициализация в фоне (старт не ждёт банк)."""
+    """Source configured and customer history empty → initialisation in the background (startup does not wait for the bank)."""
     try:
         cfg = bank.BankSettings.from_env()
     except bank.BankConfigError as exc:
@@ -203,8 +203,8 @@ def on_startup(app: FastAPI, svc: Any) -> None:
     _begin(st, "startup")
 
     def work() -> None:
-        # Банк может подняться позже ядра (общий деплой, холодный старт): сеть и HTTP-ошибки повторяем,
-        # остальное (отклонённые данные, настройка) — нет. Итог каждой попытки пишет _run.
+        # The bank may come up later than the core (shared deployment, cold start): network and HTTP errors are retried,
+        # everything else (rejected data, configuration) is not. _run records the result of each attempt.
         for attempt in range(1, STARTUP_ATTEMPTS + 1):
             try:
                 _run(app, svc, "startup")
@@ -215,7 +215,7 @@ def on_startup(app: FastAPI, svc: Any) -> None:
                 time.sleep(STARTUP_RETRY_DELAY_S)
                 with st.lock:
                     st.status, st.finished_at = RUNNING, None
-            except Exception:  # noqa: BLE001 — итог уже записан; ядро работает дальше
+            except Exception:  # noqa: BLE001 — the result is already recorded; the core keeps working
                 return
 
     st.thread = threading.Thread(target=work, name="bank-init", daemon=True)
@@ -226,14 +226,14 @@ STARTUP = on_startup
 
 
 # ---------------------------------------------------------------------------
-# Маршруты
+# Routes
 # ---------------------------------------------------------------------------
 
 
 @router.post("/v1/serving/sources/bank/datasets", status_code=201)
 def bank_dataset(request: Request, svc: DataSvc) -> JSONResponse:
-    """Забрать базу банка → SERVING-версия истории клиентов (синхронно). ``UNCHANGED`` (200) — та же выгрузка
-    уже загружена, новой версии нет; ``COMMITTED`` (201) — новая версия."""
+    """Pull the bank database → SERVING version of customer history (synchronous). ``UNCHANGED`` (200): the same export
+    is already loaded, no new version; ``COMMITTED`` (201): a new version."""
     st = state(request.app)
     _begin(st, "api")
     res = _run(request.app, svc, "api")
@@ -242,7 +242,7 @@ def bank_dataset(request: Request, svc: DataSvc) -> JSONResponse:
 
 @router.get("/v1/serving/sources/bank")
 def bank_source(request: Request, svc: ReadSvc) -> dict[str, Any]:
-    """Настроен ли источник, загружена ли история клиентов и итог последней инициализации в этом процессе."""
+    """Whether the source is configured, whether customer history is loaded, and the result of the last initialisation in this process."""
     try:
         cfg = bank.BankSettings.from_env()
         configured, problem = cfg is not None, None

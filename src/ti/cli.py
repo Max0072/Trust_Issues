@@ -1,7 +1,7 @@
-"""Команды `ti ...` (BUILD.md, «Команды»). Слой сборки: тела вызывают ti.api.pipeline и модули.
+"""The `ti ...` commands (BUILD.md, "Commands"). Assembly layer: bodies call ti.api.pipeline and modules.
 
-Ошибки (данные отклонены, обучение невозможно, реестр отказал) печатаются одной строкой
-в stderr без трассировки; код выхода 1. `ti bootstrap`, остановленный на approve, — код 2.
+Errors (data rejected, training impossible, registry refused) are printed as one line
+to stderr without a traceback; exit code 1. `ti bootstrap` stopped at approve exits with code 2.
 """
 
 from __future__ import annotations
@@ -72,7 +72,7 @@ def _actor(actor: str | None) -> str:
 
 
 def _errors(fn: F) -> F:
-    """Известные ошибки → одна строка в stderr и код 1, без трассировки."""
+    """Known errors → one line to stderr and code 1, no traceback."""
 
     @functools.wraps(fn)
     def wrapper(*args, **kwargs):
@@ -86,7 +86,7 @@ def _errors(fn: F) -> F:
             return fn(*args, **kwargs)
         except (typer.Exit, typer.Abort):
             raise
-        except NotReady as exc:  # нет загруженных моделей выпуска: решений нет
+        except NotReady as exc:  # no release models loaded: no decisions
             typer.echo(f"Error: decisions are not being made — {exc}", err=True)
             raise typer.Exit(code=1)
         except DatasetRejected as exc:
@@ -180,7 +180,7 @@ def train(dataset: str = typer.Option(..., "--dataset")) -> None:
     s = _settings()
     try:
         _print(run_training(dataset, s))
-    except Exception as exc:  # noqa: BLE001 - статус запуска уже записан
+    except Exception as exc:  # noqa: BLE001 - run status already written
         from ti.api.pipeline import storage
 
         runs = storage(s).training_runs.list()
@@ -252,7 +252,7 @@ def models_score(
     table_dir = as_path if as_path.is_dir() else paths.feature_table_dir(features, s.data_root)
     if not table_dir.is_dir():
         raise FileNotFoundError(f"feature table not found: {features}")
-    runner = runner_mod.load_model(pkg)  # пакет: feature_set_version == текущий набор признаков
+    runner = runner_mod.load_model(pkg)  # package: feature_set_version == the current feature set
     table = read_feature_table_manifest(table_dir, expected_feature_set_version=runner.feature_set_version)
     want = SubjectType.ACCOUNT if runner.name == ModelName.MULE else SubjectType.PAYMENT
     if table.subject != want:
@@ -362,10 +362,10 @@ def storage_migrate() -> None:
     if not s.database_url:
         typer.echo("Error: TI_DATABASE_URL is not set; nowhere to migrate to", err=True)
         raise typer.Exit(code=1)
-    s.validate()  # без TI_IBAN_HASH_KEY открытые IBAN старого журнала не захешировать тем же ключом
+    s.validate()  # without TI_IBAN_HASH_KEY the old journal's plain IBANs cannot be hashed with the same key
     dst = open_postgres(s.database_url)
     try:
-        # старые записи журнала с открытым IBAN хешируются ключом сервиса до записи в базу
+        # old journal records with a plain IBAN are hashed with the service key before going into the database
         copied = copy_storage(open_files(s.data_root), dst, iban_hash_key=s.iban_hash_key)
         _print({"from": str(s.data_root), "to": "postgres", "copied": copied})
         if isinstance(copied.get("audit"), str):
@@ -379,7 +379,7 @@ def storage_migrate() -> None:
 
 
 def _source_errors(fn: F) -> F:
-    """Ошибки адаптеров (тексты уже без секретов и IBAN) → одна строка в stderr, код 1."""
+    """Adapter errors (texts already free of secrets and IBANs) → one line to stderr, code 1."""
 
     @functools.wraps(fn)
     def wrapper(*args, **kwargs):

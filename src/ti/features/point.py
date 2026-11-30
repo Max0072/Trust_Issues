@@ -1,22 +1,23 @@
-"""Признаки одного платежа по онлайн-срезу — на Python, без DuckDB.
+"""Features of one payment over an online slice — in Python, without DuckDB.
 
-Это перенос :func:`ti.features.sql.payment_features_sql` (формула ``reference=True``: история
-клиента и поставщика — соединением платежа с событиями клиента) на один запрос ``q`` и срез
-данных, который онлайн-хранилище и так отдаёт в SQL (:meth:`InMemoryOnlineStore._slice`).
-SQL остаётся единственным определением признаков: офлайн-таблица считается только им, а этот
-модуль обязан давать на том же срезе то же, что SQL (tests/features/test_point.py сравнивает
-оба расчёта по всем платежам образца и по сериям синтетических запросов). Зачем: исполнение
-SQL признаков в DuckDB стоит ~100 мс на запрос (привязка и оптимизация плана из сотен
-операторов) независимо от размера среза; здесь — доли миллисекунды.
+This is a port of :func:`ti.features.sql.payment_features_sql` (the ``reference=True`` formula:
+customer and supplier history via a join of the payment with the customer's events) to a single
+request ``q`` and the data slice the online store already hands to SQL
+(:meth:`InMemoryOnlineStore._slice`). SQL remains the only definition of the features: the offline
+table is computed only by it, and this module must give the same result as SQL on the same slice
+(tests/features/test_point.py compares both computations on all payments of the sample and on
+series of synthetic requests). Why: executing the feature SQL in DuckDB costs ~100 ms per request
+(binding and optimizing a plan of hundreds of operators) regardless of slice size; here it is a
+fraction of a millisecond.
 
-Каждый блок ниже назван по CTE SQL, который он повторяет; правила трёхзначной логики SQL
-(NULL в сравнении — не TRUE, ``count``/``min``/``max`` пропускают NULL, NULL в struct больше
-любого значения) соблюдаются явно. Случаи, в которых SQL зависит от порядка строк или от
-правил, которые здесь не повторены (несколько строк клиента / счёта / устройства на момент,
-NaN в суммах, строка назначения вне ASCII, греческого и кириллицы), не считаются: функция
-бросает :class:`Unsupported`, и хранилище считает такой снимок SQL.
+Each block below is named after the SQL CTE it replicates; SQL three-valued logic rules (NULL in a
+comparison is not TRUE, ``count``/``min``/``max`` skip NULL, NULL in a struct is greater than any
+value) are followed explicitly. Cases where SQL depends on row order or on rules not replicated
+here (several customer / account / device rows at a moment, NaN in amounts, remittance text
+outside ASCII, Greek and Cyrillic) are not computed: the function raises :class:`Unsupported`, and
+the store computes such a snapshot with SQL.
 
-Импортирует только ti.contracts и ti.features.
+Imports only ti.contracts and ti.features.
 """
 
 from __future__ import annotations
@@ -53,23 +54,23 @@ Row = Mapping[str, Any]
 
 
 class Unsupported(Exception):
-    """Срез, который этот модуль не считает: снимок считается SQL."""
+    """A slice this module does not handle: the snapshot is computed by SQL."""
 
 
 # ---------------------------------------------------------------------------
-# Примитивы SQL
+# SQL primitives
 # ---------------------------------------------------------------------------
 
 
 def _ts(v: datetime | date | None) -> datetime | None:
-    """``x::TIMESTAMPTZ`` в сессии UTC: DATE — полночь UTC."""
+    """``x::TIMESTAMPTZ`` in a UTC session: DATE becomes midnight UTC."""
     if v is None or isinstance(v, datetime):
         return v
     return datetime(v.year, v.month, v.day, tzinfo=timezone.utc)
 
 
 def _epoch(t: datetime) -> float:
-    """``epoch(ts)`` DuckDB: микросекунды / 1e6 (DOUBLE)."""
+    """DuckDB ``epoch(ts)``: microseconds / 1e6 (DOUBLE)."""
     return ((t - _EPOCH) // _US) / 1e6
 
 
@@ -101,7 +102,7 @@ def _b2f(v: bool | None) -> float:
 
 
 def _ne(a: Any, b: Any) -> bool | None:
-    """``a <> b`` с NULL."""
+    """``a <> b`` with NULL."""
     if a is None or b is None:
         return None
     return a != b
@@ -112,7 +113,8 @@ def _nz(v: Any) -> float:
 
 
 def _div(num: Any, den: Any) -> float | None:
-    """``div``: num / den при den > 0 (в DuckDB NaN > 0 — тоже ветка деления), иначе NaN."""
+    """``div``: num / den when den > 0 (in DuckDB NaN > 0 also takes the division branch), else
+    NaN."""
     if den is None:
         return NAN
     if not (den > 0 or (isinstance(den, float) and math.isnan(den))):
@@ -130,13 +132,13 @@ def _coalesce(*values: Any) -> Any:
 
 
 def _struct_key(values: Sequence[Any]) -> tuple:
-    """Порядок struct в DuckDB: по полям слева направо, NULL больше любого значения.
-    VARCHAR сравнивается по байтам UTF-8 — это порядок кодовых точек, как у str в Python."""
+    """DuckDB struct ordering: field by field left to right, NULL greater than any value.
+    VARCHAR compares by UTF-8 bytes — that is code point order, as with Python str."""
     return tuple((1,) if v is None else (0, v) for v in values)
 
 
 def _quantile_cont(values: Iterable[float | None], q: float) -> float | None:
-    """``quantile_cont`` (линейная интерполяция; NULL пропускаются)."""
+    """``quantile_cont`` (linear interpolation; NULLs are skipped)."""
     v = sorted(x for x in values if x is not None)
     if not v:
         return None
@@ -148,7 +150,7 @@ def _quantile_cont(values: Iterable[float | None], q: float) -> float | None:
 
 
 def _sql_round(v: float) -> int:
-    """``CAST(round(v) AS BIGINT)``: округление половины от нуля."""
+    """``CAST(round(v) AS BIGINT)``: round half away from zero."""
     a = abs(v)
     r = math.floor(a)
     if a - r >= 0.5:
@@ -157,14 +159,14 @@ def _sql_round(v: float) -> int:
 
 
 def _check_finite(values: Iterable[Any]) -> None:
-    """NaN в суммах: DuckDB сортирует NaN как наибольшее значение, sorted/max в Python — нет."""
+    """NaN in amounts: DuckDB sorts NaN as the largest value, Python sorted/max do not."""
     for x in values:
         if isinstance(x, float) and math.isnan(x):
             raise Unsupported("NaN in history amounts")
 
 
 def _asof(rows: Iterable[Row], t: datetime, key: str = "known_at") -> list[Row]:
-    """Строки ASOF JOIN ``key <= t``: все строки с наибольшим ``key`` не позже ``t``."""
+    """ASOF JOIN ``key <= t`` rows: all rows with the largest ``key`` not after ``t``."""
     best: datetime | None = None
     out: list[Row] = []
     for r in rows:
@@ -178,11 +180,11 @@ def _asof(rows: Iterable[Row], t: datetime, key: str = "known_at") -> list[Row]:
     return out
 
 
-# --- назначение платежа --------------------------------------------------------
+# --- remittance text ------------------------------------------------------------
 
 _LOWER_SAFE_BLOCKS = ((0x0370, 0x03FF), (0x0400, 0x04FF))
-"""Греческий и кириллица: строчные буквы Python и utf8proc (lower в DuckDB) совпадают,
-кроме конечной сигмы (Σ → ς в Python, σ в DuckDB) — строка с Σ идёт в SQL."""
+"""Greek and Cyrillic: lowercase letters from Python and utf8proc (lower in DuckDB) match,
+except final sigma (Σ → ς in Python, σ in DuckDB) — a string with Σ goes to SQL."""
 
 
 def _lower_like_duckdb(s: str) -> str:
@@ -198,7 +200,7 @@ def _lower_like_duckdb(s: str) -> str:
 
 
 def _blank(s: str | None) -> bool:
-    """``s IS NULL OR trim(s) = ''`` (trim в DuckDB снимает только пробелы)."""
+    """``s IS NULL OR trim(s) = ''`` (trim in DuckDB strips only spaces)."""
     return s is None or s.strip(" ") == ""
 
 
@@ -214,13 +216,13 @@ def remittance_group(s: str | None) -> str:
 
 
 # ---------------------------------------------------------------------------
-# out_all для одного поручения
+# out_all for a single order
 # ---------------------------------------------------------------------------
 
 
 def payment_out_row(p: Row) -> list[dict[str, Any]]:
-    """:func:`ti.features.sql.out_all_sql` для сущности payments из одного поручения без
-    проводок (запись решения онлайн): ноль или одна строка out_all."""
+    """:func:`ti.features.sql.out_all_sql` for a payments entity of a single order without
+    transactions (recording a decision online): zero or one out_all row."""
     outcome = p.get("outcome")
     if outcome is not None and outcome in EXCLUDED_OUTCOMES:
         return []
@@ -247,7 +249,7 @@ def payment_out_row(p: Row) -> list[dict[str, Any]]:
 
 
 # ---------------------------------------------------------------------------
-# Признаки платежа
+# Payment features
 # ---------------------------------------------------------------------------
 
 
@@ -259,11 +261,12 @@ def payment_record(
     has_remittance: bool,
     has_trusted_contact: bool,
 ) -> dict[str, Any]:
-    """Строка :func:`ti.features.sql.payment_features_sql` для одного запроса ``q`` по срезу.
+    """A :func:`ti.features.sql.payment_features_sql` row for one request ``q`` over the slice.
 
-    ``tables`` — строки сущностей среза (customers, accounts, devices, sessions, payees,
-    transactions, labels; stored-колонки), ``out_all`` — строки out_all среза. Результат — словарь
-    с теми же ключами, что строка SQL (числа — float/NaN, категории — str/None, флаги — bool).
+    ``tables`` are the slice's entity rows (customers, accounts, devices, sessions, payees,
+    transactions, labels; stored columns), ``out_all`` are the slice's out_all rows. The result is
+    a dict with the same keys as the SQL row (numbers — float/NaN, categories — str/None,
+    flags — bool).
     """
     t: datetime = q["t"]
     pid = q["payment_id"]
@@ -315,7 +318,7 @@ def payment_record(
     c = cust_rows[0] if cust_rows else None
     res = c["residency_country"] if c is not None else None
 
-    # da: счёт списания
+    # da: debtor account
     da_rows = [a for a in accounts if a["account_id"] == q["debtor_account_id"]
                and a["event_time"] is not None and a["event_time"] <= t]
     if len(da_rows) > 1:
@@ -345,7 +348,7 @@ def payment_record(
         top = max(latest, key=lambda x: _struct_key((x["event_time"], x["transaction_id"], x["balance_after"])))
         bal_balance, bal_known = top["balance_after"], top["known_at"]
 
-    # payees_d (группа customer_id, iban_hash, known_at → max struct) / prow
+    # payees_d (group by customer_id, iban_hash, known_at → max struct) / prow
     def payees_d_row(customer: Any, iban: Any) -> Row | None:
         if customer is None or iban is None:
             return None
@@ -402,8 +405,8 @@ def payment_record(
             pany_it = max(rows, key=lambda p: _struct_key((p["customer_id"], p["payee_id"], p["institution_type"])))[
                 "institution_type"]
 
-    # pbank: все записи payees банка получателя (любые клиенты), известные на t, одного типа
-    # из CRYPTO_INSTITUTIONS
+    # pbank: all payees records of the payee's bank (any customers), known at t, of one type
+    # from CRYPTO_INSTITUTIONS
     pbank_it = None
     qbank = q["payee_bank_code"]
     if qbank is not None:
@@ -418,7 +421,7 @@ def payment_record(
     if len(dev_rows) > 1:
         raise Unsupported("multiple device rows")
     dev = dev_rows[0] if dev_rows else None
-    # dev_run / dhist: первая операция клиента с устройства, известная на t, если она раньше t
+    # dev_run / dhist: the customer's first operation from the device, known at t, if before t
     dev_first: datetime | None = None
     if q["device_id"] is not None:
         ets = [o["event_time"] for o in out_all
@@ -557,7 +560,7 @@ def payment_record(
     chist_first = cev_first if cev_seen else None
 
     # own_ib / mm
-    own_ib: dict[Any, datetime] = {}  # iban → min(event_time); группа без event_time не соединяется
+    own_ib: dict[Any, datetime] = {}  # iban → min(event_time); a group without event_time is not joined
     for a in accounts:
         if a["customer_id"] == cid and a["iban_hash"] is not None and a["event_time"] is not None:
             cur = own_ib.get(a["iban_hash"])
@@ -613,7 +616,7 @@ def payment_record(
                 mules = [m for m, label in lab.items() if label == "MULE" and m <= k]
                 first_mule = min(mules) if mules else None
 
-    # ---------------------------------------------------------------- итоговая строка
+    # ---------------------------------------------------------------- final row
     cpf = pf.get(qiban) if qiban is not None else None
     record_established = (prow is not None and prow["created_at"] is not None
                           and prow["created_at"] <= t - timedelta(days=PAYEE_RECORD_ESTABLISHED_DAYS))
@@ -681,7 +684,7 @@ def payment_record(
         "payee_account_id": pacc["payee_account_id"] if pacc else None,
         "payee_iban_hash": qiban,
         "as_of": t,
-        # факты
+        # facts
         "fact_amount_eur": float(amount),
         "fact_customer_type": _coalesce(cv.get("customer_type"), "RETAIL"),
         "fact_protection_mode": _coalesce(cv.get("protection_mode"), "STANDARD"),
@@ -696,7 +699,7 @@ def payment_record(
         "fact_payee_country_differs": _ne(payee_country, res),
         "fact_payee_mule_score": None,
         "fact_has_trusted_contact": c is not None and cv["trusted_contact_id"] is not None,
-        # платёж
+        # payment
         "amount_eur_log": math.log(1 + amount),
         "amount_x_p95": _div(amount, hv.get("p95")),
         "amount_vs_max": _div(amount, hv.get("max_amt")),
@@ -712,7 +715,7 @@ def payment_record(
         "channel_unusual": _b2f(_ne(q["channel"], cv.get("primary_channel"))),
         "hour_vs_usual": _div(hv.get("same_hour"), hv.get("n_pay")),
         "minutes_since_login": _minutes(t, sv.get("login_at")),
-        # получатель
+        # payee
         "payee_is_new": _b2f(not (cpf is not None and cpf < t) and not record_established),
         "minutes_since_payee_added": _minutes(t, prow["created_at"] if prow else None),
         "payee_prior_payments_60d": float(hv.get("payee_60") or 0),
@@ -732,14 +735,14 @@ def payment_record(
         "payee_boc_senders_30d": float(psend["senders_30d"] if psend else 0),
         "payee_new_senders_48h": float(psend["new_senders_48h"] if psend else 0),
         "payee_mule_score": NAN,
-        # поставщик
+        # supplier
         "supplier_known": sup_known,
         "supplier_prior_payments_count": sup_cnt,
         "supplier_days_since_first_payment": sup_days,
         "supplier_distinct_ibans_count": sup_ibans,
         "iban_new_for_known_supplier": sup_new,
         "supplier_iban_changed_days_ago": sup_changed,
-        # клиент
+        # customer
         "age": _nz(cv.get("age")),
         "protection_mode": cv.get("protection_mode"),
         "self_declared_vulnerability": _b2f(cv.get("self_declared_vulnerability")),
@@ -752,7 +755,7 @@ def payment_record(
         "customer_tenure_days": _days(t, cv.get("customer_since")),
         "account_age_days": _days(t, dv.get("opened_at")),
         "has_trusted_contact": has_tc,
-        # история
+        # history
         "history_days": 0.0 if chist_first is None else _days(t, chist_first),
         "n_payees_180d": float(hv.get("n_payees") or 0),
         "n_payments_180d": float(hv.get("n_pay") or 0),
@@ -761,13 +764,13 @@ def payment_record(
         "new_payees_30d": float(hv.get("new_payees_30") or 0),
         "max_balance_share_hist": _nz(hv.get("max_bal_share")),
         "supplier_share": _div(hv.get("n_supplier"), hv.get("n_cat")),
-        # движение денег
+        # money movement
         "savings_moved_7d": savings_7d,
         "loan_or_overdraft_7d": loan_7d,
         "amount_to_new_payees_24h": float((hv.get("split_amt") or 0) + (amount if cur_new24 else 0)),
         "count_to_new_payees_24h": float((hv.get("split_payees") or 0)
                                          + (1 if cur_new24 and not hv.get("split_has_q") else 0)),
-        # сессия и устройство
+        # session and device
         "device_age_hours": _hours(t, min(dev_seen) if dev_seen else None),
         "device_platform": platform,
         "device_is_trusted": _b2f(dev["is_trusted"] if dev else None),
@@ -783,10 +786,10 @@ def payment_record(
         "vpn_or_proxy": _b2f(sv.get("vpn_or_proxy")),
         "session_duration_s": _nz(sv.get("session_duration_s")),
         "amount_pasted": _b2f(sv.get("amount_pasted")),
-        # внешние скоры
+        # external scores
         "bank_fraud_score": _nz(q["bank_fraud_score"]),
         "sender_mule_score": NAN,
-        # служебное
+        # auxiliary
         "_has_customer": c is not None,
         "_has_account": da is not None,
         "_has_device": dev is not None,

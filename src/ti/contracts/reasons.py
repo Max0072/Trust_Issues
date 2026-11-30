@@ -1,8 +1,8 @@
-"""Справочник кодов причин: код → шаблон текста на русском.
+"""Reason code catalog: code → text template (the ``_ru`` field names are historical).
 
-Связь «признак → код причины» задана в реестре признаков (``FeatureSpec.reason_code``,
-модуль ti.contracts.features). Модуль models складывает вклады TreeSHAP по коду и
-берёт три самых больших положительных; текст строит :func:`render_reason_text`.
+The "feature → reason code" mapping is defined in the feature registry (``FeatureSpec.reason_code``,
+module ti.contracts.features). The models module sums TreeSHAP contributions per code and
+takes the three largest positive ones; the text is built by :func:`render_reason_text`.
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ from pydantic import BaseModel, ConfigDict
 
 
 class ReasonCode(StrEnum):
-    # --- платёж (модели 1 и 2) ---
+    # --- payment (models 1 and 2) ---
     AMOUNT_X_P95 = "AMOUNT_X_P95"
     INSTANT_PAYMENT = "INSTANT_PAYMENT"
     SUSPICIOUS_REFERENCE = "SUSPICIOUS_REFERENCE"
@@ -38,7 +38,7 @@ class ReasonCode(StrEnum):
     BANK_FRAUD_SCORE = "BANK_FRAUD_SCORE"
     SENDER_MULE_SCORE = "SENDER_MULE_SCORE"
     SUPPLIER_IBAN_CHANGED = "SUPPLIER_IBAN_CHANGED"
-    # --- счёт (модель 3) ---
+    # --- account (model 3) ---
     MANY_NEW_SENDERS_48H = "MANY_NEW_SENDERS_48H"
     PASSTHROUGH_FLOW = "PASSTHROUGH_FLOW"
     VICTIM_INFLOWS = "VICTIM_INFLOWS"
@@ -48,12 +48,12 @@ class ReasonCode(StrEnum):
     SHARED_DEVICE = "SHARED_DEVICE"
     MULE_NETWORK = "MULE_NETWORK"
     ACCOUNT_TAKEOVER = "ACCOUNT_TAKEOVER"
-    # --- правила слоя решений (не из модели; weight = 1.0) ---
+    # --- decision layer rules (not from a model; weight = 1.0) ---
     PAYEE_ON_WATCHLIST = "PAYEE_ON_WATCHLIST"
     CUSTOMER_ANSWER = "CUSTOMER_ANSWER"
     UNUSUAL_COMBINATION = "UNUSUAL_COMBINATION"
-    """Общая причина: решение выше ALLOW, но ни одно условие конкретной причины не выполнено (риск
-    сложился из многих малых вкладов). Только тогда; weight = 0.0 — ни один признак не выделяется."""
+    """General reason: the decision is above ALLOW, but no condition of a specific reason is met (the risk
+    added up from many small contributions). Only in that case; weight = 0.0, no single feature stands out."""
 
 
 class ReasonTemplate(BaseModel):
@@ -61,10 +61,10 @@ class ReasonTemplate(BaseModel):
 
     code: ReasonCode
     text_ru: str
-    """Шаблон с подстановкой ``{value}`` (значение признака ``value_feature``)."""
+    """Template with a ``{value}`` placeholder (the value of the ``value_feature`` feature)."""
     value_feature: str | None = None
     fallback_ru: str
-    """Текст, если значения нет (NaN/None) или шаблон без подстановки."""
+    """Text used when there is no value (NaN/None) or the template has no placeholder."""
 
 
 def _t(code: ReasonCode, fallback: str, text: str | None = None, value_feature: str | None = None) -> ReasonTemplate:
@@ -129,7 +129,7 @@ _AMOUNT_WITHIN_USUAL = "This amount is within your usual range"
 
 
 def _times_text(value: float) -> str | None:
-    """«в 1,5 раза», «в 4 раза», «в 171 раз»; меньше 1,05 — None (не «в 1 раз»)."""
+    """"1.5 times", "4 times", "171 times"; below 1.05 returns None (not "1 times")."""
     if value < 1.05:
         return None
     if value < 10:
@@ -143,11 +143,11 @@ def _times_text(value: float) -> str | None:
 
 
 def render_reason_text(code: ReasonCode | str, features: Mapping[str, object] | None = None) -> str:
-    """Текст причины для клиента и аналитика. Без значения признака — запасной текст.
+    """Reason text for the customer and the analyst. Without the feature value, the fallback text.
 
-    AMOUNT_X_P95: кратность до 10 — с одним знаком («в 1,5 раза»), дальше — целым; от 1 до 1,05 —
-    «на уровне самых крупных обычных»; меньше 1 — «в пределах обычных» (причину в этом случае
-    не выдают, см. ti.models.contributions_to_reasons)."""
+    AMOUNT_X_P95: a multiple below 10 gets one decimal ("1.5 times"), above that a whole number; from 1 to 1.05,
+    "in line with your largest usual payments"; below 1, "within your usual range" (in that case the reason
+    is not issued, see ti.models.contributions_to_reasons)."""
     tpl = REASON_CATALOG[ReasonCode(code)]
     if tpl.value_feature is None or features is None:
         return tpl.fallback_ru
@@ -163,7 +163,7 @@ def render_reason_text(code: ReasonCode | str, features: Mapping[str, object] | 
             return f"This amount is {times} your usual"
         return _AMOUNT_AT_P95 if float(value) >= 1.0 else _AMOUNT_WITHIN_USUAL  # type: ignore[arg-type]
     if tpl.code == ReasonCode.PAYEE_MANY_SENDERS and isinstance(value, (int, float)) and float(value) < 2:
-        return tpl.fallback_ru  # «многие» — за 30 дней или 48 ч; не «за 7 дней платили 0 клиентов»
+        return tpl.fallback_ru  # "many" means over 30 days or 48 h; not "0 customers paid in 7 days"
     try:
         return tpl.text_ru.format(value=float(value))  # type: ignore[arg-type]
     except (TypeError, ValueError):

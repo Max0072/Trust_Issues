@@ -1,6 +1,6 @@
-# guard — второй сервис Trust Issues. Контекст сборки — корень репозитория:
+# guard is the second Trust Issues service. The build context is the repository root:
 #   docker build -f guard/Dockerfile .
-# Ядро (ti) ставится как зависимость по пути `..` ради ti.contracts; код ядра не запускается.
+# The core (ti) is installed as a path dependency `..` for ti.contracts; core code is not run.
 FROM python:3.12-slim
 
 COPY --from=ghcr.io/astral-sh/uv:0.9 /uv /usr/local/bin/uv
@@ -16,7 +16,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app/guard
 
-# Зависимости строго по guard/uv.lock (слой кешируется, пока lock не меняется)
+# Dependencies strictly from guard/uv.lock (the layer is cached until the lock changes)
 COPY pyproject.toml /app/pyproject.toml
 COPY README.md /app/README.md
 COPY src/ti /app/src/ti
@@ -32,5 +32,5 @@ ENV PATH="/app/guard/.venv/bin:$PATH"
 USER guard
 EXPOSE 8080
 
-# Слушает $PORT (guard serve читает его сам)
+# Listens on $PORT (guard serve reads it itself)
 CMD ["guard", "serve"]

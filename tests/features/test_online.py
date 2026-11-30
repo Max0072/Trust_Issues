@@ -1,4 +1,4 @@
-"""InMemoryOnlineStore: паритет с офлайн-таблицей и обновления."""
+"""InMemoryOnlineStore: parity with the offline table and updates."""
 
 from __future__ import annotations
 
@@ -60,7 +60,7 @@ def test_protocol(store: InMemoryOnlineStore) -> None:
 
 @pytest.mark.parametrize("payment_id", all_payment_ids())
 def test_parity_with_feature_table(store: InMemoryOnlineStore, offline: pd.DataFrame, payment_id: str) -> None:
-    """Онлайн-вектор платежа из образца совпадает со строкой таблицы признаков."""
+    """The online vector of a sample payment matches its feature table row."""
     snap = store.snapshot(request_from_upload(payment_id))
     row = offline.loc[payment_id]
     diff = {
@@ -83,11 +83,11 @@ def test_control_cases_facts(store: InMemoryOnlineStore) -> None:
     assert maria.features["payee_is_new"] == 1.0
     assert maria.features["on_active_call"] == 1.0
     assert maria.features["savings_moved_7d"] == 45000.0
-    assert maria.features["device_is_trusted"] == 0.0  # новое устройство
+    assert maria.features["device_is_trusted"] == 0.0  # new device
     assert maria.facts.amount_eur == 48000.0
     usual = store.snapshot(cases["andreas_usual_supplier"].request)
     assert usual.features["payee_is_new"] == 0.0 and usual.facts.payee_established
-    assert usual.facts.customer_type.value == "RETAIL"  # самозанятый, как в data-spec.md
+    assert usual.facts.customer_type.value == "RETAIL"  # self-employed, as in data-spec.md
     new = store.snapshot(cases["andreas_new_iban"].request)
     assert new.features["payee_is_new"] == 1.0 and not new.facts.payee_established
 
@@ -101,7 +101,7 @@ def test_unknown_device_and_customer_degrade(store: InMemoryOnlineStore) -> None
     snap2 = store.snapshot(req2)
     assert {"customer", "debtor_account", "device"} <= set(snap2.missing)
     assert math.isnan(snap2.features["age"]) and snap2.features["customer_type"] is None
-    assert snap2.facts.customer_type.value == "RETAIL"  # факт обязателен: значение по умолчанию
+    assert snap2.facts.customer_type.value == "RETAIL"  # the fact is required: default value
 
 
 def test_wrong_iban_key_rejected() -> None:
@@ -111,29 +111,29 @@ def test_wrong_iban_key_rejected() -> None:
 
 def test_record_decision_updates_history() -> None:
     store = build_online_store(DATASET, iban_hash_key=IBAN_KEY)
-    first = read_control_cases(DATASET / "control_cases.json").cases[2].request  # новый IBAN Андреаса
+    first = read_control_cases(DATASET / "control_cases.json").cases[2].request  # Andreas's new IBAN
     s1 = store.snapshot(first)
     assert s1.features["payee_is_new"] == 1.0 and s1.features["count_to_new_payees_24h"] == 1.0
     store.record_decision(first, _decision(first.payment_id))
-    store.record_decision(first, _decision(first.payment_id))  # повтор не дублирует
+    store.record_decision(first, _decision(first.payment_id))  # a repeat does not duplicate
     second = first.model_copy(
         update={"payment_id": "cc_andreas_new_2", "requested_at": first.requested_at + timedelta(hours=1)}
     )
     s2 = store.snapshot(second)
     assert s2.features["payee_is_new"] == 0.0
     assert s2.features["payee_prior_payments_60d"] == 1.0
-    assert s2.features["count_to_new_payees_24h"] == 1.0  # тот же новый получатель — один
+    assert s2.features["count_to_new_payees_24h"] == 1.0  # the same new payee counts once
     assert s2.features["amount_to_new_payees_24h"] == pytest.approx(2 * first.amount)
     assert s2.features["n_payments_180d"] == s1.features["n_payments_180d"] + 1
     assert s2.features["payee_boc_senders_30d"] == 1.0
-    # Момент раньше записанного платежа его не видит.
+    # A time before the recorded payment does not see it.
     early = first.model_copy(update={"payment_id": "cc_early", "requested_at": first.requested_at - timedelta(hours=1)})
     assert store.snapshot(early).features["payee_is_new"] == 1.0
 
 
 def test_mule_scores_and_labels() -> None:
     store = build_online_store(DATASET, iban_hash_key=IBAN_KEY)
-    req = read_control_cases(DATASET / "control_cases.json").cases[0].request  # Мария → студент
+    req = read_control_cases(DATASET / "control_cases.json").cases[0].request  # Maria → student
     assert math.isnan(store.snapshot(req).features["payee_mule_score"])
     store.load_mule_scores({"acc_student_mule": 0.91, "acc_maria_cur": 0.02})
     snap = store.snapshot(req)
@@ -149,7 +149,7 @@ def test_mule_scores_and_labels() -> None:
                 subject_id="acc_student_mule",
                 label="MULE",
                 event_time=t - timedelta(days=2),
-                known_at=t + timedelta(hours=1),  # станет известна позже момента запроса
+                known_at=t + timedelta(hours=1),  # becomes known after the request time
                 source="AML",
             )
         ]
@@ -169,7 +169,7 @@ def test_empty_store_works() -> None:
 
 
 def test_store_as_of_hides_later_rows(offline: pd.DataFrame) -> None:
-    """Хранилище на момент до платежа даёт те же признаки, что и полное (утечки нет)."""
+    """A store as of a time before the payment gives the same features as the full one (no leak)."""
     req = request_from_upload("pmt_0032")
     early = build_online_store(DATASET, iban_hash_key=IBAN_KEY, as_of=req.requested_at)
     snap = early.snapshot(req)

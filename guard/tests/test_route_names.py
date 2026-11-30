@@ -1,5 +1,5 @@
-"""Линтер имён HTTP-маршрутов guard: всё под /v1/ (кроме /healthz), строчные слова через дефис,
-первый сегмент после /v1 — из утверждённого списка."""
+"""Linter for guard HTTP route names: everything under /v1/ (except /healthz), lowercase hyphenated words,
+the first segment after /v1 from the approved list."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ PARAM = re.compile(r"^\{[a-z_][a-z0-9_]*(:[a-z]+)?\}$")
 
 
 def test_guard_routes_follow_naming_rules() -> None:
-    routes = [r for r in create_app().routes if isinstance(r, APIRoute)]  # без lifespan: окружение не читается
+    routes = [r for r in create_app().routes if isinstance(r, APIRoute)]  # no lifespan: the environment is not read
     assert routes
     bad: list[str] = []
     for r in routes:

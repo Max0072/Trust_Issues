@@ -1,7 +1,7 @@
-"""Ядро слоя решений: сегмент, пороги, правила на фактах, holdout.
+"""Core of the decision layer: segment, thresholds, rules on facts, holdout.
 
-Общие функции для ``decide`` (онлайн), ``fit_thresholds`` и ``simulate`` (история),
-чтобы решение на истории считалось ровно так же, как в работе.
+Shared functions for ``decide`` (online), ``fit_thresholds`` and ``simulate`` (history),
+so that the decision on history is computed exactly as in production.
 """
 
 from __future__ import annotations
@@ -26,13 +26,13 @@ PA = PaymentAction
 
 @dataclass(frozen=True)
 class RuleOutcome:
-    """Итог слоя решений для одного платежа (без оформления Decision)."""
+    """Decision-layer outcome for one payment (without building a Decision)."""
 
     segment: SegmentPolicy | None
     threshold_action: PaymentAction | None
-    """Решение по порогам до правил; None — только для перевода на свой счёт (модель не вызывается)."""
+    """Threshold decision before rules; None only for a transfer to own account (model not called)."""
     model_action: PaymentAction
-    """Что решила бы модель вместе с правилами (для holdout отличается от final_action)."""
+    """What the model together with the rules would decide (differs from final_action for holdout)."""
     final_action: PaymentAction
     applied_rules: list[OverrideCode] = field(default_factory=list)
     override: OverrideCode | None = None
@@ -68,12 +68,12 @@ def threshold_action(segment: SegmentPolicy, risk_score: float) -> PaymentAction
     for t in segment.thresholds:
         if risk_score >= t.min:
             return t.action
-    # Валидатор SegmentPolicy гарантирует последний порог min=0; сюда попадает только score < 0.
+    # The SegmentPolicy validator guarantees the last threshold has min=0; only score < 0 gets here.
     return segment.thresholds[-1].action
 
 
 def holdout_point(payment_id: str) -> float:
-    """sha256(payment_id) → число в [0, 1)."""
+    """sha256(payment_id) → a number in [0, 1)."""
     digest = hashlib.sha256(payment_id.encode("utf-8")).digest()
     return int.from_bytes(digest[:8], "big") / 2**64
 
@@ -83,7 +83,7 @@ def is_holdout(payment_id: str, holdout_share: float) -> bool:
 
 
 def materiality_capped(facts: PaymentFacts, segment: SegmentPolicy, config: DecisionConfig) -> bool:
-    """Сумма ниже порога существенности и нет исключений (крипто/EMI, зарубеж, высокий mule_score)."""
+    """Amount below the materiality threshold and no exceptions (crypto/EMI, foreign, high mule_score)."""
     if facts.amount_eur >= segment.materiality_min_amount_eur:
         return False
     exc = config.materiality_exceptions
@@ -118,13 +118,13 @@ def apply_rules(
     *,
     holdout: bool,
 ) -> RuleOutcome:
-    """Пункты 3–5 порядка: существенность, watchlist, holdout. ``thr`` — действие по порогам модели 1."""
+    """Steps 3–5 of the order: materiality, watchlist, holdout. ``thr`` is model 1's threshold action."""
     applied: list[OverrideCode] = []
     override: OverrideCode | None = None
     model = thr
 
-    # Потолок записывается в applied_rules, когда решение по порогам дошло до него (>= WARN);
-    # override — только если потолок действительно понизил решение.
+    # The cap is recorded in applied_rules when the threshold decision reached it (>= WARN);
+    # override only if the cap actually lowered the decision.
     if thr.at_least(PA.WARN) and materiality_capped(facts, segment, config):
         applied.append(OverrideCode.MATERIALITY_CAP)
         capped = PA.min(model, PA.WARN)
@@ -169,7 +169,7 @@ def evaluate(
     *,
     holdout: bool | None = None,
 ) -> RuleOutcome:
-    """Полный порядок слоя решений без ответов клиента."""
+    """The full decision-layer order without customer answers."""
     if facts.is_own_account:
         action = config.own_account_action
         return RuleOutcome(
@@ -188,7 +188,7 @@ def evaluate(
 
 
 # ---------------------------------------------------------------------------
-# Сценарий вопросов
+# Question flow
 # ---------------------------------------------------------------------------
 
 
@@ -211,7 +211,7 @@ def scam_type_guess(scam_type: Prediction | None) -> ScamTypeGuess:
 
 
 def choose_flow(config: DecisionConfig, scam_type: Prediction | None) -> FlowId:
-    """Сценарий по самому вероятному типу схемы; PURCHASE и OTHER → general_scam (через scam_type_flows)."""
+    """Flow for the most likely scam type; PURCHASE and OTHER → general_scam (via scam_type_flows)."""
     cls = top_scam_class(scam_type)
     try:
         st = ScamType(cls) if cls is not None else None

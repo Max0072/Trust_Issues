@@ -1,15 +1,16 @@
-"""``ti.audit`` — аудит действий сервиса и удаление данных по запросу субъекта.
+"""``ti.audit`` — audit of service actions and data erasure at the data subject's request.
 
-Импортирует только ``ti.contracts``. Хранилищ сам не открывает:
+Imports only ``ti.contracts``. Opens no storage by itself:
 
-- журнал (:class:`AuditLog`) пишет в ``AuditStore``, который передаёт слой сборки
-  (``svc.storage.audit``); каждая запись содержит хеш предыдущей, :meth:`AuditLog.verify` проверяет цепочку;
-- обёртки хранилищ (:class:`AuditedRegistryStore` и др.) получают хранилище и функцию записи;
-- удаление (:func:`erase_subject`) получает от слоя сборки список :class:`Eraser` — по одному
-  на владельца данных — и чистые функции обезличивания (:class:`Scrubber`).
+- the log (:class:`AuditLog`) writes to an ``AuditStore`` passed in by the assembly layer
+  (``svc.storage.audit``); each entry holds the hash of the previous one, :meth:`AuditLog.verify`
+  checks the chain;
+- store wrappers (:class:`AuditedRegistryStore` etc.) receive the store and a write function;
+- erasure (:func:`erase_subject`) receives from the assembly layer a list of :class:`Eraser` — one
+  per data owner — and pure pseudonymization functions (:class:`Scrubber`).
 
-В аудит не идут персональные данные и открытые IBAN: решение — только decision_id и действие,
-субъект удаления — необратимый псевдоним.
+No personal data or plain IBANs go into the audit: a decision is only decision_id and the action,
+the erasure subject is an irreversible pseudonym.
 """
 
 from ti.audit._erase import (
@@ -57,7 +58,7 @@ EVENTS = (
     "rollback", "attach_config", "config", "config_rollback", "mode", "watchlist", "retraining_policy", "erase",
     "readiness", "monitoring_check",
 )
-"""События аудита."""
+"""Audit events."""
 
 __all__ = [
     "ACTION_ROLE", "CALLER", "CATEGORIES", "EVENTS", "OWNED_CATEGORIES", "OWNER_COLUMNS", "PSEUDONYM_PREFIX",

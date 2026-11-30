@@ -1,12 +1,12 @@
-"""Приём файлов и меток, проверки, сырое хранилище, версии датасета.
+"""Intake of files and labels, checks, raw storage, dataset versions.
 
-Владеет: ``data/uploads/``, ``data/datasets/``, ``data/labels/``.
-Вход — файлы сущностей в upload-форме (ti.contracts.ENTITY_SPECS, stored=False).
-Выход — версия датасета (артефакт 1): ``<datasets_root>/<ds_NNNN>/<entity>.parquet``
-в stored-форме (IBAN → HMAC + производные колонки), ``manifest.json`` (DatasetManifest с
-ValidationReport) и копия ``control_cases.json``, если источник её прислал.
+Owns: ``data/uploads/``, ``data/datasets/``, ``data/labels/``.
+Input: entity files in upload form (ti.contracts.ENTITY_SPECS, stored=False).
+Output: a dataset version (artifact 1): ``<datasets_root>/<ds_NNNN>/<entity>.parquet``
+in stored form (IBAN → HMAC + derived columns), ``manifest.json`` (DatasetManifest with
+ValidationReport) and a copy of ``control_cases.json`` if the source sent one.
 
-Импортирует только ti.contracts.
+Imports only ti.contracts.
 """
 
 from __future__ import annotations
@@ -28,15 +28,15 @@ from ti.datasets._store import DatasetRejected, append_events, current_dataset, 
 
 
 def create_upload(uploads_root: Path, purpose: DatasetPurpose | str = DatasetPurpose.TRAINING) -> str:
-    """Создать пустую загрузку (POST /v1/training/datasets или /v1/serving/datasets). Возвращает upload_id вида ``up_NNNN``.
+    """Create an empty upload (POST /v1/training/datasets or /v1/serving/datasets). Returns an upload_id like ``up_NNNN``.
 
-    ``purpose`` — назначение будущей версии: TRAINING (обучение, пороги, мониторинг) или SERVING
-    (история движка решений); хранится в ``purpose.json`` загрузки."""
+    ``purpose`` is the purpose of the future version: TRAINING (training, thresholds, monitoring) or
+    SERVING (decision engine history); stored in the upload's ``purpose.json``."""
     return _store.create_upload(uploads_root, purpose)
 
 
 def upload_purpose(upload_dir: Path) -> DatasetPurpose:
-    """Назначение загрузки (нет файла — TRAINING)."""
+    """Purpose of the upload (no file means TRAINING)."""
     return _store.upload_purpose(upload_dir)
 
 
@@ -47,29 +47,30 @@ def put_entity_file(
     *,
     fmt: Literal["parquet", "csv"] | None = None,
 ) -> Path:
-    """Положить файл сущности в загрузку (PUT /v1/training|serving/datasets/{id}/files/{entity}).
+    """Put an entity file into the upload (PUT /v1/training|serving/datasets/{id}/files/{entity}).
 
-    Принимает Parquet или CSV (UTF-8; формат по расширению или ``fmt``). Хранит как
-    ``<upload_dir>/<entity>.parquet`` в upload-форме. Неизвестная сущность → ValueError.
-    Полная проверка — только при commit.
+    Accepts Parquet or CSV (UTF-8; format from the extension or ``fmt``). Stores it as
+    ``<upload_dir>/<entity>.parquet`` in upload form. Unknown entity → ValueError.
+    Full validation happens only at commit.
     """
     return _store.put_entity_file(upload_dir, entity, source, fmt=fmt)
 
 
 def put_control_cases(upload_dir: Path, source: Path | bytes) -> Path:
-    """Положить ``control_cases.json`` (ti.contracts.ControlCaseSet) в загрузку."""
+    """Put ``control_cases.json`` (ti.contracts.ControlCaseSet) into the upload."""
     return _store.put_control_cases(upload_dir, source)
 
 
 def validate_upload(upload_dir: Path, *, iban_hash_key: bytes) -> ValidationReport:
-    """Проверить загрузку без записи версии (все проверки из data-spec.md, «Проверки при commit»).
+    """Validate the upload without writing a version (all checks from data-spec.md,
+    "Commit checks").
 
-    error: схема и типы, обязательные поля, ссылки (EntitySpec.references; labels.subject_id →
-    payments/accounts по subject_type), дубликаты ключей, known_at < event_time.
-    warning: доля пропусков выше порога (по умолчанию 0.10), значения вне диапазона
-    (сумма ≤ 0, дата в будущем), дни без данных, мало меток (доля по каждой метке).
-    Отсутствующие необязательные сущности → missing_entities; отсутствующие необязательные
-    колонки → missing_optional_fields (``entity.field``).
+    error: schema and types, required fields, references (EntitySpec.references;
+    labels.subject_id → payments/accounts by subject_type), duplicate keys, known_at < event_time.
+    warning: null share above the threshold (0.10 by default), out-of-range values
+    (amount ≤ 0, date in the future), days without data, few labels (share per label).
+    Missing optional entities → missing_entities; missing optional
+    columns → missing_optional_fields (``entity.field``).
     """
     return _store.validate_upload(upload_dir, iban_hash_key=iban_hash_key)
 
@@ -86,29 +87,33 @@ def commit_upload(
     progress: CommitProgressCallback | None = None,
     purpose: DatasetPurpose | str | None = None,
 ) -> ValidationReport:
-    """Проверить загрузку и зафиксировать неизменяемую версию датасета.
+    """Validate the upload and commit an immutable dataset version.
 
-    ``purpose`` (None — из загрузки, см. :func:`create_upload`) пишется в manifest.json. Контуры
-    TRAINING и SERVING независимы: одинаковые customer_id/account_id в них допустимы; внутри контура
-    повтор id — обновление (действует строка с более поздним known_at).
+    ``purpose`` (None means taken from the upload, see :func:`create_upload`) is written to
+    manifest.json. The TRAINING and SERVING contours are independent: the same
+    customer_id/account_id may appear in both; within a contour a repeated id is an update (the row
+    with the later known_at wins).
 
-    ``progress`` (ti.contracts.CommitProgressCallback) получает ход проверки: сущность, которая
-    проверяется, сколько сущностей и строк пройдено, затем ссылки, метки и запись версии.
+    ``progress`` (ti.contracts.CommitProgressCallback) receives validation progress: the entity
+    being checked, how many entities and rows are done, then references, labels and version write.
 
-    При error ничего не пишет и бросает :class:`DatasetRejected`.
-    При успехе пишет ``<datasets_root>/<ds_NNNN>/``:
+    On error writes nothing and raises :class:`DatasetRejected`.
+    On success writes ``<datasets_root>/<ds_NNNN>/``:
 
-    * все сущности в stored-форме (``ti.contracts.write_entity(..., stored=True)``): IBAN-колонки
-      заменены по ``ti.contracts.IBAN_COLUMNS`` (``hash_iban``, ``iban_country``, ``iban_bank_code``);
-    * ``labels.parquet`` = метки загрузки + метки из ``labels_store_dir`` (POST /v1/serving/labels) +
-      созревание: платёж без метки, у которого ``event_time + maturation_days <= period.to``,
-      получает HONEST с source=MATURATION, known_at = event_time + maturation_days;
-      файл пишется через ``ti.contracts.write_labels``;
-    * ``control_cases.json`` (если был в загрузке);
+    * all entities in stored form (``ti.contracts.write_entity(..., stored=True)``): IBAN columns
+      replaced per ``ti.contracts.IBAN_COLUMNS`` (``hash_iban``, ``iban_country``,
+      ``iban_bank_code``);
+    * ``labels.parquet`` = upload labels + labels from ``labels_store_dir``
+      (POST /v1/serving/labels) +
+      maturation: an unlabeled payment with ``event_time + maturation_days <= period.to``
+      gets HONEST with source=MATURATION, known_at = event_time + maturation_days;
+      the file is written via ``ti.contracts.write_labels``;
+    * ``control_cases.json`` (if it was in the upload);
     * ``manifest.json`` (DatasetManifest: report, period, iban_key_fingerprint).
 
-    После успешного commit в ``upload_dir`` остаётся только ``report.json``: файлы сущностей и
-    ``control_cases.json`` с открытыми IBAN удаляются. Возвращает отчёт со status=COMMITTED и dataset_id.
+    After a successful commit only ``report.json`` remains in ``upload_dir``: entity files and
+    ``control_cases.json`` with plaintext IBANs are deleted. Returns a report with status=COMMITTED
+    and dataset_id.
     """
     return _store.commit_upload(
         upload_dir,
@@ -133,8 +138,8 @@ def commit_directory(
     source: str | None = None,
     purpose: DatasetPurpose | str = DatasetPurpose.TRAINING,
 ) -> ValidationReport:
-    """`ti datasets commit <dir> --purpose training|serving`: create_upload + put_entity_file для каждого
-    ``<entity>.parquet|csv`` в ``src_dir`` (+ control_cases.json) + commit_upload."""
+    """`ti datasets commit <dir> --purpose training|serving`: create_upload + put_entity_file
+    for each ``<entity>.parquet|csv`` in ``src_dir`` (+ control_cases.json) + commit_upload."""
     return _store.commit_directory(
         src_dir,
         uploads_root,
@@ -147,42 +152,42 @@ def commit_directory(
 
 
 def upload_files(upload_dir: Path) -> dict[str, UploadedFile]:
-    """Файлы сущностей загрузки (+ control_cases.json): размер и число строк по метаданным Parquet.
-    После успешного commit файлов в загрузке нет — см. :func:`dataset_files`."""
+    """Entity files of the upload (+ control_cases.json): size and row count from Parquet metadata.
+    After a successful commit the upload has no files; see :func:`dataset_files`."""
     return _store.upload_files(upload_dir)
 
 
 def dataset_files(dataset_dir: Path) -> dict[str, UploadedFile]:
-    """Файлы версии датасета: размер и число строк (из manifest.json)."""
+    """Files of a dataset version: size and row count (from manifest.json)."""
     return _store.dataset_files(dataset_dir)
 
 
 def read_upload_report(upload_dir: Path) -> ValidationReport | None:
-    """Отчёт последнего завершённого commit загрузки (COMMITTED или REJECTED); не было — None."""
+    """Report of the upload's last finished commit (COMMITTED or REJECTED); None if none."""
     return _store.read_upload_report(upload_dir)
 
 
 def append_labels(labels_store_dir: Path, rows: Sequence[LabelRow]) -> Path:
-    """POST /v1/serving/labels: дописать метки новым файлом ``labels_NNNN.parquet`` (ti.contracts.write_labels).
+    """POST /v1/serving/labels: append labels as a new ``labels_NNNN.parquet`` file (ti.contracts.write_labels).
 
-    Старые строки не меняются: замена метки = новая строка с более поздним known_at.
-    Ссылки на субъекты проверяются при следующем commit, не здесь.
+    Old rows are never changed: replacing a label = a new row with a later known_at.
+    Subject references are checked at the next commit, not here.
     """
     return _store.append_labels(labels_store_dir, rows)
 
 
 def list_datasets(datasets_root: Path) -> list[DatasetManifest]:
-    """Все версии датасета, по возрастанию version."""
+    """All dataset versions, in ascending version order."""
     return _store.list_datasets(datasets_root)
 
 
 def latest_dataset(datasets_root: Path) -> DatasetManifest | None:
-    """Последняя версия датасета или None."""
+    """The latest dataset version, or None."""
     return _store.latest_dataset(datasets_root)
 
 
 def base_datasets(datasets_root: Path, purposes: Sequence[DatasetPurpose | str] | None = None) -> list[DatasetManifest]:
-    """Загруженные версии (без собранных ``merge:``) выбранных назначений, по возрастанию version."""
+    """Uploaded versions (no built ``merge:`` ones) of the given purposes, by ascending version."""
     return _store.base_datasets(datasets_root, purposes)
 
 

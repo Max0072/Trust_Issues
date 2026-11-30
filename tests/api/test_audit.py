@@ -1,5 +1,5 @@
-"""Аудит через HTTP: каждое событие попадает в журнал, цепочка проверяется, сбой аудита отклоняет
-административное действие, но не решение по платежу."""
+"""Audit over HTTP: every event reaches the log, the chain verifies, an audit failure rejects
+an administrative action but not a payment decision."""
 
 from __future__ import annotations
 
@@ -40,7 +40,7 @@ def c(fx: Settings) -> Iterator[TestClient]:
 
 
 def register_release(s: Settings, n: int) -> list[str]:
-    """Кандидаты *-000n (копии пакетов 0001) и конфигурация dc-000n — в обход аудита (по пути реестра)."""
+    """Candidates *-000n (copies of the 0001 packages) and config dc-000n, bypassing audit (registry path)."""
     root = s.data_root
     versions = [f"{name}-{n:04d}" for name in NAMES]
     for name, v in zip(NAMES, versions):
@@ -92,11 +92,11 @@ def test_every_event_lands_in_audit(c: TestClient, fx: Settings, monkeypatch: py
 
     monkeypatch.setattr(pipeline, "run_training", fake_training)
 
-    # решение
+    # decision
     d = c.post("/v1/serving/decisions", json=control_requests()["maria_safe_account"], headers=DATA)
     assert d.status_code == 200, d.text
     decision_id = d.json()["decision_id"]
-    # загрузка, commit, метки
+    # upload, commit, labels
     up = upload_fixture(c)
     r = c.post(f"/v1/training/datasets/{up}/commit?wait=true", headers=DATA)
     assert r.status_code == 200, r.text
@@ -104,26 +104,26 @@ def test_every_event_lands_in_audit(c: TestClient, fx: Settings, monkeypatch: py
     row = {"subject_type": "ACCOUNT", "subject_id": "acc_student_mule", "label": "MULE", "source": "ANALYST",
            "event_time": "2026-11-18T00:00:00Z", "known_at": "2026-11-28T10:00:00Z"}
     assert c.post("/v1/serving/labels", json={"labels": [row]}, headers=DATA).status_code == 201
-    # обучение
+    # training
     r = c.post("/v1/training/runs", json={"dataset_id": "ds_0001"}, headers=ADMIN)
     assert r.status_code == 202, r.text
     run_id = r.json()["run_id"]
     svc.wait_training(timeout=30)
-    # одобрение, выпуск, откат
+    # approval, release, rollback
     versions = register_release(fx, 2)
     for v in versions:
         r = c.post(f"/v1/training/models/{v}/approve", json={"force": True, "reason": "test", "actor": "alice"}, headers=ADMIN)
         assert r.status_code == 200, r.text
     assert c.post("/v1/training/models/mule-0002/promote", headers=ADMIN).status_code == 200
     assert c.post("/v1/training/models/fraud/rollback", headers=ADMIN).status_code == 200
-    # конфигурация решений и её откат
+    # decision config and its rollback
     cfg = c.get("/v1/settings/decision-config", headers=ADMIN).json()
     r = c.put("/v1/settings/decision-config", json=cfg, headers=ADMIN)
     assert r.status_code == 200, r.text
     new_dc = r.json()["config"]["version"]
     r = c.post("/v1/settings/decision-config/versions/dc-0001/activate", json={"comment": "rollback"}, headers=ADMIN)
     assert r.status_code == 200, r.text
-    # режим, watchlist, политика переобучения
+    # mode, watchlist, retraining policy
     r = c.put("/v1/settings/mode", json={"mode": "SHADOW", "reason": "check"}, headers={**ADMIN, "X-Actor": "bob"})
     assert r.status_code == 200, r.text
     r = c.post("/v1/serving/watchlist", json={"account_id": "acc_watch_test", "source": "GUARD_OPERATOR"}, headers=DATA)
@@ -132,7 +132,7 @@ def test_every_event_lands_in_audit(c: TestClient, fx: Settings, monkeypatch: py
     assert c.delete(f"/v1/serving/watchlist/{entry_id}", headers=ADMIN).status_code == 200
     r = c.put("/v1/settings/retraining-policy", json={"min_new_labels": 123}, headers=ADMIN)
     assert r.status_code == 200, r.text
-    # удаление
+    # erasure
     r = c.post("/v1/serving/subjects/cust_andreas/erase", headers={**ADMIN, "X-Actor": "dpo"})
     assert r.status_code == 200, r.text
 
@@ -157,20 +157,20 @@ def test_every_event_lands_in_audit(c: TestClient, fx: Settings, monkeypatch: py
     assert by["mode"][-1]["actor"] == "admin:bob" and by["mode"][-1]["detail"]["to"] == "SHADOW"
     assert [e["detail"]["op"] for e in by["watchlist"]] == ["add", "remove"]
     wl_add = by["watchlist"][0]["detail"]
-    assert wl_add["source"] == "GUARD_OPERATOR" and wl_add["key"] == "data"  # источник и ключ записи
+    assert wl_add["source"] == "GUARD_OPERATOR" and wl_add["key"] == "data"  # entry source and key
     assert by["retraining_policy"][-1]["detail"]["min_new_labels"] == 123
     erase = by["erase"][-1]
     assert erase["actor"] == "admin:dpo" and erase["subject"].startswith("anon_")
-    assert [e["detail"]["phase"] for e in by["erase"]] == ["plan", "done"]  # план до изменений, итог после
+    assert [e["detail"]["phase"] for e in by["erase"]] == ["plan", "done"]  # plan before the changes, result after
     assert by["erase"][0]["detail"]["erasure_id"] == erase["detail"]["erasure_id"]
 
-    # без персональных данных и открытых IBAN
+    # no personal data and no plain IBANs
     raw = (fx.data_root / "audit" / "audit.jsonl").read_text()
     for needle in ("cust_maria", "cust_andreas", "acc_watch_test", "acc_student_mule", "cc_maria"):
         assert needle not in raw, needle
-    assert re.search(r"[A-Z]{2}\d{2}[0-9A-Z]{11,30}", raw) is None  # открытый IBAN
+    assert re.search(r"[A-Z]{2}\d{2}[0-9A-Z]{11,30}", raw) is None  # plain IBAN
 
-    # фильтры и страницы
+    # filters and pages
     assert [e["subject"] for e in events(c, event="approve")] == versions
     first = c.get("/v1/audit", headers=ADMIN, params={"event": "approve", "limit": 2}).json()
     assert len(first["items"]) == 2 and first["next_cursor"]
@@ -223,7 +223,7 @@ def test_audit_failure_rejects_admin_action_not_decision(c: TestClient, fx: Sett
 
     r = c.post(f"/v1/training/models/{versions[0]}/approve", json={"force": True}, headers=ADMIN)
     assert r.status_code == 503
-    assert registry.get_entry(fx.registry, versions[0]).status.value == "CANDIDATE"  # реестр не изменён
+    assert registry.get_entry(fx.registry, versions[0]).status.value == "CANDIDATE"  # registry unchanged
 
     r = c.post("/v1/serving/watchlist", json={"account_id": "acc_x"}, headers=DATA)
     assert r.status_code == 503
@@ -233,4 +233,4 @@ def test_audit_failure_rejects_admin_action_not_decision(c: TestClient, fx: Sett
     assert "cust_maria" in (fx.data_root / "datasets" / "ds_0001" / "control_cases.json").read_text()
 
     d = c.post("/v1/serving/decisions", json=control_requests()["maria_safe_account"], headers=DATA)
-    assert d.status_code == 200, d.text  # решение по платежу не роняется
+    assert d.status_code == 200, d.text  # the payment decision does not fail

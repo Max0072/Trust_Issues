@@ -1,38 +1,38 @@
-"""Синтетический мир клиентов Bank of Cyprus в upload-форме контракта загрузки.
+"""A synthetic world of Bank of Cyprus customers in the upload form of the upload contract.
 
-Требования — docs/spec/data-spec.md («Синтетический датасет»), docs/MODULES.md
-(«sources/generator»), докстринг заглушки ``ti.sources.generator``. Пишет в ``out_dir``:
+Requirements: docs/spec/data-spec.md ("Synthetic dataset"), docs/MODULES.md
+("sources/generator"), the docstring of the ``ti.sources.generator`` stub. Writes to ``out_dir``:
 customers, accounts, devices, sessions, payees, transactions, payments, labels (``.parquet``,
-``write_entity(..., stored=False)``), ``control_cases.json`` и ``generator_report.json``.
+``write_entity(..., stored=False)``), ``control_cases.json`` and ``generator_report.json``.
 
-Как устроен мир
----------------
-* Персоны (пенсионеры, самозанятые, сотрудники, студенты, SME) и демо-персонажи с id из
-  ``DEMO_PERSONAS``. Все числа — в :mod:`datalab.synth.params` с пометкой «откуда»: факт из
-  ``datalab/calibration/findings.json`` (ключ и надёжность), перенос UK/ЕС, допущение или
-  намеренное завышение. Отчёт сверяет мир с фактами (``calibration_check``) и перечисляет
-  завышения (``intentional_inflation``).
-* Операции — переводы «src → dst», где каждая сторона — счёт BoC или внешний контрагент.
-  Они исполняются строго по времени с остатком: списание без покрытия банк отклоняет
-  (поручение REJECTED), поэтому ``balance_after`` никогда не уходит в минус.
-* Цифровые переводы — это ``payments`` (+ сессия, устройство, VoP, фрод-скор банка);
-  карта, банкомат, зарплата, постоянные поручения и отделение — только ``transactions``.
-* Схемы SAFE_ACCOUNT, INVESTMENT, ROMANCE, INVOICE, PURCHASE, OTHER: признаки появляются с
-  вероятностью, и у честных клиентов есть те же признаки по отдельности (крупные первые платежи,
-  честные звонки и несовпадения VoP, мелкие переводы на биржи, смена банка поставщиком…).
-* Дропы — счета BoC: входящие от жертв-клиентов BoC и от жертв других банков, быстрый вывод
-  на биржи, EMI, другим дропам, картой и наличными; после подтверждения счёт заморожен.
-  Возраст дропов и возраст счёта при вербовке — по данным FCA/Cifas: новые счета под схему и
-  старые счета, завербованные позже (у банков ~45% дропов — счета старше 2 лет).
-* Метки: FRAUD по жалобе (задержка — распределение, часть случаев без жалобы), PROBABLE_FRAUD,
-  FRAUD_OTHER (вывод дропов), MULE / NOT_MULE, DISPUTE, FALSE_CLAIM. HONEST не пишется:
-  его ставит сервис созреванием. ``known_at`` меток не позже конца периода.
-* ``transactions.fraud_label`` — правда синтетики; признаки сервиса это поле не читают
-  (проверено по ``src/ti/features``). PURCHASE и OTHER в нём — ``FRAUD_OTHER``: в
-  перечислении ``FraudLabel`` контракта отдельных значений нет.
+How the world works
+-------------------
+* Personas (pensioners, self-employed, employees, students, SME) and demo personas with ids from
+  ``DEMO_PERSONAS``. All numbers live in :mod:`datalab.synth.params` with a "where from" note: a fact from
+  ``datalab/calibration/findings.json`` (key and reliability), a UK/EU transfer, an assumption or
+  a deliberate inflation. The report checks the world against the facts (``calibration_check``) and lists
+  the inflations (``intentional_inflation``).
+* Operations are "src → dst" transfers, where each side is a BoC account or an external counterparty.
+  They are executed strictly in time order against the balance: the bank rejects a debit without cover
+  (order REJECTED), so ``balance_after`` never goes negative.
+* Digital transfers are ``payments`` (+ session, device, VoP, the bank's fraud score);
+  card, ATM, salary, standing orders and branch are ``transactions`` only.
+* Schemes SAFE_ACCOUNT, INVESTMENT, ROMANCE, INVOICE, PURCHASE, OTHER: indicators appear with
+  some probability, and honest customers have the same indicators individually (large first payments,
+  honest calls and VoP mismatches, small transfers to exchanges, a supplier changing banks…).
+* Mules are BoC accounts: inflows from BoC customer victims and from victims at other banks, fast cash-out
+  to exchanges, EMIs, other mules, by card and in cash; after confirmation the account is frozen.
+  Mule age and account age at recruitment follow FCA/Cifas data: new accounts opened for the scheme and
+  old accounts recruited later (at banks ~45% of mules are accounts older than 2 years).
+* Labels: FRAUD on complaint (the delay is a distribution, some cases have no complaint), PROBABLE_FRAUD,
+  FRAUD_OTHER (mule cash-outs), MULE / NOT_MULE, DISPUTE, FALSE_CLAIM. HONEST is not written:
+  the service sets it on maturity. Label ``known_at`` is no later than the end of the period.
+* ``transactions.fraud_label`` is the synthetic ground truth; the service's features do not read this field
+  (checked against ``src/ti/features``). PURCHASE and OTHER appear in it as ``FRAUD_OTHER``: the
+  contract's ``FraudLabel`` enum has no separate values for them.
 
-Детерминизм: у каждого компонента свой поток случайных чисел от ``seed``; идентификаторы
-случайные (не кодируют метку), строки отсортированы по ``event_time`` и ключу.
+Determinism: each component has its own random number stream derived from ``seed``; identifiers
+are random (they do not encode the label), rows are sorted by ``event_time`` and key.
 """
 
 from __future__ import annotations
@@ -64,7 +64,7 @@ ENTITIES = ("customers", "accounts", "devices", "sessions", "payees", "transacti
 
 
 def _retarget_after_detection(w, ops: Ops, plan, dest: Dest) -> int:
-    """Платежи жертв на дропа после его заморозки уходят на внешний счёт мошенников."""
+    """Victims' payments to a mule after it is frozen go to the fraudsters' external account."""
     n = 0
     fraud_proc = PROCS.index("fraud") if "fraud" in PROCS else -1
     for ch in ops.chunks:
@@ -91,7 +91,7 @@ def generate(
     eval_days: int | None = None,
     eval_end: datetime | None = None,
 ) -> GenerationSummary:
-    """Сгенерировать мир и записать upload-форму в ``out_dir``. Одинаковые аргументы → одинаковые файлы."""
+    """Generate the world and write the upload form to ``out_dir``. Same arguments → same files."""
     started = time.perf_counter()
     if isinstance(params, WorldParams):
         p = params

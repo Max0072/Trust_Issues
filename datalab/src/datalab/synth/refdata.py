@@ -1,10 +1,10 @@
-"""Справочники мира: IBAN с контрольной суммой, имена латиницей, названия компаний."""
+"""World reference data: IBANs with checksums, names in Latin script, company names."""
 
 from __future__ import annotations
 
 import numpy as np
 
-# Длина BBAN по стране (стандарт ISO 13616); остаток после кода банка — цифры.
+# BBAN length by country (ISO 13616 standard); the rest after the bank code is digits.
 BBAN_LEN: dict[str, int] = {
     "CY": 24, "GR": 23, "DE": 18, "GB": 18, "LT": 16, "EE": 16, "MT": 27, "RO": 20, "BG": 18,
     "PL": 24, "UA": 25, "GE": 18, "PK": 20, "IL": 19, "BE": 12, "NL": 14,
@@ -16,13 +16,13 @@ def _letters_to_digits(s: str) -> str:
 
 
 def iban_check_digits(country: str, bban: str) -> str:
-    """Контрольные цифры IBAN (mod 97, ISO 7064)."""
+    """IBAN check digits (mod 97, ISO 7064)."""
     num = int(_letters_to_digits(bban + country + "00"))
     return f"{98 - num % 97:02d}"
 
 
 def make_iban(country: str, bank_id: str, serial: int) -> str:
-    """IBAN: страна + контрольные цифры + код банка + номер (дополнен цифрами до длины BBAN)."""
+    """IBAN: country + check digits + bank code + number (padded with digits to the BBAN length)."""
     rest = BBAN_LEN[country] - len(bank_id)
     bban = bank_id + f"{serial:0{rest}d}"[-rest:]
     return country + iban_check_digits(country, bban) + bban
@@ -33,9 +33,9 @@ def iban_valid(iban: str) -> bool:
     return int(_letters_to_digits(s)) % 97 == 1
 
 
-# --- Имена (латиницей) ---------------------------------------------------------
+# --- Names (Latin script) ------------------------------------------------------
 
-# Факты ref.names.cy_first_names_male / _female / cy_surnames_top60 (medium, Forebears): по убыванию частоты.
+# Facts ref.names.cy_first_names_male / _female / cy_surnames_top60 (medium, Forebears): by decreasing frequency.
 FIRST_M = (
     "Andreas", "Georgios", "Costas", "Nicos", "Panayiotis", "Kyriacos", "Christos", "Charalambos", "Christakis",
     "Marios", "Ioannis", "Michalis", "Savvas", "Antonis", "Demetris", "Michael", "Stelios", "Michalakis",
@@ -64,14 +64,14 @@ SURNAMES = (
     "Sophocleous", "Lambrou", "Evangelou", "Iacovou", "Costa", "Aristidou", "Papageorgiou", "Kyriakou",
     "Nicolaides", "Xenophontos", "Theocharous",
 )
-# Опорные частоты (ранг → число носителей) из заметок тех же записей; между ними — лог-линейно.
+# Anchor frequencies (rank → number of bearers) from the notes of the same records; log-linear in between.
 FIRST_M_ANCHORS = ((1, 51300), (2, 24900), (10, 8100), (57, 1200))
 FIRST_F_ANCHORS = ((1, 34800), (2, 23800), (10, 5500), (60, 1200))
 SURNAME_ANCHORS = ((1, 19300), (10, 10400), (30, 3400), (60, 1900))
 
 
 def rank_weights(n: int, anchors: tuple[tuple[int, int], ...]) -> np.ndarray:
-    """Веса по рангу: лог-линейная интерполяция частот между опорными рангами."""
+    """Weights by rank: log-linear interpolation of frequencies between anchor ranks."""
     r = np.arange(1, n + 1, dtype=float)
     xs = np.log([a for a, _ in anchors])
     ys = np.log([b for _, b in anchors])
@@ -109,7 +109,7 @@ FOREIGN_COMPANY = (
     "Summit Invest Partners", "Euro Logistics Hub", "Baltic Supply Network", "Continental Parts",
 )
 
-# Факты ref.payees.cy_electricity, ref.payees.cy_water_local_gov, ref.payees.cy_water_nicosia (low), ref.payees.cy_telecoms.
+# Facts ref.payees.cy_electricity, ref.payees.cy_water_local_gov, ref.payees.cy_water_nicosia (low), ref.payees.cy_telecoms.
 UTILITIES = (
     "Electricity Authority of Cyprus", "Nicosia District Local Government Organisation", "Cyta",
     "Limassol District Local Government Organisation", "Epic", "PrimeTel PLC", "Cablenet Communication Systems PLC",
@@ -148,7 +148,7 @@ def foreign_company_names(rng: np.random.Generator, n: int) -> list[str]:
 
 
 def close_variant(name: str, rng: np.random.Generator) -> str:
-    """Похожее имя для подмены (VoP CLOSE_MATCH): Ltd ↔ Limited, пропуск слова, опечатка."""
+    """A similar name for impersonation (VoP CLOSE_MATCH): Ltd ↔ Limited, a dropped word, a typo."""
     r = rng.random()
     if "Ltd" in name and r < 0.4:
         return name.replace("Ltd", "Limited")

@@ -1,4 +1,4 @@
-"""Журнал аудита поверх ``AuditStore``: цепочка хешей, выборка с фильтрами, проверка цепочки."""
+"""Audit log on top of ``AuditStore``: hash chain, filtered listing, chain verification."""
 
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ from ti.contracts import DEFAULT_PAGE_LIMIT, MAX_PAGE_LIMIT, AuditEvent, AuditSt
 log = logging.getLogger("ti.audit")
 
 GENESIS = None
-"""prev_hash первой записи."""
+"""prev_hash of the first record."""
 
 ROLES = ("read", "data", "admin", "system")
 
@@ -32,33 +32,33 @@ ACTION_ROLE: dict[str, str] = {
     "labels": "data",
     "watchlist": "data",
 }
-"""Роль по умолчанию, если роль ключа вызывающего неизвестна (CLI, маршрут без :func:`caller`): младший
-ключ, которым действие можно выполнить. Остальные действия — ``admin``."""
+"""Default role when the caller key's role is unknown (CLI, a route without :func:`caller`): the lowest
+key that can perform the action. All other actions — ``admin``."""
 
 DETAIL_MAX_STR = 200
-"""Строки в ``detail`` обрезаются: в аудит идут краткие параметры, а не тексты."""
+"""Strings in ``detail`` are truncated: the audit gets short parameters, not texts."""
 
 
 class AuditUnavailable(Exception):
-    """Запись в аудит не удалась. Для административного действия — действие отклоняется (HTTP 503)."""
+    """Writing to the audit log failed. For an administrative action the action is rejected (HTTP 503)."""
 
 
 # ---------------------------------------------------------------------------
-# Кто: роль ключа и X-Actor
+# Who: key role and X-Actor
 # ---------------------------------------------------------------------------
 
 
 @dataclass(frozen=True)
 class Caller:
     role: str
-    """read | data | admin (роль ключа X-API-Key) или system."""
+    """read | data | admin (role of the X-API-Key key) or system."""
     name: str | None = None
-    """Заголовок X-Actor (необязательный)."""
+    """The X-Actor header (optional)."""
 
 
 CALLER: contextvars.ContextVar[Caller | None] = contextvars.ContextVar("ti_audit_caller", default=None)
-"""Кто выполняет текущий запрос. Ставит слой сборки (маршрут) через :func:`caller`; записи аудита
-в этом контексте берут роль и имя отсюда."""
+"""Who is making the current request. Set by the assembly layer (the route) via :func:`caller`; audit records
+in this context take the role and name from here."""
 
 
 @contextmanager
@@ -72,11 +72,11 @@ def caller(role: str, name: str | None = None) -> Iterator[Caller]:
 
 
 _ANONYMOUS_NAMES = {"", "api"}
-"""Имя по умолчанию маршрутов (``deps.actor`` без X-Actor) — то же, что имени нет."""
+"""Default name used by routes (``deps.actor`` without X-Actor) — same as no name."""
 
 
 def actor_string(action: str, name: str | None = None, role: str | None = None) -> str:
-    """``<роль>`` или ``<роль>:<имя>``. Роль: явная → контекст :data:`CALLER` → :data:`ACTION_ROLE`."""
+    """``<role>`` or ``<role>:<name>``. Role: explicit → :data:`CALLER` context → :data:`ACTION_ROLE`."""
     ctx = CALLER.get()
     if role is None:
         role = ctx.role if ctx is not None else ("system" if name == "system" else ACTION_ROLE.get(action, "admin"))
@@ -88,19 +88,19 @@ def actor_string(action: str, name: str | None = None, role: str | None = None) 
 
 
 # ---------------------------------------------------------------------------
-# Хеш записи
+# Record hash
 # ---------------------------------------------------------------------------
 
 
 def _jsonable(value: Any) -> Any:
-    """JSON-значение без потерь при круговом пути (файл, jsonb): строки обрезаны, прочее — str."""
+    """A JSON value that survives a round trip (file, jsonb) unchanged: strings truncated, everything else str."""
     if value is None or isinstance(value, (bool, int)):
         return value
     if isinstance(value, float):
         if value != value or value in (float("inf"), float("-inf")):
             return None
-        # jsonb (Postgres) хранит число как numeric: 1e+16 вернётся целым 10000000000000000, и хеш записи
-        # не сошёлся бы. От 1e16 Python печатает float в экспоненте — такие (всегда целые) значения пишем int
+        # jsonb (Postgres) stores a number as numeric: 1e+16 comes back as the integer 10000000000000000, and the record hash
+        # would not match. From 1e16 Python prints floats in exponent form — such (always integral) values are written as int
         return int(value) if abs(value) >= 1e16 else value
     if isinstance(value, str):
         return value[:DETAIL_MAX_STR]
@@ -122,7 +122,7 @@ def _canonical(event: AuditEvent) -> bytes:
 
 
 def event_hash(event: AuditEvent) -> str:
-    """sha256 канонического JSON записи без поля ``hash`` (включая ``prev_hash``)."""
+    """sha256 of the canonical JSON of the record without the ``hash`` field (including ``prev_hash``)."""
     return hashlib.sha256(_canonical(event)).hexdigest()
 
 
@@ -147,23 +147,23 @@ def build_event(
         prev_hash=prev_hash,
         hash="",
     )
-    # время — как после кругового пути через JSON (микросекунды, UTC)
+    # time as after a JSON round trip (microseconds, UTC)
     ev = AuditEvent.model_validate_json(ev.model_dump_json())
     return ev.model_copy(update={"hash": event_hash(ev)})
 
 
 # ---------------------------------------------------------------------------
-# Журнал
+# Log
 # ---------------------------------------------------------------------------
 
 
 class VerifyProblem(BaseModel):
     index: int
-    """Номер записи с 0 в порядке журнала."""
+    """Record number from 0 in log order."""
     event_id: str
     at: datetime
     reason: str
-    """hash_mismatch — запись изменена; broken_link — prev_hash не равен hash предыдущей (удалена или вставлена запись)."""
+    """hash_mismatch — the record was changed; broken_link — prev_hash differs from the previous hash (a record was deleted or inserted)."""
     expected: str | None = None
     found: str | None = None
 
@@ -193,8 +193,8 @@ def _decode_cursor(cursor: str) -> tuple[str | None, int]:
 
 
 class AuditLog:
-    """Журнал только на добавление. Каждая запись содержит ``prev_hash`` = ``hash`` предыдущей;
-    хранилище проверяет связку при записи (StorageConflict), запись повторяется с новым концом цепочки."""
+    """Append-only log. Each record contains ``prev_hash`` = ``hash`` of the previous one;
+    the storage checks the link on write (StorageConflict), and the write is retried with the new chain end."""
 
     RETRIES = 5
     SCAN_PAGE = 500
@@ -204,7 +204,7 @@ class AuditLog:
         self._lock = threading.Lock()
 
     def ready(self) -> None:
-        """Хранилище аудита отвечает (проверка перед действием, результат которого пишется после)."""
+        """The audit storage responds (a check before an action whose result is written afterwards)."""
         try:
             self.store.last()
         except Exception as exc:  # noqa: BLE001
@@ -219,7 +219,7 @@ class AuditLog:
         detail: dict[str, Any] | None = None,
         at: datetime | None = None,
     ) -> AuditEvent:
-        """Дописать запись. Не удалось (хранилище недоступно, цепочка занята дольше RETRIES попыток) →
+        """Append a record. Failed (storage unavailable, chain busy for longer than RETRIES attempts) →
         :class:`AuditUnavailable`."""
         try:
             with self._lock:
@@ -230,7 +230,7 @@ class AuditLog:
                     try:
                         self.store.append(ev)
                         return ev
-                    except StorageConflict:  # другой процесс дописал запись между last() и append()
+                    except StorageConflict:  # another process appended a record between last() and append()
                         continue
         except AuditUnavailable:
             raise
@@ -258,8 +258,8 @@ class AuditLog:
         cursor: str | None = None,
         limit: int = DEFAULT_PAGE_LIMIT,
     ) -> Page[AuditEvent]:
-        """Записи в порядке журнала. ``action``/``subject`` — точное совпадение, ``actor`` — роль или
-        ``роль:имя`` (совпадение с началом); since <= at < until. Курсор непрозрачен."""
+        """Records in log order. ``action``/``subject`` — exact match, ``actor`` — role or
+        ``role:name`` (prefix match); since <= at < until. The cursor is opaque."""
         if not 1 <= limit <= MAX_PAGE_LIMIT:
             raise ValueError(f"limit: 1..{MAX_PAGE_LIMIT}")
         store_cursor, skip = _decode_cursor(cursor) if cursor else (None, 0)
@@ -285,7 +285,7 @@ class AuditLog:
             store_cursor, skip = page.next_cursor, 0
 
     def verify(self) -> VerifyResult:
-        """Пересчитать цепочку с начала. Первая повреждённая запись — в ``first_bad``."""
+        """Recompute the chain from the start. The first corrupted record is in ``first_bad``."""
         prev: str | None = GENESIS
         n = 0
         for i, ev in enumerate(self.iter_all()):

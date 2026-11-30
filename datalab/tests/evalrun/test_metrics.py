@@ -1,4 +1,4 @@
-"""Метрики стенда на крошечных данных с ответом, посчитанным руками."""
+"""Bench metrics on tiny data with answers computed by hand."""
 
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ def test_binary_metrics_match_sklearn_and_hand() -> None:
     assert r["roc_auc"] == pytest.approx(roc_auc_score(y, p))
     assert r["brier"] == pytest.approx(np.mean((p - y) ** 2))
     assert r["log_loss"] == pytest.approx(-np.mean(y * np.log(p) + (1 - y) * np.log(1 - p)))
-    # ECE = Σ n_b/n · |mean_p − frac_pos| по корзинам
+    # ECE = Σ n_b/n · |mean_p − frac_pos| over bins
     assert sum(b["count"] for b in r["calibration"]) == 6
     ece = sum(b["count"] / 6 * abs(b["mean_predicted"] - b["fraction_positive"]) for b in r["calibration"])
     assert r["ece"] == pytest.approx(ece)
@@ -35,9 +35,9 @@ def test_binary_metrics_one_class_and_empty() -> None:
 def test_alert_recall_respects_budget_with_ties() -> None:
     neg = np.array([0.9, 0.9, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1])
     pos = np.array([0.95, 0.9, 0.2])
-    a = M.alert_recall(pos, neg, 0.1)  # k = 1 → порог = 0.9, алерт строго выше
+    a = M.alert_recall(pos, neg, 0.1)  # k = 1 → threshold = 0.9, alert strictly above
     assert a["threshold"] == 0.9 and a["alerted_pos"] == 1 and a["alerted_neg_share"] == 0.0
-    b = M.alert_recall(pos, neg, 0.2)  # k = 2 → порог = 0.1
+    b = M.alert_recall(pos, neg, 0.2)  # k = 2 → threshold = 0.1
     assert b["alerted_pos"] == 3 and b["alerted_neg_share"] == pytest.approx(0.2)
     assert M.alert_recall(np.array([]), neg, 0.01)["recall"] is None
 
@@ -52,18 +52,18 @@ def test_multiclass_confusion() -> None:
 def _frame() -> pd.DataFrame:
     t = pd.Timestamp("2026-11-01T10:00:00Z")
     rows = [
-        # случай c1: первый платёж остановлен (HOLD), второй — CHALLENGE
+        # case c1: first payment stopped (HOLD), second CHALLENGE
         ("p1", "u1", t, "HOLD", 100.0, "fraud", "SAFE_ACCOUNT", "c1", True, "RETAIL"),
         ("p2", "u1", t + pd.Timedelta(hours=1), "CHALLENGE", 300.0, "fraud", "SAFE_ACCOUNT", "c1", True, "RETAIL"),
-        # случай c2: первый платёж пропущен (WARN), второй на паузе
+        # case c2: first payment let through (WARN), second paused
         ("p3", "u2", t, "WARN", 50.0, "fraud", "ROMANCE", "c2", False, "RETAIL"),
         ("p4", "u2", t + pd.Timedelta(days=1), "COOLING_OFF", 550.0, "fraud", "ROMANCE", "c2", False, "RETAIL"),
-        # честные
+        # honest
         ("p5", "u3", t, "ALLOW", 10.0, "honest", None, None, False, "RETAIL"),
         ("p6", "u3", t, "CHALLENGE", 10.0, "honest", None, None, False, "RETAIL"),
         ("p7", "u4", t, "COOLING_OFF", 10.0, "honest", None, None, True, "SME"),
         ("p8", "u5", t, "WARN", 10.0, "honest", None, None, None, "SME"),
-        # вне метрик
+        # outside the metrics
         ("p9", "u6", t, "HOLD", 10.0, "mule_withdrawal", None, None, False, "RETAIL"),
     ]
     cols = ["payment_id", "customer_id", "requested_at", "decision", "amount_eur", "cls", "scheme", "case_id",
@@ -77,7 +77,7 @@ def test_decision_metrics_by_hand() -> None:
     assert f["payments"] == 4 and f["amount_eur"] == 1000.0
     assert f["recall_amount"] == pytest.approx((100 + 550) / 1000)  # HOLD + COOLING_OFF
     assert f["challenge_amount_share"] == pytest.approx(300 / 1000)
-    assert f["cases"] == 2 and f["recall_cases"] == 0.5  # c1 пойман первым платежом, c2 нет
+    assert f["cases"] == 2 and f["recall_cases"] == 0.5  # c1 caught on its first payment, c2 not
     assert d["fraud_by_scheme"]["ROMANCE"]["recall_cases"] == 0.0
     h = d["honest"]
     assert h["payments"] == 4

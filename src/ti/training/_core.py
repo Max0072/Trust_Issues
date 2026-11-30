@@ -1,6 +1,6 @@
-"""Полный цикл обучения одной модели: выборка → CatBoost → метрики → проверки → пакет.
+"""Full training cycle of one model: sample → CatBoost → metrics → checks → package.
 
-Оценка — сырая вероятность CatBoost (predict_proba), без пост-обработки.
+The score is CatBoost's raw probability (predict_proba), without post-processing.
 """
 
 from __future__ import annotations
@@ -57,10 +57,10 @@ from ti.training._metrics import binary_metrics, multiclass_metrics, reliability
 
 LEAKAGE_FEATURES: tuple[str, ...] = ("payee_mule_score", "sender_mule_score", "bank_fraud_score")
 LEAKAGE_MAX_DELTA = 0.1
-"""Падение PR-AUC на test (или рост log loss, если PR-AUC не определён) без признака, выше которого
-признак выносится в отчёт как подозрительный."""
+"""Drop in test PR-AUC (or rise in log loss if PR-AUC is undefined) without a feature above which
+the feature is reported as suspicious."""
 LEAKAGE_MIN_IMPORTANCE = 0.01
-"""Признак с долей важности ниже — повтор без него не делается (вклад заведомо мал)."""
+"""A feature with an importance share below this is not re-run without (its contribution is surely small)."""
 COMPARE_EPS = 1e-9
 
 
@@ -85,7 +85,7 @@ def _split_info(rows: pd.DataFrame, y: pd.Series, multiclass: bool) -> SplitInfo
 
 
 # ---------------------------------------------------------------------------
-# Оценка вероятностей обученной моделью (своей или CHAMPION)
+# Probability scoring with a trained model (own or CHAMPION)
 # ---------------------------------------------------------------------------
 
 
@@ -99,7 +99,7 @@ def _champion_metrics(
     champion_dir: Path, name: ModelName, task: ModelTask, table: FeatureTableManifest, test_rows: pd.DataFrame,
     y_test: pd.Series,
 ) -> tuple[Metrics | None, str | None]:
-    """Метрики текущего CHAMPION на том же test. None + причина, если сравнить нельзя."""
+    """Metrics of the current CHAMPION on the same test. None + reason if comparison is impossible."""
     try:
         m = read_model_manifest(champion_dir)
     except (ContractMismatch, FileNotFoundError) as exc:
@@ -121,7 +121,7 @@ def _champion_metrics(
     proba = raw_proba(champ, x, multiclass=task == ModelTask.MULTICLASS)
     if task == ModelTask.MULTICLASS:
         classes = [str(c) for c in model.classes_]
-        # классы теста, которых модель не знает, получают вероятность 0
+        # test classes unknown to the model get probability 0
         known = set(classes)
         if not set(y_test.astype(str)).issubset(known):
             extra = sorted(set(y_test.astype(str)) - known)
@@ -132,7 +132,7 @@ def _champion_metrics(
 
 
 # ---------------------------------------------------------------------------
-# Основной цикл
+# Main cycle
 # ---------------------------------------------------------------------------
 
 
@@ -168,14 +168,14 @@ def train_package(
     rows = time_order(rows, table.key_columns)
     target = target.loc[rows.index]
     if name == ModelName.MULE:
-        # Метка у счёта одна на все его снимки: делим по счетам, иначе test — те же счета, что train.
+        # An account has one label for all its snapshots: split by account, else test = train's accounts.
         split = group_time_split(rows, list(params.split_fractions), target=target)
         notes += split.notes
     else:
         split = split_by_time(rows[AS_OF_COLUMN], list(params.split_fractions))
         notes += split.notes
         split = _ensure_two_train_classes(split, target, list(params.split_fractions), notes)
-    # Автопроверка разбиения: у модели 3 ни один счёт не должен быть в двух частях сразу.
+    # Split self-check: for model 3 no account may be in two parts at once.
     overlap_check: CheckResult | None = None
     if name == ModelName.MULE:
         overlap = group_overlap(rows, split.parts, GROUP_COLUMN)
@@ -218,8 +218,8 @@ def train_package(
     metrics = {s: _metrics_for(task, part_y[s], proba[s], classes) for s in SPLITS}
     test = metrics["test"]
 
-    # Справка (не проверка): «предсказано против фактического» на test; бинарная — P(1),
-    # многоклассовая — уверенность в top_class против доли верных.
+    # Reference (not a check): "predicted vs. actual" on test; binary uses P(1),
+    # multiclass uses top_class confidence against the share correct.
     if multiclass:
         p_top = proba["test"].max(axis=1) if len(proba["test"]) else np.zeros(0)
         correct = (
@@ -324,20 +324,20 @@ def train_package(
     package_dir.mkdir(parents=True, exist_ok=True)
     fitted.model.save_model(str(model_file_path(package_dir)))
     write_training_report(package_dir, report)
-    write_model_manifest(package_dir, manifest)  # последним: пакет без manifest считается недописанным
+    write_model_manifest(package_dir, manifest)  # last: a package without a manifest is considered incomplete
     return manifest
 
 
 def _phase(progress: FitProgressCallback | None, phase: str):  # type: ignore[no-untyped-def]
-    """Callback итераций CatBoost для фазы ``phase`` (None — ход не нужен)."""
+    """CatBoost iteration callback for phase ``phase`` (None if progress is not needed)."""
     if progress is None:
         return None
     return lambda i, n: progress(phase, i, n)
 
 
 def _ensure_two_train_classes(split: TimeSplit, target: pd.Series, fractions: list[float], notes: list[str]) -> TimeSplit:
-    """Если в train один класс (мало меток), граница train сдвигается вперёд по времени до первой
-    строки другого класса; остаток делится между valid и test в прежней пропорции."""
+    """If train has a single class (few labels), the train boundary moves forward in time to the
+    first row of another class; the rest is split between valid and test in the same proportion."""
     y = target.astype(str).to_numpy()
     n_train = len(split.parts["train"])
     if len(set(y[:n_train])) >= 2 or len(set(y)) < 2:
@@ -397,7 +397,7 @@ def _leakage_checks(
     *,
     w_train: np.ndarray | None = None,
 ) -> list[CheckResult]:
-    """Повтор без подозрительного признака (models-and-features.md). Сравнение по сырому выходу на test."""
+    """Re-run without a suspicious feature (models-and-features.md). Compared on raw output on test."""
     out: list[CheckResult] = []
     x_test, y_test = part_x["test"], part_y["test"].to_numpy(dtype=float)
     base = binary_metrics(y_test, raw_proba(fitted, x_test, multiclass=False)) if len(x_test) else None

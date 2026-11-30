@@ -1,7 +1,7 @@
-"""guard.storage — хранилище guard за протоколом guard.contracts.GuardStore.
+"""guard.storage — guard's store behind the guard.contracts.GuardStore protocol.
 
-Сейчас одна реализация — файлы в GUARD_DATA_DIR (``FileStore``). Postgres добавляется
-отдельным классом с тем же протоколом; остальные пакеты не меняются.
+Currently one implementation — files in GUARD_DATA_DIR (``FileStore``). Postgres will be added as
+a separate class with the same protocol; the other packages do not change.
 """
 
 from guard.storage.files import FileStore

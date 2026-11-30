@@ -1,4 +1,4 @@
-"""GET /v1/settings*, PATCH /v1/settings/decision-config (dry_run), история версий и откат — на образце выпуска 0001."""
+"""GET /v1/settings*, PATCH /v1/settings/decision-config (dry_run), version history and rollback on sample release 0001."""
 
 from __future__ import annotations
 
@@ -52,7 +52,7 @@ def test_catalog_read_key_and_sections(client: TestClient) -> None:
     cat = r.json()
     assert cat["config_version"] == "dc-0001"
     ids = [s["id"] for s in cat["sections"]]
-    # раздел режима — «service-mode»: id «mode» совпадал с маршрутом GET /v1/settings/mode
+    # the mode section is "service-mode": the id "mode" clashed with the route GET /v1/settings/mode
     assert ids[:2] == ["service-mode", "budgets"] and "retrain" in ids
     by = {e["path"]: e for s in cat["sections"] for e in s["settings"]}
     assert by[MAT]["current"] == 1000.0 and by[MAT]["change"]["method"] == "PATCH"
@@ -60,7 +60,7 @@ def test_catalog_read_key_and_sections(client: TestClient) -> None:
     assert by["retrain.min_new_labels"]["change"]["route"] == "/v1/settings/retraining-policy"
     sm = client.get("/v1/settings/service-mode", headers=READ).json()
     assert sm["id"] == "service-mode" and any(e["path"] == "service.mode" for e in sm["settings"])
-    assert "live_allowed" in client.get("/v1/settings/mode", headers=READ).json()  # маршрут режима не перекрыт
+    assert "live_allowed" in client.get("/v1/settings/mode", headers=READ).json()  # the mode route is not shadowed
     sec = client.get("/v1/settings/watchlist", headers=READ).json()
     assert sec["id"] == "watchlist" and {e["path"] for e in sec["settings"]} == {
         "watchlist.action", "watchlist.established_payee_action"}
@@ -74,7 +74,7 @@ CYRILLIC = re.compile("[а-яА-ЯёЁ]")
 
 
 def _texts_only(o):
-    """Ответ каталога без значений настроек: тексты вопросов клиенту (default/current) — данные, не подписи."""
+    """Catalogue response without setting values: customer question texts (default/current) are data, not labels."""
     if isinstance(o, dict):
         return {k: _texts_only(v) for k, v in o.items() if k not in ("default", "current")}
     if isinstance(o, list):
@@ -168,10 +168,10 @@ def _decide(c: TestClient, pid: str) -> str:
 
 def test_rollback_restores_previous_behaviour(client: TestClient) -> None:
     first = _decide_full(client, "pmt_settings_1")
-    # решение на dc-0001 зависит от оценки крошечной модели образца; важно лишь, что оно не HOLD —
-    # иначе ужесточение ниже ничего не меняет и откат не виден
+    # the decision on dc-0001 depends on the score of the sample's tiny model; all that matters is that it is not
+    # HOLD, otherwise the tightening below changes nothing and the rollback is not visible
     assert first["decision"] != "HOLD"
-    # порог HOLD — ниже фактической оценки (сырая вероятность модели образца), а не зашитое число
+    # the HOLD threshold is below the actual score (raw probability of the sample model), not a hard-coded number
     hold_min = round(first["risk_score"] / 2, 6)
     assert hold_min > 0
     r = _patch(client, [{"path": "segments[*].materiality_min_amount_eur", "value": 0},
@@ -180,7 +180,8 @@ def test_rollback_restores_previous_behaviour(client: TestClient) -> None:
                comment="stricter")
     assert r.status_code == 200, r.text
     assert _decide(client, "pmt_settings_2") == "HOLD"
-    # на dc-0002 (HOLD везде) Мария и подмена IBAN проходят, на dc-0001 — нет: откат — регрессия контрольных случаев
+    # on dc-0002 (HOLD everywhere) Maria and the IBAN swap pass, on dc-0001 they do not: rollback is a control-case
+    # regression
     r = client.post("/v1/settings/decision-config/versions/dc-0001/activate", json={"comment": "rollback"}, headers=ADMIN)
     assert r.status_code == 409 and r.json()["error"] == "control_cases_failed", r.text
     r = client.post("/v1/settings/decision-config/versions/dc-0001/activate",
@@ -214,8 +215,8 @@ def test_put_still_works_and_is_recorded(client: TestClient) -> None:
 
 
 def test_unreported_fraud_share_in_catalog_and_patch_refits(client: TestClient) -> None:
-    """Поправка на незаявленное мошенничество правится PATCH и, как бюджеты, пересчитывает пороги;
-    пометка об источнике — без пересчёта."""
+    """The unreported-fraud adjustment is edited via PATCH and, like budgets, recomputes thresholds;
+    the source note does not trigger a recompute."""
     path = "segments[retail_payment].budgets.expected_unreported_fraud_share"
     src = "segments[retail_payment].budgets.expected_unreported_fraud_source"
     cat = client.get("/v1/settings", headers=READ).json()

@@ -1,4 +1,4 @@
-"""Загрузки, commit, хранилища меток и событий, версии датасета."""
+"""Uploads, commit, label and event stores, dataset versions."""
 
 from __future__ import annotations
 
@@ -72,14 +72,15 @@ LABELS_PREFIX = "labels_"
 EVENTS_PREFIX = "events_"
 UPLOAD_REPORT_FILE = "report.json"
 UPLOAD_PURPOSE_FILE = "purpose.json"
-"""Назначение загрузки (адрес контура: POST /v1/training/datasets или /v1/serving/datasets); остаётся в загрузке и после commit."""
+"""Purpose of the upload (contour endpoint: POST /v1/training/datasets or
+/v1/serving/datasets); stays in the upload after commit."""
 MERGE_SOURCE_PREFIX = "merge:"
 _META_FINGERPRINT = b"ti_iban_key_fingerprint"
 _META_ENTITY = b"ti_entity"
 
 
 class DatasetRejected(Exception):
-    """Загрузка отклонена проверкой уровня error. Отчёт — в ``report``."""
+    """The upload was rejected by an error-level check. The report is in ``report``."""
 
     def __init__(self, report: ValidationReport) -> None:
         super().__init__(f"upload rejected: {report.upload_id}")
@@ -91,7 +92,7 @@ def _now(now: datetime | None) -> datetime:
 
 
 # ---------------------------------------------------------------------------
-# Загрузка
+# Upload
 # ---------------------------------------------------------------------------
 
 
@@ -105,7 +106,8 @@ def create_upload(uploads_root: Path, purpose: DatasetPurpose | str = DatasetPur
             (uploads_root / upload_id).mkdir()
         except FileExistsError:
             continue
-        if purpose != DatasetPurpose.TRAINING:  # нет файла — TRAINING (как у загрузок до назначения)
+        # no file means TRAINING (as for uploads made before purposes existed)
+        if purpose != DatasetPurpose.TRAINING:
             (uploads_root / upload_id / UPLOAD_PURPOSE_FILE).write_text(
                 json.dumps({"purpose": purpose.value}), encoding="utf-8")
         return upload_id
@@ -113,7 +115,7 @@ def create_upload(uploads_root: Path, purpose: DatasetPurpose | str = DatasetPur
 
 
 def upload_purpose(upload_dir: Path) -> DatasetPurpose:
-    """Назначение загрузки; файла нет (загрузка создана до появления назначения) — TRAINING."""
+    """Purpose of the upload; no file (upload created before purposes existed) means TRAINING."""
     path = Path(upload_dir) / UPLOAD_PURPOSE_FILE
     if not path.is_file():
         return DatasetPurpose.TRAINING
@@ -172,7 +174,7 @@ def put_control_cases(upload_dir: Path, source: Path | bytes) -> Path:
 
 
 # ---------------------------------------------------------------------------
-# Проверка загрузки
+# Upload validation
 # ---------------------------------------------------------------------------
 
 
@@ -181,7 +183,7 @@ class CheckedUpload:
     report: ValidationReport
     checks: dict[str, C.EntityCheck] = field(default_factory=dict)
     labels: list[LabelRow] = field(default_factory=list)
-    """Итоговые метки версии: загрузка + хранилище + созревание (только если нет error)."""
+    """Final labels of the version: upload + store + maturation (only if there are no errors)."""
     has_control_cases: bool = False
 
     @property
@@ -230,7 +232,7 @@ def _run_checks(
 
     tables: dict[str, pa.Table | None] = {e: c.table for e, c in checks.items()}
 
-    # Ссылки
+    # References
     tell("references")
     for entity, chk in checks.items():
         for col, expected, rows in C.reference_violations(entity, chk.table, tables):
@@ -249,7 +251,8 @@ def _run_checks(
         tell("labels")
         lab_chk = checks["labels"]
         upload_labels = C.labels_from_table(lab_chk.table)
-        # Метки хранилища (POST /v1/serving/labels): ссылки проверяются здесь; чужие субъекты — не в эту версию.
+        # Store labels (POST /v1/serving/labels): references are checked here;
+        # foreign subjects stay out of this version.
         valid = {st: C.key_set(tables.get(e), c) for st, (e, c) in C.LABEL_SUBJECT_REF.items()}
         own = [r for r in store_labels if r.subject_id in valid.get(r.subject_type.value, set())]
         foreign = [r for r in store_labels if r.subject_id not in valid.get(r.subject_type.value, set())]
@@ -286,7 +289,7 @@ def _run_checks(
 
 
 class _Teller:
-    """Ход проверки → ``progress`` (если задан). Сбой внутри callback проверку не прерывает."""
+    """Validation progress → ``progress`` (if set). A callback failure does not abort validation."""
 
     def __init__(self, progress: CommitProgressCallback | None, total: int) -> None:
         self.progress, self.total, self.done_n, self.rows, self.broken = progress, total, 0, 0, False
@@ -299,7 +302,7 @@ class _Teller:
         try:
             self.progress(CommitProgress(phase=phase, entity=entity, entities_done=self.done_n,
                                          entities_total=self.total, rows_done=self.rows))
-        except Exception:  # noqa: BLE001 - ход только для показа
+        except Exception:  # noqa: BLE001 - progress is display-only
             self.broken = True
 
     def done(self, rows: int) -> None:
@@ -318,18 +321,18 @@ def _store_labels(labels_store_dir: Path | None) -> list[LabelRow]:
 
 
 def validate_upload(upload_dir: Path, *, iban_hash_key: bytes) -> ValidationReport:
-    """Проверка без записи. status=COMMITTED означает «пройдёт commit» (dataset_id=None)."""
-    del iban_hash_key  # хеширование не влияет на проверки; ключ нужен только при commit
+    """Validation without writing. status=COMMITTED means "will pass commit" (dataset_id=None)."""
+    del iban_hash_key  # hashing does not affect checks; the key is needed only at commit
     return _run_checks(Path(upload_dir), store_labels=[], now=_now(None), maturation_days=30).report
 
 
 # ---------------------------------------------------------------------------
-# Хеширование IBAN: upload-форма → stored-форма
+# IBAN hashing: upload form → stored form
 # ---------------------------------------------------------------------------
 
 
 def _hash_one(v: str | None, key: bytes) -> tuple[str | None, str | None, str | None]:
-    """IBAN → (hash, страна, код банка). Уже хешированное значение проходит как есть, без производных."""
+    """IBAN → (hash, country, bank code). An already hashed value passes as is, without derived."""
     if v is None:
         return None, None, None
     if HASH_RE.match(v):
@@ -339,10 +342,11 @@ def _hash_one(v: str | None, key: bytes) -> tuple[str | None, str | None, str | 
 
 
 def _supplier_columns(table: pa.Table, entity: str, iban_hash_key: bytes, have: set[str]) -> dict[str, pa.Array]:
-    """Хеши реквизита и имени поставщика (SUPPLIER_COLUMNS), которых ещё нет в ``have``.
+    """Hashes of the supplier identifier and name (SUPPLIER_COLUMNS) not yet present in ``have``.
 
-    Upload-форма: из supplier_tin / supplier_vat / supplier_reg_no и имени. Stored-форма без
-    хешей: имя есть в stored-форме — его хеш считается; реквизиты не восстановить — пусто."""
+    Upload form: from supplier_tin / supplier_vat / supplier_reg_no and the name. Stored form
+    without hashes: the name is present in stored form, so its hash is computed; identifiers
+    cannot be recovered, so they are empty."""
     sup = SUPPLIER_COLUMNS.get(entity)
     if sup is None:
         return {}
@@ -369,8 +373,8 @@ def _supplier_columns(table: pa.Table, entity: str, iban_hash_key: bytes, have: 
 
 
 def to_stored(chk: C.EntityCheck, iban_hash_key: bytes) -> pa.Table:
-    """Приведённая таблица сущности → stored-форма (IBAN → hash + производные; реквизиты и имя
-    поставщика → supplier_id_hash / supplier_name_hash)."""
+    """Coerced entity table → stored form (IBAN → hash + derived columns; supplier identifiers and
+    name → supplier_id_hash / supplier_name_hash)."""
     entity = chk.entity
     table = chk.table
     mapping = IBAN_COLUMNS.get(entity, {}) if chk.form != C.STORED_FORM else {}
@@ -402,7 +406,7 @@ def to_stored(chk: C.EntityCheck, iban_hash_key: bytes) -> pa.Table:
 
 
 # ---------------------------------------------------------------------------
-# Запись версии
+# Writing a version
 # ---------------------------------------------------------------------------
 
 
@@ -420,10 +424,11 @@ def _write_version(
     purpose: DatasetPurpose = DatasetPurpose.TRAINING,
     content_sha256: str | None = None,
 ) -> ValidationReport:
-    """Записать версию во временную папку и атомарно переименовать в ds_NNNN.
+    """Write the version into a temporary folder and atomically rename it to ds_NNNN.
 
-    Контрольные случаи пишутся без открытого IBAN (хеш ключом ``iban_hash_key``, тем же, что у
-    сущностей версии). ``None`` — запросы копируются как есть (ключ не совпал с отпечатком)."""
+    Control cases are written without plaintext IBANs (hashed with ``iban_hash_key``, the same key
+    as the version's entities). ``None``: requests are copied as is (the key did not match the
+    fingerprint)."""
     datasets_root = Path(datasets_root)
     datasets_root.mkdir(parents=True, exist_ok=True)
     tmp = Path(tempfile.mkdtemp(prefix=".tmp_ds_", dir=datasets_root))
@@ -489,12 +494,12 @@ def commit_upload(
         raise FileNotFoundError(f"no upload {upload_dir}")
     done = _committed_report(upload_dir)
     if done is not None:
-        return done  # повторный commit той же загрузки — та же версия
+        return done  # repeated commit of the same upload returns the same version
     purpose_ = DatasetPurpose(purpose) if purpose is not None else upload_purpose(upload_dir)
     digest = content_digest(upload_dir, purpose_, iban_hash_key, maturation_days=maturation_days,
                             labels_store_dir=labels_store_dir)
     same = identical_latest(Path(datasets_root), purpose_, digest, source)
-    if same is not None:  # то же содержимое, что у последней версии контура: вторая копия истории не нужна
+    if same is not None:  # same content as the contour's latest version: no second copy of history needed
         log.warning("commit: content matches the latest %s version %s — no new version created",
                     purpose_.value, same.dataset_id)
         write_json(upload_dir / UPLOAD_REPORT_FILE, same.report)
@@ -527,9 +532,9 @@ def commit_upload(
 
 def content_digest(upload_dir: Path, purpose: DatasetPurpose, iban_hash_key: bytes, *,
                    maturation_days: int = 30, labels_store_dir: Path | None = None) -> str:
-    """SHA-256 всего, от чего зависит содержимое версии: файлы сущностей и контрольных случаев (байты, как
-    приняты), назначение, отпечаток ключа IBAN (то же содержимое под другим ключом — другие хеши),
-    окно созревания меток и файлы хранилища меток, которые подмешиваются при проверке."""
+    """SHA-256 of everything the version content depends on: entity and control case files (bytes as
+    received), purpose, IBAN key fingerprint (same content under another key gives other hashes),
+    label maturation window and the label store files mixed in during validation."""
     h = hashlib.sha256()
     h.update(f"{DatasetPurpose(purpose).value}\0{iban_key_fingerprint(iban_hash_key)}\0{maturation_days}\0".encode())
     if labels_store_dir is not None and Path(labels_store_dir).is_dir():
@@ -549,12 +554,12 @@ def content_digest(upload_dir: Path, purpose: DatasetPurpose, iban_hash_key: byt
 
 def identical_latest(datasets_root: Path, purpose: DatasetPurpose, digest: str,
                      source: str | None) -> DatasetManifest | None:
-    """Последняя загруженная версия контура, если у неё то же содержимое и тот же ``source`` (иначе None).
+    """The contour's latest uploaded version if it has the same content and ``source`` (else None).
 
-    Только последняя: у источников, где действует последняя версия (``bank:``), повтор более старой
-    выгрузки после другой должен снова стать действующим — это новая версия. И только того же источника:
-    те же файлы из другого источника — другая версия (выгрузку банка заменит следующая, а версию из
-    другого источника — нет)."""
+    Only the latest: for sources where the latest version is in effect (``bank:``), re-sending an
+    older export after another one must make it effective again, so it is a new version. And only
+    the same source: the same files from another source are another version (the bank's export is
+    replaced by the next one, a version from another source is not)."""
     bases = base_datasets(datasets_root, [purpose])
     if bases and bases[-1].content_sha256 == digest and bases[-1].source == source:
         return bases[-1]
@@ -562,7 +567,7 @@ def identical_latest(datasets_root: Path, purpose: DatasetPurpose, digest: str,
 
 
 def read_upload_report(upload_dir: Path) -> ValidationReport | None:
-    """report.json загрузки (COMMITTED или REJECTED) или None, если commit не завершался."""
+    """The upload's report.json (COMMITTED or REJECTED), or None if no commit has finished."""
     path = Path(upload_dir) / UPLOAD_REPORT_FILE
     if not path.exists():
         return None
@@ -577,7 +582,7 @@ def _parquet_rows(path: Path) -> int | None:
 
 
 def upload_files(upload_dir: Path) -> dict[str, UploadedFile]:
-    """Файлы сущностей загрузки: размер и число строк (по метаданным Parquet, без чтения данных)."""
+    """Entity files of the upload: size and row count (from Parquet metadata, no data read)."""
     upload_dir = Path(upload_dir)
     out: dict[str, UploadedFile] = {}
     if not upload_dir.is_dir():
@@ -597,7 +602,7 @@ def upload_files(upload_dir: Path) -> dict[str, UploadedFile]:
 
 
 def dataset_files(dataset_dir: Path) -> dict[str, UploadedFile]:
-    """Файлы версии датасета: размер и число строк из manifest.json."""
+    """Files of a dataset version: size and row count from manifest.json."""
     dataset_dir = Path(dataset_dir)
     m = read_dataset_manifest(dataset_dir)
     out = {e: UploadedFile(file=f.file, bytes=(dataset_dir / f.file).stat().st_size if (dataset_dir / f.file).exists()
@@ -609,8 +614,9 @@ def dataset_files(dataset_dir: Path) -> dict[str, UploadedFile]:
 
 
 def _purge_upload_files(upload_dir: Path) -> None:
-    """После успешного commit в загрузке остаётся только report.json: файлы сущностей и
-    control_cases.json содержат открытые IBAN, а версия датасета уже записана (хешированной)."""
+    """After a successful commit only report.json remains in the upload: entity files and
+    control_cases.json contain plaintext IBANs, and the dataset version is already written
+    (hashed)."""
     for f in upload_dir.iterdir():
         if f.name in (UPLOAD_REPORT_FILE, UPLOAD_PURPOSE_FILE):
             continue
@@ -636,7 +642,7 @@ def commit_directory(
     upload_id = create_upload(Path(uploads_root), purpose)
     upload_dir = Path(uploads_root) / upload_id
     for entity in ENTITY_NAMES:
-        for ext in ("parquet", "csv"):  # Parquet приоритетнее CSV
+        for ext in ("parquet", "csv"):  # Parquet takes precedence over CSV
             f = src_dir / f"{entity}.{ext}"
             if f.exists():
                 put_entity_file(upload_dir, entity, f)
@@ -648,7 +654,7 @@ def commit_directory(
 
 
 # ---------------------------------------------------------------------------
-# Хранилище меток (POST /v1/serving/labels) и событий (POST /v1/events)
+# Label store (POST /v1/serving/labels) and event store (POST /v1/events)
 # ---------------------------------------------------------------------------
 
 
@@ -677,14 +683,14 @@ def append_events(
     fmt: Fmt | None = None,
     now: datetime | None = None,
 ) -> Path:
-    """POST /v1/events: дописать пакет строк сущности в сырое хранилище событий.
+    """POST /v1/events: append a batch of entity rows to the raw event store.
 
-    Пакет проходит проверки одной сущности (схема и типы, обязательные поля, дубликаты
-    ключей, known_at ≥ event_time); при error бросает :class:`DatasetRejected`. Ссылки
-    проверяются при сборке актуального датасета (:func:`current_dataset`). IBAN хешируется
-    ключом ``iban_hash_key`` до записи. Файл —
-    ``<events_store_dir>/<entity>/events_NNNN.parquet`` в stored-форме; старые файлы не меняются.
-    Метки сюда не пишутся — для них :func:`append_labels`.
+    The batch goes through single-entity checks (schema and types, required fields, duplicate
+    keys, known_at ≥ event_time); on error raises :class:`DatasetRejected`. References
+    are checked when the current dataset is built (:func:`current_dataset`). IBANs are hashed
+    with ``iban_hash_key`` before writing. The file is
+    ``<events_store_dir>/<entity>/events_NNNN.parquet`` in stored form; old files are never changed.
+    Labels are not written here; use :func:`append_labels` for them.
     """
     if entity not in ENTITY_SPECS or entity == "labels":
         raise ValueError(f"entity {entity!r} is not accepted by the event stream")
@@ -709,7 +715,7 @@ def append_events(
 
 
 # ---------------------------------------------------------------------------
-# Версии
+# Versions
 # ---------------------------------------------------------------------------
 
 
@@ -731,13 +737,13 @@ def latest_dataset(datasets_root: Path) -> DatasetManifest | None:
 
 
 def base_datasets(datasets_root: Path, purposes: Sequence[DatasetPurpose | str] | None = None) -> list[DatasetManifest]:
-    """Загруженные версии (без собранных ``merge:``), по возрастанию version; ``purposes`` — фильтр."""
+    """Uploaded versions (no built ``merge:`` ones), by ascending version; ``purposes`` filters."""
     want = {DatasetPurpose(p) for p in purposes} if purposes is not None else None
     return [m for m in list_datasets(datasets_root) if not _is_merge(m) and (want is None or m.purpose in want)]
 
 
 # ---------------------------------------------------------------------------
-# Актуальный датасет: объединение версий + дописанные метки и события
+# Current dataset: merge of versions + appended labels and events
 # ---------------------------------------------------------------------------
 
 
@@ -746,9 +752,9 @@ def _is_merge(m: DatasetManifest) -> bool:
 
 
 def latest_per_source(bases: Sequence[DatasetManifest], replacing: Sequence[str] = ()) -> list[DatasetManifest]:
-    """Версии, которые участвуют в объединении: для каждого префикса ``source`` из ``replacing`` — только самая
-    поздняя версия с этим префиксом (каждая следующая полностью заменяет прежнюю: например, база банка
-    ``bank:``), остальные версии — все. Порядок сохраняется."""
+    """Versions that take part in the merge: for each ``source`` prefix in ``replacing``, only the
+    latest version with that prefix (each next one fully replaces the previous: e.g. the bank's base
+    ``bank:``); all other versions are kept. Order is preserved."""
     drop: set[str] = set()
     for prefix in replacing:
         same = [m for m in bases if (m.source or "").startswith(prefix)]
@@ -757,7 +763,7 @@ def latest_per_source(bases: Sequence[DatasetManifest], replacing: Sequence[str]
 
 
 def _unify(tables: list[pa.Table], entity: str) -> pa.Table:
-    """Склеить таблицы stored-формы с разным набором необязательных колонок."""
+    """Concatenate stored-form tables with different sets of optional columns."""
     present = set().union(*(t.column_names for t in tables))
     schema = pa.schema([f for f in arrow_schema(entity, stored=True) if f.name in present])
     fixed = []
@@ -769,7 +775,7 @@ def _unify(tables: list[pa.Table], entity: str) -> pa.Table:
 
 
 def _dedupe_latest(table: pa.Table, key: Sequence[str]) -> pa.Table:
-    """По ключу оставить строку с самым поздним known_at (при равенстве — более позднюю по порядку)."""
+    """Per key, keep the row with the latest known_at (on a tie, the later one in order)."""
     keys = C._key_strings(table, key)
     known = table.column("known_at").to_pylist()
     best: dict[str, int] = {}
@@ -822,27 +828,29 @@ def current_dataset(
     purposes: Sequence[DatasetPurpose | str] = (DatasetPurpose.TRAINING,),
     replacing_sources: Sequence[str] = (),
 ) -> DatasetManifest | None:
-    """«Актуальный датасет» для расчёта признаков.
+    """The "current dataset" for feature computation.
 
-    ``purposes`` — какой контур объединять: по умолчанию TRAINING (обучение, пороги, мониторинг);
-    (SERVING,) — история движка решений. Контуры независимы: одни и те же id в TRAINING и SERVING
-    допустимы и друг на друга не влияют. Собранная версия с SERVING-частью получает purpose=SERVING
-    (обучаться на ней нельзя).
+    ``purposes`` selects which contour to merge: TRAINING by default (training, thresholds,
+    monitoring); (SERVING,) is the decision engine history. Contours are independent: the same
+    ids in TRAINING and SERVING are allowed and do not affect each other. A built version with a
+    SERVING part gets purpose=SERVING (it must not be trained on).
 
-    Объединяет все закоммиченные версии выбранных назначений (кроме уже собранных этой функцией), метки из
-    ``labels_store_dir`` и события из ``events_store_dir``. Результат — обычная неизменяемая
-    версия ``ds_NNNN`` (source ``merge:...``) в ``datasets_root``: её папку можно отдавать
-    ``features`` как любую другую версию. Если входы не изменились с прошлого вызова,
-    возвращается уже собранная версия; если версия одна и дописанного нет — она сама.
+    Merges all committed versions of the selected purposes (except those already built by this
+    function), labels from ``labels_store_dir`` and events from ``events_store_dir``. The result
+    is an ordinary immutable version ``ds_NNNN`` (source ``merge:...``) in ``datasets_root``: its
+    folder can be passed to ``features`` like any other version. If the inputs have not changed
+    since the last call, the already built version is returned; if there is one version and
+    nothing appended, that version itself is returned.
 
-    Правила объединения: по ключу сущности действует строка с самым поздним known_at;
-    строки со ссылкой на отсутствующий субъект отбрасываются (warning reference); метки
-    объединяются по ключу (subject_type, subject_id, known_at), созревание пересчитывается
-    на конец объединённого периода. Возвращает None, если версий нет.
-    ``iban_hash_key`` (если его отпечаток совпадает с версиями) — хешировать открытые IBAN
-    в контрольных случаях старых версий (схема 1.0).
-    ``replacing_sources`` — префиксы ``source``, у которых действует только последняя версия
-    (:func:`latest_per_source`): новая выгрузка того же источника заменяет прежнюю, а не дописывается к ней.
+    Merge rules: per entity key the row with the latest known_at wins;
+    rows referencing a missing subject are dropped (warning reference); labels
+    are merged by key (subject_type, subject_id, known_at), maturation is recomputed
+    as of the end of the merged period. Returns None if there are no versions.
+    ``iban_hash_key`` (if its fingerprint matches the versions): hash plaintext IBANs
+    in control cases of old versions (schema 1.0).
+    ``replacing_sources``: ``source`` prefixes for which only the latest version is in effect
+    (:func:`latest_per_source`): a new export from the same source replaces the previous one instead
+    of being appended to it.
     """
     datasets_root = Path(datasets_root)
     now_ = _now(now)
@@ -873,7 +881,7 @@ def current_dataset(
         raise ContractMismatch(f"versions and events hashed with different IBAN keys: {sorted(fingerprints)}")
     fingerprint = fingerprints.pop()
 
-    # Сущности
+    # Entities
     reports: dict[str, EntityReport] = {}
     tables: dict[str, pa.Table] = {}
     for entity in _REF_ORDER:
@@ -901,7 +909,7 @@ def current_dataset(
     if gap is not None and host:
         reports[host].warnings.append(gap)
 
-    # Метки
+    # Labels
     groups: list[list[LabelRow]] = []
     for m in bases:
         p = datasets_root / m.dataset_id / LABELS_FILE

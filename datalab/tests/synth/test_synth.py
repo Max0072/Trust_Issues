@@ -1,4 +1,4 @@
-"""Синтетический мир datalab.synth на 250 клиентах: схемы, инварианты, детерминизм, схемы фрода, утечки."""
+"""The datalab.synth synthetic world on 250 customers: schemas, invariants, determinism, fraud schemes, leaks."""
 
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ from ti.contracts.entities import ENTITY_SPECS, iban_bank_code, read_entity
 N = 250
 SEED = 7
 SCHEMES = ("SAFE_ACCOUNT", "INVESTMENT", "ROMANCE", "INVOICE", "PURCHASE", "OTHER")
-# на маленьком мире поднимаем частоту случаев, чтобы каждая схема точно встретилась
+# on a small world we raise the case rate so that every scheme is sure to appear
 DENSE = {f"fraud.schemes.{s}.min_cases_per_1000": 40.0 for s in SCHEMES}
 FINDINGS = Path(__file__).resolve().parents[2] / "calibration" / "findings.json"
 
@@ -73,15 +73,15 @@ def test_invariants(t: dict[str, pd.DataFrame]) -> None:
     assert (tx.balance_after.dropna() >= -1e-6).all()
     assert (tx.currency == "EUR").all()
     assert (t["accounts"].balance >= -1e-6).all()
-    # счета мира — CY, код банка 002, контрольные цифры верны
+    # the world's accounts are CY, bank code 002, check digits correct
     ibans = t["accounts"].iban
     assert ibans.map(iban_valid).all()
     assert ibans.str.startswith("CY").all() and (ibans.map(iban_bank_code) == "CY:002").all()
     assert t["payments"].creditor_iban.map(iban_valid).all()
     assert t["payees"].iban.map(iban_valid).all()
-    # HONEST не пишем — его ставит сервис созреванием
+    # HONEST is not written: the service sets it on maturity
     assert "HONEST" not in set(t["labels"].label)
-    # метка известна позже события
+    # the label becomes known after the event
     lab = t["labels"]
     assert (lab.known_at > lab.event_time).all()
 
@@ -105,9 +105,9 @@ def test_all_schemes_and_mules(t: dict[str, pd.DataFrame], world: Path) -> None:
     assert rep["mules"]["with_victim_inflows"] > 0
     lab = set(t["labels"].label)
     assert {"FRAUD", "MULE", "NOT_MULE", "FRAUD_OTHER"} <= lab
-    # часть случаев без жалобы → без меток
+    # some cases have no complaint → no labels
     assert sum(rep["cases_by_scheme"][s].get("cases_no_complaint", 0) for s in SCHEMES) > 0
-    # к дропам BoC приходят и от клиентов BoC, и извне
+    # BoC mules receive money both from BoC customers and from outside
     assert sum(rep["cases_by_scheme"][s]["to_boc_mule_payments"] for s in SCHEMES) > 0
     assert rep["world"]["executed_ops_by_process"].get("mule_ext_in", 0) > 0
 
@@ -117,21 +117,21 @@ def test_ids_and_order_do_not_encode_label(t: dict[str, pd.DataFrame]) -> None:
     fraud_ids = set(t["labels"].query("subject_type == 'PAYMENT' and label == 'FRAUD'").subject_id)
     is_fraud = pay.payment_id.isin(fraud_ids)
     assert is_fraud.sum() >= 10
-    # одна длина и алфавит у всех id
+    # all ids have the same length and alphabet
     assert pay.payment_id.str.len().nunique() == 1
-    # ранг id среди всех и позиция строки не отличаются у фрода (≈ равномерны)
+    # the id's rank among all ids and the row position do not differ for fraud (≈ uniform)
     rank = pay.payment_id.rank(pct=True)
     assert 0.3 < rank[is_fraud].mean() < 0.7
     order = pd.Series(np.arange(len(pay)) / len(pay), index=pay.index)
     by_time = pay.event_time.rank(pct=True)
     assert abs(order[is_fraud].mean() - by_time[is_fraud].mean()) < 0.05
-    # id демо-персонажей заданы контрактом (DEMO_PERSONAS) — их не проверяем
+    # demo persona ids are fixed by the contract (DEMO_PERSONAS), so they are not checked
     demo = {p.account_id for p in DEMO_PERSONAS.values()} | {"acc_maria_sav"}
     acc = t["accounts"][~t["accounts"].account_id.isin(demo)]
     mule_ids = set(t["labels"].query("label == 'MULE'").subject_id)
     assert acc.account_id.str.len().nunique() == 1
     assert 0.1 < acc.account_id.rank(pct=True)[acc.account_id.isin(mule_ids)].mean() < 0.9
-    # истинная метка транзакций — не в признаках сервиса, но совпадает с правдой
+    # the true transaction label is not among the service's features, but matches the ground truth
     fl = set(t["transactions"].fraud_label.dropna())
     assert "LEGIT" in fl and {f"FRAUD_{s}" for s in SCHEMES[:4]} <= fl
 
@@ -142,12 +142,12 @@ def test_signals_probabilistic(t: dict[str, pd.DataFrame]) -> None:
     p = pay.join(ses[["on_active_call", "payee_added_in_session"]], on="session_id")
     honest = p[~p.payment_id.isin(fraud_ids)]
     fraud = p[p.payment_id.isin(fraud_ids)]
-    # SDK-сигнал есть не везде: на части сессий null
+    # the SDK signal is not everywhere: null on some sessions
     assert ses.on_active_call.isna().any() and ses.on_active_call.notna().any()
-    # у честных тоже бывают звонок и новый получатель в сессии
+    # honest payments also have a call and a new payee in the session
     assert (honest.on_active_call == True).sum() > 0  # noqa: E712
     assert (honest.payee_added_in_session == True).sum() > 0  # noqa: E712
-    # и у фрода сигнал есть не всегда
+    # and fraud does not always have the signal either
     assert (fraud.on_active_call == True).mean() < 0.9  # noqa: E712
 
 
@@ -181,11 +181,11 @@ def test_params_override_and_profiles(tmp_path: Path) -> None:
             assert r["cases_by_scheme"] != base["cases_by_scheme"] or r["persona_counts"] != base["persona_counts"], prof
 
 
-# --- калибровка -----------------------------------------------------------------------
+# --- calibration ----------------------------------------------------------------------
 
 
 def _srcs(rep: object) -> list[str]:
-    """Все пометки «откуда» из отчёта (assumptions) и справочника банков."""
+    """All "where from" notes from the report (assumptions) and the bank reference data."""
     out: list[str] = []
     if isinstance(rep, dict):
         for k, v in rep.items():
@@ -202,7 +202,7 @@ def _srcs(rep: object) -> list[str]:
 
 
 def test_sources_cite_existing_findings(world: Path) -> None:
-    """Каждый ключ findings, на который ссылается параметр, существует; у каждого параметра есть пометка."""
+    """Every findings key referenced by a parameter exists; every parameter has a note."""
     import re
 
     keys = {f["key"] for f in json.loads(FINDINGS.read_text(encoding="utf-8"))["findings"]}
@@ -216,7 +216,7 @@ def test_sources_cite_existing_findings(world: Path) -> None:
     missing = sorted(c for c in cited if c not in keys)
     assert not missing, missing
     assert len(cited) >= 40, "calibration must cite facts"
-    # у каждого простого параметра есть происхождение: факт, перенос, расчёт, data-spec, допущение, завышение
+    # every simple parameter has a provenance: fact, borrowed, computed, data-spec, assumption, INFLATED
     kinds = ("fact", "borrowed", "computed", "data-spec", "assumption", "INFLATED", "profile", "placeholder", "models-and-features",
              "VoP", "SEPA", "names", "directory", "scenario")
     for s in srcs:
@@ -231,7 +231,7 @@ def test_calibration_report_and_inflation(world: Path) -> None:
         assert cc["schemes"][s]["share_by_count_uk"] > 0
     infl = {x["param"] for x in rep["intentional_inflation"]}
     assert "fraud.cases_per_1000_customers" in infl and "mules.share_of_customers" in infl
-    # пол по схемам в DENSE (40 на 1000) выше естественной частоты у всех, кроме PURCHASE (~71)
+    # the per-scheme floor in DENSE (40 per 1000) is above the natural rate for all schemes except PURCHASE (~71)
     assert all(f"fraud.schemes.{s}.min_cases_per_1000" in infl for s in SCHEMES if s != "PURCHASE")
     assert "fraud.schemes.PURCHASE.min_cases_per_1000" not in infl
 
@@ -244,7 +244,7 @@ def test_scheme_rates_floor() -> None:
     tot = sum(s.share_of_cases for s in p.fraud.schemes.values())
     for k, s in p.fraud.schemes.items():
         assert r[k] == pytest.approx(max(p.fraud.cases_per_1000_customers * s.share_of_cases / tot, s.min_cases_per_1000))
-    # PURCHASE — самая частая схема по числу, как в UK Finance
+    # PURCHASE is the most frequent scheme by count, as in UK Finance
     assert max(r, key=r.get) == "PURCHASE"
 
 
@@ -266,20 +266,20 @@ def test_mule_scenarios_and_ages(t: dict[str, pd.DataFrame], world: Path) -> Non
     rep = json.loads((world / "generator_report.json").read_text(encoding="utf-8"))
     sc = rep["mules"]["by_scenario"]
     assert sc.get("new_account", 0) > 0 and sc.get("old_2y_plus", 0) > 0
-    # старые завербованные счета действительно старые на момент вербовки
+    # old recruited accounts really are old at the time of recruitment
     acc = t["accounts"].set_index("account_id")
     mule = t["labels"].query("label == 'MULE'")
     age_days = (mule.event_time.dt.tz_convert(None).values - pd.to_datetime(acc.loc[mule.subject_id, "opened_at"]).values)
     age_days = age_days / np.timedelta64(1, "D")
     assert (age_days > 730).any() and (age_days < 90).any()
-    # дропы не только студенты: есть клиенты старше 25
+    # mules are not only students: there are customers older than 25
     cust = t["customers"].set_index("customer_id")
     ages = cust.loc[acc.loc[mule.subject_id, "customer_id"], "age"]
     assert (ages > 25).any()
 
 
 def test_honest_vop_is_per_pair(t: dict[str, pd.DataFrame]) -> None:
-    """Честный результат VoP — свойство пары клиент–получатель: повторы дают тот же результат."""
+    """An honest VoP result is a property of the customer–payee pair: repeats give the same result."""
     pay = t["payments"]
     fraud_ids = set(t["labels"].query("label in ('FRAUD', 'FRAUD_OTHER', 'PROBABLE_FRAUD')").subject_id)
     h = pay[~pay.payment_id.isin(fraud_ids)]
@@ -290,7 +290,7 @@ def test_honest_vop_is_per_pair(t: dict[str, pd.DataFrame]) -> None:
 
 
 def test_shift_profiles_direction() -> None:
-    """Сдвиг — отклонение от базы в правдоподобную сторону, а не поломка."""
+    """A shift is a deviation from the base in a plausible direction, not a breakage."""
     from datalab.synth.params import scheme_rates
 
     base = make_params("base")
@@ -299,14 +299,14 @@ def test_shift_profiles_direction() -> None:
     comb = make_params("shift_combined")
     rb, rs = scheme_rates(base.fraud), scheme_rates(sch.fraud)
     tb, ts = sum(rb.values()), sum(rs.values())
-    assert rs["PURCHASE"] / ts < rb["PURCHASE"] / tb  # меньше покупок через перевод
+    assert rs["PURCHASE"] / ts < rb["PURCHASE"] / tb  # fewer purchases paid by transfer
     assert rs["INVESTMENT"] / ts > rb["INVESTMENT"] / tb
     assert sch.mules.tenure_shares["old_2y_plus"] > base.mules.tenure_shares["old_2y_plus"]
     assert sch.bank_score.available_share == 0.0 and sch.fraud.weak_signal_scale < 1.0
     assert dem.population.persona_shares["pensioner"] > base.population.persona_shares["pensioner"]
     assert dem.population.digital_share_by_age["65-74"] > base.population.digital_share_by_age["65-74"]
     assert dem.honest.vop_retail["CLOSE_MATCH"] > base.honest.vop_retail["CLOSE_MATCH"]
-    # сдвиг не ломает мир: доли — доли, сумма весов > 0
+    # the shift does not break the world: shares are shares, the sum of weights > 0
     for p in (sch, dem, comb):
         assert all(0 <= v <= 1 for v in p.population.digital_share_by_age.values())
         assert sum(p.mules.tenure_shares.values()) == pytest.approx(1.0, abs=1e-6)
@@ -316,7 +316,7 @@ def test_shift_profiles_direction() -> None:
 
 
 def test_control_cases_consistent_with_world(t: dict[str, pd.DataFrame], world: Path) -> None:
-    """Контрольные запросы не выходят за распределение мира: у Марии на текущем счёте есть 48 000."""
+    """Control requests stay within the world's distribution: Maria has 48,000 on her current account."""
     cc = {c.case_id: c.request for c in read_control_cases(world / "control_cases.json").cases}
     tx = t["transactions"]
     req = cc["maria_safe_account"]
@@ -326,13 +326,13 @@ def test_control_cases_consistent_with_world(t: dict[str, pd.DataFrame], world: 
 
 
 def test_bank_score_sometimes_missing(t: dict[str, pd.DataFrame]) -> None:
-    """Скор банка — необязательное поле: в обучении должны быть пропуски и у честных, и у фрода."""
+    """The bank score is an optional field: training must have gaps for both honest and fraud."""
     na = t["payments"].bank_fraud_score.isna().mean()
     assert 0.15 < na < 0.6
 
 
 def test_not_mule_tenure_like_mules(t: dict[str, pd.DataFrame]) -> None:
-    """Закрытые алерты (NOT_MULE) — не «старые счета против новых»: стаж и доля бизнеса близки к дропам."""
+    """Closed alerts (NOT_MULE) are not "old accounts versus new": tenure and business share are close to the mules'."""
     lab = t["labels"]
     acc = t["accounts"].set_index("account_id")
     out = {}
@@ -346,7 +346,7 @@ def test_not_mule_tenure_like_mules(t: dict[str, pd.DataFrame]) -> None:
 
 
 def test_own_accounts_are_payees(t: dict[str, pd.DataFrame]) -> None:
-    """Переводы себе идут на получателя с is_own_account: «нет записи получателя» не значит «честно»."""
+    """Transfers to oneself go to a payee with is_own_account: "no payee record" does not mean "honest"."""
     pay, acc, pye = t["payments"], t["accounts"], t["payees"]
     own = pay.merge(acc[["iban", "customer_id"]].rename(columns={"iban": "creditor_iban", "customer_id": "cc"}), on="creditor_iban")
     own = own[own.cc == own.customer_id]
@@ -356,9 +356,9 @@ def test_own_accounts_are_payees(t: dict[str, pd.DataFrame]) -> None:
 
 
 def test_payments_without_payee_record(t: dict[str, pd.DataFrame]) -> None:
-    """Часть пар клиент–IBAN платят без записи payees (IBAN набран в разовом переводе): и первые, и
-    повторные платежи. У честных и у мошеннических — в сопоставимой доле, иначе модель выучит
-    пропуск записи как метку (раньше записи были у всех пар: пропуск значил «только что добавлен»)."""
+    """Some customer–IBAN pairs pay without a payees record (the IBAN typed in a one-off transfer): both first and
+    repeat payments. In comparable shares for honest and fraudulent ones, otherwise the model would learn a
+    missing record as the label (previously all pairs had records: a missing one meant "just added")."""
     pay, acc, pye, lab = t["payments"], t["accounts"], t["payees"], t["labels"]
     own = set(zip(acc.customer_id, acc.iban))
     p = pay[[(c, i) not in own for c, i in zip(pay.customer_id, pay.creditor_iban)]].sort_values("requested_at")
@@ -368,8 +368,8 @@ def test_payments_without_payee_record(t: dict[str, pd.DataFrame]) -> None:
     fraud_ids = set(lab[(lab.subject_type == "PAYMENT") & (lab.label == "FRAUD")].subject_id)
     p = p.assign(fraud=p.payment_id.isin(fraud_ids))
     honest, fraud = p[~p.fraud], p[p.fraud]
-    assert ((honest.nth == 0) & ~honest.has_record).sum() > 0  # первый платёж на набранный IBAN
-    assert ((honest.nth >= 1) & ~honest.has_record).sum() > 0  # повторный платёж без записи
+    assert ((honest.nth == 0) & ~honest.has_record).sum() > 0  # first payment to a typed IBAN
+    assert ((honest.nth >= 1) & ~honest.has_record).sum() > 0  # repeat payment without a record
     assert (~fraud.has_record).sum() > 0
     h_pairs = honest[honest.nth == 0]
     f_pairs = fraud[fraud.nth == 0]

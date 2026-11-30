@@ -1,4 +1,4 @@
-"""Офлайн-таблицы признаков (артефакт 2) по версии датасета."""
+"""Offline feature tables (artifact 2) for a dataset version."""
 
 from __future__ import annotations
 
@@ -42,15 +42,15 @@ from ti.features.frames import connect, filter_known, load_entities, to_utc
 FAR_FUTURE = datetime(9999, 1, 1, tzinfo=timezone.utc)
 
 PIT_CHECK_MOMENTS = 16
-"""Сколько моментов as_of (равномерно по таблице) пересчитывается на данных, отфильтрованных
-``filter_known(t)``, для счётчика point_in_time_violations."""
+"""How many as_of moments (spread evenly over the table) are recomputed on data filtered by
+``filter_known(t)``, for the point_in_time_violations counter."""
 
 
 def mule_grid_moment(t: datetime) -> datetime:
-    """Момент сетки снимков счетов (полночь UTC), последний не позже ``t``.
+    """Moment of the account snapshot grid (midnight UTC), the latest one not after ``t``.
 
-    По этой сетке строятся снимки счетов для обучения (``as_of=None``) и для онлайн-оценки
-    модели 3: слой сборки считает таблицу счетов на ``mule_grid_moment(as_of)``.
+    Account snapshots for training (``as_of=None``) and for online scoring by model 3 are built
+    on this grid: the assembly layer computes the account table at ``mule_grid_moment(as_of)``.
     """
     t = to_utc(t)
     return datetime(t.year, t.month, t.day, tzinfo=timezone.utc)
@@ -117,9 +117,9 @@ def compute_table(
     as_of: datetime | None = None,
     with_labels: bool = True,
 ) -> tuple[pd.DataFrame, list[str], datetime | None, str]:
-    """Посчитать таблицу признаков в памяти.
+    """Compute the feature table in memory.
 
-    Возвращает (данные, колонки меток, labels_cutoff, dataset_id, point_in_time_violations)."""
+    Returns (data, label columns, labels_cutoff, dataset_id, point_in_time_violations)."""
     manifest = read_dataset_manifest(dataset_dir)
     tables, present = load_entities(Path(dataset_dir))
     flags = Flags.from_present(present)
@@ -197,12 +197,12 @@ def _pit_moments(times: pd.Series) -> list[pd.Timestamp]:
 def count_pit_violations(
     con, tables: dict[str, pa.Table], flags: Flags, subject: SubjectType, df: pd.DataFrame
 ) -> int:
-    """Строки, признаки которых меняются, если пересчитать их только по данным с known_at <= as_of.
+    """Rows whose features change when recomputed only from data with known_at <= as_of.
 
-    Для выборки моментов (:data:`PIT_CHECK_MOMENTS`) строки таблицы с этим as_of пересчитываются
-    на сущностях, отфильтрованных ``filter_known(as_of)`` (так же строится онлайн-хранилище);
-    расхождение хотя бы в одном признаке или факте = нарушение. ``con`` — соединение с полными
-    сущностями (из него берутся запросы q / qa).
+    For a sample of moments (:data:`PIT_CHECK_MOMENTS`), table rows with that as_of are recomputed
+    on entities filtered by ``filter_known(as_of)`` (the online store is built the same way);
+    a mismatch in at least one feature or fact = a violation. ``con`` is a connection with the full
+    entities (the q / qa queries are taken from it).
     """
     key = "payment_id" if subject == SubjectType.PAYMENT else "account_id"
     cols = (
@@ -241,8 +241,9 @@ def count_pit_violations(
 
 
 def _same_float(a: np.ndarray, b: np.ndarray) -> np.ndarray:
-    """:func:`_same` для двух колонок float64: оба NaN — равны; один NaN — нет; иначе ``math.isclose``
-    с rel_tol = abs_tol = 1e-9 (равные — да, бесконечность с не равным ей — нет)."""
+    """:func:`_same` for two float64 columns: both NaN — equal; one NaN — not; otherwise
+    ``math.isclose`` with rel_tol = abs_tol = 1e-9 (equal values — yes, infinity vs a value not
+    equal to it — no)."""
     na_a, na_b = np.isnan(a), np.isnan(b)
     with np.errstate(invalid="ignore", over="ignore"):
         close = np.abs(a - b) <= np.maximum(1e-9 * np.maximum(np.abs(a), np.abs(b)), 1e-9)
@@ -252,9 +253,10 @@ def _same_float(a: np.ndarray, b: np.ndarray) -> np.ndarray:
 
 
 def _differs(rows: pd.DataFrame, again: pd.DataFrame, key: str, cols: list[str]) -> np.ndarray:
-    """Строки ``rows``, для которых нет строки ``again`` с тем же ключом или хотя бы одна колонка
-    ``cols`` не совпадает по :func:`_same`. Колонки float64 сравниваются векторно, прочие — тем же
-    ``_same`` по значениям (без построчного обхода pandas: он занимал почти всё время проверки)."""
+    """Rows of ``rows`` that have no ``again`` row with the same key, or where at least one column
+    of ``cols`` does not match by :func:`_same`. float64 columns are compared vectorized, the rest
+    with the same ``_same`` per value (no row-by-row pandas iteration: it took almost all of the
+    check's time)."""
     keys = rows[key].to_numpy()
     missing = ~pd.Index(keys).isin(again.index)
     other = again.reindex(keys)

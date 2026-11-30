@@ -5,7 +5,7 @@
 # Local trial runs: not committed
 dryrun*/
 
-# Python и данные сервиса
+# Python and service data
 /data/
 .venv/
 __pycache__/

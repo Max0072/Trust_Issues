@@ -1,4 +1,4 @@
-"""Метрики на сплитах и кривая «предсказано против фактического» (справка)."""
+"""Metrics on splits and the "predicted vs. actual" curve (reference)."""
 
 from __future__ import annotations
 
@@ -27,7 +27,7 @@ def binary_metrics(y: np.ndarray, p: np.ndarray) -> Metrics:
 
 
 def roc_auc(y: np.ndarray, p: np.ndarray) -> float | None:
-    """ROC-AUC или None, если в y один класс."""
+    """ROC-AUC, or None if y has a single class."""
     y = np.asarray(y, dtype=float)
     if not (0 < y.sum() < len(y)):
         return None
@@ -59,7 +59,7 @@ def multiclass_metrics(y: np.ndarray, P: np.ndarray, classes: list[str]) -> Metr
 
 
 def reliability_curve(y: np.ndarray, p: np.ndarray, n_bins: int = 10) -> tuple[list[ReliabilityBin], float | None]:
-    """Кривая надёжности (равные интервалы) и ECE. y — 0/1, p — предсказанная вероятность."""
+    """Reliability curve (equal-width bins) and ECE. y is 0/1, p is the predicted probability."""
     y = np.asarray(y, dtype=float)
     p = np.asarray(p, dtype=float)
     if len(y) == 0:

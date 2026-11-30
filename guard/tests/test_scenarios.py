@@ -1,4 +1,4 @@
-"""Сценарии guard целиком через HTTP с подставным ядром."""
+"""End-to-end guard scenarios over HTTP with a fake core."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ def _case(client: TestClient, kind: str) -> dict:
 
 
 def test_maria(client: TestClient, core: FakeCore, clock: FakeClock) -> None:
-    """COOLING_OFF → запрос ускорения → оператор hold → fraud_confirmed → метка FRAUD и исход REJECTED."""
+    """COOLING_OFF → speed-up request → operator hold → fraud_confirmed → FRAUD label and REJECTED outcome."""
     core.actions["cc_maria"] = PA.COOLING_OFF
     v = client.post("/v1/payments", json=request_body("cc_maria"), headers=BANK).json()
     assert v["status"] == "COOLING_OFF"
@@ -24,7 +24,7 @@ def test_maria(client: TestClient, core: FakeCore, clock: FakeClock) -> None:
     r1 = client.post("/v1/payments/cc_maria/review-request", headers=BANK).json()
     r2 = client.post("/v1/payments/cc_maria/review-request", headers=BANK).json()
     assert r1["created"] and not r2["created"] and r1["case_id"] == r2["case_id"]
-    assert r1["payment"]["status"] == "COOLING_OFF"  # запрос сам ничего не снимает
+    assert r1["payment"]["status"] == "COOLING_OFF"  # the request itself lifts nothing
     review = _case(client, "REVIEW_REQUEST")
     assert review["priority"] > 60
 
@@ -50,7 +50,7 @@ def test_maria(client: TestClient, core: FakeCore, clock: FakeClock) -> None:
 
 
 def test_honest_customer(client: TestClient, core: FakeCore, clock: FakeClock) -> None:
-    """COOLING_OFF → запрос → release → подтверждение сразу; метки HONEST нет."""
+    """COOLING_OFF → request → release → immediate confirmation; no HONEST label."""
     core.actions["pay_ok"] = PA.COOLING_OFF
     client.post("/v1/payments", json=request_body("pay_ok"), headers=BANK)
     assert client.post("/v1/payments/pay_ok/confirm", headers=BANK).status_code == 409
@@ -75,7 +75,7 @@ def test_challenge_alarming_answer_creates_case(client: TestClient, core: FakeCo
 
 
 def test_shadow_no_state(client: TestClient, core: FakeCore, store) -> None:
-    """applied_action = ALLOW (SHADOW): ядро решило COOLING_OFF, но состояние не создаётся."""
+    """applied_action = ALLOW (SHADOW): the core decided COOLING_OFF, but no state is created."""
     core.actions["pay_s"] = PA.COOLING_OFF
     core.applied["pay_s"] = PA.ALLOW
     v = client.post("/v1/payments", json=request_body("pay_s"), headers=BANK).json()

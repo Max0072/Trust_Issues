@@ -1,13 +1,13 @@
-"""Сквозной тест: настоящее ядро (ti.api) в том же процессе.
+"""End-to-end test: the real core (ti.api) in the same process.
 
-Ядро поднимается через TestClient (httpx.Client с ASGI-транспортом Starlette, без сети), и этот
-клиент передаётся guard.core_client.HttpCoreClient. Единственное место, где тесты guard
-импортируют ядро за пределами ti.contracts.
+The core is started via TestClient (httpx.Client with Starlette's ASGI transport, no network), and that
+client is passed to guard.core_client.HttpCoreClient. The only place where guard tests
+import the core beyond ti.contracts.
 
-Без выпущенных моделей (CHAMPION) ядро решений не принимает (503 not_ready), поэтому основной
-сценарий идёт на установке образца tests/fixtures/data (выпуск 0001 — то же, что даёт
-``ti bootstrap tests/fixtures/upload --force``) в режиме LIVE. Отдельно — ядро без моделей: guard
-в режиме GUARD_FAIL_MODE=open пропускает платёж без проверки и отмечает это.
+Without released models (CHAMPION) the core takes no decisions (503 not_ready), so the main
+scenario runs on the sample install tests/fixtures/data (release 0001 — the same as produced by
+``ti bootstrap tests/fixtures/upload --force``) in LIVE mode. Separately — a core without models: guard
+in GUARD_FAIL_MODE=open passes the payment unscreened and records it.
 """
 
 from __future__ import annotations
@@ -29,9 +29,9 @@ CORE_KEY = "core-data-key"
 CORE_ADMIN_KEY = "core-admin-key"
 FIX = Path(__file__).resolve().parents[2] / "tests" / "fixtures"
 
-# Мария: 48 000 EUR на счёт, открытый 9 дней назад, во время звонка; ядро не должно пропустить платёж
+# Maria: 48,000 EUR to an account opened 9 days ago, during a call; the core must not let the payment through
 CONTROL_CASE = "maria_safe_account"
-STOPPING = ("WARN", "COOLING_OFF", "CHALLENGE", "HOLD", "BLOCK")  # всё, кроме ALLOW
+STOPPING = ("WARN", "COOLING_OFF", "CHALLENGE", "HOLD", "BLOCK")  # everything except ALLOW
 
 
 def _control_request(case_id: str) -> dict[str, Any]:
@@ -57,7 +57,7 @@ def _stack(tmp_path: Path, data_root: Path) -> Iterator[tuple[TestClient, TestCl
 
 @pytest.fixture
 def stack(tmp_path: Path) -> Iterator[tuple[TestClient, TestClient]]:
-    """Ядро с выпущенными моделями образца, режим LIVE."""
+    """Core with the sample's released models, LIVE mode."""
     if not (FIX / "data" / "registry").is_dir():
         pytest.skip("no tests/fixtures/data sample")
     root = tmp_path / "core"
@@ -71,7 +71,7 @@ def stack(tmp_path: Path) -> Iterator[tuple[TestClient, TestClient]]:
 
 @pytest.fixture
 def bare_stack(tmp_path: Path) -> Iterator[tuple[TestClient, TestClient]]:
-    """Ядро на пустом каталоге: моделей нет, решений нет."""
+    """Core on an empty directory: no models, no decisions."""
     yield from _stack(tmp_path, tmp_path / "core")
 
 
@@ -88,27 +88,27 @@ def test_guard_with_real_core(stack: tuple[TestClient, TestClient], tmp_path: Pa
     assert core_http.get("/healthz").status_code == 200
     req = _control_request(CONTROL_CASE)
 
-    # Настоящее решение ядра на моделях образца, LIVE: guard применяет то, что решило ядро
+    # A real core decision on the sample models, LIVE: guard applies what the core decided
     v = guard.post("/v1/payments", json=req, headers=BANK)
     assert v.status_code == 200, v.text
     body = v.json()
     assert body["payment_id"] == req["payment_id"] and body["decision_id"].startswith("dec_")
     assert body["mode"] == "LIVE" and body["applied_action"] == body["decision"]
-    # guard применяет ровно решение ядра: повтор в ядро по тому же payment_id отдаёт то же решение
+    # guard applies exactly the core's decision: a repeat to the core with the same payment_id returns the same decision
     core_d = core_http.post("/v1/serving/decisions", json=req, headers={"X-API-Key": CORE_KEY}).json()
     assert (core_d["decision_id"], core_d["decision"], core_d["mode"]) == \
         (body["decision_id"], body["decision"], "LIVE")
-    # Мария не пропускается молча: решение не ALLOW, платёж не исполняется без действия клиента
-    # (ожидание образца — не слабее COOLING_OFF; на моделях образца ядро сейчас даёт WARN)
+    # Maria does not pass silently: the decision is not ALLOW, the payment is not executed without customer action
+    # (the sample's expectation is no weaker than COOLING_OFF; on the sample models the core currently gives WARN)
     assert body["decision"] in STOPPING, body
     assert body["passes"] is False and body["status"] != "ALLOWED"
     assert body["show"]["warning"] is True and body["show"]["reasons"]
 
     again = guard.post("/v1/payments", json=req, headers=BANK).json()
-    assert again["decision_id"] == body["decision_id"]  # идемпотентность по payment_id в ядре и в guard
+    assert again["decision_id"] == body["decision_id"]  # idempotent by payment_id in the core and in guard
     assert guard.get(f"/v1/payments/{req['payment_id']}", headers=BANK).json()["passes"] is False
 
-    # Итог кейса уходит меткой в настоящее ядро
+    # The case outcome goes as a label to the real core
     cid = _mule_case(guard, "ma_e2e_1")
     r = guard.post(f"/v1/cases/{cid}/resolve", headers=OP, json={"decision": "not_mule", "comment": "e2e"})
     assert r.status_code == 200, r.text
@@ -120,10 +120,10 @@ def test_guard_with_real_core(stack: tuple[TestClient, TestClient], tmp_path: Pa
 
 def test_core_without_models_passes_payment_unscreened(bare_stack: tuple[TestClient, TestClient],
                                                        tmp_path: Path) -> None:
-    """Ядро без CHAMPION решений не принимает (503 not_ready). guard в режиме open (по умолчанию) не
-    останавливает банк: платёж пропущен без проверки (PASSED_UNSCREENED, core_not_ready), решения ядра
-    нет, кейса нет, запись и журнал guard есть, открытого IBAN нет. Повтор — то же состояние.
-    Ядро ответило на исход 4xx (решения по платежу у него нет) — это отмечено, без повтора."""
+    """Without a CHAMPION the core takes no decisions (503 not_ready). guard in open mode (the default) does not
+    stop the bank: the payment passes unscreened (PASSED_UNSCREENED, core_not_ready), there is no core decision,
+    no case, the guard record and log exist, no plain IBAN. A repeat gives the same state.
+    The core answered the outcome with 4xx (it has no decision on the payment) — this is recorded, no retry."""
     guard, core_http = bare_stack
     req = _control_request(CONTROL_CASE)
     assert core_http.post("/v1/serving/decisions", json=req, headers={"X-API-Key": CORE_KEY}).status_code == 503

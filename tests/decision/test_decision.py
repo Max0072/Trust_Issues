@@ -1,4 +1,4 @@
-"""Слой решений на образцах tests/fixtures (dc-0001, журнал решений, ft_0004, контрольные случаи)."""
+"""Decision layer on the tests/fixtures samples (dc-0001, decision log, ft_0004, control cases)."""
 
 from __future__ import annotations
 
@@ -91,7 +91,7 @@ def by_pid(log: list[DecisionRecord], pid: str) -> DecisionRecord:
 
 
 # ---------------------------------------------------------------------------
-# Конфигурация, сегменты, пороги, holdout
+# Configuration, segments, thresholds, holdout
 # ---------------------------------------------------------------------------
 
 
@@ -99,7 +99,7 @@ def test_default_config_matches_fixture() -> None:
     fixture = read_decision_config(FIX / "config" / "decision" / "dc-0001.json")
     cfg = D.default_config(MODELS, version="dc-0001", created_at=fixture.created_at)
     assert cfg.status == ConfigStatus.DRAFT
-    # образец записан более старым MINOR схемы (читается); сравниваем содержимое
+    # the sample was written by an older schema MINOR (readable); compare the content
     assert cfg.model_dump(mode="json", exclude={"schema_version"}) == fixture.model_dump(
         mode="json", exclude={"schema_version"}
     )
@@ -136,7 +136,7 @@ def test_is_holdout_deterministic_and_share() -> None:
 
 
 # ---------------------------------------------------------------------------
-# decide: повтор записей журнала образцов
+# decide: replaying the sample decision log records
 # ---------------------------------------------------------------------------
 
 
@@ -155,8 +155,8 @@ def test_decide_reproduces_fixture_log(config: DecisionConfig, log: list[Decisio
         assert out.decision_config_version == "dc-0001" and out.models == MODELS
         assert out.created_at == NOW and out.decision_id == rec.decision_id
         assert [r.code for r in d.reasons] == [r.code for r in e.reasons]
-        # Образец dec_fixture_02 ставит override=MATERIALITY_CAP, хотя потолок не менял WARN;
-        # по контракту override — только правило, изменившее решение.
+        # Sample dec_fixture_02 sets override=MATERIALITY_CAP although the cap did not change WARN;
+        # per the contract, override is only the rule that changed the decision.
         if rec.decision_id != "dec_fixture_02":
             assert d.override == e.override, rec.decision_id
         assert out.model_dump(mode="json")["decision"]["latency_ms"] == 0
@@ -174,13 +174,13 @@ def test_own_account_skips_model(config: DecisionConfig, log: list[DecisionRecor
 
 
 def test_missing_model_is_an_error(config: DecisionConfig, log: list[DecisionRecord]) -> None:
-    """Режима «только правила» нет: без оценки модели решение по чужому счёту не принимается,
-    даже если снимок прежде помечался degraded (флаг отброшен)."""
+    """There is no «rules only» mode: without a model score no decision is made on a third-party account,
+    even if the snapshot used to be marked degraded (the flag is dropped)."""
     rec = by_pid(log, "pmt_0022")
     with pytest.raises(ValueError):
         D.decide(rec.request, snap(rec), None, None, config)
     old = snap(rec).model_dump()
-    old["degraded"] = True  # прежний вызов с флагом: принимается, флаг отбрасывается
+    old["degraded"] = True  # an old call with the flag: accepted, the flag is dropped
     legacy = type(snap(rec)).model_validate(old)
     with pytest.raises(ValueError):
         D.decide(rec.request, legacy, None, None, config)
@@ -194,7 +194,7 @@ def test_missing_model_is_an_error(config: DecisionConfig, log: list[DecisionRec
 
 
 def test_missing_customer_data_flagged_in_record(config: DecisionConfig, log: list[DecisionRecord]) -> None:
-    """DecisionRecord.degraded теперь значит «нет части данных о клиенте» (snapshot.missing)."""
+    """DecisionRecord.degraded now means «part of the customer data is missing» (snapshot.missing)."""
     rec = by_pid(log, "pmt_0022")
     part = snap(rec).model_copy(update={"missing": ["device"]})
     out = D.decide(rec.request, part, fraud(0.1), None, config)
@@ -211,11 +211,11 @@ def test_model_version_mismatch(config: DecisionConfig, log: list[DecisionRecord
 
 
 def test_materiality_cap_and_exceptions(config: DecisionConfig, log: list[DecisionRecord]) -> None:
-    rec = by_pid(log, "pmt_0033")  # 52 EUR, BANK, внутри страны
+    rec = by_pid(log, "pmt_0033")  # 52 EUR, BANK, domestic
     out = D.decide(rec.request, snap(rec), fraud(0.9), None, config)
     assert out.threshold_action == PA.HOLD and out.decision.decision == PA.WARN
     assert out.decision.override == OverrideCode.MATERIALITY_CAP
-    assert out.decision.risk_score == 0.9  # оценка остаётся вычисленной
+    assert out.decision.risk_score == 0.9  # the score stays computed
     for facts in (
         {"payee_institution_type": InstitutionType.CRYPTO_VASP},
         {"payee_institution_type": InstitutionType.EMI},
@@ -223,7 +223,7 @@ def test_materiality_cap_and_exceptions(config: DecisionConfig, log: list[Decisi
         {"payee_mule_score": 0.7},
     ):
         assert D.decide(rec.request, snap(rec, **facts), fraud(0.9), None, config).decision.decision == PA.HOLD
-    # SME: потолок 5000
+    # SME: cap 5000
     sme = snap(rec, customer_type=CustomerType.SME, amount_eur=4999.0)
     assert D.decide(rec.request, sme, fraud(0.9), None, config).decision.decision == PA.WARN
     sme = snap(rec, customer_type=CustomerType.SME, amount_eur=5000.0)
@@ -240,10 +240,10 @@ def test_watchlist(config: DecisionConfig, log: list[DecisionRecord]) -> None:
     out = D.decide(rec.request, est, fraud(0.01), None, config)
     assert out.decision.decision == PA.COOLING_OFF
     assert out.decision.override == OverrideCode.WATCHLIST_ESTABLISHED_PAYEE
-    # давний получатель, но сумма выше порога существенности → HOLD
+    # long-standing payee, but the amount is above the materiality threshold → HOLD
     big = snap(rec, payee_on_watchlist=True, payee_established=True, payee_is_internal=True, amount_eur=1500.0)
     assert D.decide(rec.request, big, fraud(0.01), None, config).decision.decision == PA.HOLD
-    # итог — максимум: модель HOLD сильнее мягкого правила
+    # the result is the maximum: the model's HOLD beats the soft rule
     big = snap(rec, payee_on_watchlist=True, payee_established=True, payee_is_internal=True,
                payee_institution_type=InstitutionType.EMI)
     assert D.decide(rec.request, big, fraud(0.9), None, config).decision.decision == PA.HOLD
@@ -256,7 +256,7 @@ def test_holdout_only_hard_rules(config: DecisionConfig, log: list[DecisionRecor
     assert out.holdout and out.decision.decision == PA.ALLOW
     assert out.model_action == PA.HOLD and out.threshold_action == PA.HOLD
     assert out.decision.override == OverrideCode.HOLDOUT and OverrideCode.HOLDOUT in out.applied_rules
-    assert out.decision.risk_score == rec.decision.risk_score  # оценка пишется в журнал
+    assert out.decision.risk_score == rec.decision.risk_score  # the score is written to the log
     wl = D.decide(rec.request, snap(rec, payee_on_watchlist=True), rec.fraud, rec.scam_type, cfg)
     assert wl.decision.decision == PA.HOLD and wl.holdout
 
@@ -267,7 +267,7 @@ def test_shadow_mode(config: DecisionConfig, log: list[DecisionRecord]) -> None:
     req = rec.request.model_copy(update={"mode": DecisionMode.SHADOW})
     assert D.decide(req, snap(rec), rec.fraud, None, config).decision.mode == DecisionMode.SHADOW
     shadow = config.model_copy(update={"mode": DecisionMode.SHADOW})
-    req = rec.request.model_copy(update={"mode": DecisionMode.LIVE})  # запрос не снимает SHADOW
+    req = rec.request.model_copy(update={"mode": DecisionMode.LIVE})  # the request does not lift SHADOW
     out = D.decide(req, snap(rec), rec.fraud, None, shadow)
     assert out.decision.mode == DecisionMode.SHADOW and out.decision.decision == PA.COOLING_OFF
 
@@ -302,7 +302,7 @@ def test_flow_default_and_action_fields(config: DecisionConfig, log: list[Decisi
 
 
 # ---------------------------------------------------------------------------
-# Ответы клиента
+# Customer answers
 # ---------------------------------------------------------------------------
 
 
@@ -321,7 +321,7 @@ def test_alarming_answer_raises_to_hold(config: DecisionConfig, log: list[Decisi
     assert out.decision.reasons[0].code == ReasonCode.CUSTOMER_ANSWER
     assert out.challenge_answers[0]["question_id"] == "called_by"
     assert out.decision.action.flow_id == FlowId.SAFE_ACCOUNT_SCAM
-    assert rec.decision.decision == PA.COOLING_OFF  # исходная запись не меняется
+    assert rec.decision.decision == PA.COOLING_OFF  # the original record does not change
 
 
 def test_calm_answers_never_lower(config: DecisionConfig, log: list[DecisionRecord]) -> None:
@@ -342,7 +342,7 @@ def test_unknown_question_or_answer(config: DecisionConfig, log: list[DecisionRe
 
 
 # ---------------------------------------------------------------------------
-# Контрольные случаи
+# Control cases
 # ---------------------------------------------------------------------------
 
 
@@ -367,16 +367,16 @@ def test_control_cases(config: DecisionConfig, log: list[DecisionRecord]) -> Non
     assert not res.passed and res.decision == PA.CHALLENGE and res.detail.startswith("FAIL")
 
     andreas = cases["andreas_usual_supplier"]
-    # Андреас — RETAIL (самозанятый), порог существенности 1000 EUR
+    # Andreas is RETAIL (self-employed), materiality threshold 1000 EUR
     retail = base.model_copy(update={"customer_type": CustomerType.RETAIL, "amount_eur": andreas.request.amount,
                                      "payee_established": True})
     ok = D.check_control_case(andreas, D.decide(andreas.request, _case_snapshot(andreas, retail), fraud(0.01), None,
                                                 config), config)
     assert ok.passed and ok.decision == PA.ALLOW and ok.expect_at_most == PA.ALLOW and ok.segment == "retail_payment"
-    assert ok.threshold == 0.04  # первое действие строже ALLOW — WARN с 0.04
+    assert ok.threshold == 0.04  # the first action stricter than ALLOW is WARN from 0.04
     bad = D.check_control_case(andreas, D.decide(andreas.request, _case_snapshot(andreas, retail), fraud(0.2), None,
                                                  config))
-    assert not bad.passed and bad.threshold is None  # без config порог не показывается
+    assert not bad.passed and bad.threshold is None  # without config the threshold is not shown
 
     new_iban = cases["andreas_new_iban"]
     assert new_iban.request.amount >= 1000
@@ -385,7 +385,7 @@ def test_control_cases(config: DecisionConfig, log: list[DecisionRecord]) -> Non
                                                   None, config), config)
     assert res.passed and res.decision == PA.CHALLENGE and res.threshold == 0.12
     assert "threshold >= 0.1200" in res.detail
-    # Ниже порога существенности RETAIL тот же случай упёрся бы в WARN
+    # Below the RETAIL materiality threshold the same case would stop at WARN
     small = retail.model_copy(update={"amount_eur": 999.0, "payee_mule_score": None, "payee_country_differs": False,
                                       "payee_institution_type": "BANK"})
     assert D.decide(new_iban.request, _case_snapshot(new_iban, small), fraud(0.9), None, config).decision.decision == PA.WARN
@@ -405,12 +405,12 @@ def test_log_decision(tmp_path: Path, config: DecisionConfig, log: list[Decision
 
 
 # ---------------------------------------------------------------------------
-# Подбор порогов и симуляция
+# Threshold fitting and simulation
 # ---------------------------------------------------------------------------
 
 
 def _history_table(tmp_path: Path, n: int = 2400, seed: int = 7) -> tuple[Path, pd.DataFrame]:
-    """Таблица платежей на основе ft_0004: n строк, честные + фрод, в окне последней трети."""
+    """Payment table based on ft_0004: n rows, honest + fraud, in the window of the last third."""
     manifest, df = read_feature_table(FIX / "features" / "ft_0004")
     rng = np.random.default_rng(seed)
     base = df.iloc[rng.integers(0, len(df), n)].reset_index(drop=True).copy()
@@ -427,7 +427,7 @@ def _history_table(tmp_path: Path, n: int = 2400, seed: int = 7) -> tuple[Path, 
     base["fact_payee_institution_type"] = "BANK"
     base["fact_payee_country_differs"] = False
     base["fact_payee_mule_score"] = None
-    # треть платежей мелкие: потолок существенности уводит их в WARN
+    # a third of the payments are small: the materiality cap sends them to WARN
     base["fact_amount_eur"] = np.where(rng.random(n) < 0.33, 200.0, 20000.0)
     m = manifest.model_copy(update={"feature_table_id": "ft_0100", "rows": n})
     out = tmp_path / "ft_0100"
@@ -447,8 +447,8 @@ def test_fit_thresholds_respects_budgets(tmp_path: Path, config: DecisionConfig)
     assert cfg.models == new_models and cfg.created_at == NOW
     assert cfg.fit_report is not None and cfg.fit_report.feature_table_id == "ft_0100"
     by_seg = {s.segment: s for s in cfg.fit_report.segments}
-    # retail_payment подбирается сам; sme_payment мал (≈260 платежей) — пороги общего подбора по всем
-    # сегментам; retail_enhanced пуст — общий подбор по RETAIL
+    # retail_payment is fitted on its own; sme_payment is small (≈260 payments) — thresholds of the common
+    # fit over all segments; retail_enhanced is empty — the common RETAIL fit
     assert {s.segment: s.threshold_source for s in cfg.fit_report.segments} == {
         "retail_payment": "segment", "sme_payment": "all", "retail_enhanced": "customer_type"}
     for seg in cfg.segments:
@@ -457,24 +457,24 @@ def test_fit_thresholds_respects_budgets(tmp_path: Path, config: DecisionConfig)
         assert mins[PA.WARN] == pytest.approx(mins[PA.CHALLENGE] / 2, abs=1e-6)
         fit = by_seg[seg.name]
         if fit.threshold_source != "segment":
-            continue  # бюджет выполняется на общем наборе, не обязательно на малом сегменте
+            continue  # the budget is met on the whole set, not necessarily on a small segment
         assert fit.challenge_or_above_share <= seg.budgets.challenge_or_above + 1e-12
         assert fit.cooling_off_or_above_share <= seg.budgets.cooling_off_or_above + 1e-12
         assert fit.hold_per_day <= seg.budgets.hold_cases_per_day + 1e-12
-    # бюджет используется почти целиком: правило «доли после правил», а не просто квантиль
+    # the budget is used almost entirely: the «share after rules» rule, not just a quantile
     retail = by_seg["retail_payment"]
     assert retail.honest_payments > 50
     assert retail.challenge_or_above_share > 0
-    # simulate той же конфигурации даёт тот же отчёт
+    # simulate of the same configuration gives the same report
     sim = D.simulate(table, scores, cfg)
     assert [s.model_dump() for s in sim.segments] == [s.model_dump() for s in cfg.fit_report.segments]
     assert sum(s.saved_eur or 0 for s in sim.segments) > 0
-    # исходная конфигурация не изменилась
+    # the original configuration did not change
     assert config.version == "dc-0001" and config.segments[0].thresholds[0].min == 0.62
 
 
 def test_fit_counts_final_decisions_after_rules(tmp_path: Path, config: DecisionConfig) -> None:
-    """Мелкие платежи с высокой оценкой упираются в WARN и не тратят бюджет CHALLENGE."""
+    """Small payments with a high score stop at WARN and do not spend the CHALLENGE budget."""
     table, scores = _history_table(tmp_path)
     cfg = D.fit_thresholds(table, scores, config, models=MODELS, version="dc-0002", now=NOW)
     _, df = read_feature_table(table)
@@ -485,7 +485,7 @@ def test_fit_counts_final_decisions_after_rules(tmp_path: Path, config: Decision
     window = df[(as_of >= as_of.max() - (as_of.max() - as_of.min()) / 3) & (df["label"] == "HONEST")
                 & (df["fact_customer_type"] == "RETAIL")]
     raw_share = (window["probability"] >= t_ch).mean()
-    assert raw_share > seg.budgets.challenge_or_above  # без учёта потолка бюджет был бы превышен
+    assert raw_share > seg.budgets.challenge_or_above  # without the cap the budget would be exceeded
     small_above = window[(window["fact_amount_eur"] < 1000) & (window["probability"] >= t_ch)]
     assert len(small_above) > 0
 
@@ -496,12 +496,12 @@ def test_fit_keeps_base_thresholds_when_no_history(tmp_path: Path, config: Decis
     keep = (PA.HOLD, PA.COOLING_OFF, PA.CHALLENGE)
     for new, old in zip(cfg.segments, config.segments):
         assert [t for t in new.thresholds if t.action in keep] == [t for t in old.thresholds if t.action in keep]
-        assert next(t.min for t in new.thresholds if t.action == PA.WARN) == 0.06  # половина CHALLENGE
+        assert next(t.min for t in new.thresholds if t.action == PA.WARN) == 0.06  # half of CHALLENGE
     with pytest.raises(ContractMismatch):
         D.fit_thresholds(FIX / "features" / "ft_0004", pd.DataFrame({"x": [1]}), config, models=MODELS,
                          version="dc-0002")
     with pytest.raises(ContractMismatch):
-        D.simulate(FIX / "features" / "ft_0002", empty, config)  # таблица счетов
+        D.simulate(FIX / "features" / "ft_0002", empty, config)  # accounts table
 
 
 def test_simulate_on_fixture_table(config: DecisionConfig) -> None:
@@ -518,8 +518,8 @@ def test_simulate_on_fixture_table(config: DecisionConfig) -> None:
 
 
 def test_fit_reports_unreachable_budget_for_scores_at_one(tmp_path: Path, config: DecisionConfig) -> None:
-    """Ревью decision №2: 5% честных платежей с оценкой ровно 1.0, бюджет CHALLENGE+ 2% —
-    подбор выдавал порог 1.0 как «подобранный под бюджет», фактическая доля оставалась 5%."""
+    """Decision review #2: 5% of honest payments with a score of exactly 1.0, CHALLENGE+ budget 2% —
+    the fit returned threshold 1.0 as «fitted to the budget», while the actual share stayed 5%."""
     table, scores = _history_table(tmp_path, n=1000, seed=11)
     manifest, df = read_feature_table(table)
     df["label"] = "HONEST"
@@ -538,13 +538,13 @@ def test_fit_reports_unreachable_budget_for_scores_at_one(tmp_path: Path, config
     assert "cooling_off_or_above" in retail.unreachable_budgets
     assert any("retail_payment" in w and "challenge_or_above" in w and "unreachable" in w
                for w in cfg.fit_report.warnings)
-    # в обычном случае предупреждений нет
+    # in the normal case there are no warnings
     table2, scores2 = _history_table(tmp_path / "ok")
     ok = D.fit_thresholds(table2, scores2, config, models=MODELS, version="dc-0003", now=NOW)
     own = [s for s in ok.fit_report.segments if s.threshold_source == "segment"]
     assert own and all(not s.unreachable_budgets for s in own)
-    # предупреждения только о малых сегментах (sme_payment, пустой retail_enhanced): общие пороги и
-    # превышение их бюджетов на общих порогах — не «недостижимо»
+    # warnings only about small segments (sme_payment, empty retail_enhanced): common thresholds and
+    # exceeding their budgets on the common thresholds are not «unreachable»
     assert ok.fit_report.warnings and not any("unreachable" in w for w in ok.fit_report.warnings)
     assert not any(w.startswith("segment retail_payment") for w in ok.fit_report.warnings)
 
@@ -554,21 +554,21 @@ def _no_reasons(p: float) -> Prediction:
 
 
 def test_stopped_payment_always_has_a_reason(config: DecisionConfig, log: list[DecisionRecord]) -> None:
-    """Высокий риск без конкретной причины (условия причин вкладчиков не выполнены) давал пустой reasons:
-    клиента останавливали без объяснения. Теперь — общая UNUSUAL_COMBINATION, и только в этом случае."""
+    """High risk without a specific reason (the contributors' reason conditions are not met) gave empty reasons:
+    the customer was stopped without an explanation. Now — the generic UNUSUAL_COMBINATION, and only in this case."""
     rec = by_pid(log, "pmt_0022")
     out = D.decide(rec.request, snap(rec), _no_reasons(rec.fraud.probability), rec.scam_type, config, now=NOW)
     assert out.decision.decision == PA.COOLING_OFF
     [r] = out.decision.reasons
     assert r.code == ReasonCode.UNUSUAL_COMBINATION and r.text and r.weight == 0.0
-    # есть конкретная причина — общей нет
+    # a specific reason is present — no generic one
     with_specific = D.decide(rec.request, snap(rec), fraud(0.99), rec.scam_type, config, now=NOW)
     assert ReasonCode.UNUSUAL_COMBINATION not in [r.code for r in with_specific.decision.reasons]
-    # ALLOW — без причин, как и было
+    # ALLOW — no reasons, as before
     low_rec = next(r for r in log if r.decision.decision == PA.ALLOW and not r.facts.is_own_account)
     low = D.decide(low_rec.request, snap(low_rec), _no_reasons(low_rec.fraud.probability), low_rec.scam_type,
                    config, now=NOW)
     assert low.decision.decision == PA.ALLOW and low.decision.reasons == []
-    # тревожный ответ — конкретная причина CUSTOMER_ANSWER вытесняет общую
+    # an alarming answer — the specific reason CUSTOMER_ANSWER displaces the generic one
     ans = D.apply_challenge_answers(out, [answer("called_by", "bank_police_support")], config, now=NOW)
     assert [r.code for r in ans.decision.reasons] == [ReasonCode.CUSTOMER_ANSWER]

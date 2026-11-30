@@ -1,10 +1,10 @@
-"""fs-1.3: знакомство с получателем и устройством — из истории платежей, а не из записи.
+"""fs-1.3: familiarity with the payee and the device comes from payment history, not from the record.
 
-Случай из живой работы: клиент платит на IBAN, набранный вручную (записи payees нет). Второй и
-следующие платежи на этот IBAN выглядели как первый: предупреждение и причина «Новый получатель»
-или предупреждение без причин. Признаки payee_prior_payments_180d / days_since_first_payment_to_payee
-и payee_is_new (нет ни прошлого принятого платежа, ни устоявшейся записи) считаются по истории;
-отменённый / отклонённый платёж получателя знакомым не делает. Паритет SQL ↔ Python ↔ офлайн-таблица.
+A case from live operation: the customer pays to a manually typed IBAN (no payees record). The second
+and later payments to that IBAN looked like the first: a warning with the reason "New payee", or a
+warning with no reasons. The features payee_prior_payments_180d / days_since_first_payment_to_payee
+and payee_is_new (neither a past accepted payment nor an established record) are computed from history;
+a cancelled / rejected payment does not make the payee familiar. Parity SQL ↔ Python ↔ offline table.
 """
 
 from __future__ import annotations
@@ -35,7 +35,7 @@ from ti.models import contributions_to_reasons
 from .conftest import DATASET, IBAN_KEY, UPLOAD, request_from_upload
 from .test_point import FLAGS, diff_rows
 
-TYPED_IBAN = "DE89370400440532013000"  # нет записи payees ни у кого
+TYPED_IBAN = "DE89370400440532013000"  # nobody has a payees record for it
 TYPED_IBAN_2 = "GB82WEST12345698765432"
 
 
@@ -47,7 +47,7 @@ def _decision(payment_id: str, action: PaymentAction) -> Decision:
 
 
 def _andreas_new_iban():
-    """Контрольный случай: Андреас платит на новый IBAN — подменяем его на набранный вручную."""
+    """Control case: Andreas pays to a new IBAN — we replace it with a manually typed one."""
     req = read_control_cases(DATASET / "control_cases.json").cases[2].request
     return req.model_copy(update={"creditor_iban": TYPED_IBAN})
 
@@ -59,7 +59,7 @@ def _assert_engines_agree(store, req) -> dict:
     return py
 
 
-# Вклады модели, как у модели, выучившей «нет записи получателя = только что добавлен».
+# Model contributions as from a model that learned "no payee record = just added".
 _CONTRIB = {"minutes_since_payee_added": 0.9, "days_since_first_payment_to_payee": 0.3, "payee_is_new": 0.05,
             "payee_prior_payments_180d": 0.1}
 
@@ -69,7 +69,7 @@ def _codes(features: dict) -> list[ReasonCode]:
 
 
 # ---------------------------------------------------------------------------
-# Онлайн: дважды на неизвестный IBAN
+# Online: twice to an unknown IBAN
 # ---------------------------------------------------------------------------
 
 
@@ -80,16 +80,16 @@ def test_unknown_iban_twice_second_not_new(action: PaymentAction) -> None:
     s1 = _assert_engines_agree(store, first)
     assert s1["payee_is_new"] == 1.0 and math.isnan(s1["minutes_since_payee_added"])
     assert s1["payee_prior_payments_180d"] == 0.0 and math.isnan(s1["days_since_first_payment_to_payee"])
-    assert ReasonCode.NEW_PAYEE in _codes(s1)  # первый платёж: «новый получатель» — правда
+    assert ReasonCode.NEW_PAYEE in _codes(s1)  # first payment: "new payee" is true
 
     store.record_decision(first, _decision(first.payment_id, action))
     second = first.model_copy(update={"payment_id": "cc_typed_2", "requested_at": first.requested_at + timedelta(hours=6)})
     s2 = _assert_engines_agree(store, second)
     assert s2["payee_is_new"] == 0.0
-    assert math.isnan(s2["minutes_since_payee_added"])  # записи по-прежнему нет
+    assert math.isnan(s2["minutes_since_payee_added"])  # still no record
     assert s2["payee_prior_payments_180d"] == 1.0
     assert s2["days_since_first_payment_to_payee"] == pytest.approx(0.25)
-    assert ReasonCode.NEW_PAYEE not in _codes(s2)  # второй платёж — без причины «первый платёж»
+    assert ReasonCode.NEW_PAYEE not in _codes(s2)  # second payment: no "first payment" reason
     assert store.snapshot(second).facts.payee_established
 
 
@@ -97,10 +97,10 @@ def test_unknown_iban_twice_second_not_new(action: PaymentAction) -> None:
 def test_rejected_first_payment_does_not_make_payee_familiar(stop: str) -> None:
     store = build_online_store(DATASET, iban_hash_key=IBAN_KEY)
     first = _andreas_new_iban()
-    if stop == "cancel":  # ушёл в историю (WARN), потом отклонён / отменён
+    if stop == "cancel":  # entered history (WARN), then rejected / cancelled
         store.record_decision(first, _decision(first.payment_id, PaymentAction.WARN))
         assert store.cancel_payment(first.payment_id)
-    else:  # остановлен (HOLD), исполнение не подтверждено
+    else:  # stopped (HOLD), execution not confirmed
         store.record_decision(first, _decision(first.payment_id, PaymentAction.HOLD))
     second = first.model_copy(update={"payment_id": "cc_typed_2", "requested_at": first.requested_at + timedelta(hours=6)})
     s2 = _assert_engines_agree(store, second)
@@ -110,16 +110,16 @@ def test_rejected_first_payment_does_not_make_payee_familiar(stop: str) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Офлайн-таблица = онлайн: повтор на набранный IBAN, отклонённый первый платёж, устоявшаяся запись
+# Offline table = online: repeat to a typed IBAN, rejected first payment, established record
 # ---------------------------------------------------------------------------
 
 
 def _offline_case(dataset_copy):
-    """Андреас: два платежа на TYPED_IBAN (записи нет), отклонённый и затем повторный на TYPED_IBAN_2,
-    платёж на IBAN с записью 10 дн. (не платил) и с записью 2 дн."""
+    """Andreas: two payments to TYPED_IBAN (no record), a rejected and then a repeated one to TYPED_IBAN_2,
+    a payment to an IBAN with a 10-day-old record (never paid) and one with a 2-day-old record."""
     base_req = request_from_upload(_base_payment_id())
     t0 = pd.Timestamp(base_req.requested_at)
-    plan = [  # payment_id, iban, сдвиг от t0, outcome
+    plan = [  # payment_id, iban, offset from t0, outcome
         ("pmt_typed_1", TYPED_IBAN, -timedelta(days=3), "EXECUTED"),
         ("pmt_typed_2", TYPED_IBAN, -timedelta(days=1), "EXECUTED"),
         ("pmt_rej_1", TYPED_IBAN_2, -timedelta(days=2), "REJECTED"),
@@ -183,29 +183,29 @@ def test_offline_table_history_familiarity_and_parity(dataset_copy) -> None:
     one = off.loc["pmt_typed_1"]
     assert one.payee_is_new == 1.0 and one.payee_prior_payments_180d == 0.0
 
-    rej = off.loc["pmt_rej_2"]  # первый платёж отклонён — получатель не знакомый
+    rej = off.loc["pmt_rej_2"]  # first payment rejected: payee is not familiar
     assert rej.payee_is_new == 1.0 and rej.payee_prior_payments_180d == 0.0
     assert math.isnan(rej.days_since_first_payment_to_payee) and not bool(rej.fact_payee_established)
 
-    # запись старше 7 дней — получатель не новый; 2 дня — новый (так добавляют по указке мошенника)
+    # record older than 7 days: payee not new; 2 days: new (that is how payees are added on a fraudster's instructions)
     assert off.loc["pmt_rec_old"].payee_is_new == 0.0 and off.loc["pmt_rec_old"].payee_prior_payments_180d == 0.0
     assert off.loc["pmt_rec_new"].payee_is_new == 1.0
 
-    # онлайн-снимок (Python и SQL) = строка офлайн-таблицы
+    # online snapshot (Python and SQL) = offline table row
     store = build_online_store(ds, iban_hash_key=IBAN_KEY)
     for pid, req in reqs.items():
         py = _assert_engines_agree(store, req)
         row = off.loc[pid].to_dict()
         row = {k: (None if (v is pd.NA or (not isinstance(v, str) and pd.isna(v))) else v) for k, v in row.items()}
         row.update({k: py[k] for k in FLAGS})
-        # платежи сдвинуты раньше своей сессии (её known_at = login позже): онлайн сессия приходит в
-        # запросе, офлайн на момент платежа её ещё не видно — эти признаки здесь не сравниваются
+        # payments are shifted before their session (its known_at = login is later): online the session comes in
+        # the request, offline it is not yet visible at payment time, so these features are not compared here
         diff = {k: v for k, v in diff_rows(py, row).items() if k not in _SESSION_ONLY}
         assert diff == {}, pid
 
 
 # ---------------------------------------------------------------------------
-# Причины: INFORMATIVE_MISSING и NEW_PAYEE только при payee_is_new
+# Reasons: INFORMATIVE_MISSING and NEW_PAYEE only when payee_is_new
 # ---------------------------------------------------------------------------
 
 
@@ -220,7 +220,7 @@ def test_missing_record_on_known_payee_is_not_a_reason() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Устройство: «новое» — по возрасту у клиента (запись или история), не по флагу подтверждения
+# Device: "new" means by its age for the customer (record or history), not by the confirmation flag
 # ---------------------------------------------------------------------------
 
 
@@ -233,17 +233,17 @@ def test_untrusted_but_old_device_is_not_new() -> None:
 
 
 def test_device_age_from_payment_history() -> None:
-    """Устройство без записи devices (или с записью позже): возраст — с первой операции клиента с него."""
+    """Device without a devices record (or with a later one): age counts from the customer's first operation on it."""
     store = build_online_store(DATASET, iban_hash_key=IBAN_KEY)
     first = _andreas_new_iban().model_copy(update={"device_id": "dev_andreas_tablet"})
     s1 = _assert_engines_agree(store, first)
-    assert math.isnan(s1["device_age_hours"])  # ни записи, ни истории
+    assert math.isnan(s1["device_age_hours"])  # neither record nor history
     store.record_decision(first, _decision(first.payment_id, PaymentAction.ALLOW))
     later = first.model_copy(update={"payment_id": "cc_tablet_2", "requested_at": first.requested_at + timedelta(days=3)})
     s2 = _assert_engines_agree(store, later)
     assert s2["device_age_hours"] == pytest.approx(72.0)
 
-    # запись есть, но first_seen_at позже первой операции (переустановка): возраст — по истории
+    # record exists but first_seen_at is after the first operation (reinstall): age comes from history
     maria = read_control_cases(DATASET / "control_cases.json").cases[0].request
     early = maria.model_copy(update={"payment_id": "cc_maria_new_dev_early", "device_id": "dev_maria_new",
                                      "requested_at": pd.Timestamp("2026-11-10T09:00:00Z").to_pydatetime()})
@@ -252,4 +252,4 @@ def test_device_age_from_payment_history() -> None:
                                    "requested_at": pd.Timestamp("2026-11-25T10:00:00Z").to_pydatetime()})
     s3 = _assert_engines_agree(store, now)
     assert s3["device_is_trusted"] == 0.0
-    assert s3["device_age_hours"] == pytest.approx(15 * 24 + 1)  # не 1 ч от first_seen_at
+    assert s3["device_age_hours"] == pytest.approx(15 * 24 + 1)  # not 1 h from first_seen_at

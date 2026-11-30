@@ -1,16 +1,16 @@
-"""Файловое хранилище: JSON на запись, журнал оператора — jsonl только на добавление.
+"""File store: JSON per record, the operator log as append-only jsonl.
 
-Раскладка ``<root>/``:
-  payments/<payment_id>.json   остановленные платежи
-  unscreened/<payment_id>.json пропущенные без проверки (ядро не ответило, GUARD_FAIL_MODE=open)
-  cases/<case_id>.json         кейсы
-  operator_log.jsonl           журнал действий оператора
-  counters.json                счётчики идентификаторов
+Layout of ``<root>/``:
+  payments/<payment_id>.json   stopped payments
+  unscreened/<payment_id>.json passed unscreened (the core did not answer, GUARD_FAIL_MODE=open)
+  cases/<case_id>.json         cases
+  operator_log.jsonl           operator action log
+  counters.json                identifier counters
 
-Запись атомарная (временный файл + os.replace), блокировка — в процессе (RLock). Хранилище
-рассчитано на ОДИН процесс guard: ``transaction()`` — только блокировка, отката нет; несколько
-экземпляров над одной папкой дадут гонки и одинаковые case_id. Postgres — отдельная реализация
-GuardStore с настоящей транзакцией и блокировкой строк.
+Writes are atomic (temp file + os.replace), locking is in-process (RLock). The store is
+designed for ONE guard process: ``transaction()`` is only a lock, with no rollback; several
+instances over one folder will race and produce duplicate case_ids. Postgres is a separate
+GuardStore implementation with a real transaction and row locking.
 """
 
 from __future__ import annotations
@@ -69,7 +69,7 @@ class FileStore:
         for d in ("payments", "cases", "unscreened"):
             (self.root / d).mkdir(parents=True, exist_ok=True)
 
-    # --- общее ---------------------------------------------------------------
+    # --- common ---------------------------------------------------------------
     @contextmanager
     def transaction(self) -> Iterator[None]:
         with self._lock:
@@ -87,7 +87,7 @@ class FileStore:
         with self._lock:
             _atomic_write(path, obj.model_dump_json(indent=1))
 
-    # --- платежи -------------------------------------------------------------
+    # --- payments -------------------------------------------------------------
     def get_payment(self, payment_id: str) -> StoppedPayment | None:
         return self._read(self.root / "payments" / f"{_safe(payment_id)}.json", StoppedPayment)
 
@@ -103,7 +103,7 @@ class FileStore:
                     out.append(p)
             return out
 
-    # --- пропущенные без проверки ------------------------------------------
+    # --- passed unscreened ------------------------------------------------
     def get_unscreened(self, payment_id: str) -> UnscreenedPayment | None:
         return self._read(self.root / "unscreened" / f"{_safe(payment_id)}.json", UnscreenedPayment)
 
@@ -123,7 +123,7 @@ class FileStore:
     def undelivered_unscreened(self) -> list[UnscreenedPayment]:
         return sorted((u for u in self._all_unscreened() if u.outcome_pending), key=lambda u: u.passed_at)
 
-    # --- кейсы ---------------------------------------------------------------
+    # --- cases ---------------------------------------------------------------
     def next_case_id(self) -> str:
         with self._lock:
             path = self.root / "counters.json"
@@ -172,7 +172,7 @@ class FileStore:
         items.sort(key=queue_order)
         return Page[Case](items=items[offset:offset + limit], total=len(items), offset=offset, limit=limit)
 
-    # --- журнал оператора ----------------------------------------------------
+    # --- operator log --------------------------------------------------------
     def append_log(self, entry: OperatorLogEntry) -> None:
         with self._lock:
             path = self.root / "operator_log.jsonl"

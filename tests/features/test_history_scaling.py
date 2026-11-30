@@ -1,5 +1,5 @@
-"""История платежа без квадратичного соединения: массовый получатель под лимитом памяти и
-совпадение с прежней формулой (``payment_features_sql(reference=True)``) бит-в-бит."""
+"""Payment history without a quadratic join: a mass payee under the memory limit and a
+bit-for-bit match with the previous formula (``payment_features_sql(reference=True)``)."""
 
 from __future__ import annotations
 
@@ -51,9 +51,9 @@ def _entities(
     own_pair: bool = False,
     seed: int = 7,
 ) -> dict[str, pa.Table]:
-    """n платежей на MASS_IBAN (и, если other_ibans > 0, вперемешку на другие IBAN) от customers
-    клиентов, раз в step_s секунд; ``lag(j)`` — на сколько секунд known_at позже requested_at
-    (отрицательное — раньше, это тоже бывает у поручений)."""
+    """n payments to MASS_IBAN (and, if other_ibans > 0, interleaved with other IBANs) from `customers`
+    customers, one every step_s seconds; ``lag(j)`` is how many seconds known_at is later than requested_at
+    (negative means earlier, which also happens for orders)."""
     rnd = random.Random(seed)
     old = T0 - timedelta(days=400)
     cust = [dict(customer_id=f"c{i}", customer_type="SME", residency_country=rnd.choice(["CY", "GR"]),
@@ -61,7 +61,7 @@ def _entities(
     acc = [dict(account_id=f"a{i}", customer_id=f"c{i}", iban_hash=f"OWN{i}", currency="EUR",
                 account_type="CURRENT", event_time=old, known_at=old) for i in range(customers)]
     payees = []
-    if own_pair:  # IBAN_1 становится своим счётом c0 в середине периода
+    if own_pair:  # IBAN_1 becomes an own account of c0 mid-period
         mid = T0 + timedelta(seconds=step_s * n // 2)
         acc.append(dict(account_id="a_own", customer_id="c0", iban_hash="IBAN_1", currency="EUR",
                         account_type="SAVINGS", event_time=mid, known_at=mid))
@@ -83,7 +83,7 @@ def _entities(
             supplier_id_hash="SUP_TAX" if iban == MASS_IBAN and rnd.random() < 0.7 else None,
             supplier_name_hash=rnd.choice([None, "N_TAX"]) if iban == MASS_IBAN else rnd.choice([None, "N_X"]),
         ))
-        if other_ibans and rnd.random() < 0.3:  # проводка без поручения, с задержкой известности
+        if other_ibans and rnd.random() < 0.3:  # a transaction without an order, known with a delay
             tt = t + timedelta(seconds=step_s // 3)
             txs.append(dict(
                 transaction_id=f"tx{j:06d}", account_id=f"a{c}", direction="DEBIT", amount=50.0,
@@ -118,8 +118,8 @@ def _assert_identical(a: pd.DataFrame, b: pd.DataFrame) -> None:
         x, y = a[col], b[col]
         if x.dtype.kind == "f":
             xv, yv = x.to_numpy(), y.to_numpy()
-            # Суммы/средние по деньгам зависят от порядка сложения float: допуск rtol 1e-9.
-            # Целые значения (счётчики, флаги) сравниваются точно.
+            # Money sums/means depend on the float summation order: tolerance rtol 1e-9.
+            # Integer values (counters, flags) are compared exactly.
             integral = (np.mod(xv, 1) == 0) | (np.mod(yv, 1) == 0)
             close = np.isclose(xv, yv, rtol=1e-9, atol=0.0)
             same = np.where(integral, xv == yv, close) | (np.isnan(xv) & np.isnan(yv))
@@ -129,14 +129,14 @@ def _assert_identical(a: pd.DataFrame, b: pd.DataFrame) -> None:
 
 
 def _ambiguous_count(con: duckdb.DuckDBPyConnection) -> int:
-    """Сколько платежей ушло в соединение (CTE amb): проверка, что обе ветки работают."""
+    """How many payments went into the join (CTE amb): checks that both branches run."""
     sql = S.payment_features_sql(has_remittance=True, has_trusted_contact=True)
     head = sql.split("qh AS")[0].rstrip().rstrip(",")
     return int(con.execute(f"{head} SELECT count(*) FROM amb").fetchone()[0])
 
 
 def test_mass_payee_30000_payments_under_1gb(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    """Один клиент, один получатель, 30 000 платежей; редкие платежи известны позже (ветка соединения)."""
+    """One customer, one payee, 30,000 payments; a few payments become known later (the join branch)."""
     monkeypatch.setenv(MEMORY_LIMIT_ENV, "1GB")
     monkeypatch.setenv(TEMP_DIR_ENV, str(tmp_path / "spill"))
     n, step = 30_000, 600
@@ -145,7 +145,7 @@ def test_mass_payee_30000_payments_under_1gb(monkeypatch: pytest.MonkeyPatch, tm
     try:
         plain = duckdb.connect(":memory:")
         plain.execute("SET memory_limit = '1GB'")
-        # fetchall: DuckDB 2.0 считает результат после fetchone() недочитанным и не даёт работать дальше
+        # fetchall: DuckDB 2.0 treats the result as unconsumed after fetchone() and blocks further work
         assert con.execute("SELECT current_setting('memory_limit')").fetchall() == \
             plain.execute("SELECT current_setting('memory_limit')").fetchall()
         plain.close()
@@ -155,7 +155,7 @@ def test_mass_payee_30000_payments_under_1gb(monkeypatch: pytest.MonkeyPatch, tm
         con.close()
     assert len(df) == n
     last = df.loc[f"pm{n - 1:06d}"]
-    in_180d = 180 * 86400 // step - 1  # (t − 180 д, t): платежи j' ∈ (n − 1 − 25 920, n − 1)
+    in_180d = 180 * 86400 // step - 1  # (t − 180 d, t): payments j' ∈ (n − 1 − 25 920, n − 1)
     assert last["n_payments_180d"] == in_180d
     assert last["payee_prior_payments_60d"] == 60 * 86400 // step - 1
     assert last["n_payees_180d"] == 1.0
@@ -163,9 +163,9 @@ def test_mass_payee_30000_payments_under_1gb(monkeypatch: pytest.MonkeyPatch, tm
     assert last["supplier_prior_payments_count"] == executed
     assert last["supplier_distinct_ibans_count"] == 1.0
     assert last["iban_new_for_known_supplier"] == 0.0
-    # платёж сразу после позднего pm001007 (известен через час): поздний ещё не виден
+    # the payment right after the late pm001007 (known an hour later): the late one is not visible yet
     assert df.loc["pm001008", "n_payments_180d"] == 1007.0  # pm000000..pm001006
-    assert df.loc["pm001013", "n_payments_180d"] == 1013.0  # через час — уже виден
+    assert df.loc["pm001013", "n_payments_180d"] == 1013.0  # an hour later it is visible
 
 
 @pytest.mark.parametrize(
@@ -207,7 +207,7 @@ def test_connect_settings(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> No
     monkeypatch.setenv(MEMORY_LIMIT_ENV, "50%")
     assert memory_limit() is not None and memory_limit().endswith("MiB")
     monkeypatch.delenv(MEMORY_LIMIT_ENV)
-    assert memory_limit() is not None and memory_limit().endswith("MiB")  # 60% памяти машины
+    assert memory_limit() is not None and memory_limit().endswith("MiB")  # 60% of the machine's memory
     monkeypatch.setenv(MEMORY_LIMIT_ENV, "512MB")
     con = connect()
     try:

@@ -1,14 +1,14 @@
-"""Обёртки хранилищ: изменение → запись аудита. Обёртки получают хранилище (протокол из
-``ti.contracts``) и функцию записи от слоя сборки; сами хранилища не открывают.
+"""Storage wrappers: a change → an audit record. The wrappers receive a storage (a protocol from
+``ti.contracts``) and a write function from the assembly layer; they open no storages themselves.
 
-Функция записи ``emit(action, *, actor, subject, detail, strict)``: ``strict`` — сбой аудита
-отклоняет действие (исключение), иначе только журнал процесса.
+The write function ``emit(action, *, actor, subject, detail, strict)``: ``strict`` — an audit failure
+rejects the action (exception), otherwise only the process log.
 
-- реестр: записи ``history``, добавленные транзакцией, пишутся в аудит внутри той же транзакции —
-  сбой аудита отменяет изменение реестра (одобрение, выпуск, откат, смена конфигурации);
-- watchlist: аудит до записи (сбой — запись не делается);
-- состояние сервиса: аудит до записи наблюдаемых ключей (политика переобучения);
-- журнал решений: аудит после записи, сбой не роняет решение.
+- registry: ``history`` records added by a transaction are audited inside the same transaction —
+  an audit failure cancels the registry change (approval, release, rollback, configuration change);
+- watchlist: audit before the write (on failure the write is not made);
+- service state: audit before writing watched keys (retrain policy);
+- decision journal: audit after the write, a failure does not break the decision.
 """
 
 from __future__ import annotations
@@ -46,7 +46,7 @@ class Emit(Protocol):
 
 
 class _Delegate:
-    """Прочие атрибуты — у обёрнутого хранилища."""
+    """Other attributes come from the wrapped storage."""
 
     inner: Any
 
@@ -57,7 +57,7 @@ class _Delegate:
 
 
 # ---------------------------------------------------------------------------
-# Реестр
+# Registry
 # ---------------------------------------------------------------------------
 
 REGISTRY_ACTIONS = {
@@ -69,7 +69,7 @@ REGISTRY_ACTIONS = {
     "attach_config": "attach_config",
     "set_config": "config",
 }
-"""RegistryEvent.action → событие аудита. ``set_config`` на более раннюю версию — ``config_rollback``."""
+"""RegistryEvent.action → audit event. ``set_config`` to an earlier version — ``config_rollback``."""
 
 _NUM = re.compile(r"(\d+)$")
 _FROM = re.compile(r"^from\s+([^\s;]+)")
@@ -101,15 +101,15 @@ class AuditedRegistryStore(_Delegate):
 
     @contextmanager
     def transaction(self) -> Iterator[RegistryState]:
-        """События аудита пишутся внутри транзакции, до фиксации реестра: сбой аудита отменяет изменение.
-        Если же упала сама фиксация (запись файла, COMMIT), уже записанные события получают
-        компенсирующую запись ``not_committed`` — в журнале не остаётся действия, которого не было."""
+        """Audit events are written inside the transaction, before the registry commits: an audit failure cancels the change.
+        If the commit itself fails (file write, COMMIT), the events already written get a
+        compensating ``not_committed`` record — the log never keeps an action that did not happen."""
         depth = getattr(self._tl, "depth", 0)
         self._tl.depth = depth + 1
         emitted: list[tuple[str, RegistryEvent]] = []
         try:
             with self.inner.transaction() as state:
-                if depth:  # вложенный вызов — та же транзакция, аудит пишет внешний
+                if depth:  # nested call — the same transaction, the outer one writes the audit
                     yield state
                     return
                 before = len(state.history)
@@ -119,7 +119,7 @@ class AuditedRegistryStore(_Delegate):
                     if ev.detail:
                         detail["detail"] = ev.detail
                     action = registry_audit_action(ev)
-                    # исключение здесь отменяет транзакцию: реестр не меняется
+                    # an exception here cancels the transaction: the registry does not change
                     self._emit(action, actor=ev.actor, subject=ev.version, detail=detail, strict=True)
                     emitted.append((action, ev))
         except BaseException:
@@ -143,9 +143,9 @@ class AuditedWatchlistStore(_Delegate):
         self._emit = emit
 
     def add(self, entry: WatchlistEntry) -> None:
-        """Аудит до записи (сбой аудита — записи нет). Запись уже есть → StorageConflict без события;
-        параллельный запрос успел внести её между проверкой и записью → событие ``add_rejected``,
-        чтобы в журнале не осталось «add» без изменения."""
+        """Audit before the write (audit failure — no write). The entry already exists → StorageConflict without an event;
+        a concurrent request added it between the check and the write → an ``add_rejected`` event,
+        so that the log does not keep an "add" without a change."""
         try:
             self.inner.get(entry.entry_id)
         except FileNotFoundError:
@@ -167,7 +167,7 @@ class AuditedWatchlistStore(_Delegate):
         return self.inner.get(entry_id)
 
     def remove(self, entry_id: str, *, at: datetime, by: str) -> WatchlistEntry:
-        current = self.inner.get(entry_id)  # нет → NotFound
+        current = self.inner.get(entry_id)  # missing → NotFound
         if current.removed_at is None:
             self._emit("watchlist", actor=by, subject=entry_id, strict=True, role="admin",
                        detail={"op": "remove", "subject_type": current.subject_type, "source": current.source})
@@ -179,19 +179,19 @@ class AuditedWatchlistStore(_Delegate):
 
 
 # ---------------------------------------------------------------------------
-# Состояние сервиса
+# Service state
 # ---------------------------------------------------------------------------
 
 
 def _scalars(value: Any) -> dict[str, Any]:
-    """Краткие параметры: только скалярные поля верхнего уровня."""
+    """Short parameters: only top-level scalar fields."""
     if not isinstance(value, dict):
         return {"value": value} if isinstance(value, (bool, int, float, str)) or value is None else {}
     return {k: v for k, v in value.items() if isinstance(v, (bool, int, float, str)) or v is None}
 
 
 class AuditedStateStore(_Delegate):
-    """``watched``: ключ состояния → событие аудита. Запись такого ключа — аудит до записи."""
+    """``watched``: state key → audit event. Writing such a key is audited before the write."""
 
     def __init__(self, inner: ServiceStateStore, emit: Emit, watched: dict[str, str]) -> None:
         self.inner = inner
@@ -218,12 +218,12 @@ class AuditedStateStore(_Delegate):
 
 
 # ---------------------------------------------------------------------------
-# Журнал решений
+# Decision journal
 # ---------------------------------------------------------------------------
 
 
 def decision_detail(r: DecisionRecord) -> dict[str, Any]:
-    """Только идентификатор (subject = decision_id) и действие: без клиента, платежа, сумм и IBAN."""
+    """Only the identifier (subject = decision_id) and the action: no customer, payment, amounts or IBAN."""
     d = r.decision
     return {
         "event_type": str(getattr(r.event_type, "value", r.event_type)),

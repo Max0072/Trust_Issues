@@ -1,4 +1,4 @@
-"""Контракты: чтение/запись образцов шести артефактов и проверка несовместимых версий."""
+"""Contracts: reading/writing samples of the six artifacts and rejecting incompatible versions."""
 
 from __future__ import annotations
 
@@ -25,12 +25,12 @@ CFG_PATH = c.paths.decision_config_path(INFO["decision_config"], DATA)
 REPO = Path(__file__).resolve().parents[1]
 
 
-# --- версии ----------------------------------------------------------------
+# --- versions --------------------------------------------------------------
 
 
 def test_schema_version_rules() -> None:
     c.check_schema_version("1.0", "1.0", "x")
-    c.check_schema_version("1.0", "1.3", "x")  # старый minor читается
+    c.check_schema_version("1.0", "1.3", "x")  # an older minor is readable
     for bad in ("1.1", "2.0", "0.9", None, "abc"):
         with pytest.raises(c.ContractMismatch):
             c.check_schema_version(bad, "1.0", "x")
@@ -42,7 +42,7 @@ def test_feature_set_version_rule() -> None:
         c.check_feature_set_version("fs-0.9", c.FEATURE_SET_VERSION, "x")
 
 
-# --- 1. версия датасета ----------------------------------------------------
+# --- 1. dataset version ----------------------------------------------------
 
 
 def test_dataset_fixture_reads() -> None:
@@ -59,7 +59,7 @@ def test_dataset_fixture_reads() -> None:
 
 
 def test_upload_fixture_is_consistent() -> None:
-    """Upload-образец должен проходить error-проверки commit: ключи, ссылки, known_at >= event_time."""
+    """The upload sample must pass the commit error checks: keys, references, known_at >= event_time."""
     tables = {e: c.read_entity(UPLOAD / f"{e}.parquet", e, stored=False).to_pandas() for e in c.ENTITY_NAMES}
     for e, df in tables.items():
         spec = c.ENTITY_SPECS[e]
@@ -94,9 +94,9 @@ def test_entity_schema_enforced(tmp_path: Path) -> None:
         c.conform_table(t.drop_columns(["age"]), "customers", stored=False)
     with pytest.raises(c.ContractMismatch):
         c.conform_table(t.append_column("surprise", pa.array([1] * t.num_rows)), "customers", stored=False)
-    # Необязательную колонку можно не присылать
+    # An optional column may be omitted
     c.write_entity(tmp_path / "c.parquet", t.drop_columns(["digital_since"]), "customers", stored=False)
-    # upload-форма accounts не годится как stored (там iban, а не iban_hash)
+    # the upload form of accounts is not valid as stored (it has iban, not iban_hash)
     with pytest.raises(c.ContractMismatch):
         c.conform_table(c.read_entity(UPLOAD / "accounts.parquet", "accounts", stored=False), "accounts", stored=True)
 
@@ -109,7 +109,7 @@ def test_iban_helpers() -> None:
     assert c.iban_country("LT121000011101001000") == "LT"
 
 
-# --- 2. таблица признаков --------------------------------------------------
+# --- 2. feature table ------------------------------------------------------
 
 
 @pytest.mark.parametrize("table_id", list(INFO["feature_tables"].values()))
@@ -152,7 +152,7 @@ def test_mule_scores_present_in_scored_tables() -> None:
     assert m.mule_scores_from and df["sender_mule_score"].notna().any()
 
 
-# --- 3. пакет модели -------------------------------------------------------
+# --- 3. model package ------------------------------------------------------
 
 
 @pytest.mark.parametrize("version", list(INFO["models"].values()))
@@ -186,7 +186,7 @@ def test_model_package_incompatibility(tmp_path: Path) -> None:
     (pkg / c.MANIFEST_FILE).write_text(json.dumps(raw))
     with pytest.raises(c.ContractMismatch):
         c.read_model_manifest(pkg)
-    # пакет прежней версии 1.x — ошибка несовместимости, а не тихое чтение
+    # a package of the old 1.x version is an incompatibility error, not a silent read
     raw["schema_version"] = "1.1"
     (pkg / c.MANIFEST_FILE).write_text(json.dumps(raw))
     with pytest.raises(c.ContractMismatch, match="MAJOR"):
@@ -197,7 +197,7 @@ def test_model_package_incompatibility(tmp_path: Path) -> None:
         c.read_model_manifest(tmp_path / "pkg2")
 
 
-# --- 4. конфигурация решений -----------------------------------------------
+# --- 4. decision configuration ---------------------------------------------
 
 
 def test_decision_config_roundtrip_and_models_check(tmp_path: Path) -> None:
@@ -222,7 +222,7 @@ def test_segment_thresholds_validated() -> None:
         c.SegmentPolicy.model_validate(raw)
 
 
-# --- 5. журнал решений -----------------------------------------------------
+# --- 5. decision log -------------------------------------------------------
 
 
 def test_decision_log_roundtrip(tmp_path: Path) -> None:
@@ -235,7 +235,7 @@ def test_decision_log_roundtrip(tmp_path: Path) -> None:
     assert c.append_decision_records(tmp_path, records + [nan_rec]) == len(records) + 1
     back = c.read_decision_log(tmp_path)
     assert back[:-1] == records
-    assert back[-1].features["amount_x_p95"] is None  # NaN пишется как null
+    assert back[-1].features["amount_x_p95"] is None  # NaN is written as null
     f = next(tmp_path.glob("*.jsonl"))
     lines = f.read_text().splitlines()
     raw = json.loads(lines[0])
@@ -250,18 +250,18 @@ def test_decision_api_models() -> None:
     again = c.PaymentRequest.model_validate_json(req.model_dump_json())
     assert again == req
     cases = c.read_control_cases(DS / c.CONTROL_CASES_FILE)
-    stored = cases.cases[0].request  # в версии датасета — с хешем
+    stored = cases.cases[0].request  # in the dataset version — with the hash
     assert stored.creditor_iban is None and stored.creditor_iban_hash.startswith("ih_")
     assert c.LoggedPaymentRequest.model_validate_json(stored.model_dump_json()) == stored
     extra = json.loads(req.model_dump_json()) | {"unknown_bank_field": 1}
-    c.PaymentRequest.model_validate(extra)  # лишние поля банка игнорируются
+    c.PaymentRequest.model_validate(extra)  # the bank's extra fields are ignored
     dec = c.read_decision_log(c.paths.decision_log_dir(DATA))[0].decision
     with pytest.raises(ValueError):
         c.Decision.model_validate(dec.model_dump() | {"risk_score": 1.5})
     assert cases.cases[0].check(c.PaymentAction.HOLD) and not cases.cases[0].check(c.PaymentAction.CHALLENGE)
 
 
-# --- 6. метки --------------------------------------------------------------
+# --- 6. labels -------------------------------------------------------------
 
 
 def test_labels_roundtrip_and_effective(tmp_path: Path) -> None:
@@ -272,18 +272,18 @@ def test_labels_roundtrip_and_effective(tmp_path: Path) -> None:
     assert c.write_labels(p, rows) == len(rows)
     assert c.read_labels(p) == rows
     eff = c.effective_labels(rows + store)
-    assert eff[(c.SubjectType.PAYMENT, "pmt_0001")].label == "FRAUD"  # поздняя жалоба заменила HONEST
+    assert eff[(c.SubjectType.PAYMENT, "pmt_0001")].label == "FRAUD"  # the late complaint replaced HONEST
     early = c.effective_labels(rows + store, cutoff=pd.Timestamp("2026-11-01", tz="UTC").to_pydatetime())
     assert early[(c.SubjectType.PAYMENT, "pmt_0001")].label == "HONEST"
     with pytest.raises(ValueError):
-        c.LabelRow.model_validate(rows[0].model_dump() | {"label": "MULE"})  # метка счёта у платежа
+        c.LabelRow.model_validate(rows[0].model_dump() | {"label": "MULE"})  # an account label on a payment
     t = pq.read_table(p)
     pq.write_table(t.replace_schema_metadata({b"ti_schema_version": b"2.0"}), p)
     with pytest.raises(c.ContractMismatch):
         c.read_labels(p)
 
 
-# --- реестр признаков, причины, перечисления, JSON Schema ------------------
+# --- feature registry, reasons, enums, JSON Schema -------------------------
 
 
 def test_feature_registry() -> None:
@@ -301,7 +301,7 @@ def test_feature_registry() -> None:
 def test_reason_texts() -> None:
     assert c.render_reason_text("AMOUNT_X_P95", {"amount_x_p95": 171.2}) == "This amount is 171 times your usual"
     assert c.render_reason_text("AMOUNT_X_P95", {"amount_x_p95": math.nan}) == "This amount is much higher than you usually pay"
-    # ревью decision №3: «Сумма в 0 раз больше обычной», дробные кратности округлялись до целого
+    # decision review #3: "This amount is 0 times your usual", fractional multiples were rounded to an integer
     assert c.render_reason_text("AMOUNT_X_P95", {"amount_x_p95": 0.5}) == "This amount is within your usual range"
     assert c.render_reason_text("AMOUNT_X_P95", {"amount_x_p95": 1.5}) == "This amount is 1.5 times your usual"
     assert c.render_reason_text("AMOUNT_X_P95", {"amount_x_p95": 2.0}) == "This amount is 2 times your usual"

@@ -36,7 +36,7 @@ def _one(p: ServedPayment, labels: list[LabelRow] = (), as_of: datetime = AS_OF,
          policy: CancelledAfterWarning = CancelledAfterWarning.EXCLUDE) -> tuple[str, LabelRow]:
     h = harvest_labels([p], list(labels), as_of=as_of, maturation_days=30, cancelled_after_warning=policy)
     rows = [r for r in h.labels if r.subject_type == SubjectType.PAYMENT]
-    assert len(rows) == 1, rows  # ровно одна метка на платёж
+    assert len(rows) == 1, rows  # exactly one label per payment
     return h.rules[p.payment_id], rows[0]
 
 
@@ -87,14 +87,14 @@ def test_executed_after_stop_without_verdict_matures() -> None:
 def test_immature_is_excluded_not_honest() -> None:
     rule, r = _one(_pay("EXECUTED", PA.ALLOW, days=45))
     assert (rule, r.label, r.source) == ("immature", "UNKNOWN", LabelSource.SERVING_EXPORT)
-    assert r.known_at == r.event_time  # блокирует созревание при commit
+    assert r.known_at == r.event_time  # blocks maturity at commit
 
 
 def test_operator_release_counts_only_after_execution_and_maturity() -> None:
     honest = [_lab("p1", "HONEST", LabelSource.ANALYST, 1)]
     rule, r = _one(_pay("EXECUTED", PA.HOLD), honest)
     assert (rule, r.label, r.source) == ("released_matured", "HONEST", LabelSource.ANALYST)
-    assert r.known_at == T0 + timedelta(days=30)  # не раньше созревания
+    assert r.known_at == T0 + timedelta(days=30)  # not before maturity
     assert _one(_pay("EXECUTED", PA.HOLD, days=45), honest)[0] == "immature"
     assert _one(_pay(None, PA.HOLD), honest)[0] == "released_not_executed"
     assert _one(_pay("CANCELLED_BY_CUSTOMER", PA.HOLD), honest)[0] == "released_not_executed"
@@ -124,7 +124,7 @@ def test_cancelled_after_warning_as_probable_fraud_when_set() -> None:
     rule, r = _one(_pay("CANCELLED_BY_CUSTOMER", PA.WARN), policy=CancelledAfterWarning.PROBABLE_FRAUD)
     assert (rule, r.label, r.source) == ("cancelled_after_warning_probable", "PROBABLE_FRAUD",
                                          LabelSource.SERVING_EXPORT)
-    # без предупреждения отмена — не улика, и при PROBABLE_FRAUD
+    # without a warning a cancellation is not evidence, even with PROBABLE_FRAUD
     rule, r = _one(_pay("CANCELLED_BY_CUSTOMER", PA.ALLOW), policy=CancelledAfterWarning.PROBABLE_FRAUD)
     assert (rule, r.label) == ("cancelled", "UNKNOWN")
 
@@ -135,7 +135,7 @@ def test_cancelled_after_warning_then_confirmed_is_fraud() -> None:
 
 
 def test_maturation_rows_from_history_are_ignored() -> None:
-    """Созревание прежней истории (по концу периода) не переносится: решает экспорт на as_of."""
+    """Maturity of the earlier history (by period end) is not carried over: the export at as_of decides."""
     rule, r = _one(_pay(None, PA.HOLD), [_lab("p1", "HONEST", LabelSource.MATURATION, 30)])
     assert (rule, r.label) == ("stopped_pending", "UNKNOWN")
 
@@ -148,7 +148,7 @@ def test_account_labels_pass_through_once() -> None:
 
 
 def test_unknown_markers_block_commit_maturation() -> None:
-    """commit (datasets.mature_labels) не делает HONEST из исключённого платежа даже позже, в объединении версий."""
+    """commit (datasets.mature_labels) does not make an excluded payment HONEST, even later, in a version union."""
     pays = [ServedPayment(payment_id=f"p{i}", requested_at=T0, outcome=o, applied_action=a)
             for i, (o, a) in enumerate([(None, PA.HOLD), ("REJECTED", PA.HOLD), (None, PA.ALLOW)])]
     h = harvest_labels(pays, [], as_of=T0 + timedelta(days=10), maturation_days=30)
@@ -170,7 +170,7 @@ def test_no_holdout_column_no_weights() -> None:
 def test_holdout_rows_weighted_inverse_share_capped() -> None:
     rows = pd.DataFrame({"holdout": [True, False, True, True], "holdout_share": [0.05, 0.05, 0.01, None]})
     w, notes = holdout_weights(rows, TrainingParams())
-    assert np.allclose(w, [20.0, 1.0, 20.0, 1.0])  # 1/0.05 = 20; 1/0.01 = 100 → потолок 20; без доли — 1
+    assert np.allclose(w, [20.0, 1.0, 20.0, 1.0])  # 1/0.05 = 20; 1/0.01 = 100 -> cap 20; no share -> 1
     w, _ = holdout_weights(rows, TrainingParams(holdout_weight_cap=10))
     assert np.allclose(w, [10.0, 1.0, 10.0, 1.0])
     assert holdout_weights(rows, TrainingParams(holdout_weight_cap=0))[0] is None

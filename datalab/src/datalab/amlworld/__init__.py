@@ -1,28 +1,28 @@
-"""IBM AMLworld (HI/LI-Small…Large) → контракт загрузки Trust Issues (upload-форма).
+"""IBM AMLworld (HI/LI-Small…Large) → the Trust Issues upload contract (upload form).
 
-Источник: «IBM Transactions for Anti Money Laundering», лицензия CDLA-Sharing-1.0.
-Назначение: обучение модели 3 (дроп) на открытых данных.
+Source: "IBM Transactions for Anti Money Laundering", licence CDLA-Sharing-1.0.
+Purpose: training model 3 (mule) on open data.
 
-Что делает адаптер
-------------------
-* Выбирает «свои» банки (``home_banks``): их счета становятся счетами BoC. Каждая проводка
-  со своим счётом даёт строку ``transactions`` на свою сторону (DEBIT отправителю, CREDIT
-  получателю); между двумя своими счетами — две строки.
-* Счёт получает метку ``MULE``, если участвовал в проводке с ``Is Laundering = 1``
-  (``mule_rule``: ``any`` — любая сторона, ``receiver`` — получил, ``intermediary`` — и получил,
-  и отправил дальше). Счета без таких проводок — ``NOT_MULE``; счёт, задетый схемой, но не
-  прошедший правило, остаётся без метки. ``known_at`` меток сдвинут на ``label_delay_days`` после события,
-  чтобы метка не была известна в момент расчёта признаков.
-* ``balance_after`` в исходных данных нет: остаток восстановлен накопленной суммой проводок
-  от минимального стартового остатка, при котором счёт не уходит в минус.
+What the adapter does
+---------------------
+* Picks the "home" banks (``home_banks``): their accounts become BoC accounts. Every posting
+  involving a home account gives a ``transactions`` row for the home side (DEBIT for the sender, CREDIT
+  for the receiver); a posting between two home accounts gives two rows.
+* An account gets the ``MULE`` label if it took part in a posting with ``Is Laundering = 1``
+  (``mule_rule``: ``any`` = either side, ``receiver`` = received, ``intermediary`` = both received
+  and sent on). Accounts without such postings are ``NOT_MULE``; an account touched by a scheme but
+  not passing the rule stays unlabelled. Label ``known_at`` is shifted by ``label_delay_days`` after the event,
+  so that the label is not known at feature computation time.
+* The source data has no ``balance_after``: the balance is reconstructed as the cumulative sum of postings
+  from the minimal starting balance at which the account never goes negative.
 
-Чего в AMLworld нет
+What AMLworld lacks
 -------------------
-KYC, устройств, сессий, поручений и справочника получателей. Обязательные поля KYC заполнены
-одной константой на всех (``PLACEHOLDERS``): признак-константа не несёт сигнала, модель его
-не использует. ``devices``, ``sessions``, ``payees``, ``payments`` пишутся пустыми.
-Страны внешних банков назначены случайно по хешу банка (``COUNTRY_WEIGHTS``) — это допущение,
-в данных их нет. Всё перечисленное попадает в ``adapter_report.json``.
+KYC, devices, sessions, payment orders and the payee list. Required KYC fields are filled
+with one constant for everyone (``PLACEHOLDERS``): a constant feature carries no signal, and the model
+does not use it. ``devices``, ``sessions``, ``payees``, ``payments`` are written empty.
+Countries of external banks are assigned randomly by bank hash (``COUNTRY_WEIGHTS``); this is an assumption,
+the data does not have them. All of the above goes into ``adapter_report.json``.
 """
 
 from __future__ import annotations
@@ -41,7 +41,7 @@ from ti.contracts.entities import arrow_schema, write_entity
 
 __all__ = ["convert", "make_iban", "PLACEHOLDERS", "FX_TO_EUR", "COUNTRY_WEIGHTS"]
 
-# Константы вместо отсутствующего KYC (одинаковы у всех клиентов).
+# Constants in place of the missing KYC (the same for all customers).
 PLACEHOLDERS: dict[str, Any] = {
     "age": 40,
     "residency_country": "CY",
@@ -52,8 +52,8 @@ PLACEHOLDERS: dict[str, Any] = {
     "protection_mode": "STANDARD",
 }
 
-# Название валюты в AMLworld → (ISO 4217, курс к EUR). Курсы условные (уровень 2022 года):
-# нужны только для общей шкалы сумм.
+# AMLworld currency name → (ISO 4217, rate to EUR). The rates are nominal (2022 level):
+# they are only needed for a common amount scale.
 FX_TO_EUR: dict[str, tuple[str, float]] = {
     "Euro": ("EUR", 1.0),
     "US Dollar": ("USD", 1.0),
@@ -72,7 +72,7 @@ FX_TO_EUR: dict[str, tuple[str, float]] = {
     "Bitcoin": ("BTC", 20000.0),
 }
 
-# Страна внешнего банка: (страна, доля, длина BBAN, длина кода банка). Допущение адаптера.
+# External bank country: (country, share, BBAN length, bank code length). An adapter assumption.
 COUNTRY_WEIGHTS: tuple[tuple[str, float, int, int], ...] = (
     ("CY", 0.55, 24, 3),
     ("GR", 0.10, 23, 3),
@@ -116,7 +116,7 @@ def _with_check(country: str, bban: str) -> str:
 
 
 def make_iban(bank: str, acct: str, home: bool) -> str:
-    """Детерминированный IBAN с верной контрольной суммой. Свой счёт — CY, код банка 002."""
+    """A deterministic IBAN with a valid checksum. A home account is CY, bank code 002."""
     if home:
         return _with_check(HOME_COUNTRY, HOME_BANK_CODE + _digits(f"branch|{bank}", 5) + _digits(f"{bank}|{acct}", 16))
     u, acc = _unit(f"country|{bank}"), 0.0
@@ -128,7 +128,7 @@ def make_iban(bank: str, acct: str, home: bool) -> str:
             break
     code = _digits(f"code|{bank}", code_len)
     if country == HOME_COUNTRY and code == HOME_BANK_CODE:
-        code = "003"  # внешний банк не должен совпасть с BoC
+        code = "003"  # an external bank must not coincide with BoC
     return _with_check(country, code + _digits(f"{bank}|{acct}", bban_len - code_len))
 
 
@@ -159,9 +159,9 @@ def convert(
     mule_rule: Literal["any", "receiver", "intermediary"] = "any",
     label_delay_days: int = 14,
 ) -> dict[str, Any]:
-    """Перевести AMLworld в upload-форму в ``out_dir``. Возвращает отчёт (он же adapter_report.json).
+    """Convert AMLworld to the upload form in ``out_dir``. Returns the report (the same as adapter_report.json).
 
-    ``home_banks``: ``all``, ``top:N`` (N банков с наибольшим числом счетов) или id через запятую.
+    ``home_banks``: ``all``, ``top:N`` (the N banks with the most accounts) or comma-separated ids.
     """
     con = duckdb.connect()
     con.execute("SET preserve_insertion_order = true")
@@ -178,7 +178,7 @@ def convert(
         [str(trans_csv)],
     )
     total_rows = con.execute("SELECT count(*) FROM raw").fetchone()[0]
-    con.execute("DELETE FROM raw WHERE from_bank = to_bank AND from_acct = to_acct")  # проводки самому себе
+    con.execute("DELETE FROM raw WHERE from_bank = to_bank AND from_acct = to_acct")  # postings to oneself
     used_rows = con.execute("SELECT count(*) FROM raw").fetchone()[0]
 
     unknown = [
@@ -193,7 +193,7 @@ def convert(
     home = _pick_home_banks(con, home_banks)
     con.register("home", pd.DataFrame({"bank": home}))
 
-    # Счета обеих сторон и их IBAN.
+    # Accounts of both sides and their IBANs.
     acct = con.execute(
         """SELECT bank, acct, bank IN (SELECT bank FROM home) AS is_home FROM (
              SELECT from_bank bank, from_acct acct FROM raw UNION SELECT to_bank, to_acct FROM raw)"""
@@ -205,7 +205,7 @@ def convert(
     con.register("acct_df", acct)
     con.execute("CREATE TABLE acct AS SELECT * FROM acct_df")
 
-    # Клиенты: Entity из файла счетов, иначе один клиент на счёт.
+    # Customers: Entity from the accounts file, otherwise one customer per account.
     if accounts_csv is not None:
         con.execute(
             """CREATE TABLE ent AS
@@ -230,7 +230,7 @@ def convert(
            WHERE a.is_home"""
     )
 
-    # Проводки: по строке на свою сторону, остаток — накопленной суммой.
+    # Postings: one row per home side, the balance as a cumulative sum.
     leg = """SELECT r.rn, {n} AS leg, 'tx_' || r.rn || '_{s}' AS transaction_id, o.account_id, r.ts,
                     '{d}' AS direction, r.{amt} AS amount, f.iso AS currency, r.{amt} * f.rate AS amount_eur,
                     c.iban AS counterparty_iban, c.account_id AS counterparty_name, c.is_home AS cp_home,

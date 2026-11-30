@@ -1,31 +1,32 @@
-"""SQL-определения признаков (DuckDB). Единственное место, где признаки считаются.
+"""SQL feature definitions (DuckDB). The only place where features are computed.
 
-Каждый запрос работает по именованным отношениям (зарегистрированным таблицам Arrow):
+Every query works over named relations (registered Arrow tables):
 
 * ``customers, accounts, devices, sessions, payees, transactions, payments, labels`` —
-  сущности в stored-форме (все колонки схемы, отсутствующие — NULL);
-* ``out_all`` — исходящие операции клиентов (:func:`out_all_sql`);
-* ``q`` — запросы «платёж + момент» (:data:`PAYMENT_QUERY_COLUMNS`) или ``qa`` — «счёт + момент».
+  entities in stored form (all schema columns, missing ones are NULL);
+* ``out_all`` — customers' outgoing operations (:func:`out_all_sql`);
+* ``q`` — "payment + moment" queries (:data:`PAYMENT_QUERY_COLUMNS`) or ``qa`` — "account + moment".
 
-Офлайн-таблица регистрирует сущности целиком, онлайн-снимок — срез по клиенту и получателю
-(всё, что может попасть в признак), поэтому значение признака в обоих режимах одно.
+The offline table registers whole entities, the online snapshot a slice by customer and payee
+(everything that can reach a feature), so a feature has the same value in both modes.
 
-Правила момента: строка видна при ``known_at <= t``; окно «за N» — ``event_time`` в (t − N, t)
-для истории платежа (текущий платёж не входит) и (t − N, t] для снимка счёта. Для «первого
-видимого события пары» используется бегущий минимум ``event_time`` по порядку ``known_at``
-и ASOF JOIN (``known_at <= t``): так видимость соблюдается без цикла по строкам.
+Moment rules: a row is visible when ``known_at <= t``; a "last N" window is ``event_time`` in
+(t − N, t) for payment history (the current payment is excluded) and (t − N, t] for an account
+snapshot. For the "first visible event of a pair" a running minimum of ``event_time`` ordered by
+``known_at`` plus an ASOF JOIN (``known_at <= t``) is used: visibility holds without a row loop.
 
-Счётчики получателя по всем клиентам (payee_boc_senders_7d/30d, payee_new_senders_48h) —
-оконные ``count(DISTINCT)`` по потоку событий IBAN, упорядоченному по ``known_at``, окно
-[t − N, t): событие считается, когда о нём узнали (как инкрементальные счётчики PayeeStats).
-Так популярный получатель (коммунальная служба) не раздувает соединение.
+Payee counters across all customers (payee_boc_senders_7d/30d, payee_new_senders_48h) are
+window ``count(DISTINCT)`` over the IBAN event stream ordered by ``known_at``, window
+[t − N, t): an event counts once it becomes known (like the incremental PayeeStats counters).
+That way a popular payee (a utility company) does not blow up the join.
 
-История клиента за HISTORY_DAYS и признаки поставщика тоже не соединяют платёж со всеми событиями
-клиента (у клиента с тысячами платежей одному получателю — налоговая, соцстрах — это квадратично):
-история — оконными функциями по потоку «события + запросы» (соединение остаётся только для
-платежей, у клиента которых есть событие «в пути» или свой счёт в окне, :func:`_ambiguous_ctes`),
-поставщик — накоплением по ``known_at`` и ASOF (:func:`supplier_ctes`). Прежняя формула —
-``payment_features_sql(reference=True)``; результат совпадает бит-в-бит.
+Customer history over HISTORY_DAYS and supplier features also avoid joining a payment with all
+of the customer's events (for a customer with thousands of payments to one payee — tax office,
+social insurance — that is quadratic): history uses window functions over an "events + queries"
+stream (the join remains only for payments whose customer has an "in-flight" event or an own
+account in the window, :func:`_ambiguous_ctes`), supplier features use accumulation by
+``known_at`` and ASOF (:func:`supplier_ctes`). The former formula is
+``payment_features_sql(reference=True)``; the result matches bit for bit.
 """
 
 from __future__ import annotations
@@ -60,7 +61,7 @@ from ti.features.definitions import (
 
 NAN = "'NaN'::DOUBLE"
 
-# Колонки отношения q (запрос признаков платежа).
+# Columns of the q relation (payment feature query).
 PAYMENT_QUERY_COLUMNS: tuple[str, ...] = (
     "payment_id",
     "customer_id",
@@ -108,23 +109,24 @@ OUT_ALL_COLUMNS: tuple[str, ...] = (
 
 
 def out_all_sql() -> str:
-    """Исходящие операции клиентов: дебетовые проводки + поручения (кроме отменённых/отклонённых).
+    """Customers' outgoing operations: debit postings + payment orders (except cancelled/rejected).
 
-    Пара «поручение — его проводка» (payments.transaction_id) входит одной строкой: той стороной,
-    о которой узнали раньше (при равных known_at — поручением). Правило не зависит от момента
-    признака: на любом t пересчёт по ``filter_known(t)`` выбирает ту же сторону (раньше проводку
-    исключали всегда, даже пока поручение ещё не было известно — утечка из будущего).
-    ``is_own`` — только то, что видно по самой операции (категория OWN_TRANSFER); «получатель —
-    свой счёт клиента» по accounts/payees зависит от момента признака и проверяется в запросах
-    через :func:`own_pairs_cte` (``own_since <= t``). ``is_transfer`` — перевод получателю
-    (не CARD, не OWN_TRANSFER / CASH_WITHDRAWAL): только такие строки идут в историю клиента.
-    Проводка с пустым ``payment_type`` (тип неизвестен, выписки без реквизитов) — не перевод
-    (FALSE, не NULL). Пустой контрагент (``iban`` NULL) ни с чем не соединяется и в
-    ``count(DISTINCT)`` не считается: разные проводки без реквизитов не становятся «одним получателем».
-    ``sup_id`` / ``sup_name`` — хеши реквизита и имени поставщика из самой операции (у проводки
-    только имя). ``executed`` — деньги точно ушли: проводка или поручение с outcome = EXECUTED
-    (или со ссылкой на проводку); по нему считаются признаки поставщика. ``device_id`` — устройство
-    операции, если известно (по нему device_age_hours видит, что клиент уже платил с устройства).
+    An "order — its posting" pair (payments.transaction_id) enters as one row: the side that
+    became known first (on equal known_at — the order). The rule does not depend on the feature
+    moment: at any t a recomputation over ``filter_known(t)`` picks the same side (previously the
+    posting was always excluded, even while the order was not yet known — a leak from the future).
+    ``is_own`` is only what the operation itself shows (category OWN_TRANSFER); "the payee is the
+    customer's own account" per accounts/payees depends on the feature moment and is checked in
+    queries via :func:`own_pairs_cte` (``own_since <= t``). ``is_transfer`` — a transfer to a payee
+    (not CARD, not OWN_TRANSFER / CASH_WITHDRAWAL): only such rows go into customer history.
+    A posting with an empty ``payment_type`` (type unknown, statements without details) is not a
+    transfer (FALSE, not NULL). An empty counterparty (``iban`` NULL) joins with nothing and is not
+    counted in ``count(DISTINCT)``: different postings without details do not become "one payee".
+    ``sup_id`` / ``sup_name`` — hashes of the supplier's identifier and name from the operation
+    itself (a posting has only the name). ``executed`` — the money definitely left: a posting or an
+    order with outcome = EXECUTED (or with a link to a posting); supplier features are computed from
+    it. ``device_id`` — the operation's device, if known (device_age_hours uses it to see that the
+    customer has already paid from the device).
     """
     return f"""
 WITH ops AS (
@@ -159,11 +161,11 @@ FROM ops o
 
 
 def own_pairs_cte() -> str:
-    """CTE ``own_pairs(customer_id, iban, own_since)``: с какого момента IBAN — свой счёт клиента.
+    """CTE ``own_pairs(customer_id, iban, own_since)``: from when an IBAN is the customer's own account.
 
-    Счёт клиента (accounts) — с открытия (``event_time``, как и видимость accounts в
-    :data:`ti.features.frames.VISIBLE_FROM`); получатель с ``is_own_account`` — с ``known_at``.
-    Пара своя на момент t, если ``own_since <= t``.
+    A customer account (accounts) — from opening (``event_time``, same as accounts visibility in
+    :data:`ti.features.frames.VISIBLE_FROM`); a payee with ``is_own_account`` — from ``known_at``.
+    A pair is own at moment t if ``own_since <= t``.
     """
     return """own_pairs AS (
     SELECT customer_id, iban, min(s) AS own_since FROM (
@@ -179,7 +181,7 @@ def _not_own(alias: str, t: str) -> str:
 
 
 def payment_query_from_payments_sql(as_of_filter: str = "") -> str:
-    """q из сущности payments (офлайн)."""
+    """q from the payments entity (offline)."""
     where = f"WHERE {as_of_filter}" if as_of_filter else ""
     return f"""
 SELECT payment_id, customer_id, debtor_account_id, amount, currency, amount_eur,
@@ -196,32 +198,33 @@ def _micros(*, days: int = 0, hours: int = 0) -> int:
 
 
 def _open_frame(*, days: int = 0, hours: int = 0) -> str:
-    """Рамка окна по ORDER BY момента: события строго в (t − N, t) — как ``event_time > t − N AND
-    event_time < t`` в соединении (сессия в UTC, сутки = 24 ч, точность — микросекунда)."""
+    """Window frame over ORDER BY moment: events strictly in (t − N, t) — like ``event_time > t − N AND
+    event_time < t`` in a join (session in UTC, a day = 24 h, precision — one microsecond)."""
     return (f"RANGE BETWEEN INTERVAL {_micros(days=days, hours=hours) - 1} MICROSECOND PRECEDING "
             "AND INTERVAL 1 MICROSECOND PRECEDING")
 
 
 def supplier_ctes(*, reference: bool = False) -> str:
-    """CTE признаков поставщика (нужны ``q``, ``ev``, ``payees_d``, ``prow``); результат — ``qsup``,
-    ``sib`` (платёж × IBAN: число и первое событие), ``sagg``, ``snow``.
+    """Supplier feature CTEs (need ``q``, ``ev``, ``payees_d``, ``prow``); result — ``qsup``,
+    ``sib`` (payment × IBAN: count and first event), ``sagg``, ``snow``.
 
-    Реквизит и имя поставщика операции — из неё самой, иначе из строки справочника получателей
-    этого клиента для её IBAN, видимой на момент ``t`` (последняя с ``known_at <= t``). Две
-    операции — один поставщик, если у обеих есть реквизит и он совпадает; если реквизита нет
-    хотя бы у одной — если совпадают нормализованные имена. История — все исполненные
-    (``executed``) переводы клиента до ``t``, видимые на ``t``, кроме своих счетов.
+    An operation's supplier identifier and name come from the operation itself, otherwise from this
+    customer's payee directory row for its IBAN visible at moment ``t`` (the latest with
+    ``known_at <= t``). Two operations are the same supplier if both have an identifier and it
+    matches; if at least one lacks it — if the normalized names match. History is all executed
+    (``executed``) customer transfers before ``t``, visible at ``t``, except own accounts.
 
-    Расчёт не соединяет платёж со всей историей клиента (у массового получателя — десятки тысяч
-    строк на платёж). События делятся на классы (клиент, IBAN, реквизит, имя): у всех событий
-    класса одно решение «тот же поставщик» и «свой счёт» на момент ``t``. Для пары «платёж —
-    класс-кандидат» (совпадение реквизита или имени у события или у строки справочника IBAN)
-    число событий и первое ``event_time`` берутся накопительно по ``known_at`` (ASOF
-    ``known_at <= t``) за вычетом событий с ``known_at <= t <= event_time`` — их немного:
-    ``event_time = known_at = t`` или ``event_time > known_at``. Первое ``event_time`` поправка
-    не меняет: учтённые события раньше ``t``, вычтенные — не раньше.
+    The computation does not join a payment with the customer's whole history (for a mass payee
+    that is tens of thousands of rows per payment). Events are split into classes (customer, IBAN,
+    identifier, name): all events of a class share one "same supplier" and "own account" decision
+    at moment ``t``. For a "payment — candidate class" pair (identifier or name match on the event
+    or on the IBAN's directory row) the event count and first ``event_time`` are taken cumulatively
+    by ``known_at`` (ASOF ``known_at <= t``) minus events with ``known_at <= t <= event_time`` —
+    there are few of them: ``event_time = known_at = t`` or ``event_time > known_at``. The
+    correction does not change the first ``event_time``: counted events are before ``t``,
+    subtracted ones are not.
 
-    ``reference=True`` — прежняя формула через соединение с историей (для тестов на малых данных).
+    ``reference=True`` — the former formula via a join with history (for tests on small data).
     """
     qsup = """qsup AS (
     SELECT q.payment_id, coalesce(q.sup_id, prow.sup_id) AS sid, coalesce(q.sup_name, prow.sup_name) AS sname
@@ -301,7 +304,7 @@ sib AS (SELECT payment_id, iban, min(first_run) AS first_et, sum(n) AS n FROM sc
 
 
 def _supplier_join_ctes() -> str:
-    """Прежний расчёт ``sib``: платёж × все события истории клиента (эталон для тестов)."""
+    """Former ``sib`` computation: payment × all customer history events (reference for tests)."""
     return f"""SE AS (
     SELECT q.payment_id, q.customer_id, q.t, e.iban, e.event_time, e.sup_id, e.sup_name
     FROM q JOIN qsup k ON k.payment_id = q.payment_id AND (k.sid IS NOT NULL OR k.sname IS NOT NULL)
@@ -326,7 +329,7 @@ sib AS (SELECT payment_id, iban, min(event_time) AS first_et, count(*) AS n FROM
 
 
 def supplier_select() -> str:
-    """Колонки признаков поставщика (порядок как в реестре). Ключа нет → NaN во всех."""
+    """Supplier feature columns (order as in the registry). No key → NaN in all of them."""
     undefined = "(qsup.sid IS NULL AND qsup.sname IS NULL)"
     n_pay = "coalesce(sagg.n_pay, 0)"
     return f"""(CASE WHEN {undefined} THEN {NAN} WHEN {n_pay} > 0 THEN 1.0 ELSE 0.0 END) AS supplier_known,
@@ -339,14 +342,15 @@ def supplier_select() -> str:
 
 
 def _ambiguous_ctes(*, reference: bool) -> str:
-    """CTE ``amb(payment_id)``: платежи, историю которых за HISTORY_DAYS считает соединение ``H``.
+    """CTE ``amb(payment_id)``: payments whose HISTORY_DAYS history is computed by the ``H`` join.
 
-    Для остальных платежей видимая история — ровно события клиента с ``event_time`` в окне
-    (t − N, t), и признаки считаются оконными функциями (:func:`_window_history_ctes`). Это так,
-    если у клиента нет события «в пути» (``event_time < t < known_at``, любой давности: оно не
-    видно, а окно его взяло бы, и первое событие пары тогда не глобальное) и в окне нет события
-    пары, ставшей своим счётом к ``t``. Оба условия проверяются накоплением и ASOF без соединения
-    с историей. ``reference=True`` — все платежи (прежняя формула)."""
+    For the other payments the visible history is exactly the customer's events with
+    ``event_time`` in the window (t − N, t), and features are computed with window functions
+    (:func:`_window_history_ctes`). This holds if the customer has no "in-flight" event
+    (``event_time < t < known_at``, of any age: it is not visible but the window would take it, and
+    the pair's first event would then not be global) and the window has no event of a pair that
+    became an own account by ``t``. Both conditions are checked with accumulation and ASOF without
+    joining history. ``reference=True`` — all payments (the former formula)."""
     if reference:
         return "amb AS (SELECT payment_id FROM q)"
     H = HISTORY_DAYS
@@ -375,14 +379,15 @@ amb AS (SELECT payment_id FROM amb_flight UNION SELECT payment_id FROM amb_own)"
 
 
 def _window_history_ctes() -> str:
-    """CTE ``hist_win``: те же колонки, что ``hist_join``, оконными функциями по потоку «события
-    клиента + запросы», упорядоченному по моменту (верно для платежей вне ``amb``).
+    """CTE ``hist_win``: the same columns as ``hist_join``, via window functions over the "customer
+    events + queries" stream ordered by moment (correct for payments outside ``amb``).
 
-    Отличия от соединения, которые не меняют результат вне ``amb``: «первое событие пары»
-    (``pf``) — глобальное первое событие (все события до ``t`` видны); новые получатели за 30 дней —
-    пары, чьё первое событие в окне; дробление за 24 ч — по парам с первым событием в
-    (t − 24 ч, t), каждая со всеми своими событиями до ``t`` (накопительно, ASOF ``event_time < t``).
-    Строки без истории не выдаются — как у GROUP BY по пустому ``H``.
+    Differences from the join that do not change the result outside ``amb``: "the pair's first
+    event" (``pf``) is the global first event (all events before ``t`` are visible); new payees over
+    30 days — pairs whose first event is in the window; 24 h splitting — over pairs with the first
+    event in (t − 24 h, t), each with all its events before ``t`` (cumulative, ASOF
+    ``event_time < t``). Rows without history are not emitted — as with GROUP BY over an empty
+    ``H``.
     """
     H, R, P, S = HISTORY_DAYS, RECENT_DAYS, PAYEE_REPEAT_DAYS, SPLIT_HOURS
     return f"""hq AS (
@@ -458,11 +463,12 @@ hist_win AS (
 
 
 def payment_features_sql(*, has_remittance: bool, has_trusted_contact: bool, reference: bool = False) -> str:
-    """Признаки платежа (feature_names(PAYMENT)) и факты (fact_*) для каждой строки q.
+    """Payment features (feature_names(PAYMENT)) and facts (fact_*) for every row of q.
 
-    ``reference=True`` — прежняя формула: история клиента и поставщика соединением платежа со
-    всеми событиями клиента (квадратично у клиента с тысячами платежей одному получателю).
-    Оставлена эталоном для тестов на малых данных; по умолчанию — окна и накопление."""
+    ``reference=True`` — the former formula: customer and supplier history via a join of the
+    payment with all of the customer's events (quadratic for a customer with thousands of payments
+    to one payee). Kept as a reference for tests on small data; the default is windows and
+    accumulation."""
     H = HISTORY_DAYS
     R = RECENT_DAYS
     rem = "q.remittance_info"
@@ -474,8 +480,9 @@ def payment_features_sql(*, has_remittance: bool, has_trusted_contact: bool, ref
         else NAN
     )
     cur_new24 = f"(cpf.pf IS NULL OR cpf.pf > q.t - INTERVAL {SPLIT_HOURS} HOUR)"
-    # Получатель новый: нет прошлого принятого платежа ему (pf — первое событие пары в out_all, где
-    # отменённых и отклонённых поручений нет) и нет записи получателя старше PAYEE_RECORD_ESTABLISHED_DAYS.
+    # The payee is new: no past accepted payment to it (pf — the pair's first event in out_all, which
+    # has no cancelled or rejected orders) and no payee record older than
+    # PAYEE_RECORD_ESTABLISHED_DAYS.
     payee_is_new = b2f(
         "NOT (cpf.pf IS NOT NULL AND cpf.pf < q.t) AND NOT coalesce(prow.created_at <= q.t - INTERVAL "
         f"{PAYEE_RECORD_ESTABLISHED_DAYS} DAY, FALSE)"
@@ -533,8 +540,8 @@ pany AS (
     SELECT q.payment_id, p.it AS institution_type
     FROM q ASOF JOIN payees_any p ON p.iban_hash = q.iban AND p.known_at <= q.t
 ),
--- Тип по банку получателя (bank_code из IBAN): все записи payees этого банка (любые клиенты),
--- известные на t, одного типа из CRYPTO_INSTITUTIONS. Накопление по known_at и ASOF known_at <= t.
+-- Type by the payee's bank (bank_code from IBAN): all payees records of that bank (any customers),
+-- known at t, of one type from CRYPTO_INSTITUTIONS. Accumulation by known_at and ASOF known_at <= t.
 pbank_k AS (
     SELECT bank_code, known_at,
            count(*) FILTER (WHERE institution_type IS NULL OR institution_type NOT IN {sql_in(CRYPTO_INSTITUTIONS)}) AS n_other,
@@ -555,10 +562,10 @@ dev AS (
     SELECT q.payment_id, d.first_seen_at, d.platform, d.is_trusted
     FROM q JOIN devices d ON d.device_id = q.device_id AND d.customer_id = q.customer_id AND d.known_at <= q.t
 ),
--- Первая операция клиента с устройства, известная на t (бегущий минимум event_time по known_at и
--- ASOF known_at <= t). Берётся, только если она раньше t: текущий платёж (event_time = t) устройство
--- знакомым не делает. Устройство, с которого клиент уже платил, не новое, даже если запись devices
--- позже (переустановка, повторная привязка) или её нет.
+-- The customer's first operation from the device known at t (running minimum of event_time by
+-- known_at and ASOF known_at <= t). Taken only if it is before t: the current payment
+-- (event_time = t) does not make the device familiar. A device the customer has already paid from
+-- is not new, even if the devices record is later (reinstall, re-binding) or missing.
 dev_run AS (
     SELECT customer_id, device_id, known_at,
            min(event_time) OVER (PARTITION BY customer_id, device_id ORDER BY known_at
@@ -603,9 +610,9 @@ pf AS (
     SELECT p.payment_id, p.iban, p.t, p.last_ev, CASE WHEN {_not_own("e", "p.t")} THEN e.pf END AS pf
     FROM pairs p ASOF LEFT JOIN ev_pf e ON e.customer_id = p.customer_id AND e.iban = p.iban AND e.known_at <= p.t
 ),
--- Новые получатели за 24 ч: по парам (платёж, получатель) из pairs/pf (last_ev — последнее событие
--- пары в H), потом счёт по платежу —
--- count(DISTINCT) внутри общего GROUP BY по всем платежам держал хеш-множества в памяти (OOM).
+-- New payees over 24 h: over (payment, payee) pairs from pairs/pf (last_ev — the pair's last event
+-- in H), then counted per payment —
+-- count(DISTINCT) inside a shared GROUP BY over all payments held hash sets in memory (OOM).
 split_j AS (
     SELECT pf.payment_id, count(*) AS split_payees, bool_or(pf.iban = q.iban) AS split_has_q
     FROM pf JOIN q ON q.payment_id = pf.payment_id
@@ -663,8 +670,8 @@ ps_win AS (
                       AND INTERVAL '{NEW_SENDERS_HOURS} hours 1 microsecond' PRECEDING) AS senders_old
     FROM ps_stream
 ),
--- Поправка оконных счётчиков: отправитель, для которого IBAN — его свой счёт на момент t,
--- не считается (своя пара на t исключает все её события; таких пар мало, соединение дешёвое).
+-- Window counter correction: a sender for whom the IBAN is their own account at moment t is not
+-- counted (an own pair at t excludes all its events; such pairs are few, the join is cheap).
 ps_own AS (
     SELECT q.payment_id,
         count(DISTINCT e.customer_id) FILTER (WHERE e.known_at >= q.t - INTERVAL {SENDERS_SHORT_DAYS} DAY) AS o7,
@@ -735,7 +742,7 @@ SELECT
     pacc.payee_account_id,
     q.iban AS payee_iban_hash,
     q.t AS as_of,
-    -- факты
+    -- facts
     q.amount_eur::DOUBLE AS fact_amount_eur,
     coalesce(c.customer_type, 'RETAIL') AS fact_customer_type,
     coalesce(c.protection_mode, 'STANDARD') AS fact_protection_mode,
@@ -748,7 +755,7 @@ SELECT
     (q.payee_country <> c.residency_country) AS fact_payee_country_differs,
     NULL::DOUBLE AS fact_payee_mule_score,
     coalesce(c.trusted_contact_id IS NOT NULL, FALSE) AS fact_has_trusted_contact,
-    -- платёж
+    -- payment
     {nz("ln(1 + q.amount_eur)")} AS amount_eur_log,
     {div("q.amount_eur", "hist.p95")} AS amount_x_p95,
     {div("q.amount_eur", "hist.max_amt")} AS amount_vs_max,
@@ -764,7 +771,7 @@ SELECT
     {b2f("q.channel <> c.primary_channel")} AS channel_unusual,
     {div("hist.same_hour", "hist.n_pay")} AS hour_vs_usual,
     {minutes_between("q.t", "s.login_at")} AS minutes_since_login,
-    -- получатель
+    -- payee
     {payee_is_new} AS payee_is_new,
     {minutes_between("q.t", "prow.created_at")} AS minutes_since_payee_added,
     coalesce(hist.payee_60, 0)::DOUBLE AS payee_prior_payments_60d,
@@ -786,9 +793,9 @@ SELECT
     coalesce(psend.senders_30d, 0)::DOUBLE AS payee_boc_senders_30d,
     coalesce(psend.new_senders_48h, 0)::DOUBLE AS payee_new_senders_48h,
     {NAN} AS payee_mule_score,
-    -- поставщик
+    -- supplier
     {supplier_select()}
-    -- клиент
+    -- customer
     {nz("c.age")} AS age,
     c.protection_mode::VARCHAR AS protection_mode,
     {b2f("c.self_declared_vulnerability")} AS self_declared_vulnerability,
@@ -801,7 +808,7 @@ SELECT
     {days_between("q.t", "c.customer_since::TIMESTAMPTZ")} AS customer_tenure_days,
     {days_between("q.t", "da.opened_at::TIMESTAMPTZ")} AS account_age_days,
     {has_tc} AS has_trusted_contact,
-    -- история
+    -- history
     (CASE WHEN chist.first_et IS NULL THEN 0.0 ELSE {days_between("q.t", "chist.first_et")} END) AS history_days,
     coalesce(hist.n_payees, 0)::DOUBLE AS n_payees_180d,
     coalesce(hist.n_pay, 0)::DOUBLE AS n_payments_180d,
@@ -810,14 +817,14 @@ SELECT
     coalesce(hist.new_payees_30, 0)::DOUBLE AS new_payees_30d,
     {nz("hist.max_bal_share")} AS max_balance_share_hist,
     {div("hist.n_supplier", "hist.n_cat")} AS supplier_share,
-    -- движение денег
+    -- money movement
     (CASE WHEN c.customer_id IS NULL THEN {NAN} ELSE coalesce(mm.savings_moved, 0)::DOUBLE END) AS savings_moved_7d,
     (CASE WHEN c.customer_id IS NULL THEN {NAN}
           ELSE (coalesce(mm.loan_in, 0) + greatest(0, -coalesce(mm.min_balance, 0)))::DOUBLE END) AS loan_or_overdraft_7d,
     (coalesce(hist.split_amt, 0) + CASE WHEN {cur_new24} THEN q.amount_eur ELSE 0 END)::DOUBLE AS amount_to_new_payees_24h,
     (coalesce(hist.split_payees, 0)
      + CASE WHEN {cur_new24} AND NOT coalesce(hist.split_has_q, FALSE) THEN 1 ELSE 0 END)::DOUBLE AS count_to_new_payees_24h,
-    -- сессия и устройство
+    -- session and device
     {hours_between("q.t", "least(dev.first_seen_at, dhist.first_et)")} AS device_age_hours,
     dev.platform::VARCHAR AS device_platform,
     {b2f("dev.is_trusted")} AS device_is_trusted,
@@ -834,10 +841,10 @@ SELECT
     {b2f("s.vpn_or_proxy")} AS vpn_or_proxy,
     {nz("s.session_duration_s")} AS session_duration_s,
     {b2f("s.amount_pasted")} AS amount_pasted,
-    -- внешние скоры
+    -- external scores
     {nz("q.bank_fraud_score")} AS bank_fraud_score,
     {NAN} AS sender_mule_score,
-    -- служебное для онлайн-снимка
+    -- internal, for the online snapshot
     (c.customer_id IS NOT NULL) AS _has_customer,
     (da.account_id IS NOT NULL) AS _has_account,
     (dev.payment_id IS NOT NULL) AS _has_device,
@@ -867,7 +874,7 @@ ORDER BY q.t, q.payment_id
 
 
 def payment_labels_sql() -> str:
-    """Действующая на $cutoff метка платежа: label, scam_type, label_known_at."""
+    """Payment label in effect at $cutoff: label, scam_type, label_known_at."""
     return """
 SELECT subject_id AS payment_id,
        max(struct_pack(k := known_at, l := label, s := scam_type)) AS r
@@ -877,11 +884,11 @@ GROUP BY subject_id
 
 
 def account_snapshots_sql() -> str:
-    """qa для обучения: каждый счёт BoC, открытый к моменту снимка, на каждый момент из ``snaps(t)``.
+    """qa for training: every BoC account open by the snapshot moment, at every moment from ``snaps(t)``.
 
-    Сетка одна для всех счетов (полночь UTC, :func:`ti.features.offline.mule_grid_moment`): по ней же
-    считается онлайн-оценка модели 3, поэтому payee/sender_mule_score в обоих режимах — максимум
-    оценок счёта по одним и тем же снимкам.
+    The grid is the same for all accounts (midnight UTC, :func:`ti.features.offline.mule_grid_moment`):
+    the online score of model 3 is computed on it as well, so payee/sender_mule_score in both modes
+    is the maximum of the account's scores over the same snapshots.
     """
     return """
 SELECT DISTINCT a.account_id, a.customer_id, m.t
@@ -891,34 +898,34 @@ JOIN accounts a ON a.event_time <= m.t
 
 
 def _tq_days(name: str, days: int) -> str:
-    """CTE ``name(t, d)``: момент из ``tq`` × дни (DATE), в которые может попасть событие окна длиной
-    ``days`` суток до t. Дней берётся на один больше: сутки в поясе с переходом на летнее время
-    короче 24 ч (сессия в UTC, запас — на всякий случай). Это только отбор кандидатов: точные
-    условия окна проверяет запрос."""
+    """CTE ``name(t, d)``: a moment from ``tq`` × the days (DATE) an event of a window of ``days``
+    days before t can fall on. One extra day is taken: a day in a time zone with a DST transition is
+    shorter than 24 h (session in UTC, the margin is just in case). This only selects candidates:
+    the query checks the exact window conditions."""
     return (f"{name} AS (SELECT tq.t, CAST(tq.t AS DATE) - CAST(k AS INTEGER) AS d "
             f"FROM tq, range(0, {days + 2}) r(k))")
 
 
 def account_features_sql(*, has_tx_remittance: bool) -> str:
-    """Признаки счёта (feature_names(ACCOUNT)) для каждой строки qa(account_id, customer_id, t)."""
+    """Account features (feature_names(ACCOUNT)) for every row of qa(account_id, customer_id, t)."""
     kw = remittance_group_sql("x.remittance_info")
     round_cond = "CAST(round(x.amount_eur * 100) AS BIGINT) % 10000 = 0"
     kw_share = div("ca.n_kw_7d", "ca.n_in_7d") if has_tx_remittance else NAN
     crypto = sql_in(CRYPTO_INSTITUTIONS)
     return f"""
 WITH
--- Окна снимка (t − N, t] не соединяют qa с событиями счёта по account_id: на сетке обучения
--- (сотни полуночей) это события счёта × все его снимки, отсюда минуты и переполнение temp.
--- Событие соединяется с моментами по дню (равенство): момент t даёт дни своего окна
--- (``tq_days``), точные условия окна проверяются после. Итог по (account_id, t) берётся
--- в выборку по qa соединением по ключу; qa — без повторов (снимки и запросы — DISTINCT).
--- Признаки проводки, не зависящие от момента (круглая сумма, ключевые слова), считаются
--- один раз на проводку, а не на каждый снимок, в который она попала.
+-- Snapshot windows (t − N, t] do not join qa with account events by account_id: on the training
+-- grid (hundreds of midnights) that is account events × all its snapshots, hence minutes and temp
+-- overflow. An event is joined to moments by day (equality): moment t yields the days of its window
+-- (``tq_days``), the exact window conditions are checked afterwards. The result per (account_id, t)
+-- goes into the qa selection by a key join; qa has no duplicates (snapshots and queries — DISTINCT).
+-- Posting features that do not depend on the moment (round amount, keywords) are computed once
+-- per posting, not for every snapshot it falls into.
 tq AS (SELECT DISTINCT t FROM qa),
 {_tq_days("tq30", RECENT_DAYS)},
 {_tq_days("tq2", -(-NEW_SENDERS_HOURS // 24))},
--- Целые ключи счёта и отправителя: группировки по (счёт, t) и (счёт, t, отправитель) идут по
--- десяткам миллионов строк окна 30 дн., строковые ключи там — основная память и сброс на диск.
+-- Integer account and sender keys: groupings by (account, t) and (account, t, sender) run over
+-- tens of millions of 30-day window rows; string keys there are the main memory and disk spill.
 acc_ix AS (SELECT account_id, CAST(row_number() OVER () AS INTEGER) AS aix FROM (SELECT DISTINCT account_id FROM accounts)),
 snd_ix AS (
     SELECT sender, CAST(row_number() OVER () AS INTEGER) AS six
@@ -975,7 +982,7 @@ O24r AS (
     WHERE o.event_time <= b.t AND o.event_time > b.t - INTERVAL {SPLIT_HOURS} HOUR AND o.known_at <= b.t
       AND {_not_own("o", "b.t")}
 ),
--- тип учреждения получателя — последняя строка payees с known_at <= момента снимка
+-- payee institution type — the latest payees row with known_at <= the snapshot moment
 O24 AS (
     SELECT r.account_id, r.t, r.customer_id, r.event_time, r.amount_eur, r.iban, r.category, i.institution_type
     FROM O24r r ASOF LEFT JOIN inst_d i ON i.customer_id = r.customer_id AND i.iban = r.iban AND i.known_at <= r.t
@@ -1028,15 +1035,16 @@ dwell AS (
     SELECT account_id, t, median((epoch(event_time) - epoch(last_in)) / 60.0) AS dwell
     FROM fl WHERE kind = 1 AND last_in IS NOT NULL GROUP BY ALL
 ),
--- первая проводка окна 48 ч и предыдущая проводка счёта, видимая на момент снимка (known_at <= t)
+-- first posting of the 48 h window and the account's previous posting visible at the snapshot moment (known_at <= t)
 first48 AS (
     SELECT account_id, t, min(struct_pack(e := event_time, i := transaction_id)) AS f FROM T48 GROUP BY ALL
 ),
--- Предыдущая проводка = max(event_time) проводок счёта с known_at <= t, раньше первой проводки окна
--- по (event_time, transaction_id). Видимая проводка с event_time в (t − 48 ч, t] сама входит в T48
--- и не может быть раньше первой, поэтому условие равносильно event_time <= t − 48 ч и known_at <= t.
--- Проводка, известная не позже event_time + 48 ч, при event_time <= t − 48 ч видна (known_at <= t):
--- её даёт ASOF по event_time; остальные («поздние», обычно их нет) — прямым соединением.
+-- Previous posting = max(event_time) of the account's postings with known_at <= t, before the first
+-- posting of the window by (event_time, transaction_id). A visible posting with event_time in
+-- (t − 48 h, t] is itself in T48 and cannot be before the first, so the condition is equivalent to
+-- event_time <= t − 48 h and known_at <= t. A posting known no later than event_time + 48 h, with
+-- event_time <= t − 48 h, is visible (known_at <= t): ASOF by event_time gives it; the rest
+-- ("late", usually none) come from a direct join.
 tx_on_time AS (
     SELECT account_id, event_time FROM transactions
     WHERE event_time IS NOT NULL AND known_at <= event_time + INTERVAL {NEW_SENDERS_HOURS} HOUR
@@ -1068,8 +1076,8 @@ plab AS (
            p.creditor_iban_hash AS iban
     FROM labels l JOIN payments p ON p.payment_id = l.subject_id
     WHERE l.subject_type = 'PAYMENT'
-      -- в счётчик попадает только платёж, чья действующая метка FRAUD: платёж без единой метки
-      -- FRAUD ничего не добавит, а все метки (сотни тысяч LEGIT) × снимки счёта — квадратично
+      -- only a payment whose effective label is FRAUD gets counted: a payment without a single FRAUD
+      -- label adds nothing, and all labels (hundreds of thousands of LEGIT) × account snapshots is quadratic
       AND l.subject_id IN (SELECT subject_id FROM labels WHERE subject_type = 'PAYMENT' AND label = 'FRAUD')
 ),
 rf AS (
@@ -1139,8 +1147,8 @@ ORDER BY qa.t, qa.account_id
 
 
 def account_labels_sql() -> str:
-    """Метка счёта на $cutoff: из прямых (MULE/NOT_MULE) и выведенных из меток платежей (MULE)
-    действует строка с самым поздним known_at (как ``effective_labels``)."""
+    """Account label at $cutoff: among direct (MULE/NOT_MULE) and derived-from-payment-label (MULE)
+    rows, the one with the latest known_at is in effect (like ``effective_labels``)."""
     return """
 WITH
 direct AS (
@@ -1161,9 +1169,9 @@ der_rows AS (
     FROM peff pe JOIN payments p ON p.payment_id = pe.payment_id
     WHERE pe.r.l = 'FRAUD_OTHER'
 ),
--- Выведенные строки, известные позже последней прямой метки (при равенстве побеждает прямая).
--- Если такие есть, действует MULE начиная с самой ранней из них: позже прямых меток нет.
--- Прямая MULE остаётся прямой: метка та же, а действует она раньше (её known_at точнее).
+-- Derived rows known later than the last direct label (on a tie the direct one wins).
+-- If any exist, MULE is in effect starting from the earliest of them: there are no later direct labels.
+-- A direct MULE stays direct: the label is the same, and it takes effect earlier (its known_at is more precise).
 der AS (
     SELECT r.account_id, min(r.et) AS et, min(r.ka) AS ka
     FROM der_rows r LEFT JOIN direct d ON d.account_id = r.account_id
@@ -1182,7 +1190,7 @@ LEFT JOIN der ON der.account_id = a.account_id
 
 
 def attach_mule_sql() -> str:
-    """payee/sender_mule_score = max(mule_score) снимков счёта с as_of в (t − 24 ч, t]."""
+    """payee/sender_mule_score = max(mule_score) of account snapshots with as_of in (t − 24 h, t]."""
     from ti.features.definitions import MULE_SCORE_WINDOW_HOURS as W
 
     return f"""

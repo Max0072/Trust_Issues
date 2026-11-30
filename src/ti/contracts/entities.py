@@ -1,14 +1,14 @@
-"""Схемы сущностей контракта загрузки (data-spec.md, «Контракт загрузки данных»).
+"""Entity schemas of the upload contract (data-spec.md, "Data upload contract").
 
-Две формы одной сущности:
+Two forms of the same entity:
 
-* **upload** — файл, который присылает источник (банк, генератор): IBAN открытым текстом;
-* **stored** — то, что лежит в версии датасета после ``commit``: вместо IBAN —
-  ``*_hash`` (HMAC ключом банка) и производные ``*_country`` / ``*_bank_code``,
-  открытого IBAN нет.
+* **upload** is the file the source sends (the bank, the generator): IBAN in plain text;
+* **stored** is what lies in the dataset version after ``commit``: instead of the IBAN,
+  ``*_hash`` (HMAC with the bank's key) and the derived ``*_country`` / ``*_bank_code``;
+  there is no plain IBAN.
 
-Во всех файлах обязательны ``event_time`` и ``known_at`` (UTC, ``known_at >= event_time``).
-``required`` — колонка обязана присутствовать в файле; ``nullable`` — допустим пропуск.
+``event_time`` and ``known_at`` are required in all files (UTC, ``known_at >= event_time``).
+``required``: the column must be present in the file; ``nullable``: missing values are allowed.
 """
 
 from __future__ import annotations
@@ -31,11 +31,11 @@ from ti.contracts.versions import ContractMismatch
 class ColumnType(StrEnum):
     STRING = "string"
     INT = "int"
-    FLOAT = "float"  # decimal из спецификации хранится как float64
+    FLOAT = "float"  # decimal from the spec is stored as float64
     BOOL = "bool"
     DATETIME = "datetime"  # timestamp[us, tz=UTC]
     DATE = "date"  # date32
-    JSON = "json"  # строка с JSON
+    JSON = "json"  # string containing JSON
 
 
 @dataclass(frozen=True)
@@ -54,9 +54,9 @@ class EntitySpec:
     key: tuple[str, ...]
     columns: tuple[ColumnSpec, ...]
     description: str = ""
-    # Обязательна ли сама сущность в загрузке (decisions — нет).
+    # Whether the entity itself is required in the upload (decisions is not).
     entity_required: bool = True
-    # Ссылки: колонка -> (сущность, колонка). Проверяются при commit (error).
+    # References: column -> (entity, column). Checked at commit (error).
     references: dict[str, tuple[str, str]] = field(default_factory=dict)
 
     def column(self, name: str) -> ColumnSpec:
@@ -111,7 +111,7 @@ _SERVICE = (
     _c("known_at", DT, description="When the bank learned of it and could use it (UTC), >= event_time"),
 )
 
-# Реквизиты поставщика (payees, payments). При commit → supplier_id_hash (см. SUPPLIER_COLUMNS).
+# Supplier identifiers (payees, payments). At commit → supplier_id_hash (see SUPPLIER_COLUMNS).
 _SUPPLIER_IDS = (
     _c("supplier_tin", S, required=False, description="Supplier TIN; on commit → supplier_id_hash"),
     _c("supplier_vat", S, required=False, description="Supplier VAT number; on commit → supplier_id_hash"),
@@ -120,7 +120,7 @@ _SUPPLIER_IDS = (
 )
 
 # ---------------------------------------------------------------------------
-# Upload-схемы. Порядок колонок = порядок в спецификации.
+# Upload schemas. Column order = order in the spec.
 # ---------------------------------------------------------------------------
 
 CUSTOMERS = EntitySpec(
@@ -170,8 +170,8 @@ ACCOUNTS = EntitySpec(
 
 DEVICES = EntitySpec(
     name="devices",
-    # Одно устройство может быть у нескольких клиентов (общие устройства дропов),
-    # поэтому ключ — пара device_id + customer_id (DeviceLink из data-spec.md).
+    # One device can belong to several customers (devices shared by mules),
+    # so the key is the pair device_id + customer_id (DeviceLink from data-spec.md).
     key=("device_id", "customer_id"),
     description="Device / DeviceLink. event_time = first_seen_at.",
     references={"customer_id": ("customers", "customer_id")},
@@ -356,7 +356,7 @@ LABELS = EntitySpec(
         *_SERVICE,
     ),
 )
-# label — объединение двух перечислений; проверка по subject_type делается в datasets.
+# label is the union of two enumerations; the check by subject_type is done in datasets.
 LABEL_VALUES: tuple[str, ...] = _vals(E.PaymentLabel) + _vals(E.AccountLabel)
 
 ENTITY_SPECS: dict[str, EntitySpec] = {
@@ -366,10 +366,10 @@ ENTITY_SPECS: dict[str, EntitySpec] = {
 ENTITY_NAMES: tuple[str, ...] = tuple(ENTITY_SPECS)
 
 # ---------------------------------------------------------------------------
-# IBAN: хеширование при приёме и производные колонки
+# IBAN: hashing on intake and derived columns
 # ---------------------------------------------------------------------------
 
-# entity -> raw колонка -> (hash, country | None, bank_code | None)
+# entity -> raw column -> (hash, country | None, bank_code | None)
 IBAN_COLUMNS: dict[str, dict[str, tuple[str, str | None, str | None]]] = {
     "accounts": {"iban": ("iban_hash", None, None)},
     "payees": {"iban": ("iban_hash", None, "bank_code")},
@@ -383,7 +383,7 @@ IBAN_COLUMNS: dict[str, dict[str, tuple[str, str | None, str | None]]] = {
     "payments": {"creditor_iban": ("creditor_iban_hash", "creditor_country", "creditor_bank_code")},
 }
 
-# Длина кода банка в начале BBAN по стране; по умолчанию 4.
+# Length of the bank code at the start of the BBAN, per country; 4 by default.
 _IBAN_BANK_CODE_LEN: dict[str, int] = {
     "CY": 3, "GR": 3, "DE": 8, "AT": 5, "LT": 5, "LV": 4, "EE": 2, "GB": 4, "IE": 4,
     "NL": 4, "FR": 5, "ES": 4, "IT": 6, "PT": 4, "BE": 3, "LU": 3, "MT": 4, "BG": 4,
@@ -395,13 +395,13 @@ def normalize_iban(iban: str) -> str:
 
 
 def hash_iban(iban: str, key: bytes) -> str:
-    """HMAC-SHA256 нормализованного IBAN ключом банка. Формат: ``ih_`` + 32 hex."""
+    """HMAC-SHA256 of the normalised IBAN with the bank's key. Format: ``ih_`` + 32 hex."""
     digest = hmac.new(key, normalize_iban(iban).encode(), hashlib.sha256).hexdigest()
     return "ih_" + digest[:32]
 
 
 def iban_key_fingerprint(key: bytes) -> str:
-    """Отпечаток ключа (не сам ключ): сверка, что датасет и онлайн-хранилище хешируют одинаково."""
+    """Key fingerprint (not the key itself): verifies that the dataset and the online store hash the same way."""
     return hashlib.sha256(b"ti-iban-key:" + key).hexdigest()[:16]
 
 
@@ -410,7 +410,7 @@ def iban_country(iban: str) -> str:
 
 
 def iban_bank_code(iban: str) -> str:
-    """Код банка из IBAN: страна + первые N символов BBAN (``CY:002``)."""
+    """Bank code from the IBAN: country + the first N characters of the BBAN (``CY:002``)."""
     n = normalize_iban(iban)
     country = n[:2]
     length = _IBAN_BANK_CODE_LEN.get(country, 4)
@@ -418,18 +418,18 @@ def iban_bank_code(iban: str) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Поставщик: ключ для признаков модели 1 (supplier_*)
+# Supplier: the key for model 1 features (supplier_*)
 # ---------------------------------------------------------------------------
 
 
 @dataclass(frozen=True)
 class SupplierColumns:
-    """Откуда в сущности берутся реквизиты поставщика и куда пишутся их хеши (stored-форма)."""
+    """Where an entity's supplier identifiers come from and where their hashes are written (stored form)."""
 
     id_columns: tuple[str, ...]
-    """Колонки реквизитов в порядке приоритета (первый непустой — ключ)."""
+    """Identifier columns in priority order (the first non-empty one is the key)."""
     name_column: str
-    """Имя получателя: запасной ключ, если реквизитов нет."""
+    """Payee name: the fallback key when there are no identifiers."""
     id_hash: str | None
     name_hash: str
 
@@ -444,7 +444,7 @@ SUPPLIER_COLUMNS: dict[str, SupplierColumns] = {
     "transactions": SupplierColumns((), "counterparty_name", None, SUPPLIER_NAME_HASH),
 }
 
-# Правовая форма в имени поставщика: не часть ключа («Olive Supplies Ltd» = «OLIVE SUPPLIES»).
+# Legal form in the supplier name: not part of the key ("Olive Supplies Ltd" = "OLIVE SUPPLIES").
 _LEGAL_FORMS: frozenset[str] = frozenset({
     "ltd", "limited", "llc", "plc", "inc", "co", "company", "corp", "corporation", "sa", "ag", "gmbh",
     "bv", "srl", "llp", "lp", "oy", "ab", "as", "nv", "spa", "sarl", "λτδ", "εταιρεια", "εταιρία", "ооо",
@@ -452,7 +452,7 @@ _LEGAL_FORMS: frozenset[str] = frozenset({
 
 
 def normalize_supplier_id(value: object) -> str | None:
-    """Реквизит без пробелов, пунктуации и регистра (``CY 1234-5678 X`` → ``CY12345678X``)."""
+    """Identifier without spaces, punctuation or case (``CY 1234-5678 X`` → ``CY12345678X``)."""
     if value is None:
         return None
     s = re.sub(r"[\W_]", "", str(value)).upper()
@@ -460,7 +460,7 @@ def normalize_supplier_id(value: object) -> str | None:
 
 
 def normalize_supplier_name(name: object) -> str | None:
-    """Имя без правовой формы, регистра, пунктуации и пробелов (``Olive Supplies Ltd.`` → ``olivesupplies``)."""
+    """Name without legal form, case, punctuation or spaces (``Olive Supplies Ltd.`` → ``olivesupplies``)."""
     if name is None:
         return None
     words = re.findall(r"\w+", str(name).lower())
@@ -469,7 +469,7 @@ def normalize_supplier_name(name: object) -> str | None:
 
 
 def supplier_id(*values: object) -> str | None:
-    """Первый непустой нормализованный реквизит (TIN, VAT, рег. номер — в этом порядке)."""
+    """The first non-empty normalised identifier (TIN, VAT, registration number, in that order)."""
     for v in values:
         n = normalize_supplier_id(v)
         if n:
@@ -478,8 +478,8 @@ def supplier_id(*values: object) -> str | None:
 
 
 def hash_supplier_key(kind: str, value: str, key: bytes) -> str:
-    """HMAC-SHA256 ключом банка, как :func:`hash_iban`. ``kind`` — ``id`` или ``name``.
-    Формат: ``sk_`` + 32 hex."""
+    """HMAC-SHA256 with the bank's key, like :func:`hash_iban`. ``kind`` is ``id`` or ``name``.
+    Format: ``sk_`` + 32 hex."""
     digest = hmac.new(key, f"supplier-{kind}:{value}".encode(), hashlib.sha256).hexdigest()
     return "sk_" + digest[:32]
 
@@ -487,10 +487,10 @@ def hash_supplier_key(kind: str, value: str, key: bytes) -> str:
 def supplier_hashes(
     tin: object, vat: object, reg_no: object, name: object, key: bytes
 ) -> tuple[str | None, str | None]:
-    """(supplier_id_hash, supplier_name_hash) по реквизитам и имени; None — нет данных.
+    """(supplier_id_hash, supplier_name_hash) from the identifiers and the name; None means no data.
 
-    Ключ поставщика для признаков — ``supplier_id_hash``, если он есть, иначе ``supplier_name_hash``
-    (см. ti.features: при сравнении двух событий реквизиты сравниваются, когда они есть у обоих)."""
+    The supplier key for features is ``supplier_id_hash`` if present, otherwise ``supplier_name_hash``
+    (see ti.features: when two events are compared, identifiers are compared when both have them)."""
     sid = supplier_id(tin, vat, reg_no)
     sname = normalize_supplier_name(name)
     return (
@@ -500,8 +500,8 @@ def supplier_hashes(
 
 
 def stored_spec(entity: str) -> EntitySpec:
-    """Схема сущности в версии датасета: IBAN-колонки заменены хешем и производными,
-    реквизиты поставщика — хешами ``supplier_id_hash`` / ``supplier_name_hash`` (необязательные)."""
+    """Entity schema in the dataset version: IBAN columns are replaced by the hash and derived columns,
+    supplier identifiers by the hashes ``supplier_id_hash`` / ``supplier_name_hash`` (optional)."""
     spec = ENTITY_SPECS[entity]
     mapping = IBAN_COLUMNS.get(entity, {})
     sup = SUPPLIER_COLUMNS.get(entity)
@@ -530,7 +530,7 @@ def stored_spec(entity: str) -> EntitySpec:
 
 
 # ---------------------------------------------------------------------------
-# Arrow-схемы и запись/чтение файлов сущностей
+# Arrow schemas and writing/reading entity files
 # ---------------------------------------------------------------------------
 
 _ARROW: dict[ColumnType, pa.DataType] = {
@@ -549,7 +549,7 @@ def arrow_type(t: ColumnType) -> pa.DataType:
 
 
 def arrow_schema(entity: str, stored: bool = True, columns: Iterable[str] | None = None) -> pa.Schema:
-    """Arrow-схема сущности. ``columns`` — подмножество (необязательные колонки можно не присылать)."""
+    """Arrow schema of an entity. ``columns`` is a subset (optional columns may be omitted)."""
     spec = stored_spec(entity) if stored else ENTITY_SPECS[entity]
     wanted = set(columns) if columns is not None else None
     return pa.schema(
@@ -562,10 +562,10 @@ def arrow_schema(entity: str, stored: bool = True, columns: Iterable[str] | None
 
 
 def conform_table(table: pa.Table, entity: str, stored: bool = True) -> pa.Table:
-    """Привести таблицу к схеме сущности: проверить колонки, привести типы, упорядочить.
+    """Conform a table to the entity schema: check the columns, cast the types, order them.
 
-    Бросает ContractMismatch, если нет обязательной колонки или есть неизвестная.
-    Необязательные отсутствующие колонки не добавляются.
+    Raises ContractMismatch if a required column is missing or an unknown one is present.
+    Missing optional columns are not added.
     """
     spec = stored_spec(entity) if stored else ENTITY_SPECS[entity]
     names = set(table.column_names)
@@ -581,9 +581,9 @@ def conform_table(table: pa.Table, entity: str, stored: bool = True) -> pa.Table
 
 
 def write_entity(path: Path, data: Any, entity: str, stored: bool = True) -> int:
-    """Записать сущность в Parquet по схеме контракта. ``data`` — pa.Table или pandas.DataFrame.
+    """Write an entity to Parquet according to the contract schema. ``data`` is a pa.Table or pandas.DataFrame.
 
-    Возвращает число строк.
+    Returns the number of rows.
     """
     table = data if isinstance(data, pa.Table) else pa.Table.from_pandas(data, preserve_index=False)
     table = conform_table(table, entity, stored)
@@ -593,12 +593,12 @@ def write_entity(path: Path, data: Any, entity: str, stored: bool = True) -> int
 
 
 def read_entity(path: Path, entity: str, stored: bool = True) -> pa.Table:
-    """Прочитать Parquet сущности и проверить его по схеме контракта."""
+    """Read an entity's Parquet file and check it against the contract schema."""
     return conform_table(pq.read_table(path), entity, stored)
 
 
 def entity_specs_as_dict(stored: bool = False) -> dict[str, Any]:
-    """Все схемы сущностей в виде JSON-совместимого словаря (для contracts/schemas)."""
+    """All entity schemas as a JSON-compatible dict (for contracts/schemas)."""
     out: dict[str, Any] = {}
     for name in ENTITY_NAMES:
         spec = stored_spec(name) if stored else ENTITY_SPECS[name]

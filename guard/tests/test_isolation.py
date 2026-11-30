@@ -1,8 +1,8 @@
-"""Изоляция пакетов guard (разбор импортов через ast).
+"""guard package isolation (imports parsed with ast).
 
-1. Из ядра в guard/src импортируется только ti.contracts.
-2. lifecycle, cases, support, storage, core_client импортируют из guard только guard.contracts и себя.
-3. guard.contracts не импортирует другие пакеты guard. Сборка — только в guard.api.
+1. From the core, guard/src imports only ti.contracts.
+2. lifecycle, cases, support, storage, core_client import from guard only guard.contracts and themselves.
+3. guard.contracts imports no other guard packages. Assembly happens only in guard.api.
 """
 
 from __future__ import annotations
@@ -62,7 +62,7 @@ def test_packages_do_not_import_each_other() -> None:
 
 
 def test_assembly_only_in_api() -> None:
-    """Импортировать несколько пакетов guard может только guard.api."""
+    """Only guard.api may import several guard packages."""
     for f in SRC.rglob("*.py"):
         pkg = _package(f)
         targets = {m.split(".")[1] for m in _imports(f) if m.startswith("guard.") and len(m.split(".")) > 1}

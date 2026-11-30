@@ -1,7 +1,7 @@
-"""Проверки при commit (data-spec.md, «Проверки при commit»).
+"""Commit checks (data-spec.md, "Commit checks").
 
-error: схема и типы, обязательные поля, ссылки, дубликаты ключей, known_at < event_time.
-warning: доля пропусков, значения вне диапазона, дни без данных, мало меток.
+error: schema and types, required fields, references, duplicate keys, known_at < event_time.
+warning: null share, out-of-range values, days without data, few labels.
 """
 
 from __future__ import annotations
@@ -41,9 +41,9 @@ from ti.datasets._io import HASH_RE, IBAN_RE, coerce
 UTC = timezone.utc
 
 NULL_SHARE_THRESHOLD = 0.10
-"""Доля пропусков по полю, выше которой — warning."""
+"""Per-field null share above which a warning is raised."""
 MIN_LABEL_COUNT = 30
-"""Меньше строк с меткой-целью — warning label_share."""
+"""Fewer rows with a target label than this → label_share warning."""
 TARGET_LABELS: dict[SubjectType, tuple[str, ...]] = {
     SubjectType.PAYMENT: (PaymentLabel.FRAUD.value, PaymentLabel.HONEST.value),
     SubjectType.ACCOUNT: (AccountLabel.MULE.value, AccountLabel.NOT_MULE.value),
@@ -59,15 +59,15 @@ OPTIONAL_FEATURE_FIELDS: dict[str, dict[str, str]] = {
     },
     "payees": {"bank_bic": "recipient BIC is not used by features; bank type comes from the bank code in the IBAN"},
 }
-"""Необязательные поля (B2B-выгрузки часто без них): нет колонки → warning missing_optional_field,
-а не ошибка; пропуски в колонке → обычный null_share."""
+"""Optional fields (B2B exports often lack them): a missing column → warning
+missing_optional_field, not an error; nulls in the column → the usual null_share."""
 SERVICE_ONLY_FIELDS: dict[str, tuple[str, ...]] = {"payments": ("holdout", "holdout_share")}
 """Columns written only by ``ti datasets export-serving``: a bank upload without them is the normal case, so
 they are not listed in missing_optional_fields."""
 ACTIVITY_ENTITIES: tuple[str, ...] = ("transactions", "payments", "sessions")
-"""Потоки событий: по ним считаются начало периода и дни без данных."""
+"""Event streams: the period start and days without data are computed from them."""
 NOT_MATURING_OUTCOMES = {PaymentOutcome.CANCELLED_BY_CUSTOMER.value, PaymentOutcome.REJECTED.value}
-"""Отменённый без объяснения платёж остаётся UNKNOWN (data-spec.md, «Метки»): HONEST не ставится."""
+"""A payment cancelled without explanation stays UNKNOWN (data-spec.md, "Labels"): no HONEST."""
 EXAMPLES = 5
 LABEL_SUBJECT_REF: dict[str, tuple[str, str]] = {
     SubjectType.PAYMENT.value: ("payments", "payment_id"),
@@ -79,12 +79,12 @@ STORED_FORM = "stored"
 
 
 # ---------------------------------------------------------------------------
-# Вспомогательное
+# Helpers
 # ---------------------------------------------------------------------------
 
 
 def _key_strings(table: pa.Table, cols: Sequence[str]) -> list[str | None]:
-    """Ключ строки строкой ``a|b``; None, если какая-то часть ключа пустая."""
+    """Row key as a string ``a|b``; None if any part of the key is empty."""
     columns = [table.column(c).to_pylist() for c in cols]
     out: list[str | None] = []
     for parts in zip(*columns):
@@ -122,7 +122,7 @@ def as_utc(dt: datetime) -> datetime:
 
 
 # ---------------------------------------------------------------------------
-# Проверки одной сущности
+# Single-entity checks
 # ---------------------------------------------------------------------------
 
 
@@ -130,10 +130,10 @@ def as_utc(dt: datetime) -> datetime:
 class EntityCheck:
     entity: str
     form: str
-    """upload — IBAN открытым текстом; stored — уже хеширован источником."""
+    """upload: IBAN in plaintext; stored: already hashed by the source."""
     spec: EntitySpec
     table: pa.Table
-    """Приведённые к контракту колонки (порядок спецификации, без неизвестных)."""
+    """Columns coerced to the contract (spec order, unknown columns dropped)."""
     report: EntityReport
     missing_optional: list[str] = field(default_factory=list)
 
@@ -143,7 +143,7 @@ class EntityCheck:
 
 
 def detect_form(entity: str, columns: Iterable[str]) -> str:
-    """Форма файла: открытый IBAN (upload) или уже хешированный (stored)."""
+    """File form: plaintext IBAN (upload) or already hashed (stored)."""
     mapping = IBAN_COLUMNS.get(entity)
     if not mapping:
         return UPLOAD_FORM
@@ -156,7 +156,7 @@ def detect_form(entity: str, columns: Iterable[str]) -> str:
 
 
 def check_entity(entity: str, table: pa.Table, *, now: datetime) -> EntityCheck:
-    """Проверки уровня одной сущности (без ссылок на другие сущности)."""
+    """Checks at the level of a single entity (no references to other entities)."""
     form = detect_form(entity, table.column_names)
     spec = stored_spec(entity) if form == STORED_FORM else ENTITY_SPECS[entity]
     errors: list[CheckIssue] = []
@@ -175,8 +175,8 @@ def check_entity(entity: str, table: pa.Table, *, now: datetime) -> EntityCheck:
             derived_stored |= {c for c in (country, bank) if c}
         sup = SUPPLIER_COLUMNS.get(entity)
         if sup is not None:
-            # Хеши поставщика в stored-форме можно не присылать: хеш имени считается при записи
-            # версии (to_stored), реквизиты без открытых значений не восстановить.
+            # Supplier hashes may be omitted in stored form: the name hash is computed when the
+            # version is written (to_stored); identifiers cannot be recovered without plaintext.
             supplier_hash_cols = {c for c in (sup.id_hash, sup.name_hash) if c}
 
     arrays: dict[str, pa.Array] = {}
@@ -188,7 +188,7 @@ def check_entity(entity: str, table: pa.Table, *, now: datetime) -> EntityCheck:
                 warnings.append(CheckIssue(check="missing_optional_field", field=col.name,
                                            expected=OPTIONAL_FEATURE_FIELDS[entity][col.name]))
             if col.name in derived_stored:
-                # Производные от IBAN нельзя восстановить из хеша: пусто.
+                # IBAN-derived values cannot be recovered from the hash: empty.
                 arrays[col.name] = pa.nulls(n, arrow_type(col.type))
                 continue
             if col.required:
@@ -218,7 +218,7 @@ def check_entity(entity: str, table: pa.Table, *, now: datetime) -> EntityCheck:
     present = [c.name for c in spec.columns if c.name in arrays]
     coerced = pa.table({c: arrays[c] for c in present})
 
-    # Значения IBAN / хеша
+    # IBAN / hash values
     mapping = IBAN_COLUMNS.get(entity, {})
     key_strs = _key_strings(coerced, spec.key) if all(k in coerced.column_names for k in spec.key) else [None] * n
     for raw, (hash_col, _, _) in mapping.items():
@@ -237,11 +237,11 @@ def check_entity(entity: str, table: pa.Table, *, now: datetime) -> EntityCheck:
                 bad_n += 1
                 bad_keys.append(key_strs[i] or f"row {i}")
         if bad_n:
-            # Значения IBAN в отчёт не пишем: в примерах — ключи строк.
+            # IBAN values are not written to the report: examples hold row keys.
             errors.append(CheckIssue(check="schema", field=col_name, count=bad_n, examples=_first(bad_keys),
                                      expected="IBAN" if form == UPLOAD_FORM else "ih_ + 32 hex"))
 
-    # Метка по subject_type
+    # Label by subject_type
     if entity == "labels" and {"subject_type", "label"} <= set(coerced.column_names):
         allowed = {
             SubjectType.PAYMENT.value: {e.value for e in PaymentLabel},
@@ -256,7 +256,7 @@ def check_entity(entity: str, table: pa.Table, *, now: datetime) -> EntityCheck:
             errors.append(CheckIssue(check="schema", field="label", count=len(bad), examples=_first(bad),
                                      expected="PaymentLabel for PAYMENT, AccountLabel for ACCOUNT"))
 
-    # Дубликаты ключей
+    # Duplicate keys
     if all(k in coerced.column_names for k in spec.key):
         counts = Counter(k for k in key_strs if k is not None)
         dups = [k for k, c in counts.items() if c > 1]
@@ -274,7 +274,7 @@ def check_entity(entity: str, table: pa.Table, *, now: datetime) -> EntityCheck:
             errors.append(CheckIssue(check="known_at_before_event_time", field="known_at", count=viol_n,
                                      examples=_first(ex)))
 
-    # Warning: доля пропусков
+    # Warning: null share
     if n:
         for c in coerced.column_names:
             share = table.column(c).null_count / n if c in names else 1.0
@@ -284,7 +284,7 @@ def check_entity(entity: str, table: pa.Table, *, now: datetime) -> EntityCheck:
                 warnings.append(CheckIssue(check="null_share", field=c, value=round(share, 4),
                                            threshold=NULL_SHARE_THRESHOLD))
 
-    # Warning: вне диапазона
+    # Warning: out of range
     for f in AMOUNT_FIELDS.get(entity, ()):
         if f in coerced.column_names:
             cnt = pc.sum(pc.fill_null(pc.less_equal(coerced.column(f), 0.0), False)).as_py() or 0
@@ -307,7 +307,7 @@ def check_entity(entity: str, table: pa.Table, *, now: datetime) -> EntityCheck:
 
 
 # ---------------------------------------------------------------------------
-# Ссылки
+# References
 # ---------------------------------------------------------------------------
 
 
@@ -320,7 +320,7 @@ def key_set(table: pa.Table | None, col: str) -> set[str]:
 def reference_violations(
     entity: str, table: pa.Table, parents: dict[str, pa.Table | None]
 ) -> list[tuple[str, str, list[int]]]:
-    """Нарушения ссылок: (колонка, ожидаемая пара entity.col, индексы строк)."""
+    """Reference violations: (column, expected entity.col pair, row indices)."""
     out: list[tuple[str, str, list[int]]] = []
     spec = ENTITY_SPECS[entity]
     for col, (ref_entity, ref_col) in spec.references.items():
@@ -350,7 +350,7 @@ def reference_issue(table: pa.Table, col: str, expected: str, rows: list[int]) -
 
 
 # ---------------------------------------------------------------------------
-# Период, дни без данных
+# Period, days without data
 # ---------------------------------------------------------------------------
 
 
@@ -364,12 +364,12 @@ def _col_minmax(table: pa.Table | None, col: str) -> tuple[datetime | None, date
 def compute_period(
     tables: dict[str, pa.Table | None], *, now: datetime, exclude: Iterable[str] = ()
 ) -> Period:
-    """Период данных.
+    """Data period.
 
-    from — начало дня самого раннего event_time в потоках событий (transactions, payments,
-    sessions; если их нет — во всех сущностях). to — самый поздний known_at во всех сущностях
-    (не позже now): на этот момент сервис знает данные, от него считается созревание.
-    gaps — дни внутри периода без событий в потоках.
+    from: start of the day of the earliest event_time in the event streams (transactions, payments,
+    sessions; if there are none, across all entities). to: the latest known_at across all entities
+    (no later than now): the service knows the data as of that moment; maturation counts from it.
+    gaps: days within the period with no events in the streams.
     """
     exclude = set(exclude)
     usable = {e: t for e, t in tables.items() if t is not None and e not in exclude}
@@ -407,7 +407,7 @@ def gap_issue(period: Period) -> CheckIssue | None:
 
 
 # ---------------------------------------------------------------------------
-# Метки: созревание, доли
+# Labels: maturation, shares
 # ---------------------------------------------------------------------------
 
 
@@ -433,10 +433,10 @@ def label_key(r: LabelRow) -> tuple[str, str, datetime]:
 
 
 def merge_label_rows(*groups: Sequence[LabelRow]) -> tuple[list[LabelRow], int]:
-    """Объединить метки по ключу (subject_type, subject_id, known_at).
+    """Merge labels by key (subject_type, subject_id, known_at).
 
-    Точные повторы схлопываются; при конфликте одного ключа остаётся строка из более поздней
-    группы. Возвращает строки и число конфликтов.
+    Exact duplicates collapse; on a conflict for the same key the row from the later group
+    wins. Returns the rows and the number of conflicts.
     """
     by_key: dict[tuple[str, str, datetime], LabelRow] = {}
     conflicts = 0
@@ -456,16 +456,16 @@ def mature_labels(
     period_to: datetime | None,
     maturation_days: int,
 ) -> list[LabelRow]:
-    """Созревание: HONEST с source=MATURATION, known_at = event_time + окно.
+    """Maturation: HONEST with source=MATURATION, known_at = event_time + window.
 
-    Платёж получает HONEST, если ``event_time + окно <= period_to``, он не отменён
-    (CANCELLED_BY_CUSTOMER / REJECTED остаются UNKNOWN) и до конца окна по нему не было
-    ни одной метки. Метка, пришедшая позже окна (жалоба через 45 дней), не отменяет
-    HONEST, а заменяет его с более поздним known_at — так обучение на прошлую дату
-    видит то, что было известно тогда.
+    A payment gets HONEST if ``event_time + window <= period_to``, it is not cancelled
+    (CANCELLED_BY_CUSTOMER / REJECTED stay UNKNOWN) and it received no label before the
+    window ended. A label arriving after the window (a complaint 45 days later) does not
+    cancel HONEST but supersedes it with a later known_at, so training as of a past date
+    sees what was known at that time.
 
-    Уже существующие строки MATURATION, которым предшествует другая метка того же
-    платежа, отбрасываются (метка задним числом через POST /v1/serving/labels).
+    Existing MATURATION rows preceded by another label for the same payment are
+    dropped (a backdated label via POST /v1/serving/labels).
     """
     if payments is None or period_to is None:
         return list(labels)
@@ -508,7 +508,8 @@ def mature_labels(
 def label_share_issues(
     labels: Sequence[LabelRow], subjects: dict[SubjectType, int], cutoff: datetime | None
 ) -> list[CheckIssue]:
-    """«Мало меток»: доля действующих меток-целей среди субъектов, если их меньше MIN_LABEL_COUNT."""
+    """The "few labels" check: share of effective target labels among subjects when there are
+    fewer than MIN_LABEL_COUNT."""
     eff = effective_labels(labels, cutoff)
     counts: Counter[tuple[SubjectType, str]] = Counter((k[0], r.label) for k, r in eff.items())
     out: list[CheckIssue] = []

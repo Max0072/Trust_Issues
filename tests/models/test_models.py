@@ -89,7 +89,7 @@ def test_missing_file_and_schema(tmp_path: Path) -> None:
 
 
 def test_old_package_version_is_incompatible(tmp_path: Path) -> None:
-    """Пакет 1.x (с отдельной пост-обработкой оценок) не читается тихо: понятная ошибка версии."""
+    """A 1.x package (with separate score post-processing) is not read silently: a clear version error."""
     assert MODEL_PACKAGE_SCHEMA_VERSION.split(".")[0] == "2"
     pkg = _copy_pkg("fraud-0001", tmp_path)
     _edit_json(pkg / "manifest.json", schema_version="1.1")
@@ -134,17 +134,17 @@ def test_predict_binary_raw_probability_and_reasons() -> None:
     assert pred.model_name == ModelName.FRAUD and pred.model_version == "fraud-0001"
     assert 0.0 <= pred.probability <= 1.0 and pred.class_probabilities is None and pred.top_class is None
 
-    # оценка = сырая P(1) CatBoost (сигмоида логита), без пост-обработки
+    # score = raw CatBoost P(1) (sigmoid of the logit), no post-processing
     cb = CatBoostClassifier()
     cb.load_model(str(PKG / "fraud-0001" / "model.cbm"))
     frame = pd.DataFrame([{f: (CAT_MISSING if x[f] is None else x[f]) if f in r.manifest.categorical_features
                            else x[f] for f in r.features}])
     cat_idx = [i for i, f in enumerate(r.features) if f in r.manifest.categorical_features]
     raw = cb.predict_proba(Pool(frame, cat_features=cat_idx))[0, 1]
-    # P(1) ограничена сверху 1 − 1e-6 (оценка ровно 1.0 не отсекается порогом)
+    # P(1) is capped at 1 − 1e-6 (a score of exactly 1.0 is not cut off by a threshold)
     assert pred.probability == pytest.approx(min(float(raw), 1 - 1e-6), abs=1e-9)
 
-    # причины: не больше трёх, коды из справочника, по убыванию веса, веса положительные
+    # reasons: at most three, codes from the catalogue, by descending weight, weights positive
     assert 0 < len(pred.reasons) <= 3
     weights = [rs.weight for rs in pred.reasons]
     assert weights == sorted(weights, reverse=True) and all(w >= 0 for w in weights)
@@ -152,7 +152,7 @@ def test_predict_binary_raw_probability_and_reasons() -> None:
     for rs in pred.reasons:
         assert rs.code in REASON_CATALOG and rs.text
 
-    # те же причины, что по TreeSHAP напрямую
+    # the same reasons as from TreeSHAP directly
     shap = cb.get_feature_importance(Pool(frame, cat_features=cat_idx), type="ShapValues")[0, :-1]
     expected = models.contributions_to_reasons(dict(zip(r.features, shap)), SubjectType.PAYMENT, x)
     assert pred.reasons == expected
@@ -172,9 +172,9 @@ def test_predict_matches_predict_frame() -> None:
 @pytest.mark.parametrize("name, ft", [("fraud-0001", FT_PAYMENTS), ("scam_type-0001", FT_PAYMENTS),
                                       ("mule-0001", FT_ACCOUNTS)])
 def test_predict_row_input_equals_dataframe_input(name: str, ft: Path) -> None:
-    """predict строит вход CatBoost списком, без pandas: вероятности и TreeSHAP — те же, что от
-    прежнего входа (DataFrame из одной строки через _frame), для каждой строки таблицы образца
-    и для векторов с пропусками, bool и None."""
+    """predict builds the CatBoost input as a list, without pandas: probabilities and TreeSHAP match those from
+    the previous input (a one-row DataFrame via _frame), for every row of the fixture table
+    and for vectors with missing values, bool and None."""
     r = models.load_model(PKG / name)
     _, df = read_feature_table(ft)
     vectors = [_vector(df.iloc[i], r.features) for i in range(len(df))]
@@ -237,13 +237,13 @@ def test_predict_mule_reasons_are_account_codes() -> None:
 
 
 def test_predict_frame_is_raw_proba() -> None:
-    """Бинарная — P(1) из predict_proba; многоклассовая — softmax по классам как есть."""
+    """Binary: P(1) from predict_proba; multiclass: softmax over the classes as is."""
     for name, ft in (("mule-0001", FT_ACCOUNTS), ("scam_type-0001", FT_PAYMENTS)):
         r = models.load_model(PKG / name)
         _, df = read_feature_table(ft)
         cb = CatBoostClassifier()
         cb.load_model(str(PKG / name / "model.cbm"))
-        raw = cb.predict_proba(Pool(r._frame(df), cat_features=r._cat_idx))  # тот же вход CatBoost
+        raw = cb.predict_proba(Pool(r._frame(df), cat_features=r._cat_idx))  # the same CatBoost input
         out = r.predict_frame(df)
         if r.task == ModelTask.MULTICLASS:
             np.testing.assert_allclose(out[[f"proba_{c}" for c in r.classes]].to_numpy(), raw)
@@ -285,8 +285,8 @@ def test_contributions_aggregate_by_code() -> None:
         "amount_x_p95": 0.4, "amount_eur_log": 0.3,  # AMOUNT_X_P95 = 0.7
         "payee_is_new": 0.5,  # NEW_PAYEE
         "on_active_call": 0.6,  # ON_ACTIVE_CALL
-        "is_round_amount": 5.0,  # без кода — отбрасывается
-        "savings_moved_7d": -1.0,  # отрицательный
+        "is_round_amount": 5.0,  # no code: dropped
+        "savings_moved_7d": -1.0,  # negative
         "unknown_feature": 9.0,
         "remote_access_active": float("nan"),
     }
@@ -302,21 +302,21 @@ def test_contributions_top_k_and_empty() -> None:
     assert len(models.contributions_to_reasons(contrib, SubjectType.PAYMENT, top_k=2)) == 2
     assert models.contributions_to_reasons({"amount_x_p95": -0.5}, SubjectType.PAYMENT) == []
     assert models.contributions_to_reasons({}, SubjectType.ACCOUNT) == []
-    # без значения признака — запасной текст
+    # no feature value: fallback text
     r = models.contributions_to_reasons({"amount_x_p95": 1.234}, SubjectType.PAYMENT)
     assert r[0].text == "This amount is much higher than you usually pay" and r[0].weight == 1.23
 
 
 def test_contributions_subject_registry() -> None:
-    # account_age_days есть в обоих реестрах: у счёта — NEW_ACCOUNT, у платежа — без кода
+    # account_age_days is in both registries: for the account NEW_ACCOUNT, for the payment no code
     acc = models.contributions_to_reasons({"account_age_days": 1.0}, SubjectType.ACCOUNT, {"account_age_days": 9.0})
     assert acc[0].code == ReasonCode.NEW_ACCOUNT and acc[0].text == "Account opened 9 days ago"
     assert models.contributions_to_reasons({"account_age_days": 1.0}, SubjectType.PAYMENT) == []
 
 
 def test_missing_feature_value_is_not_a_reason() -> None:
-    """Ревью decision №3: SHAP пропуска у on_active_call / remote_access_active (нет SDK)
-    превращался в причины «звонок» и «удалённый доступ»."""
+    """Decision review #3: SHAP of a missing on_active_call / remote_access_active (no SDK)
+    turned into the reasons "call" and "remote access"."""
     contrib = {"on_active_call": 1.84, "remote_access_active": 0.119, "amount_x_p95": 0.178,
                "payment_type": 0.5}
     feats = {"on_active_call": float("nan"), "remote_access_active": None, "amount_x_p95": 3.0,
@@ -324,19 +324,19 @@ def test_missing_feature_value_is_not_a_reason() -> None:
     reasons = models.contributions_to_reasons(contrib, SubjectType.PAYMENT, feats)
     assert [r.code for r in reasons] == [ReasonCode.AMOUNT_X_P95]
     assert reasons[0].text == "This amount is 3 times your usual"
-    # известное значение — причина остаётся
+    # a known value: the reason stays
     known = models.contributions_to_reasons(contrib, SubjectType.PAYMENT, {**feats, "on_active_call": 1.0})
     assert known[0].code == ReasonCode.ON_ACTIVE_CALL
 
 
 def test_runner_ignores_unknown_features_in_reasons() -> None:
-    """Пустой вектор (всё неизвестно): у образца fraud-0001 причиной выходил VULNERABILITY."""
+    """Empty vector (everything unknown): the fixture's fraud-0001 produced VULNERABILITY as a reason."""
     r = models.load_model(PKG / "fraud-0001")
     assert r.predict({}).reasons == []
 
 
 def test_amount_ratio_below_one_is_not_a_reason() -> None:
-    """Ревью decision №3, попутно: при amount_x_p95=0.5 текст был «Сумма в 0 раз больше обычной»."""
+    """Decision review #3, in passing: with amount_x_p95=0.5 the text said "This amount is 0 times your usual"."""
     reasons = models.contributions_to_reasons({"amount_x_p95": 0.4, "payee_is_new": 0.1}, SubjectType.PAYMENT,
                                               {"amount_x_p95": 0.5, "payee_is_new": 1.0})
     assert [r.code for r in reasons] == [ReasonCode.NEW_PAYEE]
@@ -344,8 +344,8 @@ def test_amount_ratio_below_one_is_not_a_reason() -> None:
 
 
 def test_missing_payee_added_counts_for_new_payee() -> None:
-    """Новый получатель: записи о нём нет, minutes_since_payee_added пуст, а его вклад — главный.
-    Пропуск здесь информативен — засчитывается в NEW_PAYEE; при payee_is_new=0 — отбрасывается."""
+    """New payee: there is no record of it, minutes_since_payee_added is empty, yet its contribution is the largest.
+    The missing value is informative here and counts towards NEW_PAYEE; with payee_is_new=0 it is dropped."""
     contrib = {"minutes_since_payee_added": 0.9, "payee_is_new": 0.05}
     new = models.contributions_to_reasons(contrib, SubjectType.PAYMENT,
                                           {"minutes_since_payee_added": float("nan"), "payee_is_new": 1.0})
@@ -356,7 +356,7 @@ def test_missing_payee_added_counts_for_new_payee() -> None:
 
 
 def test_amount_reason_needs_payment_history() -> None:
-    """AMOUNT_X_P95 после одного-трёх платежей: «обычной суммы» нет, сравнивать не с чем."""
+    """AMOUNT_X_P95 after one to three payments: there is no "usual amount", nothing to compare with."""
     contrib = {"amount_x_p95": 0.8}
     feats = {"amount_x_p95": 5.0}
     few = models.contributions_to_reasons(contrib, SubjectType.PAYMENT, {**feats, "n_payments_180d": 3.0})
@@ -365,15 +365,15 @@ def test_amount_reason_needs_payment_history() -> None:
     assert unknown == []
     many = models.contributions_to_reasons(contrib, SubjectType.PAYMENT, {**feats, "n_payments_180d": 36.0})
     assert [r.code for r in many] == [ReasonCode.AMOUNT_X_P95]
-    # ключа нет — поведение прежнее
+    # no key: behaviour as before
     assert [r.code for r in models.contributions_to_reasons(contrib, SubjectType.PAYMENT, feats)] == \
         [ReasonCode.AMOUNT_X_P95]
 
 
 def test_reason_shown_only_when_fact_holds() -> None:
-    """Стенд, демо «Rent»: SHAP у payee_institution_type=UNKNOWN и кода банка давал
-    CRYPTO_OR_EMI_PAYEE первым у кипрского банковского IBAN; «Rent, November» — SUSPICIOUS_REFERENCE;
-    первый зарубежный перевод — у клиента, уже платившему за рубеж; INSTANT_PAYMENT — у INTERNAL."""
+    """Stand, "Rent" demo: SHAP of payee_institution_type=UNKNOWN and the bank code put
+    CRYPTO_OR_EMI_PAYEE first for a Cypriot bank IBAN; "Rent, November" gave SUSPICIOUS_REFERENCE;
+    first foreign transfer for a customer who had already paid abroad; INSTANT_PAYMENT for INTERNAL."""
     contrib = {"payee_institution_type": 1.2, "payee_bank_code": 0.5, "remittance_keywords": 0.4,
                "remittance_empty": 0.3, "payee_country_differs": 0.6, "first_foreign_180d": 0.1,
                "payment_type": 0.2, "payee_amount_growth": 0.2, "payee_boc_senders_7d": 0.2, "age": 0.3,
@@ -390,10 +390,10 @@ def test_reason_shown_only_when_fact_holds() -> None:
                   "first_foreign_180d": 1.0, "payment_type": "SEPA_INSTANT", "age": 78.0}
     codes = [r.code for r in models.contributions_to_reasons(contrib, SubjectType.PAYMENT, true_facts, top_k=10)]
     assert codes[:3] == [ReasonCode.CRYPTO_OR_EMI_PAYEE, ReasonCode.SUSPICIOUS_REFERENCE,  # 1.7, 0.7
-                         ReasonCode.FIRST_FOREIGN_TRANSFER]  # 0.7: при равенстве — порядок справочника
+                         ReasonCode.FIRST_FOREIGN_TRANSFER]  # 0.7: on a tie, catalogue order
     assert {ReasonCode.INSTANT_PAYMENT, ReasonCode.VULNERABILITY} <= set(codes)
     assert ReasonCode.REPEAT_GROWING_PAYEE not in codes and ReasonCode.PAYEE_MANY_SENDERS not in codes
-    # EMI тоже факт; неизвестный тип (CAT_MISSING) — нет
+    # EMI is also a fact; an unknown type (CAT_MISSING) is not
     emi = models.contributions_to_reasons({"payee_institution_type": 1.0}, SubjectType.PAYMENT,
                                           {"payee_institution_type": "EMI"})
     assert [r.code for r in emi] == [ReasonCode.CRYPTO_OR_EMI_PAYEE]
@@ -409,8 +409,8 @@ def test_many_senders_text_without_7d_count() -> None:
 
 
 def test_probability_below_one(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Ревью decision №2: оценка ровно 1.0 не отсекается порогом (score >= min, min <= 1.0) —
-    бинарная P(1) ограничена сверху 1 − 1e-6."""
+    """Decision review #2: a score of exactly 1.0 is not cut off by a threshold (score >= min, min <= 1.0):
+    binary P(1) is capped at 1 − 1e-6."""
     r = models.load_model(PKG / "fraud-0001")
     scored = models.score_feature_table(r, FT_PAYMENTS)
     assert scored["probability"].max() < 1.0

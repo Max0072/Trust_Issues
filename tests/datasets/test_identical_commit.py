@@ -1,4 +1,4 @@
-"""Commit того же содержимого, что у последней версии контура, — та же версия, а не вторая копия."""
+"""A commit of the same content as the latest version of the track gives that version, not a second copy."""
 
 from __future__ import annotations
 
@@ -25,15 +25,15 @@ def _commit(tmp: Path, src: Path, purpose: DatasetPurpose = DatasetPurpose.TRAIN
 def test_identical_commit_returns_latest_version(tmp_path: Path) -> None:
     a = _commit(tmp_path, UPLOAD)
     assert _commit(tmp_path, UPLOAD) == a
-    assert _commit(tmp_path, UPLOAD, DatasetPurpose.SERVING) != a  # другой контур — своя версия
-    assert _commit(tmp_path, UPLOAD, key=b"other-key") != a  # другой ключ IBAN — другие хеши
+    assert _commit(tmp_path, UPLOAD, DatasetPurpose.SERVING) != a  # another track - its own version
+    assert _commit(tmp_path, UPLOAD, key=b"other-key") != a  # another IBAN key - other hashes
     assert len(list_datasets(tmp_path / "datasets")) == 3
     assert list_datasets(tmp_path / "datasets")[0].content_sha256
 
 
 def test_older_content_after_another_is_a_new_version(tmp_path: Path) -> None:
-    """A, B, A: последняя версия — B, поэтому A снова становится новой (у источников ``bank:`` действует
-    последняя выгрузка)."""
+    """A, B, A: the latest version is B, so A becomes new again (for ``bank:`` sources the latest
+    export is in effect)."""
     b_dir = tmp_path / "b"
     shutil.copytree(UPLOAD, b_dir)
     lab = pd.read_parquet(b_dir / "labels.parquet")

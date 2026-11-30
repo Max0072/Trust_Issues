@@ -1,4 +1,4 @@
-"""Маршруты чтения (ключ чтения), новые поля ответа /v1/serving/decisions и алерты по дропам с меткой NOT_MULE."""
+"""Read routes (read key), new response fields of /v1/serving/decisions and mule alerts with a NOT_MULE label."""
 
 from __future__ import annotations
 
@@ -48,14 +48,14 @@ def req(case: str = "maria_safe_account", **upd: object) -> dict:
 
 
 def _force(c: TestClient, action: str) -> None:
-    """Активная конфигурация, в которой любой платёж выше порога существенности получает ``action``."""
+    """An active config in which any payment above the materiality threshold gets ``action``."""
     cfg = c.get("/v1/settings/decision-config", headers=ADMIN).json()
     for seg in cfg["segments"]:
         seg["thresholds"] = [{"min": 0, "action": action}]
     assert c.put("/v1/settings/decision-config", json=cfg, headers=ADMIN).status_code == 200
 
 
-# --- контракт решения -------------------------------------------------------------------
+# --- decision contract -----------------------------------------------------------------
 
 
 def test_challenge_response_has_questions_and_deadline(c: TestClient) -> None:
@@ -70,11 +70,11 @@ def test_challenge_response_has_questions_and_deadline(c: TestClient) -> None:
     assert qs and all(q["text"] and q["options"] for q in qs)
     assert "alarming" not in str(qs) and "!" not in str(qs)
     assert all(r["code"] and r["text"] for r in d["reasons"])
-    DecisionResponse.model_validate(d)  # ответ — Decision + applied_action_note
+    DecisionResponse.model_validate(d)  # the response is Decision + applied_action_note
 
-    # ответ без тревоги — решение прежнее; тревожный — HOLD, вопросы и срок больше не действуют.
-    # Сценарий вопросов выбирает тип схемы (модель образца), поэтому ответы берутся из настроек этого
-    # сценария: вопрос, у которого есть и спокойный, и тревожный ответ.
+    # a reassuring answer keeps the decision; an alarming one gives HOLD, questions and the deadline no longer apply.
+    # The question scenario is chosen by the scheme type (the sample model), so the answers come from this
+    # scenario's settings: a question that has both a reassuring and an alarming answer.
     flow = c.get("/v1/settings/decision-config", headers=ADMIN).json()["challenge"]["flows"][d["action"]["flow_id"]]
     assert [q["question_id"] for q in qs] == [q["question_id"] for q in flow]
     q = next(q for q in flow if {a["alarming"] for a in q["answers"]} == {False, True})
@@ -108,7 +108,7 @@ def test_old_decision_without_new_fields_still_reads() -> None:
     assert d.questions is None and d.expires_at is None and d.can_confirm_from is None
 
 
-# --- журнал решений --------------------------------------------------------------------
+# --- decision log ----------------------------------------------------------------------
 
 
 def test_decisions_list_filters_paging_and_no_open_iban(c: TestClient) -> None:
@@ -119,7 +119,7 @@ def test_decisions_list_filters_paging_and_no_open_iban(c: TestClient) -> None:
     assert r.status_code == 200
     page1 = r.json()
     assert len(page1["items"]) == 3 and page1["next_cursor"]
-    assert page1["items"][0]["payment_id"] == req()["payment_id"]  # новые сначала
+    assert page1["items"][0]["payment_id"] == req()["payment_id"]  # newest first
     assert "features" not in page1["items"][0]
     rest = c.get("/v1/serving/decisions", headers=READ, params={"limit": 100, "cursor": page1["next_cursor"]}).json()
     assert len(page1["items"]) + len(rest["items"]) == 7 and rest["next_cursor"] is None
@@ -152,7 +152,7 @@ def test_timeseries(c: TestClient) -> None:
                                                                "until": "2026-11-26T00:00:00Z"}).status_code == 400
 
 
-# --- граф счёта и отчёт модели ---------------------------------------------------------
+# --- account graph and model report ----------------------------------------------------
 
 
 def test_account_graph(c: TestClient) -> None:
@@ -174,7 +174,7 @@ def test_model_report(c: TestClient) -> None:
     assert c.get("/v1/training/models/evil/report", headers=READ).status_code == 400
 
 
-# --- алерты по дропам ------------------------------------------------------------------
+# --- mule alerts -----------------------------------------------------------------------
 
 
 def test_mule_alerts_respect_not_mule(c: TestClient, released: Settings) -> None:
@@ -185,8 +185,8 @@ def test_mule_alerts_respect_not_mule(c: TestClient, released: Settings) -> None
     now = datetime(2026, 11, 27, 12, tzinfo=timezone.utc)
     new = pipeline.run_mule_alerts(released, scored, runner, policy, now=now)
     accounts = {a.account_id for a in new}
-    assert accounts and "acc_r14" not in accounts  # уже MULE
-    assert "acc_r06" in accounts  # NOT_MULE образца старше 30 дней — подавление кончилось
+    assert accounts and "acc_r14" not in accounts  # already MULE
+    assert "acc_r06" in accounts  # the sample's NOT_MULE is older than 30 days, so suppression has ended
 
     target = sorted(accounts)[0]
     later = now + timedelta(hours=1)
@@ -200,10 +200,10 @@ def test_mule_alerts_respect_not_mule(c: TestClient, released: Settings) -> None
     assert len(open_["items"]) == 2 and open_["next_cursor"] == "2" and open_["total"] < len(accounts)
     all_open = c.get("/v1/serving/mule-alerts", headers=READ, params={"status": "OPEN", "limit": 1000}).json()["items"]
     assert target not in {a["account_id"] for a in all_open}
-    if "acc_student_mule" in accounts:  # поздняя метка MULE хранилища меток образца
+    if "acc_student_mule" in accounts:  # late MULE label in the sample's label store
         st = c.get("/v1/serving/mule-alerts", headers=READ, params={"account_id": "acc_student_mule"}).json()["items"]
         assert st[0]["status"] == "CONFIRMED"
 
-    # следующий день: по счёту с NOT_MULE нового алерта нет
+    # next day: no new alert for the account with NOT_MULE
     again = pipeline.run_mule_alerts(released, scored, runner, policy, now=now + timedelta(days=1))
     assert target not in {a.account_id for a in again}
