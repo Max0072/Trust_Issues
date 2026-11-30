@@ -205,7 +205,7 @@
     }
   },
   "additionalProperties": false,
-  "description": "Ответ POST /v1/serving/decisions (data-spec.md, «Выходные данные»).\n\nПоля ``questions``, ``expires_after_minutes``, ``expires_at``, ``can_confirm_from`` —\nнеобязательные (журнал 1.3 читается, старые клиенты их игнорируют).",
+  "description": "Ответ POST /v1/serving/decisions и /answers: :class:`Decision` плюс пояснение, когда ``decision`` и\n``applied_action`` расходятся. Пояснение есть только в ответе (в журнал не пишется).",
   "properties": {
     "decision_id": {
       "title": "Decision Id",
@@ -216,7 +216,8 @@
       "type": "string"
     },
     "decision": {
-      "$ref": "#/$defs/PaymentAction"
+      "$ref": "#/$defs/PaymentAction",
+      "description": "Что решил сервис. В режиме SHADOW только пишется в журнал; применять банку — applied_action."
     },
     "risk_score": {
       "maximum": 1.0,
@@ -267,15 +268,18 @@
       "type": "string"
     },
     "mode": {
-      "$ref": "#/$defs/DecisionMode"
+      "$ref": "#/$defs/DecisionMode",
+      "description": "SHADOW — решение считается и пишется в журнал, банку возвращается applied_action = ALLOW; LIVE — applied_action = decision."
     },
     "latency_ms": {
       "default": 0,
+      "description": "Время запроса в движке, мс: ожидание очереди, проверка повтора, признаки, модели, слой решений, запись в журнал и аудит, обновление истории (без разбора HTTP).",
       "title": "Latency Ms",
       "type": "integer"
     },
     "applied_action": {
-      "$ref": "#/$defs/PaymentAction"
+      "$ref": "#/$defs/PaymentAction",
+      "description": "Что банк должен применить к платежу: в SHADOW — всегда ALLOW, в LIVE — decision."
     },
     "questions": {
       "anyOf": [
@@ -329,6 +333,19 @@
       ],
       "default": null,
       "title": "Can Confirm From"
+    },
+    "applied_action_note": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Есть, только когда applied_action ≠ decision (режим SHADOW): почему банку возвращено не само решение.",
+      "title": "Applied Action Note"
     }
   },
   "required": [
@@ -341,6 +358,6 @@
     "mode",
     "applied_action"
   ],
-  "title": "Decision",
+  "title": "DecisionResponse",
   "type": "object"
 }

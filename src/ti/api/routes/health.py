@@ -15,6 +15,7 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Header, Request
 from fastapi.responses import JSONResponse
 
+from ti.api import pipeline
 from ti.api.pipeline import NotReady
 from ti.api.service import Service
 from ti.contracts import FEATURE_SET_VERSION
@@ -60,6 +61,7 @@ def healthz(request: Request, x_api_key: Annotated[str | None, Header(alias="X-A
         "auth": "keys" if svc.auth.enabled else "disabled",
         "training_run": svc.training_run_id if svc.training_active else None,
         "service_mode": svc.mode.mode.value,
+        "mode_notice": pipeline.mode_notice(svc.mode),
         "storage": svc.storage.kind,
     })
     return out

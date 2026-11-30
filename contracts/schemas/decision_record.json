@@ -113,7 +113,8 @@
           "type": "string"
         },
         "decision": {
-          "$ref": "#/$defs/PaymentAction"
+          "$ref": "#/$defs/PaymentAction",
+          "description": "Что решил сервис. В режиме SHADOW только пишется в журнал; применять банку — applied_action."
         },
         "risk_score": {
           "maximum": 1.0,
@@ -164,15 +165,18 @@
           "type": "string"
         },
         "mode": {
-          "$ref": "#/$defs/DecisionMode"
+          "$ref": "#/$defs/DecisionMode",
+          "description": "SHADOW — решение считается и пишется в журнал, банку возвращается applied_action = ALLOW; LIVE — applied_action = decision."
         },
         "latency_ms": {
           "default": 0,
+          "description": "Время запроса в движке, мс: ожидание очереди, проверка повтора, признаки, модели, слой решений, запись в журнал и аудит, обновление истории (без разбора HTTP).",
           "title": "Latency Ms",
           "type": "integer"
         },
         "applied_action": {
-          "$ref": "#/$defs/PaymentAction"
+          "$ref": "#/$defs/PaymentAction",
+          "description": "Что банк должен применить к платежу: в SHADOW — всегда ALLOW, в LIVE — decision."
         },
         "questions": {
           "anyOf": [

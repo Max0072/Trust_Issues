@@ -1584,6 +1584,17 @@ def _initial_mode(s: Settings, ready: bool) -> ServiceModeState:
                             reason="новая установка")
 
 
+SHADOW_MODE_NOTICE = ("Режим SHADOW: решения считаются и пишутся в журнал, но applied_action всегда ALLOW — "
+                      "сервис ничего не останавливает. Включить применение решений: PUT /v1/settings/mode "
+                      "{\"mode\": \"LIVE\"} (ключ администратора).")
+
+
+def mode_notice(mode: DecisionMode | ServiceModeState) -> str | None:
+    """Предупреждение для людей, когда режим SHADOW (None — LIVE)."""
+    m = mode.mode if isinstance(mode, ServiceModeState) else DecisionMode(mode)
+    return SHADOW_MODE_NOTICE if m == DecisionMode.SHADOW else None
+
+
 def current_service_mode(s: Settings, *, persist: bool = False, ready: bool = True) -> ServiceModeState:
     """Режим из хранилища состояния; нет — начальный (:func:`_initial_mode`; ``ready`` — загружены ли
     модели выпуска), с ``persist`` он записывается."""
@@ -1717,6 +1728,8 @@ class BootstrapResult(BaseModel):
     release: ActiveRelease | None = None
     stopped: str | None = None
     """Почему цепочка остановилась до promote (None — дошла до конца)."""
+    service_mode: DecisionMode | None = None
+    """Режим сервиса после bootstrap (новая установка — SHADOW: решения не применяются)."""
     timings_s: dict[str, float] = Field(default_factory=dict)
 
 
@@ -1780,6 +1793,7 @@ def run_bootstrap(
             run_promote(run.models[n], s, actor=actor)
     res.promoted = True
     res.release = registry.active_release(_reg(s))
+    res.service_mode = current_service_mode(s).mode
     t["total"] = round(time.perf_counter() - t_all, 3)
     return res
 

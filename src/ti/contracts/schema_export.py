@@ -9,7 +9,7 @@ from pydantic import BaseModel
 
 from ti.contracts import artifacts as A
 from ti.contracts import service as S
-from ti.contracts.decision_api import Decision, PaymentRequest
+from ti.contracts.decision_api import DecisionResponse, PaymentRequest
 from ti.contracts.entities import entity_specs_as_dict
 from ti.contracts.features import ACCOUNT_FEATURES, FEATURE_SET_VERSION, PAYMENT_FEATURES
 from ti.contracts.reasons import REASON_CATALOG
@@ -27,7 +27,7 @@ SCHEMA_MODELS: dict[str, type[BaseModel]] = {
     "decision_record.json": A.DecisionRecord,
     "label_batch.json": A.LabelBatch,
     "payment_request.json": PaymentRequest,
-    "decision.json": Decision,
+    "decision.json": DecisionResponse,
     "registry_state.json": S.RegistryState,
     "training_run.json": S.TrainingRun,
     "mule_alert.json": S.MuleAlert,

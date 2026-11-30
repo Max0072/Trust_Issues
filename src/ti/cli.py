@@ -324,6 +324,10 @@ def bootstrap(
     if res.stopped:
         typer.echo(f"Остановлено: {res.stopped}", err=True)
         raise typer.Exit(code=2)
+    from ti.api.pipeline import mode_notice
+
+    if res.service_mode is not None and (notice := mode_notice(res.service_mode)) is not None:
+        typer.echo(notice, err=True)
 
 
 @app.command()
