@@ -95,11 +95,6 @@ def mule_alerts_path(root: Path | None = None) -> Path:
     return data_dir(root) / "mule" / "alerts.jsonl"
 
 
-def generated_root(root: Path | None = None) -> Path:
-    """Куда `ti demo bootstrap` пишет синтетику перед commit."""
-    return data_dir(root) / "generated"
-
-
 def relative_to_data(path: Path, root: Path | None = None) -> str:
     """Путь относительно TI_DATA_DIR (для записи в реестр)."""
     return str(Path(path).resolve().relative_to(data_dir(root).resolve()))

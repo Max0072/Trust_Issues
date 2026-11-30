@@ -14,7 +14,7 @@ import pytest
 SRC = Path(__file__).resolve().parents[1] / "src" / "ti"
 
 ASSEMBLY = {"cli", "api"}
-EXPECTED = {"sources.generator", "datasets", "features", "training", "models", "decision", "registry", "mule",
+EXPECTED = {"sources.bank", "datasets", "features", "training", "models", "decision", "registry", "mule",
             "monitoring", "storage"}
 """Модули, которые точно должны быть; новые пакеты ti.<модуль> подхватываются сами (_discover)."""
 
