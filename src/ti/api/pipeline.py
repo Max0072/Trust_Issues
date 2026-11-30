@@ -1033,7 +1033,7 @@ class DecisionMemory:
     после рестарта процесса. В памяти — последние ``limit`` записей.
     """
 
-    def __init__(self, journal: DecisionLogStore | None, *, limit: int = 10_000) -> None:
+    def __init__(self, journal: DecisionLogStore | None, *, limit: int = 1_000) -> None:
         self.journal = journal
         self.limit = limit
         self.lock = threading.RLock()
@@ -1080,7 +1080,9 @@ class DecisionEngine:
     Всегда с моделями выпуска: режима «решения без моделей» нет. Не собрался — :class:`NotReady`
     (сервис отвечает 503 на решения, остальное работает)."""
 
-    RECENT_LIMIT = 10_000
+    RECENT_LIMIT = 1_000
+    """Решений в памяти процесса (~26 КБ каждое: признаки и запрос). Старше — из журнала решений: поиск
+    там по индексу (файлы: смещение строки; Postgres: индекс по decision_id / payment_id), не сканом."""
     MULE_RETRY_SECONDS = 600
     """Пересчёт оценок модели 3 не удался — повторная попытка для той же полуночи не раньше чем через столько."""
 
