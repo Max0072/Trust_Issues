@@ -22,7 +22,7 @@ from ti.api import pipeline
 from ti.api.deps import ApiError
 from ti.api.pipeline import Settings, dump
 from ti.api.routes import ROUTE_MODULES
-from ti.api.service import AuthConfig, Service, TrainingBusy
+from ti.api.service import AuthConfig, Service, TrainingBusy, api_docs_enabled
 from ti.contracts import StorageConflict
 from ti.contracts.versions import ContractMismatch
 
@@ -111,8 +111,9 @@ def create_app(settings: Settings | None = None, auth: AuthConfig | None = None)
             svc.stop()
 
     auth_cfg = auth or AuthConfig.from_env()
-    # /docs и /openapi.json раскрывают устройство API: при включённых ключах они отключены
-    docs = {} if not auth_cfg.enabled else {"docs_url": None, "redoc_url": None, "openapi_url": None}
+    # /docs, /redoc и /openapi.json описывают API (то же, что docs/REFERENCE.md и contracts/schemas) и
+    # данных не отдают: каждый вызов из них требует своего ключа. Включены по умолчанию; TI_API_DOCS=0 — выключить.
+    docs = {} if api_docs_enabled() else {"docs_url": None, "redoc_url": None, "openapi_url": None}
     app = FastAPI(title="Trust Issues", version="0.1.0", lifespan=lifespan, **docs)
     _install_error_handlers(app)
     startup: list = []

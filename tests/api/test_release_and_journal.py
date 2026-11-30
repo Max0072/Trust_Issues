@@ -290,8 +290,20 @@ def test_healthz_without_key_is_minimal(client: TestClient) -> None:
     assert client.get("/healthz", headers={"X-API-Key": "wrong"}).json() == h
     full = client.get("/healthz", headers=DATA).json()
     assert full["models"] and full["dataset_id"] and full["reason_detail"] is None
-    for path in ("/docs", "/openapi.json", "/redoc"):
-        assert client.get(path).status_code == 404
+
+
+def test_docs_on_with_keys_unless_switched_off(fx: Settings, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Документация API не отдаёт данных (вызовы из неё требуют ключа): с ключами она есть; TI_API_DOCS=0 — нет."""
+    monkeypatch.delenv("TI_API_DOCS", raising=False)
+    with _app(fx) as c:
+        for path in ("/docs", "/openapi.json", "/redoc"):
+            assert c.get(path).status_code == 200
+        assert c.get("/v1/serving/decisions").status_code in (401, 403, 405)
+        assert c.post("/v1/serving/decisions", json={}).status_code in (401, 403)
+    monkeypatch.setenv("TI_API_DOCS", "0")
+    with _app(fx) as c:
+        for path in ("/docs", "/openapi.json", "/redoc"):
+            assert c.get(path).status_code == 404
 
 
 def test_docs_available_without_auth(tmp_path: Path) -> None:
