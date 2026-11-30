@@ -287,7 +287,7 @@ class InMemoryOnlineStore:
                 if engine == "python":
                     raise
                 self.sql_fallbacks += 1
-                log.debug("снимок %s считается SQL: %s", request.payment_id, exc)
+                log.debug("snapshot %s computed via SQL: %s", request.payment_id, exc)
 
         tables["sessions"] = complete_entity(pa.Table.from_pylist([session], schema=arrow_schema("sessions", stored=True)),
                                              "sessions")
@@ -486,7 +486,7 @@ class InMemoryOnlineStore:
                     iban_bank_code(request.creditor_iban))
         iban_hash = getattr(request, "creditor_iban_hash", None)
         if not iban_hash:
-            raise ValueError(f"{request.payment_id}: нет ни creditor_iban, ни creditor_iban_hash")
+            raise ValueError(f"{request.payment_id}: neither creditor_iban nor creditor_iban_hash")
         return iban_hash, getattr(request, "creditor_country", None), getattr(request, "creditor_bank_code", None)
 
     def _supplier(self, request: PaymentRequest) -> tuple[str | None, str | None]:
@@ -699,8 +699,8 @@ def build_online_store(
     fingerprint = iban_key_fingerprint(iban_hash_key)
     if fingerprint != manifest.iban_key_fingerprint:
         raise ContractMismatch(
-            f"dataset {manifest.dataset_id}: IBAN хешированы другим ключом "
-            f"(отпечаток {manifest.iban_key_fingerprint}, передан {fingerprint})"
+            f"dataset {manifest.dataset_id}: IBANs hashed with a different key "
+            f"(fingerprint {manifest.iban_key_fingerprint}, given {fingerprint})"
         )
     tables, present = load_entities(dataset_dir)
     tables = {name: filter_known(table, as_of, name) for name, table in tables.items()}

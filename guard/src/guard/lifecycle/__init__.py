@@ -62,7 +62,7 @@ def _timing(p: StoppedPayment, action: PaymentAction, now: datetime, policy: Lif
         return {"confirm_from": start, "expires_at": start + timedelta(hours=policy.confirm_window_hours)}
     if action == PA.HOLD:
         return {"confirm_from": None, "expires_at": None}
-    raise ValueError(f"действие {action} не останавливает платёж")
+    raise ValueError(f"action {action} does not stop the payment")
 
 
 def _with_core_timing(timing: dict[str, object], action: PaymentAction, core: CoreDecision,
@@ -169,13 +169,13 @@ def confirm(p: StoppedPayment, now: datetime) -> StoppedPayment:
         return p
     if st == PaymentStatus.COOLING_OFF:
         assert p.confirm_from is not None
-        raise Conflict(f"пауза: подтвердить можно не раньше {p.confirm_from.isoformat()}")
+        raise Conflict(f"Pause: you can confirm no earlier than {p.confirm_from.isoformat()}")
     if st == PaymentStatus.AWAITING_ANSWERS:
-        raise Conflict("сначала нужно ответить на вопросы")
+        raise Conflict("Please answer the questions first")
     if st == PaymentStatus.HOLD:
-        raise Conflict("платёж задержан до решения оператора")
+        raise Conflict("The payment is on hold pending a review by our team")
     if st not in (PaymentStatus.WARNED, PaymentStatus.READY_TO_CONFIRM):
-        raise Conflict(f"платёж уже завершён: {st.value}")
+        raise Conflict(f"The payment is already completed: {st.value}")
     return _record(_finish(p, FinalState.CONFIRMED, now, now), now, "confirmed", "client")
 
 
@@ -185,7 +185,7 @@ def cancel(p: StoppedPayment, now: datetime) -> StoppedPayment:
     if st == PaymentStatus.CANCELLED:
         return p
     if p.final is not None or st == PaymentStatus.EXPIRED:
-        raise Conflict(f"платёж уже завершён: {st.value}")
+        raise Conflict(f"The payment is already completed: {st.value}")
     return _record(_finish(p, FinalState.CANCELLED, now, now), now, "cancelled", "client")
 
 
@@ -227,7 +227,7 @@ def apply_operator(p: StoppedPayment, op: PaymentOp, policy: LifecyclePolicy, no
         return p
     p, _ = expire_if_due(p, now)
     if p.final is not None:
-        raise Conflict(f"платёж уже завершён: {p.final.value}")
+        raise Conflict(f"The payment is already completed: {p.final.value}")
     if op == PaymentOp.RELEASE:
         expires = p.expires_at if p.expires_at is not None else now + timedelta(hours=policy.confirm_window_hours)
         if p.action == PA.HOLD:

@@ -384,7 +384,7 @@ def test_control_cases(config: DecisionConfig, log: list[DecisionRecord]) -> Non
     res = D.check_control_case(new_iban, D.decide(new_iban.request, _case_snapshot(new_iban, retail), fraud(0.15),
                                                   None, config), config)
     assert res.passed and res.decision == PA.CHALLENGE and res.threshold == 0.12
-    assert "порог >= 0.1200" in res.detail
+    assert "threshold >= 0.1200" in res.detail
     # Ниже порога существенности RETAIL тот же случай упёрся бы в WARN
     small = retail.model_copy(update={"amount_eur": 999.0, "payee_mule_score": None, "payee_country_differs": False,
                                       "payee_institution_type": "BANK"})
@@ -536,7 +536,7 @@ def test_fit_reports_unreachable_budget_for_scores_at_one(tmp_path: Path, config
     assert retail.challenge_or_above_share > seg.budgets.challenge_or_above
     assert "challenge_or_above" in retail.unreachable_budgets
     assert "cooling_off_or_above" in retail.unreachable_budgets
-    assert any("retail_payment" in w and "challenge_or_above" in w and "недостижим" in w
+    assert any("retail_payment" in w and "challenge_or_above" in w and "unreachable" in w
                for w in cfg.fit_report.warnings)
     # в обычном случае предупреждений нет
     table2, scores2 = _history_table(tmp_path / "ok")
@@ -545,8 +545,8 @@ def test_fit_reports_unreachable_budget_for_scores_at_one(tmp_path: Path, config
     assert own and all(not s.unreachable_budgets for s in own)
     # предупреждения только о малых сегментах (sme_payment, пустой retail_enhanced): общие пороги и
     # превышение их бюджетов на общих порогах — не «недостижимо»
-    assert ok.fit_report.warnings and not any("недостижим" in w for w in ok.fit_report.warnings)
-    assert not any(w.startswith("сегмент retail_payment") for w in ok.fit_report.warnings)
+    assert ok.fit_report.warnings and not any("unreachable" in w for w in ok.fit_report.warnings)
+    assert not any(w.startswith("segment retail_payment") for w in ok.fit_report.warnings)
 
 
 def _no_reasons(p: float) -> Prediction:

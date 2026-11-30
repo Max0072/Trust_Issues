@@ -70,19 +70,19 @@ def test_core_routes_follow_naming_rules() -> None:
         if r.path in ("/healthz", "/readyz"):
             continue
         if not r.path.startswith("/v1/"):
-            bad.append(f"{r.path}: не под /v1/")
+            bad.append(f"{r.path}: not under /v1/")
             continue
         segs = r.path[len("/v1/"):].split("/")
         if segs[0] not in TOP_LEVEL:
-            bad.append(f"{r.path}: первый сегмент {segs[0]!r} не из утверждённого списка")
+            bad.append(f"{r.path}: first segment {segs[0]!r} is not in the approved list")
         elif segs[0] in CONTOUR_GROUPS:
             if len(segs) < 2 or segs[1] not in CONTOUR_GROUPS[segs[0]]:
-                bad.append(f"{r.path}: группа {segs[1:2]} не из списка контура {segs[0]}")
+                bad.append(f"{r.path}: group {segs[1:2]} is not in the list for contour {segs[0]}")
             elif not any(t.startswith(f"{segs[0]}-") for t in r.tags):
-                bad.append(f"{r.path}: тег OpenAPI {r.tags} без префикса контура {segs[0]}-")
+                bad.append(f"{r.path}: OpenAPI tag {r.tags} without contour prefix {segs[0]}-")
         for s in segs:
             if not (PARAM.match(s) or SEGMENT.match(s)):
-                bad.append(f"{r.path}: сегмент {s!r} (строчные слова через дефис)")
+                bad.append(f"{r.path}: segment {s!r} (lowercase words separated by hyphens)")
     assert not bad, "\n".join(bad)
 
 
@@ -114,7 +114,7 @@ def _first_match(method: str, path: str) -> APIRoute:
     for r in _routes():  # в порядке подключения: первый совпавший и обслужит запрос
         if r.matches(scope)[0] == Match.FULL:
             return r
-    raise AssertionError(f"нет маршрута для {method} {path}")
+    raise AssertionError(f"no route for {method} {path}")
 
 
 @pytest.mark.parametrize(("method", "path", "module"), [
@@ -132,7 +132,7 @@ def test_settings_catalog_does_not_shadow_routes(method: str, path: str, module:
     r = _first_match(method, path)
     assert r.endpoint.__module__ == module, f"{method} {path} → {r.endpoint.__module__}.{r.endpoint.__name__}"
     if path != "/v1/settings/budgets":
-        assert "{" not in r.path, f"{method} {path} перехвачен шаблоном {r.path}"
+        assert "{" not in r.path, f"{method} {path} captured by template {r.path}"
 
 
 def test_get_settings_mode_is_mode_route(client: TestClient) -> None:
@@ -144,7 +144,7 @@ def test_get_settings_decision_config_is_config_route(client: TestClient) -> Non
     r = client.get("/v1/settings/decision-config", headers=DATA)
     # без выпущенной модели — 404 маршрута конфигурации, а не «нет раздела» каталога
     assert r.status_code == 404 and "sections" not in r.json()
-    assert "конфигурации" in r.json()["message"]
+    assert "decision config" in r.json()["message"]
 
 
 def test_get_settings_retraining_policy_is_policy_route(client: TestClient) -> None:

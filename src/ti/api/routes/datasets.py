@@ -27,7 +27,7 @@ CONTOURS: dict[DatasetPurpose, str] = {
 }
 """Назначение загрузки задаёт адрес: контур обучения и контур работы — у каждого свои ``datasets``."""
 
-_CONTOUR_NAME = {DatasetPurpose.TRAINING: "обучения", DatasetPurpose.SERVING: "работы"}
+_CONTOUR_NAME = {DatasetPurpose.TRAINING: "training", DatasetPurpose.SERVING: "serving"}
 
 router = APIRouter()
 
@@ -43,7 +43,7 @@ def _in_contour(upload_id: str, svc: Any, purpose: DatasetPurpose) -> None:
     check_id(upload_id, UPLOAD_ID, "upload_id")
     d = paths.upload_dir(upload_id, svc.settings.data_root)
     if not d.is_dir() or datasets.upload_purpose(d) != purpose:
-        raise ApiError(404, "not_found", f"загрузки {upload_id} нет в контуре {_CONTOUR_NAME[purpose]}")
+        raise ApiError(404, "not_found", f"upload {upload_id} is not in the {_CONTOUR_NAME[purpose]} contour")
 
 
 def _contour_routes(purpose: DatasetPurpose) -> None:
@@ -102,7 +102,7 @@ async def _put_file(upload_id: str, entity: str, request: Request, svc: Any, for
     check_id(entity, ENTITY, "entity")
     limit = svc.settings.max_upload_bytes
     too_big = ApiError(413, "payload_too_large",
-                       f"файл больше {limit // (1024 * 1024)} МБ (TI_MAX_UPLOAD_MB); разбейте загрузку")
+                       f"file exceeds {limit // (1024 * 1024)} MB (TI_MAX_UPLOAD_MB); split the upload")
     declared = request.headers.get("content-length")
     if declared is not None and declared.isdigit() and int(declared) > limit:
         raise too_big
@@ -124,14 +124,14 @@ async def _put_file(upload_id: str, entity: str, request: Request, svc: Any, for
                     head = (head + chunk)[:4]
                 fh.write(chunk)
         if size == 0:
-            raise ApiError(400, "bad_request", "пустое тело: пришлите файл сущности (Parquet или CSV)")
+            raise ApiError(400, "bad_request", "empty body: send the entity file (Parquet or CSV)")
         fmt = format
         if fmt is None and entity not in ("control_cases", "control_cases.json"):
             ctype = request.headers.get("content-type", "")
             fmt = "csv" if "csv" in ctype else "parquet" if head == b"PAR1" else None
             if fmt is None:
                 raise ApiError(400, "bad_request",
-                               "формат не определён: ?format=csv|parquet или Content-Type: text/csv")
+                               "format not detected: use ?format=csv|parquet or Content-Type: text/csv")
         stored = await run_in_threadpool(pipeline.upload_put, upload_id, entity, tmp, svc.settings, fmt=fmt)
     finally:
         tmp.unlink(missing_ok=True)

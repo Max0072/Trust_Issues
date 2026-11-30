@@ -48,7 +48,7 @@ def test_packages_do_not_import_each_other() -> None:
         pkg = _package(f)
         for m in _imports(f):
             if m == "<relative>":
-                bad.append(f"{f.relative_to(SRC)}: относительный импорт")
+                bad.append(f"{f.relative_to(SRC)}: relative import")
                 continue
             if not (m == "guard" or m.startswith("guard.")):
                 continue
@@ -68,5 +68,5 @@ def test_assembly_only_in_api() -> None:
         targets = {m.split(".")[1] for m in _imports(f) if m.startswith("guard.") and len(m.split(".")) > 1}
         targets -= {"contracts", pkg}
         if targets:
-            assert pkg == "api", f"{f.relative_to(SRC)} импортирует {targets}"
+            assert pkg == "api", f"{f.relative_to(SRC)} imports {targets}"
     assert (SRC / "api").is_dir()

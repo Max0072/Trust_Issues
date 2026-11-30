@@ -119,7 +119,7 @@ class Settings:
         try:
             max_mb = float(os.environ.get(MAX_UPLOAD_MB_ENV, "") or DEFAULT_MAX_UPLOAD_MB)
         except ValueError:
-            raise RuntimeError(f"{MAX_UPLOAD_MB_ENV}: ожидалось число мегабайт") from None
+            raise RuntimeError(f"{MAX_UPLOAD_MB_ENV}: expected a number of megabytes") from None
         return cls(
             data_root=paths.data_dir(),
             iban_hash_key=key.encode(),
@@ -132,8 +132,8 @@ class Settings:
         """Проверка перед стартом сервиса: без ключа HMAC псевдонимизации IBAN нет."""
         if not self.iban_hash_key and not self.allow_empty_iban_key:
             raise RuntimeError(
-                f"не задан {paths.IBAN_KEY_ENV}: без ключа хеш IBAN может пересчитать любой. "
-                f"Для разработки с пустым ключом задайте {ALLOW_EMPTY_IBAN_KEY_ENV}=1"
+                f"{paths.IBAN_KEY_ENV} not set: without a key anyone can recompute the IBAN hash. "
+                f"For development with an empty key set {ALLOW_EMPTY_IBAN_KEY_ENV}=1"
             )
 
     @property
@@ -155,7 +155,7 @@ def storage(s: Settings) -> Storage:
         st = _STORAGES.get(key)
         if st is None:
             st = _STORAGES[key] = _with_audit(storage_pkg.open_storage(s.data_root, s.database_url), key)
-            log.info("хранилище: %s", st.kind)
+            log.info("storage: %s", st.kind)
         return st
 
 
@@ -189,9 +189,9 @@ def _emit(audit_log_: audit_pkg.AuditLog, action: str, *, actor: str | None = No
                                  detail=detail)
     except audit_pkg.AuditUnavailable as exc:
         if strict:
-            log.error("аудит: %s не записано, действие отклонено: %s", action, exc)
+            log.error("audit: %s not written, action rejected: %s", action, exc)
             raise
-        log.error("аудит: %s %s не записано (действие выполнено): %s", action, subject or "", exc)
+        log.error("audit: %s %s not written (action performed): %s", action, subject or "", exc)
         return None
 
 
@@ -284,7 +284,7 @@ def upload_create(s: Settings, purpose: DatasetPurpose | str = DatasetPurpose.TR
 def _existing_upload(upload_id: str, s: Settings) -> Path:
     d = paths.upload_dir(upload_id, s.data_root)
     if not d.is_dir():
-        raise FileNotFoundError(f"загрузки {upload_id} нет")
+        raise FileNotFoundError(f"upload {upload_id} not found")
     return d
 
 
@@ -333,7 +333,7 @@ def current_dataset_id(s: Settings) -> str | None:
     try:
         m = datasets.current_dataset(root, iban_hash_key=s.iban_hash_key)
     except Exception as exc:  # noqa: BLE001 - деградация: берём последнюю версию
-        log.warning("актуальный датасет не собран (%s: %s); беру последнюю версию", type(exc).__name__, exc)
+        log.warning("current dataset not built (%s: %s); using the latest version", type(exc).__name__, exc)
         bases = datasets.base_datasets(root, [DatasetPurpose.TRAINING])
         m = bases[-1] if bases else None
     return m.dataset_id if m is not None else None
@@ -369,7 +369,7 @@ def serving_dataset_id(s: Settings) -> str | None:
                                      events_store_dir=paths.events_dir(s.data_root), iban_hash_key=s.iban_hash_key,
                                      purposes=(DatasetPurpose.SERVING,), replacing_sources=REPLACING_SERVING_SOURCES)
     except Exception as exc:  # noqa: BLE001 - деградация: последняя SERVING-версия
-        log.warning("история решений не собрана (%s: %s); беру последнюю SERVING-версию %s",
+        log.warning("decision history not built (%s: %s); using the latest SERVING version %s",
                     type(exc).__name__, exc, ids[-1])
         return ids[-1]
     return m.dataset_id if m is not None else None
@@ -408,11 +408,11 @@ def new_training_run(dataset_id: str, s: Settings, *, trigger: str | None = None
     реплика) взял тот же номер, берётся следующий — чужой запуск не затирается. ``trigger`` — кто
     запустил (``monitoring`` — автозапуск по политике), пишется в аудит."""
     if not (paths.dataset_dir(dataset_id, s.data_root) / "manifest.json").exists():
-        raise FileNotFoundError(f"версии датасета {dataset_id} нет")
+        raise FileNotFoundError(f"dataset version {dataset_id} not found")
     purpose = read_dataset_manifest(paths.dataset_dir(dataset_id, s.data_root)).purpose
     if purpose != DatasetPurpose.TRAINING:
-        raise ValueError(f"{dataset_id}: назначение {purpose.value} — только история для решений, обучаться на нём "
-                         "нельзя; возьмите TRAINING-версию или не указывайте dataset_id (актуальный обучающий датасет)")
+        raise ValueError(f"{dataset_id}: purpose {purpose.value} is decision history only, cannot train on it; "
+                         "use a TRAINING version or omit dataset_id (current training dataset)")
     runs = storage(s).training_runs
     detail: dict[str, Any] = {"dataset_id": dataset_id}
     if trigger:
@@ -435,7 +435,7 @@ def new_training_run(dataset_id: str, s: Settings, *, trigger: str | None = None
             except StorageConflict:  # номер занял другой процесс между проверкой и записью
                 continue
             return run
-    raise StorageConflict("не удалось занять номер запуска обучения: идут параллельные запуски")
+    raise StorageConflict("could not reserve a training run number: concurrent runs in progress")
 
 
 def read_training_run(run_id: str, s: Settings) -> TrainingRun:
@@ -459,10 +459,10 @@ def sweep_training_runs(s: Settings) -> list[str]:
     try:
         fixed = progress_pkg.sweep_interrupted_runs(storage(s).training_runs)
     except Exception:  # noqa: BLE001
-        log.exception("запуски обучения не проверены на оборванные")
+        log.exception("training runs not checked for interrupted ones")
         return []
     if fixed:
-        log.warning("оборванные запуски обучения отмечены FAILED: %s", ", ".join(fixed))
+        log.warning("interrupted training runs marked FAILED: %s", ", ".join(fixed))
     return fixed
 
 
@@ -471,8 +471,8 @@ def _report_warnings(version: str, s: Settings) -> list[str]:
     out = [f"{version}: {n}" for n in rep.notes]
     for c in rep.checks:
         if not c.passed:
-            kind = "блокирующая проверка" if c.blocking else "проверка"
-            out.append(f"{version}: {kind} {c.check_id} не пройдена (value={c.value}, порог={c.threshold})")
+            kind = "blocking check" if c.blocking else "check"
+            out.append(f"{version}: {kind} {c.check_id} failed (value={c.value}, threshold={c.threshold})")
     return out
 
 
@@ -505,7 +505,7 @@ def run_training(
         ds_report = read_dataset_manifest(ds_dir).report
         n_ds_warn = sum(len(e.warnings) for e in ds_report.entities.values())
         if n_ds_warn:
-            run.warnings.append(f"{dataset_id}: {n_ds_warn} предупреждений проверки данных (см. manifest.json)")
+            run.warnings.append(f"{dataset_id}: {n_ds_warn} data check warnings (see manifest.json)")
         ft_root = paths.feature_tables_root(root)
 
         with step(TrainingStep.ACCOUNT_FEATURES):
@@ -567,7 +567,7 @@ def run_training(
             cfg = run_fit_thresholds(mv.fraud, s, models=mv)
         run.decision_config_version = cfg.version
         if cfg.fit_report is not None:
-            run.warnings += [f"черновик порогов {cfg.version}: {w}" for w in cfg.fit_report.warnings]
+            run.warnings += [f"threshold draft {cfg.version}: {w}" for w in cfg.fit_report.warnings]
 
         with step(TrainingStep.CONTROL_CASES):
             skipped_cases: list[str] = []
@@ -582,17 +582,17 @@ def run_training(
                 write_training_report(pkg, rep)
                 run.warnings += _report_warnings(v, s)
         if not results and not skipped_cases:
-            run.warnings.append(f"{dataset_id}: нет control_cases.json — контрольные случаи не проверялись")
+            run.warnings.append(f"{dataset_id}: no control_cases.json, control cases not checked")
         for r in results:
             if not r.passed:
-                run.warnings.append(f"контрольный случай {r.case_id} не пройден: {r.detail}")
+                run.warnings.append(f"control case {r.case_id} failed: {r.detail}")
         run.control_cases_passed = all(r.passed for r in results) if results else None
         run.status = TrainingRunStatus.SUCCEEDED
     except Exception as exc:  # noqa: BLE001 - запуск фиксирует любую ошибку в статусе
         run.status = TrainingRunStatus.FAILED
         run.error = progress_pkg.short_error(exc)
         if isinstance(exc, training.TrainingDataError):
-            run.warnings.append("недостаточно размеченных данных для обучения: " + str(exc))
+            run.warnings.append("not enough labeled data for training: " + str(exc))
         raise
     finally:
         run.finished_at = _now()
@@ -614,7 +614,7 @@ def run_fit_thresholds(fraud_version: str, s: Settings, *, models: ModelVersions
     if models is None:
         entry = registry.get_entry(_reg(s), fraud_version)
         if entry.training_run_id is None:
-            raise ContractMismatch(f"{fraud_version}: нет training_run_id, не найти версии моделей запуска")
+            raise ContractMismatch(f"{fraud_version}: no training_run_id, cannot find the run's model versions")
         models = registry.release_versions(_reg(s), entry.training_run_id)
     table_dir, scores = _fraud_scores(models.fraud, s)
 
@@ -677,7 +677,7 @@ def run_control_cases(dataset_id: str, mv: ModelVersions, cfg: DecisionConfig, s
         try:
             _check_fingerprint(history, s)
         except ContractMismatch as exc:
-            log.warning("контрольные случаи: история %s не подходит (%s) — считаю её пустой", history, exc)
+            log.warning("control cases: history %s unusable (%s); treating it as empty", history, exc)
             history = None
     known = history_customers(history, s)
     out: list[ControlCaseResult] = []
@@ -685,8 +685,8 @@ def run_control_cases(dataset_id: str, mv: ModelVersions, cfg: DecisionConfig, s
         todo = [c for c in cases.cases if c.request.customer_id in known]
         for c in cases.cases:
             if c.request.customer_id not in known:
-                msg = (f"контрольный случай {c.case_id} пропущен: клиента {c.request.customer_id} нет в истории "
-                       f"движка ({history or 'SERVING-версий нет'}); загрузите его данные с purpose=SERVING")
+                msg = (f"control case {c.case_id} skipped: customer {c.request.customer_id} not in engine history "
+                       f"({history or 'no SERVING versions'}); upload their data with purpose=SERVING")
                 log.warning("%s", msg)
                 if skipped is not None:
                     skipped.append(msg)
@@ -727,8 +727,8 @@ def refresh_release_draft(version: str, s: Settings) -> DecisionConfig | None:
         rep.control_cases = results
         rep.decision_config_version = cfg.version
         write_training_report(pkg, rep)
-    log.warning("черновик порогов %s построен от %s, действуют %s: новый черновик %s, контрольные случаи "
-                "пересчитаны (%d из %d проходят)", draft.version, draft.based_on, active.version, cfg.version,
+    log.warning("threshold draft %s built from %s, active is %s: new draft %s, control cases "
+                "re-evaluated (%d of %d pass)", draft.version, draft.based_on, active.version, cfg.version,
                 sum(r.passed for r in results), len(results))
     return cfg
 
@@ -744,7 +744,7 @@ def run_approve(version: str, s: Settings, *, actor: str, force: bool = False, r
     report = read_training_report(paths.model_package_dir(version, s.data_root))
     entry = registry.approve(_reg(s), version, report, actor=actor, force=force, reason=reason)
     if entry.forced_approval:
-        log.warning("%s одобрена с force (%s): %s", version, actor, ", ".join(entry.forced_approval))
+        log.warning("%s approved with force (%s): %s", version, actor, ", ".join(entry.forced_approval))
     return entry
 
 
@@ -768,9 +768,9 @@ def _full_mode_check(s: Settings, memory: "DecisionMemory | None", out: list["De
         try:
             engine = DecisionEngine.from_release(s, rel, memory=memory)
         except Exception as exc:  # noqa: BLE001 - любая причина отменяет выпуск
-            what = (f"{format_release(rel)}" if rel.models is not None else "выпуск")
+            what = (f"{format_release(rel)}" if rel.models is not None else "release")
             raise ReleaseNotLoadable(
-                f"{what} не загружается ({type(exc).__name__}: {exc}); реестр не изменён"
+                f"{what} does not load ({type(exc).__name__}: {exc}); registry unchanged"
             ) from exc
         out.append(engine)
 
@@ -810,7 +810,7 @@ class ConfigVersionConflict(StorageConflict):
     """Активная конфигурация уже не та, от которой считалась правка (HTTP 409 ``version_conflict``)."""
 
     def __init__(self, expected: str | None, active: str | None) -> None:
-        super().__init__(f"правка считалась от {expected}, активна {active}")
+        super().__init__(f"edit was based on {expected}, active is {active}")
         self.expected, self.active = expected, active
 
 
@@ -830,7 +830,7 @@ def run_put_decision_config(
     """
     rel = registry.active_release(_reg(s))
     if rel.models is None:
-        raise registry.RegistryError("нет CHAMPION всех трёх моделей: конфигурацию не к чему привязать")
+        raise registry.RegistryError("no CHAMPION for all three models: nothing to bind the configuration to")
     check_config_models(cfg, rel.models)
     if base_version is not None and rel.decision_config_version != base_version:
         raise ConfigVersionConflict(base_version, rel.decision_config_version)
@@ -853,10 +853,10 @@ def run_simulate(config: DecisionConfig | None, s: Settings) -> ThresholdFitRepo
     """POST /v1/settings/decision-config/simulate: конфигурация (по умолчанию активная) на истории модели fraud."""
     rel = registry.active_release(_reg(s))
     if rel.models is None:
-        raise registry.RegistryError("нет CHAMPION: симулировать не на чем")
+        raise registry.RegistryError("no CHAMPION: nothing to simulate on")
     cfg = config or active_decision_config(s)
     if cfg is None:
-        raise registry.RegistryError("нет активной конфигурации решений")
+        raise registry.RegistryError("no active decision configuration")
     check_config_models(cfg, rel.models)
     table_dir, scores = _fraud_scores(rel.models.fraud, s)
     return decision.simulate(table_dir, scores, cfg)
@@ -885,7 +885,7 @@ def _compute_mule_scores(
             try:
                 on_scored(scored_dir)
             except Exception:  # noqa: BLE001 - алерты не мешают оценкам и решениям
-                log.exception("алерты по дропам не построены")
+                log.exception("mule alerts not built")
         return dict(mule.latest_scores(scored_dir))
 
 
@@ -940,7 +940,7 @@ def run_mule_alerts(
             path.parent.mkdir(parents=True, exist_ok=True)
             mule.append_alerts(path, new)
     if new:
-        log.info("алерты по дропам: %d новых", len(new))
+        log.info("mule alerts: %d new", len(new))
     return new
 
 
@@ -988,7 +988,7 @@ def _check_fingerprint(dataset_id: str, s: Settings) -> None:
     if read_dataset_manifest(paths.dataset_dir(dataset_id, s.data_root)).iban_key_fingerprint != iban_key_fingerprint(
         s.iban_hash_key
     ):
-        raise ContractMismatch(f"{dataset_id}: IBAN захеширован другим ключом ({paths.IBAN_KEY_ENV})")
+        raise ContractMismatch(f"{dataset_id}: IBAN hashed with a different key ({paths.IBAN_KEY_ENV})")
 
 
 class NotReady(Exception):
@@ -997,9 +997,9 @@ class NotReady(Exception):
     в журнал решений. ``reason`` — короткая причина без подробностей (её видно и без ключа),
     ``detail`` — текст ошибки (только с ключом)."""
 
-    NO_RELEASE = "нет выпущенных моделей (CHAMPION)"
-    LOAD_FAILED = "выпущенные модели не загрузились"
-    MODEL_FAILED = "модель не ответила на этом запросе"
+    NO_RELEASE = "no released models (CHAMPION)"
+    LOAD_FAILED = "released models failed to load"
+    MODEL_FAILED = "model did not respond on this request"
 
     def __init__(self, reason: str, detail: str | None = None) -> None:
         super().__init__(f"{reason}: {detail}" if detail else reason)
@@ -1106,7 +1106,7 @@ class DecisionEngine:
         for r in runners.values():
             if r.feature_set_version != store.feature_set_version:
                 raise ContractMismatch(
-                    f"{r.version}: feature_set_version {r.feature_set_version} ≠ онлайн {store.feature_set_version}"
+                    f"{r.version}: feature_set_version {r.feature_set_version} ≠ online {store.feature_set_version}"
                 )
         self.store = store
         self.runners = runners
@@ -1193,20 +1193,20 @@ class DecisionEngine:
         """Движок выпуска ``rel`` (не читает реестр: так promote проверяет выпуск
         до записи). Не собирается → исключение."""
         if rel.models is None or rel.decision_config_version is None:
-            raise RuntimeError("нет выпущенной модели: выполните `ti bootstrap <каталог>` или approve/promote")
+            raise RuntimeError("no released model: run `ti bootstrap <directory>` or approve/promote")
         root = s.data_root
         cfg = storage(s).decision_configs.get(rel.decision_config_version)
         check_config_models(cfg, rel.models)
         serving = serving_dataset_ids(s)
         dataset_id = serving_dataset_id(s)  # история: только SERVING; None — пустая
         if dataset_id is None:
-            log.warning("история движка пуста: SERVING-версий нет — решения как для клиентов без истории "
-                        "(загрузите данные клиентов: POST /v1/serving/datasets)")
+            log.warning("engine history is empty: no SERVING versions; decisions as for customers without history "
+                        "(upload customer data: POST /v1/serving/datasets)")
         else:
             try:
                 _check_fingerprint(dataset_id, s)
             except ContractMismatch as exc:
-                log.error("история движка %s не подходит (%s): работаю с пустой историей", dataset_id, exc)
+                log.error("engine history %s unusable (%s): working with empty history", dataset_id, exc)
                 dataset_id = None
         engine = cls.build(s, models_versions=rel.models, config=cfg, dataset_id=dataset_id, memory=memory)
         engine.serving_key = tuple(serving)
@@ -1223,11 +1223,11 @@ class DecisionEngine:
         t0 = time.perf_counter()
         rel = registry.active_release(_reg(s))
         if rel.models is None or rel.decision_config_version is None:
-            raise NotReady(NotReady.NO_RELEASE, "выполните `ti bootstrap <каталог>` или approve/promote")
+            raise NotReady(NotReady.NO_RELEASE, "run `ti bootstrap <directory>` or approve/promote")
         try:
             engine = cls.from_registry(s, memory=memory)
         except Exception as exc:  # noqa: BLE001 - любая причина: решения не принимаются
-            log.exception("выпуск %s не загрузился: решения не принимаются", format_release(rel))
+            log.exception("release %s failed to load: decisions not accepted", format_release(rel))
             raise NotReady(NotReady.LOAD_FAILED, f"{format_release(rel)}: {type(exc).__name__}: {exc}") from exc
         if not log_decisions:  # без журнала — и без алертов по дропам
             engine.journal = None
@@ -1237,7 +1237,7 @@ class DecisionEngine:
         engine.service_mode = lambda: mode
         engine.watchlist = watchlist_pkg.WatchlistCache(  # Service подставляет общий
             storage(s).watchlist, alias=audit_pkg.Pseudonymizer(s.iban_hash_key)).index
-        log.info("выпуск загружен: %s @ %s", engine.status.models, engine.status.decision_config_version)
+        log.info("release loaded: %s @ %s", engine.status.models, engine.status.decision_config_version)
         return engine
 
     # ------------------------------------------------------------------ оценки модели 3
@@ -1271,7 +1271,7 @@ class DecisionEngine:
             scores = (_compute_mule_scores(dataset_dir, runner, grid, hook) if hook is not None
                       else _compute_mule_scores(dataset_dir, runner, grid))
         except Exception:  # noqa: BLE001 - решения продолжаются на прежних оценках
-            log.exception("пересчёт оценок модели 3 на %s не удался", grid.isoformat())
+            log.exception("recomputing model 3 scores at %s failed", grid.isoformat())
             with self._mule_lock:
                 self._mule_failed = (grid, self.clock())
             return
@@ -1284,7 +1284,7 @@ class DecisionEngine:
             self._mule_grid = max(self._mule_grid, grid) if self._mule_grid is not None else grid
             self.status.mule_scores_as_of = self._mule_grid
             self._mule_failed = None
-        log.info("оценки модели 3 пересчитаны на %s: %d счетов за %.1f с", grid.isoformat(), len(scores),
+        log.info("model 3 scores recomputed at %s: %d accounts in %.1f s", grid.isoformat(), len(scores),
                  time.perf_counter() - t0)
 
     def wait_mule_refresh(self, timeout: float | None = None) -> None:
@@ -1307,7 +1307,7 @@ class DecisionEngine:
         with self.memory.lock, self._lock:
             prev = self.memory.by_payment(request.payment_id)
             if prev is not None:
-                log.info("повтор платежа %s: прежнее решение %s", request.payment_id, prev.decision_id)
+                log.info("repeat payment %s: previous decision %s", request.payment_id, prev.decision_id)
                 return prev
             snap = self.store.snapshot(request)
             snap = self._with_watchlist(snap, request)
@@ -1317,7 +1317,7 @@ class DecisionEngine:
                     fraud = self.runners[ModelName.FRAUD].predict(snap.features)
                     scam = self.runners[ModelName.SCAM_TYPE].predict(snap.features)
                 except Exception as exc:  # noqa: BLE001 - не тихий ALLOW: решение не принято, журнал не пишется
-                    log.exception("модель не ответила на платёж %s", request.payment_id)
+                    log.exception("model did not respond on payment %s", request.payment_id)
                     raise NotReady(NotReady.MODEL_FAILED, f"{type(exc).__name__}: {exc}") from exc
             record = decision.decide(request, snap, fraud, scam, self.config)
             final = record.decision.mode
@@ -1342,7 +1342,7 @@ class DecisionEngine:
         try:
             index = self.watchlist()
         except Exception:  # noqa: BLE001 - хранилище недоступно: остаются метки MULE онлайн-хранилища
-            log.exception("watchlist не прочитан; решение без записей watchlist")
+            log.exception("watchlist not read; decision without watchlist entries")
             return snap
         return apply_watchlist(snap, request, index, self.iban_hash_key)
 
@@ -1354,7 +1354,7 @@ class DecisionEngine:
         with self.memory.lock, self._lock:
             rec = self.memory.get(decision_id)
             if rec is None:
-                raise FileNotFoundError(f"решения {decision_id} нет ни в памяти процесса, ни в журнале решений")
+                raise FileNotFoundError(f"decision {decision_id} not found in process memory or in the decision journal")
             new = redact_decision_record(decision.apply_challenge_answers(rec, answers, self.config), self.iban_hash_key)
             new.decision = with_mode(new.decision, rec.decision.mode)  # режим — тот, в котором принято решение
             if self.journal is not None:
@@ -1402,18 +1402,18 @@ def record_outcome(
     with memory.lock:
         rec = memory.by_payment(payment_id)
         if rec is None:
-            raise FileNotFoundError(f"решения по платежу {payment_id} нет ни в памяти процесса, ни в журнале")
+            raise FileNotFoundError(f"no decision for payment {payment_id} in process memory or in the journal")
         request = redact_payment_request(rec.request, iban_hash_key)
         requested_at = to_aware(request.requested_at)
         occurred_at = to_aware(occurred_at)
         if occurred_at < requested_at:
-            raise ValueError(f"occurred_at {occurred_at.isoformat()} раньше requested_at {requested_at.isoformat()}")
+            raise ValueError(f"occurred_at {occurred_at.isoformat()} is earlier than requested_at {requested_at.isoformat()}")
         action = PaymentAction(rec.decision.decision)
         stopped = PaymentAction(rec.decision.applied_action) not in features.RECORD_IMMEDIATELY
         prev = outcomes.get(payment_id)
         if prev is not None:
             if prev != stored_outcome.value:
-                raise OutcomeConflict(f"для платежа {payment_id} уже записан исход {prev}")
+                raise OutcomeConflict(f"outcome {prev} already recorded for payment {payment_id}")
             return OutcomeResult(payment_id=payment_id, decision_id=rec.decision_id, decision=action,
                                  outcome=outcome, occurred_at=occurred_at, history="unchanged", repeated=True)
         known_at = occurred_at if stopped else requested_at
@@ -1423,14 +1423,14 @@ def record_outcome(
         outcomes.remember(payment_id, stored_outcome.value)
         history: Literal["added", "removed", "unchanged"] = "unchanged"
         if store is None:
-            log.warning("исход %s платежа %s: модели не загружены, записан только в события", outcome, payment_id)
+            log.warning("outcome %s of payment %s: models not loaded, recorded in events only", outcome, payment_id)
         elif outcome == "EXECUTED":
             history = "added" if store.confirm_execution(payment_id, executed_at=known_at, request=request) \
                 else "unchanged"
         else:  # остановленный платёж в истории не был — снимается только ожидание
             removed = store.cancel_payment(payment_id)
             history = "removed" if removed and not stopped else "unchanged"
-        log.info("исход %s платежа %s (решение %s): история %s", outcome, payment_id, action.value, history)
+        log.info("outcome %s of payment %s (decision %s): history %s", outcome, payment_id, action.value, history)
         return OutcomeResult(payment_id=payment_id, decision_id=rec.decision_id, decision=action, outcome=outcome,
                              occurred_at=occurred_at, history=history, repeated=False)
 
@@ -1544,7 +1544,7 @@ def payment_event_rows(
     t = to_aware(req.requested_at)
     if amount_eur is None:
         if req.currency.upper() != "EUR":
-            raise ValueError(f"{req.payment_id}: нет суммы в EUR для валюты {req.currency}")
+            raise ValueError(f"{req.payment_id}: no EUR amount for currency {req.currency}")
         amount_eur = float(req.amount)
     sess = req.session
     session_row = {
@@ -1593,17 +1593,17 @@ def _initial_mode(s: Settings, ready: bool) -> ServiceModeState:
     rel = registry.active_release(_reg(s))
     if rel.models is not None and ready:
         return ServiceModeState(mode=DecisionMode.LIVE, changed_at=_now(), changed_by="system",
-                                reason="существующая установка с выпуском: прежнее поведение (LIVE)")
+                                reason="existing installation with a release: previous behavior (LIVE)")
     if rel.models is not None:
         return ServiceModeState(mode=DecisionMode.SHADOW, changed_at=_now(), changed_by="system",
-                                reason="выпуск есть, но модели не загрузились: SHADOW до проверки")
+                                reason="release exists but models failed to load: SHADOW until checked")
     return ServiceModeState(mode=DecisionMode.SHADOW, changed_at=_now(), changed_by="system",
-                            reason="новая установка")
+                            reason="new installation")
 
 
-SHADOW_MODE_NOTICE = ("Режим SHADOW: решения считаются и пишутся в журнал, но applied_action всегда ALLOW — "
-                      "сервис ничего не останавливает. Включить применение решений: PUT /v1/settings/mode "
-                      "{\"mode\": \"LIVE\"} (ключ администратора).")
+SHADOW_MODE_NOTICE = ("SHADOW mode: decisions are computed and written to the journal, but applied_action is always ALLOW; "
+                      "the service stops nothing. To apply decisions: PUT /v1/settings/mode "
+                      "{\"mode\": \"LIVE\"} (admin key).")
 
 
 def mode_notice(mode: DecisionMode | ServiceModeState) -> str | None:
@@ -1622,7 +1622,7 @@ def current_service_mode(s: Settings, *, persist: bool = False, ready: bool = Tr
     mode = _initial_mode(s, ready)
     if persist:
         st.set(SERVICE_MODE_KEY, mode.model_dump(mode="json"))
-        log.info("режим сервиса: %s (%s)", mode.mode.value, mode.reason)
+        log.info("service mode: %s (%s)", mode.mode.value, mode.reason)
     return mode
 
 
@@ -1630,9 +1630,9 @@ def live_blockers(s: Settings, not_ready: "NotReady | None" = None) -> list[str]
     """Почему нельзя в LIVE (пусто — можно). ``not_ready`` — почему модели процесса не загружены."""
     out: list[str] = []
     if registry.active_release(_reg(s)).models is None:
-        out.append("нет выпущенных моделей (CHAMPION): выполните approve/promote или `ti bootstrap`")
+        out.append("no released models (CHAMPION): run approve/promote or `ti bootstrap`")
     elif not_ready is not None:
-        out.append(f"модели не загружены: {not_ready}")
+        out.append(f"models not loaded: {not_ready}")
     return out
 
 
@@ -1650,7 +1650,7 @@ def set_service_mode(
     audit_event(s, "mode", actor=actor, subject=mode.value, detail={"from": before.value, "to": mode.value,
                                                                      "reason": new.reason})
     storage(s).state.set(SERVICE_MODE_KEY, new.model_dump(mode="json"))
-    log.info("режим сервиса → %s (%s)%s", mode.value, new.changed_by, f": {new.reason}" if new.reason else "")
+    log.info("service mode → %s (%s)%s", mode.value, new.changed_by, f": {new.reason}" if new.reason else "")
     return new
 
 
@@ -1681,11 +1681,11 @@ def record_readiness(s: Settings, not_ready: "NotReady | None") -> dict[str, Any
                     detail={"ready": cur["ready"], "reason": cur["reason"], "mode": mode,
                             "live_without_models": mode == DecisionMode.LIVE.value and not_ready is not None})
     if not_ready is not None and mode == DecisionMode.LIVE.value:
-        log.error("сервис в LIVE, но модели не загружены (%s): решения отвечают 503", not_ready)
+        log.error("service in LIVE but models not loaded (%s): decisions return 503", not_ready)
     try:
         st.set(READINESS_KEY, cur)
     except Exception:  # noqa: BLE001 - след готовности не мешает старту
-        log.exception("готовность не записана в состояние сервиса")
+        log.exception("readiness not written to service state")
     return cur
 
 
@@ -1793,19 +1793,19 @@ def run_bootstrap(
     res.reused = [d for d in new_ids if d in before]
     others = sorted(before - set(new_ids))
     if res.reused:
-        res.notes.append(f"Каталог уже загружен: {', '.join(res.reused)} — то же содержимое, новые версии не "
-                         "созданы (вторая копия истории не нужна).")
+        res.notes.append(f"Directory already uploaded: {', '.join(res.reused)}; same content, no new versions "
+                         "created (no second copy of the history needed).")
     if others and len(res.reused) < len(new_ids):
-        res.notes.append(f"В TI_DATA_DIR уже были другие версии ({', '.join(others)}): новые объединяются с ними "
-                         "(обучение — на новой TRAINING-версии, история движка — на всех SERVING). Для отдельной "
-                         "установки используйте новый TI_DATA_DIR.")
+        res.notes.append(f"TI_DATA_DIR already had other versions ({', '.join(others)}): the new ones are merged with them "
+                         "(training uses the new TRAINING version, engine history uses all SERVING ones). For a separate "
+                         "installation use a new TI_DATA_DIR.")
     if len(res.reused) == len(new_ids) and _release_trained_on(s, res.dataset_id):
         res.already_bootstrapped = True
         res.promoted = True
         res.release = registry.active_release(_reg(s))
         res.service_mode = current_service_mode(s).mode
-        res.notes.append("Действующий выпуск уже обучен на этих данных: bootstrap ничего не делал. "
-                         "Переобучить — POST /v1/training/runs или `ti train --dataset <id>`.")
+        res.notes.append("The active release is already trained on this data: bootstrap did nothing. "
+                         "To retrain: POST /v1/training/runs or `ti train --dataset <id>`.")
         t["total"] = round(time.perf_counter() - t_all, 3)
         return res
 
@@ -1820,9 +1820,9 @@ def run_bootstrap(
     if any(failures.values()) and not force:
         res.approvals = [ApprovalResult(version=run.models[n], approved=False, blocking_failures=failures[n]) for n in order]
         res.stopped = (
-            "approve запрещён: блокирующие провалы — "
+            "approve refused: blocking failures: "
             + "; ".join(f"{run.models[n]}: {', '.join(f)}" for n, f in failures.items() if f)
-            + ". Повторите с --force, чтобы одобрить вопреки им (будет записано в реестр)."
+            + ". Retry with --force to approve despite them (recorded in the registry)."
         )
         t["total"] = round(time.perf_counter() - t_all, 3)
         return res
@@ -2455,8 +2455,8 @@ def run_erase(
             pending_all = dict(st.get(ERASE_PENDING_KEY) or {})
             if pending_all.pop(report.subject, None) is not None:
                 st.set(ERASE_PENDING_KEY, pending_all)
-            log.info("удаление субъекта %s (%s%s): %s", report.subject, report.erasure_id,
-                     ", продолжение" if report.resumed else "",
+            log.info("subject erasure %s (%s%s): %s", report.subject, report.erasure_id,
+                     ", resumed" if report.resumed else "",
                      {o.owner: o.rows_deleted + o.records_pseudonymized + o.values_pseudonymized for o in report.owners})
     return report
 

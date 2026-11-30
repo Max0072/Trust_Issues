@@ -41,7 +41,7 @@ def _configs(s: Settings) -> list[str]:
     return sorted(p.name for p in paths.decision_config_path("dc-0001", s.data_root).parent.glob("*.json"))
 
 
-def _patch(c: TestClient, changes: list[dict], *, comment: str = "тест", dry: bool = False, headers=ADMIN):
+def _patch(c: TestClient, changes: list[dict], *, comment: str = "test", dry: bool = False, headers=ADMIN):
     return c.patch("/v1/settings/decision-config" + ("?dry_run=true" if dry else ""),
                    json={"comment": comment, "changes": changes}, headers=headers)
 
@@ -87,7 +87,7 @@ def test_catalog_and_help_english_only(client: TestClient) -> None:
         r = client.get(route, headers=READ)
         assert r.status_code == 200
         found = CYRILLIC.findall(json.dumps(_texts_only(r.json()), ensure_ascii=False))
-        assert not found, f"{route}: кириллица в ответе: {''.join(found)[:80]}"
+        assert not found, f"{route}: Cyrillic in response: {''.join(found)[:80]}"
 
 
 def test_catalog_without_release(tmp_path: Path) -> None:
@@ -104,7 +104,7 @@ def test_catalog_without_release(tmp_path: Path) -> None:
 
 def test_patch_one_field_new_version(client: TestClient, released: Settings) -> None:
     old = client.get("/v1/settings/decision-config", headers=READ).json()
-    r = _patch(client, [{"path": MAT, "value": 1500}], comment="меньше трения на мелких суммах")
+    r = _patch(client, [{"path": MAT, "value": 1500}], comment="less friction on small amounts")
     assert r.status_code == 200, r.text
     body = r.json()
     assert body["version"] == "dc-0002" and body["changes"] == [{"path": MAT, "before": 1000.0, "after": 1500.0}]
@@ -119,7 +119,7 @@ def test_patch_one_field_new_version(client: TestClient, released: Settings) -> 
     hist = client.get("/v1/settings/decision-config/versions", headers=READ).json()
     top = hist["items"][0]
     assert hist["active"] == "dc-0002"
-    assert top["comment"] == "меньше трения на мелких суммах" and top["key"] == "admin" and top["source"] == "patch"
+    assert top["comment"] == "less friction on small amounts" and top["key"] == "admin" and top["source"] == "patch"
     assert top["changes"] == body["changes"] and top["manual_thresholds"] is False
 
 
@@ -177,19 +177,19 @@ def test_rollback_restores_previous_behaviour(client: TestClient) -> None:
     r = _patch(client, [{"path": "segments[*].materiality_min_amount_eur", "value": 0},
                         {"path": "segments[*].thresholds",
                          "value": [{"min": hold_min, "action": "HOLD"}, {"min": 0, "action": "ALLOW"}]}],
-               comment="строже")
+               comment="stricter")
     assert r.status_code == 200, r.text
     assert _decide(client, "pmt_settings_2") == "HOLD"
     # на dc-0002 (HOLD везде) Мария и подмена IBAN проходят, на dc-0001 — нет: откат — регрессия контрольных случаев
-    r = client.post("/v1/settings/decision-config/versions/dc-0001/activate", json={"comment": "откат"}, headers=ADMIN)
+    r = client.post("/v1/settings/decision-config/versions/dc-0001/activate", json={"comment": "rollback"}, headers=ADMIN)
     assert r.status_code == 409 and r.json()["error"] == "control_cases_failed", r.text
     r = client.post("/v1/settings/decision-config/versions/dc-0001/activate",
-                    json={"comment": "откат", "force": True, "reason": "вернуть прежнее поведение"}, headers=ADMIN)
+                    json={"comment": "rollback", "force": True, "reason": "restore previous behaviour"}, headers=ADMIN)
     assert r.status_code == 200, r.text
     assert r.json()["previous"] == "dc-0002" and r.json()["active"] == "dc-0001"
     assert _decide(client, "pmt_settings_3") == first["decision"]
     hist = client.get("/v1/settings/decision-config/versions", headers=READ).json()
-    assert hist["active"] == "dc-0001" and hist["activations"][0]["comment"] == "откат"
+    assert hist["active"] == "dc-0001" and hist["activations"][0]["comment"] == "rollback"
     assert client.post("/v1/settings/decision-config/versions/dc-0099/activate", json={"comment": "x"},
                        headers=ADMIN).status_code == 404
 
@@ -222,7 +222,7 @@ def test_unreported_fraud_share_in_catalog_and_patch_refits(client: TestClient) 
     flat = {s["path"]: s for sec in cat["sections"] for s in sec["settings"]}
     assert flat[path]["allowed"] == {"min": 0, "max": 1} and flat[path]["unit"] == "share"
     assert flat[path]["current"] == 0.0 and src in flat
-    r = _patch(client, [{"path": path, "value": 0.00937}, {"path": src, "value": "оценка по holdout"}], dry=True)
+    r = _patch(client, [{"path": path, "value": 0.00937}, {"path": src, "value": "holdout estimate"}], dry=True)
     assert r.status_code == 200, r.text
     body = r.json()
     assert body["refit_segments"] == ["retail_payment"]
@@ -232,7 +232,7 @@ def test_unreported_fraud_share_in_catalog_and_patch_refits(client: TestClient) 
         seg["budget"]["cooling_off_or_above"] + 0.00937)
     assert body["simulation"]["after"]["segments"]["retail_payment"]["budget"]["expected_unreported_fraud_share"] \
         == 0.00937
-    r = _patch(client, [{"path": src, "value": "исследование 2026"}], dry=True)
+    r = _patch(client, [{"path": src, "value": "2026 study"}], dry=True)
     assert r.status_code == 200, r.text
     assert r.json()["refit_segments"] == []
     assert _patch(client, [{"path": path, "value": 1.5}], dry=True).status_code == 422

@@ -30,14 +30,14 @@ def test_maria(client: TestClient, core: FakeCore, clock: FakeClock) -> None:
 
     clock.advance(minutes=20)
     r = client.post(f"/v1/cases/{review['case_id']}/resolve", headers=OP,
-                    json={"decision": "hold", "comment": "клиент на звонке с «банком»"}).json()
+                    json={"decision": "hold", "comment": "customer is on a call with the 'bank'"}).json()
     assert r["payment"]["status"] == "HOLD" and r["sent"]["label"] is None
     hold = _case(client, "PAYMENT_HOLD")
     assert client.post("/v1/payments/cc_maria/confirm", headers=BANK).status_code == 409
 
     clock.advance(hours=2)
     r = client.post(f"/v1/cases/{hold['case_id']}/resolve", headers=OP,
-                    json={"decision": "fraud_confirmed", "comment": "схема «безопасный счёт»"}).json()
+                    json={"decision": "fraud_confirmed", "comment": "'safe account' scheme"}).json()
     assert r["payment"]["status"] == "REJECTED" and r["payment"]["outcome_reported"]
     assert [(l.subject_id, l.label, l.scam_type, l.source.value) for l in core.labels] == [
         ("cc_maria", "FRAUD", "SAFE_ACCOUNT", "ANALYST")]

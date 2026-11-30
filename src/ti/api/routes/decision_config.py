@@ -71,20 +71,20 @@ def _remember(svc: Service, version: str, **meta: Any) -> None:
 def get_config(svc: ReadSvc) -> dict[str, Any]:
     cfg = pipeline.active_decision_config(svc.settings)
     if cfg is None:
-        raise ApiError(404, "not_found", "активной конфигурации решений нет (нет выпущенной модели)")
+        raise ApiError(404, "not_found", "no active decision config (no released model)")
     return dump(cfg)
 
 
 def _version_conflict(base: str | None, active: str | None) -> ApiError:
-    return ApiError(409, "version_conflict", f"правка считалась от {base}, активна {active}", active_version=active)
+    return ApiError(409, "version_conflict", f"edit was based on {base}, active is {active}", active_version=active)
 
 
 @router.put("/v1/settings/decision-config")
 def put_config(cfg: DecisionConfig, svc: AdminSvc,
-               base_version: Annotated[str | None, Query(description="Версия, от которой считалась правка; "
-                                                                     "не активна → 409.")] = None,
-               dry_run: Annotated[bool, Query(description="Только контрольные случаи, ничего не пишет.")] = False,
-               force: Annotated[bool, Query(description="Вопреки контрольным случаям (нужна reason).")] = False,
+               base_version: Annotated[str | None, Query(description="Version the edit was based on; "
+                                                                     "not active → 409.")] = None,
+               dry_run: Annotated[bool, Query(description="Control cases only; writes nothing.")] = False,
+               force: Annotated[bool, Query(description="Override control cases (requires reason).")] = False,
                reason: Annotated[str, Query(max_length=2000)] = "",
                x_actor: Annotated[str | None, Header(alias="X-Actor")] = None) -> dict[str, Any]:
     who = actor(x_actor)
@@ -130,13 +130,13 @@ def simulate(svc: AdminSvc, cfg: DecisionConfig | None = None) -> dict[str, Any]
 class PatchBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    comment: str = Field("", max_length=2000, description="Зачем меняем; обязательно, кроме dry_run.")
+    comment: str = Field("", max_length=2000, description="Why the change; required except with dry_run.")
     changes: list[settings.Change] = Field(min_length=1, max_length=200)
-    base_version: str | None = Field(None, description="Версия, от которой считалась правка; не активна → 409.")
+    base_version: str | None = Field(None, description="Version the edit was based on; not active → 409.")
     actor: str | None = None
-    force: bool = Field(False, description="Провести вопреки контрольным случаям (409 control_cases_failed); "
-                                           "нужна reason, пишется в аудит.")
-    reason: str = Field("", max_length=2000, description="Зачем вопреки контрольным случаям; обязательно при force.")
+    force: bool = Field(False, description="Apply despite control cases (409 control_cases_failed); "
+                                           "requires reason, written to the audit.")
+    reason: str = Field("", max_length=2000, description="Why override the control cases; required with force.")
 
 
 def fraud_history(svc: Service, models: ModelVersions) -> tuple[Path, pd.DataFrame]:
@@ -187,16 +187,16 @@ def simulation(history: tuple[Path, pd.DataFrame], before: DecisionConfig, after
 def patch_config(body: PatchBody, svc: AdminSvc, dry_run: Annotated[bool, Query()] = False,
                  x_actor: Annotated[str | None, Header(alias="X-Actor")] = None) -> dict[str, Any]:
     if not dry_run and not body.comment.strip():
-        raise ApiError(422, "invalid_setting", "нужен comment: зачем меняем",
-                       errors=[{"path": "comment", "message": "обязательное поле", "allowed": None}])
+        raise ApiError(422, "invalid_setting", "comment required: why the change",
+                       errors=[{"path": "comment", "message": "required field", "allowed": None}])
     who = actor(body.actor or x_actor)
     with _lock:
         rel = registry.active_release(svc.storage.registry)
         active = pipeline.active_decision_config(svc.settings)
         if active is None or rel.models is None:
             raise ApiError(409, "no_active_config",
-                           "нет активной конфигурации решений (нет выпуска моделей): править нечего; "
-                           "каталог умолчаний — GET /v1/settings")
+                           "no active decision config (no model released): nothing to edit; "
+                           "defaults catalogue: GET /v1/settings")
         if body.base_version is not None and body.base_version != active.version:
             raise _version_conflict(body.base_version, active.version)
         try:
@@ -213,7 +213,7 @@ def patch_config(body: PatchBody, svc: AdminSvc, dry_run: Annotated[bool, Query(
         if res.budget_segments:
             if history is None:
                 raise ApiError(409, "no_history",
-                               f"бюджеты изменены, но пересчитать пороги не на чем: {history_error}")
+                               f"budgets changed, but there is nothing to recompute thresholds on: {history_error}")
             fitted = decision.fit_thresholds(*history, new, models=new.models, version=new.version)
             new = settings.with_thresholds(new, fitted, res.budget_segments)
         if history is not None:
@@ -244,7 +244,7 @@ def patch_config(body: PatchBody, svc: AdminSvc, dry_run: Annotated[bool, Query(
                   manual_thresholds=res.manual_thresholds, refit_segments=res.budget_segments,
                   requested=[c.model_dump(mode="json") for c in body.changes], forced=forced or None)
         config_guard.relabel(guard, saved.version)
-    log.info("конфигурация решений %s → %s (%s): %s", active.version, saved.version, who, body.comment)
+    log.info("decision config %s → %s (%s): %s", active.version, saved.version, who, body.comment)
     svc.reload(f"decision-config patch {saved.version}")
     return {**out, "version": saved.version, "config": dump(saved), "engine": svc.status_view()}
 
@@ -288,15 +288,15 @@ def list_versions(svc: ReadSvc, limit: Annotated[int, Query(ge=1, le=500)] = 50)
 class ActivateBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    comment: str = Field(min_length=1, max_length=2000, description="Зачем возвращаем эту версию.")
+    comment: str = Field(min_length=1, max_length=2000, description="Why roll back to this version.")
     actor: str | None = None
-    force: bool = Field(False, description="Вопреки контрольным случаям (409 control_cases_failed); нужна reason.")
-    reason: str = Field("", max_length=2000, description="Зачем вопреки контрольным случаям; обязательно при force.")
+    force: bool = Field(False, description="Override control cases (409 control_cases_failed); requires reason.")
+    reason: str = Field("", max_length=2000, description="Why override the control cases; required with force.")
 
 
 @router.post("/v1/settings/decision-config/versions/{version}/activate")
 def activate_version(version: str, body: ActivateBody, svc: AdminSvc,
-                     dry_run: Annotated[bool, Query(description="Только контрольные случаи, ничего не пишет.")] = False,
+                     dry_run: Annotated[bool, Query(description="Control cases only; writes nothing.")] = False,
                      x_actor: Annotated[str | None, Header(alias="X-Actor")] = None) -> dict[str, Any]:
     """Сделать версию активной (откат). Версия должна быть рассчитана на текущие CHAMPION (иначе 409).
     Перед сменой — контрольные случаи (ti.api.config_guard): регрессия → 409 без ``force``."""
@@ -306,7 +306,7 @@ def activate_version(version: str, body: ActivateBody, svc: AdminSvc,
         cfg = svc.storage.decision_configs.get(version)
         rel = registry.active_release(svc.storage.registry)
         if rel.models is None:
-            raise registry.RegistryError("нет CHAMPION: конфигурацию не к чему привязать")
+            raise registry.RegistryError("no CHAMPION: nothing to bind the config to")
         check_config_models(cfg, rel.models)
         previous = rel.decision_config_version
         guard, forced = None, ""
@@ -324,7 +324,7 @@ def activate_version(version: str, body: ActivateBody, svc: AdminSvc,
         acts.insert(0, {"version": version, "previous": previous, "at": _now().isoformat(), "actor": who,
                         "key": "admin", "comment": body.comment, "forced": forced or None})
         svc.storage.state.set(ACTIVATIONS_KEY, acts[:ACTIVATIONS_KEEP])
-    log.info("конфигурация решений: активна %s (была %s), %s: %s", version, previous, who, body.comment)
+    log.info("decision config: active %s (was %s), %s: %s", version, previous, who, body.comment)
     svc.reload(f"decision-config activate {version}")
     return {"active": version, "previous": previous, "changed": previous != version, "config": dump(cfg),
             "control_cases": guard, "engine": svc.status_view()}

@@ -6,7 +6,7 @@ a reader of the code. Specifications are in [`docs/spec/`](spec/); running the s
 the API are in [`docs/REFERENCE.md`](REFERENCE.md). If this document and the code of `ti.contracts`
 disagree, the contracts code is authoritative.
 
-Docstrings and service messages in the code are currently in Russian.
+Docstrings in the code are currently in Russian.
 
 ## General rules
 

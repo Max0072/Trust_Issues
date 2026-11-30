@@ -126,7 +126,7 @@ class AuditedRegistryStore(_Delegate):
             for action, ev in emitted:
                 self._emit(action, actor=ev.actor, subject=ev.version, strict=False,
                            detail={"registry_action": ev.action, "op": "not_committed",
-                                   "why": "изменение реестра не зафиксировано"})
+                                   "why": "registry change not committed"})
             raise
         finally:
             self._tl.depth = depth
@@ -151,7 +151,7 @@ class AuditedWatchlistStore(_Delegate):
         except FileNotFoundError:
             pass
         else:
-            raise StorageConflict(f"запись watchlist {entry.entry_id} уже есть")
+            raise StorageConflict(f"watchlist entry {entry.entry_id} already exists")
         ctx = CALLER.get()
         detail = {"op": "add", "subject_type": entry.subject_type, "source": entry.source,
                   "key": ctx.role if ctx is not None else None, "with_reference": entry.reference is not None}
@@ -160,7 +160,7 @@ class AuditedWatchlistStore(_Delegate):
             self.inner.add(entry)
         except StorageConflict:
             self._emit("watchlist", actor=entry.created_by, subject=entry.entry_id, strict=False,
-                       detail={**detail, "op": "add_rejected", "why": "запись уже есть (параллельный запрос)"})
+                       detail={**detail, "op": "add_rejected", "why": "entry already exists (concurrent request)"})
             raise
 
     def get(self, entry_id: str) -> WatchlistEntry:

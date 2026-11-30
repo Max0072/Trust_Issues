@@ -112,7 +112,7 @@ def copy_storage(src: Storage, dst: Storage, *, iban_hash_key: bytes | None = No
     else:
         with dst.registry.transaction() as state:
             if state.entries or state.history or state.active_decision_config is not None:
-                out["registry"] = "пропущен: в назначении уже есть реестр"
+                out["registry"] = "skipped: destination already has a registry"
             else:
                 state.entries, state.history = reg.entries, reg.history
                 state.active_decision_config = reg.active_decision_config
@@ -147,7 +147,7 @@ def copy_storage(src: Storage, dst: Storage, *, iban_hash_key: bytes | None = No
             cursor = page.next_cursor
         out["decisions"] = n
     else:
-        out["decisions"] = "пропущен: в назначении уже есть журнал"
+        out["decisions"] = "skipped: destination already has a journal"
 
     n, cursor = 0, None
     while True:
@@ -164,7 +164,7 @@ def copy_storage(src: Storage, dst: Storage, *, iban_hash_key: bytes | None = No
     out["watchlist"] = n
 
     if dst.audit.last() is not None:
-        out["audit"] = "пропущен: в назначении уже есть аудит" if src.audit.last() is not None else 0
+        out["audit"] = "skipped: destination already has an audit log" if src.audit.last() is not None else 0
     else:
         n, cursor = 0, None
         while True:

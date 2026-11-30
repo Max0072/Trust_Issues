@@ -103,16 +103,16 @@ def _champion_metrics(
     try:
         m = read_model_manifest(champion_dir)
     except (ContractMismatch, FileNotFoundError) as exc:
-        return None, f"сравнение с CHAMPION невозможно: {exc}"
+        return None, f"comparison with CHAMPION impossible: {exc}"
     if m.name != name or m.task != task:
-        return None, f"сравнение с CHAMPION невозможно: {m.version} — другая модель ({m.name}, {m.task})"
+        return None, f"comparison with CHAMPION impossible: {m.version} is a different model ({m.name}, {m.task})"
     if m.feature_set_version != table.feature_set_version:
         return None, (
-            f"сравнение с CHAMPION {m.version} невозможно: feature_set_version {m.feature_set_version} "
+            f"comparison with CHAMPION {m.version} impossible: feature_set_version {m.feature_set_version} "
             f"≠ {table.feature_set_version}"
         )
     if len(test_rows) == 0:
-        return None, "сравнение с CHAMPION невозможно: test пуст"
+        return None, "comparison with CHAMPION impossible: test is empty"
     model = CatBoostClassifier()
     model.load_model(str(model_file_path(champion_dir)))
     x = model_input(test_rows, list(m.features), list(m.categorical_features), m.cat_missing_token or CAT_MISSING)
@@ -150,9 +150,9 @@ def train_package(
     params = params or TrainingParams()
     package_dir = Path(package_dir)
     if not version.startswith(f"{name.value}-"):
-        raise ValueError(f"версия {version!r} не для модели {name.value}")
+        raise ValueError(f"version {version!r} is not for model {name.value}")
     if (package_dir / MANIFEST_FILE).exists():
-        raise FileExistsError(f"пакет {package_dir} уже существует (пакет модели неизменяем)")
+        raise FileExistsError(f"package {package_dir} already exists (model packages are immutable)")
 
     table, df = read_feature_table(Path(table_dir), expected_feature_set_version=FEATURE_SET_VERSION)
     check_table(table, name)
@@ -164,7 +164,7 @@ def train_package(
 
     rows, target, notes = select_rows(df, table, name, params)
     if len(rows) == 0:
-        raise TrainingDataError(f"{version}: нет строк с метками для обучения")
+        raise TrainingDataError(f"{version}: no labelled rows for training")
     rows = time_order(rows, table.key_columns)
     target = target.loc[rows.index]
     if name == ModelName.MULE:
@@ -181,11 +181,11 @@ def train_package(
         overlap = group_overlap(rows, split.parts, GROUP_COLUMN)
         overlap_check = CheckResult(
             check_id="group_overlap", passed=overlap == 0, blocking=True, value=float(overlap), threshold=0.0,
-            detail=f"счетов ({GROUP_COLUMN}) одновременно в нескольких частях train/valid/test: {overlap}",
+            detail=f"accounts ({GROUP_COLUMN}) in several of train/valid/test at once: {overlap}",
         )
     elif "customer_id" in rows.columns:
         overlap = group_overlap(rows, split.parts, "customer_id")
-        notes.append(f"разбиение по времени, не по клиентам: {overlap} клиентов есть в нескольких частях")
+        notes.append(f"time-based split, not by customer: {overlap} customers appear in several parts")
     part_rows = {s: rows.iloc[split.parts[s]] for s in SPLITS}
     part_y = {s: target.iloc[split.parts[s]] for s in SPLITS}
     part_x = {s: model_input(part_rows[s], features, categorical) for s in SPLITS}
@@ -193,13 +193,13 @@ def train_package(
     train_classes = set(part_y["train"].astype(str).unique())
     if len(train_classes) < 2:
         raise TrainingDataError(
-            f"{version}: в train {len(part_rows['train'])} строк и классы {sorted(train_classes)} — нужно минимум два"
+            f"{version}: train has {len(part_rows['train'])} rows and classes {sorted(train_classes)} — need at least two"
         )
     if multiclass:
         missing = [c for c in classes if c not in train_classes]
         if missing:
-            notes.append(f"классов нет в train: {', '.join(missing)} — модель даёт им вероятность 0 и не "
-                         "предскажет эти схемы, пока их примеров нет в обучающих данных")
+            notes.append(f"no classes in train: {', '.join(missing)} — the model gives them probability 0 and will not "
+                         "predict these schemes until the training data contains examples of them")
 
     weights: dict[str, np.ndarray | None] = {sp: None for sp in SPLITS}
     if name == ModelName.FRAUD:
@@ -248,12 +248,12 @@ def train_package(
             blocking=False,
             value=share,
             threshold=params.dominant_feature_share,
-            detail=(f"{top.feature}: {share:.0%} важности — проверить на утечку" if dominant and top
+            detail=(f"{top.feature}: {share:.0%} of importance — check for leakage" if dominant and top
                     else (top.feature if top else "")),
         )
     )
     if dominant and top:
-        notes.append(f"подозрительно сильный признак: {top.feature} ({share:.0%} важности)")
+        notes.append(f"suspiciously strong feature: {top.feature} ({share:.0%} of importance)")
 
     comparison: dict[str, float] | None = None
     if champion_package_dir is not None:
@@ -261,7 +261,7 @@ def train_package(
             Path(champion_package_dir), name, task, table, part_rows["test"], part_y["test"]
         )
         if champ is None:
-            notes.append(why or "сравнение с CHAMPION невозможно")
+            notes.append(why or "comparison with CHAMPION impossible")
         else:
             comparison = {
                 k: float(v) for k, v in
@@ -348,7 +348,7 @@ def _ensure_two_train_classes(split: TimeSplit, target: pd.Series, fractions: li
     f_valid, f_test = fractions[1], fractions[2]
     n_valid = int(round(rest * f_valid / (f_valid + f_test))) if (f_valid + f_test) > 0 else 0
     notes.append(
-        f"в train по долям был один класс: граница train сдвинута с {n_train} до {new_train} строк"
+        f"train had a single class by proportions: train boundary moved from {n_train} to {new_train} rows"
     )
     return TimeSplit(
         parts={
@@ -371,18 +371,18 @@ def _comparison_checks(new: Metrics, champ: Metrics, multiclass: bool) -> list[C
     if new.log_loss is not None and champ.log_loss is not None:
         out.append(CheckResult(check_id="log_loss_not_worse", passed=new.log_loss <= champ.log_loss + COMPARE_EPS,
                                blocking=True, value=new.log_loss, threshold=champ.log_loss,
-                               detail="log loss на test не выше, чем у CHAMPION"))
+                               detail="test log loss is not higher than CHAMPION's"))
     else:
         out.append(CheckResult(check_id="log_loss_not_worse", passed=False, blocking=True,
-                               detail="log loss на test не определён"))
+                               detail="test log loss undefined"))
     if not multiclass:
         if new.pr_auc is not None and champ.pr_auc is not None:
             out.append(CheckResult(check_id="pr_auc_not_worse", passed=new.pr_auc >= champ.pr_auc - COMPARE_EPS,
                                    blocking=True, value=new.pr_auc, threshold=champ.pr_auc,
-                                   detail="PR-AUC на test не ниже, чем у CHAMPION"))
+                                   detail="test PR-AUC is not lower than CHAMPION's"))
         else:
             out.append(CheckResult(check_id="pr_auc_not_worse", passed=True, blocking=True,
-                                   detail="PR-AUC на test не определён (в test один класс) — сравнение по log loss"))
+                                   detail="test PR-AUC undefined (test has one class) — comparing by log loss"))
     return out
 
 
@@ -410,15 +410,15 @@ def _leakage_checks(
         if share < LEAKAGE_MIN_IMPORTANCE:
             out.append(CheckResult(check_id="leakage_without_feature", passed=True, blocking=False, value=0.0,
                                    threshold=LEAKAGE_MAX_DELTA,
-                                   detail=f"{f}: важность {share:.1%} — повтор без признака не нужен"))
+                                   detail=f"{f}: importance {share:.1%} — no rerun without the feature needed"))
             continue
         if part_x["train"][f].isna().all():
             out.append(CheckResult(check_id="leakage_without_feature", passed=True, blocking=False, value=0.0,
-                                   threshold=LEAKAGE_MAX_DELTA, detail=f"{f}: признак пуст в train"))
+                                   threshold=LEAKAGE_MAX_DELTA, detail=f"{f}: feature is empty in train"))
             continue
         if base is None:
             out.append(CheckResult(check_id="leakage_without_feature", passed=True, blocking=False,
-                                   threshold=LEAKAGE_MAX_DELTA, detail=f"{f}: test пуст"))
+                                   threshold=LEAKAGE_MAX_DELTA, detail=f"{f}: test is empty"))
             continue
         cols = [c for c in fitted.features if c != f]
         refit = fit(part_x["train"][cols], part_y["train"], None, None, categorical, params,
@@ -431,6 +431,6 @@ def _leakage_checks(
             delta = (m.log_loss or 0.0) - (base.log_loss or 0.0)
             what = f"log loss {base.log_loss:.4f} → {m.log_loss:.4f}"
         out.append(CheckResult(check_id="leakage_without_feature", passed=delta <= LEAKAGE_MAX_DELTA, blocking=False,
-                               value=float(delta), threshold=LEAKAGE_MAX_DELTA, detail=f"без {f}: {what}"))
+                               value=float(delta), threshold=LEAKAGE_MAX_DELTA, detail=f"without {f}: {what}"))
     return out
 

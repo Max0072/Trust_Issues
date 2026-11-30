@@ -10,11 +10,11 @@ from datalab.amlworld import convert
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description="IBM AMLworld → upload-форма Trust Issues")
+    p = argparse.ArgumentParser(description="IBM AMLworld → Trust Issues upload form")
     p.add_argument("--trans", type=Path, required=True, help="*_Trans.csv")
-    p.add_argument("--accounts", type=Path, default=None, help="*_accounts.csv (необязательно)")
+    p.add_argument("--accounts", type=Path, default=None, help="*_accounts.csv (optional)")
     p.add_argument("--out", type=Path, required=True)
-    p.add_argument("--home-banks", default="top:20", help="all | top:N | id через запятую")
+    p.add_argument("--home-banks", default="top:20", help="all | top:N | comma-separated ids")
     p.add_argument("--mule-rule", choices=["any", "receiver", "intermediary"], default="any")
     p.add_argument("--label-delay-days", type=int, default=14)
     a = p.parse_args()

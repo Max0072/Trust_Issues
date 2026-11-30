@@ -41,7 +41,7 @@ def healthz(request: Request, x_api_key: Annotated[str | None, Header(alias="X-A
     ``reason_detail``, версии, датасет, ``mule_scores_as_of``, режим сервиса ``service_mode``."""
     svc: Service | None = getattr(request.app.state, "service", None)
     if svc is None:
-        return {"status": "starting", "ready": False, "reason": "сервис запускается"}
+        return {"status": "starting", "ready": False, "reason": "service is starting"}
     ready, nr = _readiness(svc)
     out: dict[str, Any] = {"status": "ok", "ready": ready, "reason": None if ready else (nr.reason if nr else None)}
     if (hist := _history_init(request)) is not None:
@@ -73,7 +73,7 @@ def readyz(request: Request) -> JSONResponse:
     svc: Service | None = getattr(request.app.state, "service", None)
     if svc is None:
         return JSONResponse(status_code=503, content={"ready": False, "error": "not_ready",
-                                                      "reason": "сервис запускается"})
+                                                      "reason": "service is starting"})
     hist = _history_init(request)
     if hist is not None and hist["status"] == "RUNNING":
         from ti.api.routes.sources_bank import NOT_LOADED

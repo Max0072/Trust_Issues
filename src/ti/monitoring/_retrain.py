@@ -269,14 +269,14 @@ def drift_report(
 
     comparable = [r for r in recent if feature_set_version is None or r.feature_set_version == feature_set_version]
     if len(comparable) < len(recent):
-        notes.append(f"решений с другой feature_set_version: {len(recent) - len(comparable)} (не сравниваются)")
+        notes.append(f"decisions with a different feature_set_version: {len(recent) - len(comparable)} (not compared)")
     with_vectors = [r for r in comparable if r.features]
     missing: list[str] = []
     if comparable and not with_vectors:
         missing.append("features")
     use_features = reference is not None and bool(with_vectors) and bool(features)
     if reference is None and features:
-        notes.append("таблица признаков обучения недоступна — дрейф по полям запроса")
+        notes.append("training feature table unavailable — drift computed on request fields")
     if use_features:
         assert reference is not None
         drift = _feature_drift(reference, with_vectors, features, set(categorical))
@@ -285,10 +285,10 @@ def drift_report(
         drift = _request_drift(previous, recent)
         n_eval = min(len(recent), len(previous))
         if missing:
-            notes.append("в записях журнала нет векторов признаков: нужно поле DecisionRecord.features")
+            notes.append("journal records have no feature vectors: DecisionRecord.features is required")
     evaluated = n_eval >= policy.min_drift_decisions
     if not evaluated:
-        notes.append(f"мало решений для дрейфа: {n_eval} < {policy.min_drift_decisions}")
+        notes.append(f"too few decisions for drift: {n_eval} < {policy.min_drift_decisions}")
     drift.sort(key=lambda d: -1.0 if d.psi is None else d.psi, reverse=True)
     psis = [d.psi for d in drift if d.psi is not None]
     drifted = [d.feature for d in drift if d.psi is not None and d.psi > policy.max_feature_psi]
@@ -328,17 +328,17 @@ def retrain_reasons(report: DriftReport, policy: RetrainPolicy, *, quality: bool
     (по нему уже был автозапуск для этого выпуска), только число новых меток."""
     reasons: list[str] = []
     if report.new_labels >= policy.min_new_labels:
-        reasons.append(f"новых меток {report.new_labels} ≥ {policy.min_new_labels}")
+        reasons.append(f"new labels {report.new_labels} ≥ {policy.min_new_labels}")
     if not quality:
         return reasons
     if report.drift_evaluated and report.drifted_features:
         top = [d for d in report.features if d.feature in report.drifted_features][:5]
         listed = ", ".join(f"{d.feature} {d.psi:.3f}" for d in top)
-        reasons.append(f"дрейф признаков (PSI > {policy.max_feature_psi}): {listed}")
+        reasons.append(f"feature drift (PSI > {policy.max_feature_psi}): {listed}")
     s = report.scores
     if (s.psi is not None and s.psi > policy.max_score_psi
             and min(s.recent_count, s.reference_count) >= policy.min_drift_decisions):
-        reasons.append(f"дрейф оценок: PSI {s.psi:.3f} > {policy.max_score_psi}")
+        reasons.append(f"score drift: PSI {s.psi:.3f} > {policy.max_score_psi}")
     return reasons
 
 

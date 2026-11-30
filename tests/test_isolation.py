@@ -81,14 +81,14 @@ def _files(module: str) -> list[Path]:
 @pytest.mark.parametrize("module", MODULES)
 def test_module_imports_only_contracts_and_itself(module: str) -> None:
     files = _files(module)
-    assert files, f"нет пакета ti.{module}"
+    assert files, f"no package ti.{module}"
     bad = [
         f"{p.relative_to(SRC.parent)}:{ln}: {imp}"
         for p in files
         for ln, imp in _imports(p)
         if not _allowed(module, imp)
     ]
-    assert not bad, "запрещённые импорты:\n" + "\n".join(bad)
+    assert not bad, "forbidden imports:\n" + "\n".join(bad)
 
 
 def test_contracts_import_nothing_else() -> None:
@@ -110,7 +110,7 @@ def test_every_package_is_covered() -> None:
     top = {p.name for p in SRC.iterdir() if p.is_dir() and (p / "__init__.py").exists()}
     top |= {p.stem for p in SRC.glob("*.py") if p.stem != "__init__"}
     known = {m.split(".")[0] for m in MODULES} | ASSEMBLY | {"contracts"}
-    assert top <= known, f"не покрыты правилом изоляции: {sorted(top - known)}"
+    assert top <= known, f"not covered by the isolation rule: {sorted(top - known)}"
     sources = {p.name for p in (SRC / "sources").iterdir() if p.is_dir() and (p / "__init__.py").exists()}
     assert sources <= {m.split(".", 1)[1] for m in MODULES if m.startswith("sources.")}
 

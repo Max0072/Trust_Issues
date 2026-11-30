@@ -60,19 +60,19 @@ def test_missing_required_column(src: Path, roots: dict[str, Path]) -> None:
 def test_wrong_type_reports_field_and_expected_type(src: Path, roots: dict[str, Path]) -> None:
     t = pq.read_table(src / "customers.parquet")
     ages = [str(a) for a in t.column("age").to_pylist()]
-    ages[0] = "семьдесят"
+    ages[0] = "seventy"
     t = t.set_column(t.column_names.index("age"), "age", pa.array(ages, pa.string()))
     pq.write_table(t, src / "customers.parquet")
     rep = _rejected(src, roots)
     issue = _issues(rep, "customers")[("schema", "age")]
-    assert issue.expected == "int64" and issue.count == 1 and issue.examples == ["семьдесят"]
+    assert issue.expected == "int64" and issue.count == 1 and issue.examples == ["seventy"]
 
 
 def test_bad_enum_value(src: Path, roots: dict[str, Path]) -> None:
     _set(src / "payments.parquet", "channel", lambda v: ["TELEPATHY"] + v[1:])
     rep = _rejected(src, roots)
     issue = _issues(rep, "payments")[("schema", "channel")]
-    assert issue.examples == ["TELEPATHY"] and issue.expected.startswith("одно из")
+    assert issue.examples == ["TELEPATHY"] and issue.expected.startswith("one of")
 
 
 def test_required_field_empty(src: Path, roots: dict[str, Path]) -> None:

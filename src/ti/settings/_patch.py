@@ -17,9 +17,9 @@ from ti.settings._paths import MISSING, PathError, get_path, loc_to_path, parse_
 class Change(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    path: str = Field(description="Путь из каталога (GET /v1/settings), например "
-                                  "segments[retail_payment].materiality_min_amount_eur; segments[*] — все сегменты.")
-    value: Any = Field(description="Новое значение целиком (для списков и словарей — весь список/словарь).")
+    path: str = Field(description="Path from the catalogue (GET /v1/settings), e.g. "
+                                  "segments[retail_payment].materiality_min_amount_eur; segments[*] means all segments.")
+    value: Any = Field(description="Whole new value (for lists and dicts, the entire list/dict).")
 
 
 class SettingsError(Exception):
@@ -65,26 +65,26 @@ def _err(path: str, message: str, leaf: Leaf | None, value: Any = None) -> dict[
 def _check_value(path: str, leaf: Leaf, value: Any) -> str | None:
     kind, allowed, nullable = type_info(leaf.info, leaf.key)
     if value is None:
-        return None if nullable else "значение обязательно (null нельзя)"
+        return None if nullable else "value required (null not allowed)"
     if kind in ("integer", "number"):
         if isinstance(value, bool) or not isinstance(value, (int, float)):
-            return "нужно число"
+            return "number required"
         if kind == "integer" and isinstance(value, float) and not value.is_integer():
-            return "нужно целое число"
+            return "integer required"
         if "min" in allowed and value < allowed["min"]:
-            return f"меньше допустимого минимума {allowed['min']}"
+            return f"below the allowed minimum {allowed['min']}"
         if "max" in allowed and value > allowed["max"]:
-            return f"больше допустимого максимума {allowed['max']}"
+            return f"above the allowed maximum {allowed['max']}"
     elif kind == "boolean" and not isinstance(value, bool):
-        return "нужно true или false"
+        return "true or false required"
     elif kind == "enum" and value not in allowed.get("values", []):
-        return f"недопустимое значение; допустимы: {allowed.get('values')}"
+        return f"invalid value; allowed: {allowed.get('values')}"
     elif kind == "enum_list":
         if not isinstance(value, list):
-            return "нужен список"
+            return "list required"
         bad = [v for v in value if v not in allowed.get("values", [])]
         if bad:
-            return f"недопустимые значения {bad}; допустимы: {allowed.get('values')}"
+            return f"invalid values {bad}; allowed: {allowed.get('values')}"
     return None
 
 
@@ -97,37 +97,37 @@ def _cross_checks(cfg: DecisionConfig, touched: list[str], leaves: dict[str, Lea
             b = seg.budgets
             if b.cooling_off_or_above > b.challenge_or_above:
                 p = f"{pre}.budgets.cooling_off_or_above"
-                errors.append(_err(p, f"бюджет пауз ({b.cooling_off_or_above}) не может быть больше бюджета вопросов "
-                                      f"({b.challenge_or_above}): пауза входит в «вопросы и строже»",
+                errors.append(_err(p, f"cooling-off budget ({b.cooling_off_or_above}) cannot exceed the challenge budget "
+                                      f"({b.challenge_or_above}): cooling-off is part of 'challenge or stricter'",
                                    leaves.get(p), b.cooling_off_or_above))
         p = f"{pre}.thresholds"
         if p in touched:
             ranks = [t.action.rank for t in seg.thresholds]
             if any(a < b for a, b in zip(ranks, ranks[1:])):
-                errors.append(_err(p, "действие на более высокой ступени должно быть не мягче, чем на нижней",
+                errors.append(_err(p, "an action at a higher tier must be no softer than at a lower tier",
                                    leaves.get(p), [t.model_dump(mode="json") for t in seg.thresholds]))
     p = "account_policy.thresholds"
     if p in touched:
         mins = [t.min for t in cfg.account_policy.thresholds]
         if mins != sorted(mins, reverse=True):
-            errors.append(_err(p, "границы должны идти по убыванию min", leaves.get(p), mins))
+            errors.append(_err(p, "bounds must be in descending order of min", leaves.get(p), mins))
     if any(p.startswith("challenge.") for p in touched):
         ch = cfg.challenge
         if ch.default_flow not in ch.flows:
             p = "challenge.default_flow"
-            errors.append(_err(p, f"сценария {ch.default_flow.value} нет в challenge.flows", leaves.get(p),
+            errors.append(_err(p, f"flow {ch.default_flow.value} is not in challenge.flows", leaves.get(p),
                                ch.default_flow.value))
         missing = sorted({f.value for f in ch.scam_type_flows.values() if f not in ch.flows})
         if missing:
             p = "challenge.scam_type_flows"
-            errors.append(_err(p, f"сценариев {missing} нет в challenge.flows", leaves.get(p), missing))
+            errors.append(_err(p, f"flows {missing} are not in challenge.flows", leaves.get(p), missing))
     return errors
 
 
 def apply_changes(config: DecisionConfig, changes: list[Change]) -> PatchResult:
     """Применить изменения к копии ``config``. Любая ошибка → SettingsError со всеми ошибками сразу."""
     if not changes:
-        raise SettingsError([{"path": "changes", "message": "нет изменений", "allowed": None, "unit": None,
+        raise SettingsError([{"path": "changes", "message": "no changes", "allowed": None, "unit": None,
                               "value": None}])
     leaves = editable_leaves(config)
     data = copy.deepcopy(config.model_dump(mode="json", by_alias=True))
@@ -142,8 +142,8 @@ def apply_changes(config: DecisionConfig, changes: list[Change]) -> PatchResult:
         for path in _expand(ch.path, config):
             leaf = leaves.get(path)
             if leaf is None:
-                why = ("только чтение" if path in _all_paths(config) else
-                       "нет такой настройки; список путей — GET /v1/settings")
+                why = ("read-only" if path in _all_paths(config) else
+                       "no such setting; list of paths: GET /v1/settings")
                 errors.append(_err(path, why, None, ch.value))
                 continue
             if (msg := _check_value(path, leaf, ch.value)) is not None:

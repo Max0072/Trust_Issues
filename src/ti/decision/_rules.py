@@ -45,7 +45,7 @@ def select_segment(config: DecisionConfig, facts: PaymentFacts) -> SegmentPolicy
         if facts.customer_type in seg.match.customer_types and facts.protection_mode in seg.match.protection_modes:
             return seg
     raise ValueError(
-        f"decision_config {config.version}: нет сегмента для customer_type={facts.customer_type}, "
+        f"decision_config {config.version}: no segment for customer_type={facts.customer_type}, "
         f"protection_mode={facts.protection_mode}"
     )
 
@@ -181,7 +181,7 @@ def evaluate(
             override=OverrideCode.OWN_ACCOUNT,
         )
     if risk_score is None:
-        raise ValueError(f"{payment_id}: нет оценки модели 1; без неё решается только перевод на свой счёт")
+        raise ValueError(f"{payment_id}: no score from model 1; without it only own-account transfers are decided")
     segment = select_segment(config, facts)
     hold = is_holdout(payment_id, config.holdout_share) if holdout is None else holdout
     return apply_rules(threshold_action(segment, risk_score), facts, segment, config, holdout=hold)

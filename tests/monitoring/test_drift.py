@@ -141,15 +141,15 @@ def test_score_drift_and_new_labels(base, reference) -> None:
     assert rep.label_delay_days["p50"] == pytest.approx(2 / 24)
     # метки работы (labels) — только наблюдение: «новых меток» для запуска не дают
     assert rep.new_labels == 0
-    assert not any("меток" in x for x in MON.retrain_reasons(rep, MON.RetrainPolicy(min_new_labels=60)))
+    assert not any("labels" in x for x in MON.retrain_reasons(rep, MON.RetrainPolicy(min_new_labels=60)))
     # новые метки контура обучения (training_labels) — дают
     rep = MON.drift_report(prev + recent, df, features=m.features, categorical=m.categorical_features,
                            feature_set_version=m.feature_set_version, labels=labels, training_labels=labels,
                            now=NOW, new_labels_since=NOW - timedelta(days=2))
     assert rep.new_labels == 60
     reasons = MON.retrain_reasons(rep, MON.RetrainPolicy(min_new_labels=60))
-    assert any("меток 60" in x for x in reasons)
-    assert len(reasons) == 2 and any("оценок" in x for x in reasons)
+    assert any("labels 60" in x for x in reasons)
+    assert len(reasons) == 2 and any("score" in x for x in reasons)
     # допуски шире — не срабатывает
     loose = MON.RetrainPolicy(max_score_psi=50, max_feature_psi=50)
     assert MON.retrain_reasons(rep, loose) == []

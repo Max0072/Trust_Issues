@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import numpy as np
@@ -101,8 +102,8 @@ def test_mule_target_respects_label_event_time(tmp_path: Path) -> None:
     assert len(rows) == len(df) - int(excluded.sum())
     assert int(excluded.sum()) == (n_mules - 2) * 4
     # дропы без label_event_time — прежнее поведение (все снимки = 1) и пометка
-    assert any("у 2 счетов-дропов нет label_event_time" in n for n in notes)
-    assert any("раньше label_event_time" in n for n in notes)
+    assert any("2 mule accounts have no label_event_time" in n for n in notes)
+    assert any("before label_event_time" in n for n in notes)
 
 
 def test_train_mule_uses_event_time(tmp_path: Path) -> None:
@@ -113,7 +114,7 @@ def test_train_mule_uses_event_time(tmp_path: Path) -> None:
     early = int(((df["label"] == "MULE") & (df["as_of"] < df["label_event_time"])).sum())
     assert early > 0
     assert sum(s.rows for s in rep.splits.values()) == len(df) - early
-    assert any("раньше label_event_time" in n for n in rep.notes)
+    assert any("before label_event_time" in n for n in rep.notes)
 
 
 def test_oof_history_excludes_early_mule_snapshots(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -170,7 +171,7 @@ def test_mule_split_has_no_shared_accounts(tmp_path: Path) -> None:
 def test_fraud_report_notes_customer_overlap(tmp_path: Path, payment_table: Path) -> None:
     training.train_fraud(payment_table, tmp_path / "fraud-0001", version="fraud-0001", params=FAST)
     rep = read_training_report(tmp_path / "fraud-0001")
-    assert any("разбиение по времени, не по клиентам" in n for n in rep.notes)
+    assert any("time-based split, not by customer" in n for n in rep.notes)
     assert not [c for c in rep.checks if c.check_id == "group_overlap"]
 
 
@@ -204,7 +205,7 @@ def test_evaluate_scores_on_foreign_table(tmp_path: Path) -> None:
     early = int(((df["label"] == "MULE") & (df["as_of"] < df["label_event_time"])).sum())
     assert n == len(df) - early and metrics is not None
     assert metrics.pr_auc is not None and metrics.pr_auc > 0.9
-    assert any("раньше label_event_time" in x for x in notes)
+    assert any("before label_event_time" in x for x in notes)
 
     with pytest.raises(Exception):
         training.evaluate_scores(table, ModelName.FRAUD, good)  # таблица счетов, модель платежей
@@ -229,8 +230,9 @@ def test_scam_type_absent_classes_get_zero_and_no_catboost_noise(
     training.train_scam_type(payment_table, pkg, version="scam_type-0001", params=FAST)
     assert "Found only" not in capfd.readouterr().err
     rep = read_training_report(pkg)
-    note = next(n for n in rep.notes if n.startswith("классов нет в train"))
-    absent = [c.strip() for c in note.split(":", 1)[1].split("—")[0].split(",")]
+    scheme_names = {c.value for c in ScamType}
+    absent = next(found for n in rep.notes
+                  if (found := [w for w in re.findall(r"[A-Z][A-Z_]+", n) if w in scheme_names]))
     assert absent and all(a in {c.value for c in ScamType} for a in absent)
     runner = load_model(pkg)
     table = pd.read_parquet(next(payment_table.glob("*.parquet")))

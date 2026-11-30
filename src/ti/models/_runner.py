@@ -43,7 +43,7 @@ def _to_float(name: str, v: object) -> float:
     try:
         f = float(v)  # type: ignore[arg-type]
     except (TypeError, ValueError) as exc:
-        raise ValueError(f"признак {name}: ожидалось число, получено {v!r}") from exc
+        raise ValueError(f"feature {name}: expected a number, got {v!r}") from exc
     return f
 
 
@@ -85,22 +85,22 @@ class CatBoostModelRunner:
         try:
             model.load_model(str(model_file_path(package_dir)))
         except Exception as exc:  # noqa: BLE001 - любой сбой CatBoost — несовместимый пакет
-            raise ContractMismatch(f"model_package {manifest.version}: не читается {MODEL_FILE}: {exc}") from exc
+            raise ContractMismatch(f"model_package {manifest.version}: cannot read {MODEL_FILE}: {exc}") from exc
 
         names = list(model.feature_names_ or [])
         if names != list(manifest.features):
             raise ContractMismatch(
-                f"model_package {manifest.version}: признаки model.cbm не совпадают с manifest.features"
+                f"model_package {manifest.version}: model.cbm features do not match manifest.features"
             )
         n_out = len(model.classes_) if model.classes_ is not None else 0
         if manifest.task == ModelTask.MULTICLASS:
             model_classes = [str(c) for c in model.classes_]
             if model_classes != list(manifest.classes):
                 raise ContractMismatch(
-                    f"model_package {manifest.version}: классы model.cbm {model_classes} ≠ manifest {manifest.classes}"
+                    f"model_package {manifest.version}: model.cbm classes {model_classes} ≠ manifest {manifest.classes}"
                 )
         elif n_out not in (0, 2) or len(manifest.classes) != 2:
-            raise ContractMismatch(f"model_package {manifest.version}: бинарная модель должна иметь 2 класса")
+            raise ContractMismatch(f"model_package {manifest.version}: a binary model must have 2 classes")
 
         self.package_dir = package_dir
         self.manifest: ModelPackageManifest = manifest

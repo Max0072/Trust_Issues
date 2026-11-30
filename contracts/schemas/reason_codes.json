@@ -1,206 +1,206 @@
 {
   "AMOUNT_X_P95": {
     "code": "AMOUNT_X_P95",
-    "text_ru": "Сумма в {value:.0f} раз больше обычной",
+    "text_ru": "This amount is {value:.0f} times your usual",
     "value_feature": "amount_x_p95",
-    "fallback_ru": "Сумма намного больше обычной для клиента"
+    "fallback_ru": "This amount is much higher than you usually pay"
   },
   "INSTANT_PAYMENT": {
     "code": "INSTANT_PAYMENT",
-    "text_ru": "Мгновенный перевод: деньги уйдут за секунды",
+    "text_ru": "Instant payment: the money leaves within seconds",
     "value_feature": null,
-    "fallback_ru": "Мгновенный перевод: деньги уйдут за секунды"
+    "fallback_ru": "Instant payment: the money leaves within seconds"
   },
   "SUSPICIOUS_REFERENCE": {
     "code": "SUSPICIOUS_REFERENCE",
-    "text_ru": "Назначение платежа типично для мошеннических схем",
+    "text_ru": "The payment reference is typical of fraud schemes",
     "value_feature": null,
-    "fallback_ru": "Назначение платежа типично для мошеннических схем"
+    "fallback_ru": "The payment reference is typical of fraud schemes"
   },
   "UNUSUAL_BEHAVIOUR": {
     "code": "UNUSUAL_BEHAVIOUR",
-    "text_ru": "Необычное для клиента поведение при переводе",
+    "text_ru": "Unusual activity while making this payment",
     "value_feature": null,
-    "fallback_ru": "Необычное для клиента поведение при переводе"
+    "fallback_ru": "Unusual activity while making this payment"
   },
   "NEW_PAYEE": {
     "code": "NEW_PAYEE",
-    "text_ru": "Новый получатель",
+    "text_ru": "First payment to this recipient",
     "value_feature": null,
-    "fallback_ru": "Новый получатель"
+    "fallback_ru": "First payment to this recipient"
   },
   "REPEAT_GROWING_PAYEE": {
     "code": "REPEAT_GROWING_PAYEE",
-    "text_ru": "Растущие переводы одному получателю",
+    "text_ru": "Growing payments to the same recipient",
     "value_feature": null,
-    "fallback_ru": "Растущие переводы одному получателю"
+    "fallback_ru": "Growing payments to the same recipient"
   },
   "CRYPTO_OR_EMI_PAYEE": {
     "code": "CRYPTO_OR_EMI_PAYEE",
-    "text_ru": "Получатель — криптобиржа или платёжное учреждение",
+    "text_ru": "The recipient is a crypto exchange or payment institution",
     "value_feature": null,
-    "fallback_ru": "Получатель — криптобиржа или платёжное учреждение"
+    "fallback_ru": "The recipient is a crypto exchange or payment institution"
   },
   "FIRST_FOREIGN_TRANSFER": {
     "code": "FIRST_FOREIGN_TRANSFER",
-    "text_ru": "Первый перевод за рубеж",
+    "text_ru": "Your first payment abroad",
     "value_feature": null,
-    "fallback_ru": "Первый перевод за рубеж"
+    "fallback_ru": "Your first payment abroad"
   },
   "VOP_MISMATCH_OVERRIDDEN": {
     "code": "VOP_MISMATCH_OVERRIDDEN",
-    "text_ru": "Имя получателя не совпало с владельцем счёта",
+    "text_ru": "The recipient's name didn't match the account holder",
     "value_feature": null,
-    "fallback_ru": "Имя получателя не совпало с владельцем счёта"
+    "fallback_ru": "The recipient's name didn't match the account holder"
   },
   "PAYEE_MANY_SENDERS": {
     "code": "PAYEE_MANY_SENDERS",
-    "text_ru": "Этому получателю за 7 дней платили {value:.0f} разных клиентов банка",
+    "text_ru": "{value:.0f} different bank customers paid this recipient in the last 7 days",
     "value_feature": "payee_boc_senders_7d",
-    "fallback_ru": "Этому получателю недавно платили многие разные клиенты"
+    "fallback_ru": "Many different customers have paid this recipient recently"
   },
   "PAYEE_MULE_SCORE": {
     "code": "PAYEE_MULE_SCORE",
-    "text_ru": "Счёт получателя похож на счёт-дроп",
+    "text_ru": "The recipient's account looks like a mule account",
     "value_feature": null,
-    "fallback_ru": "Счёт получателя похож на счёт-дроп"
+    "fallback_ru": "The recipient's account looks like a mule account"
   },
   "VULNERABILITY": {
     "code": "VULNERABILITY",
-    "text_ru": "Клиент в группе повышенного риска мошенничества",
+    "text_ru": "Customer is in a higher fraud-risk group",
     "value_feature": null,
-    "fallback_ru": "Клиент в группе повышенного риска мошенничества"
+    "fallback_ru": "Customer is in a higher fraud-risk group"
   },
   "SAVINGS_DRAINED": {
     "code": "SAVINGS_DRAINED",
-    "text_ru": "За 7 дней со сбережений переведено {value:,.0f} EUR",
+    "text_ru": "{value:,.0f} EUR moved from savings in the last 7 days",
     "value_feature": "savings_moved_7d",
-    "fallback_ru": "Недавно переведены сбережения"
+    "fallback_ru": "Savings were moved recently"
   },
   "NEW_LOAN": {
     "code": "NEW_LOAN",
-    "text_ru": "Недавно получен кредит или овердрафт",
+    "text_ru": "A loan or overdraft was received recently",
     "value_feature": null,
-    "fallback_ru": "Недавно получен кредит или овердрафт"
+    "fallback_ru": "A loan or overdraft was received recently"
   },
   "SPLIT_PAYMENTS": {
     "code": "SPLIT_PAYMENTS",
-    "text_ru": "Новых получателей за сутки: {value:.0f}",
+    "text_ru": "New recipients in the last day: {value:.0f}",
     "value_feature": "count_to_new_payees_24h",
-    "fallback_ru": "Переводы нескольким новым получателям за сутки"
+    "fallback_ru": "Payments to several new recipients within a day"
   },
   "NEW_DEVICE_24H": {
     "code": "NEW_DEVICE_24H",
-    "text_ru": "Перевод с нового устройства",
+    "text_ru": "Payment from a new device",
     "value_feature": null,
-    "fallback_ru": "Перевод с нового устройства"
+    "fallback_ru": "Payment from a new device"
   },
   "ON_ACTIVE_CALL": {
     "code": "ON_ACTIVE_CALL",
-    "text_ru": "Перевод во время телефонного звонка",
+    "text_ru": "You're on a call while making this payment",
     "value_feature": null,
-    "fallback_ru": "Перевод во время телефонного звонка"
+    "fallback_ru": "You're on a call while making this payment"
   },
   "REMOTE_ACCESS": {
     "code": "REMOTE_ACCESS",
-    "text_ru": "Активен удалённый доступ или демонстрация экрана",
+    "text_ru": "Remote access or screen sharing is active",
     "value_feature": null,
-    "fallback_ru": "Активен удалённый доступ или демонстрация экрана"
+    "fallback_ru": "Remote access or screen sharing is active"
   },
   "LIMIT_RAISED": {
     "code": "LIMIT_RAISED",
-    "text_ru": "Лимит переводов недавно поднят",
+    "text_ru": "Your transfer limit was raised recently",
     "value_feature": null,
-    "fallback_ru": "Лимит переводов недавно поднят"
+    "fallback_ru": "Your transfer limit was raised recently"
   },
   "BANK_FRAUD_SCORE": {
     "code": "BANK_FRAUD_SCORE",
-    "text_ru": "Высокая оценка фрод-системы банка",
+    "text_ru": "High score from the bank's fraud system",
     "value_feature": null,
-    "fallback_ru": "Высокая оценка фрод-системы банка"
+    "fallback_ru": "High score from the bank's fraud system"
   },
   "SENDER_MULE_SCORE": {
     "code": "SENDER_MULE_SCORE",
-    "text_ru": "Счёт отправителя похож на счёт-дроп",
+    "text_ru": "The sender's account looks like a mule account",
     "value_feature": null,
-    "fallback_ru": "Счёт отправителя похож на счёт-дроп"
+    "fallback_ru": "The sender's account looks like a mule account"
   },
   "SUPPLIER_IBAN_CHANGED": {
     "code": "SUPPLIER_IBAN_CHANGED",
-    "text_ru": "Привычный поставщик, но новый счёт получателя: реквизиты могли подменить",
+    "text_ru": "Familiar supplier but a new recipient account: the details may have been changed",
     "value_feature": null,
-    "fallback_ru": "Привычный поставщик, но новый счёт получателя: реквизиты могли подменить"
+    "fallback_ru": "Familiar supplier but a new recipient account: the details may have been changed"
   },
   "MANY_NEW_SENDERS_48H": {
     "code": "MANY_NEW_SENDERS_48H",
-    "text_ru": "{value:.0f} новых отправителей за 48 часов",
+    "text_ru": "{value:.0f} new senders in 48 hours",
     "value_feature": "new_senders_48h",
-    "fallback_ru": "Много новых отправителей за 48 часов"
+    "fallback_ru": "Many new senders in 48 hours"
   },
   "PASSTHROUGH_FLOW": {
     "code": "PASSTHROUGH_FLOW",
-    "text_ru": "{value:.0%} входящих ушло дальше за 24 часа",
+    "text_ru": "{value:.0%} of incoming funds moved on within 24 hours",
     "value_feature": "passthrough_ratio_24h",
-    "fallback_ru": "Деньги быстро уходят со счёта дальше"
+    "fallback_ru": "Money quickly moves on from the account"
   },
   "VICTIM_INFLOWS": {
     "code": "VICTIM_INFLOWS",
-    "text_ru": "Входящие похожи на переводы жертв",
+    "text_ru": "Incoming payments look like transfers from victims",
     "value_feature": null,
-    "fallback_ru": "Входящие похожи на переводы жертв"
+    "fallback_ru": "Incoming payments look like transfers from victims"
   },
   "NEW_ACCOUNT": {
     "code": "NEW_ACCOUNT",
-    "text_ru": "Счёт открыт {value:.0f} дн. назад",
+    "text_ru": "Account opened {value:.0f} days ago",
     "value_feature": "account_age_days",
-    "fallback_ru": "Новый или долго не активный счёт"
+    "fallback_ru": "New or long-inactive account"
   },
   "REPORTED_FRAUD": {
     "code": "REPORTED_FRAUD",
-    "text_ru": "На счёт уже поступали жалобы о мошенничестве",
+    "text_ru": "Fraud complaints have already been made about this account",
     "value_feature": null,
-    "fallback_ru": "На счёт уже поступали жалобы о мошенничестве"
+    "fallback_ru": "Fraud complaints have already been made about this account"
   },
   "TURNOVER_KYC_MISMATCH": {
     "code": "TURNOVER_KYC_MISMATCH",
-    "text_ru": "Оборот не соответствует доходу по KYC",
+    "text_ru": "Turnover doesn't match the income stated in KYC",
     "value_feature": null,
-    "fallback_ru": "Оборот не соответствует доходу по KYC"
+    "fallback_ru": "Turnover doesn't match the income stated in KYC"
   },
   "SHARED_DEVICE": {
     "code": "SHARED_DEVICE",
-    "text_ru": "Устройство используется несколькими клиентами",
+    "text_ru": "Device used by several customers",
     "value_feature": null,
-    "fallback_ru": "Устройство используется несколькими клиентами"
+    "fallback_ru": "Device used by several customers"
   },
   "MULE_NETWORK": {
     "code": "MULE_NETWORK",
-    "text_ru": "Счёт связан с известными дропами",
+    "text_ru": "Account linked to known mules",
     "value_feature": null,
-    "fallback_ru": "Счёт связан с известными дропами"
+    "fallback_ru": "Account linked to known mules"
   },
   "ACCOUNT_TAKEOVER": {
     "code": "ACCOUNT_TAKEOVER",
-    "text_ru": "Недавно сменились контакты или устройство",
+    "text_ru": "Contact details or device changed recently",
     "value_feature": null,
-    "fallback_ru": "Недавно сменились контакты или устройство"
+    "fallback_ru": "Contact details or device changed recently"
   },
   "PAYEE_ON_WATCHLIST": {
     "code": "PAYEE_ON_WATCHLIST",
-    "text_ru": "Получатель в списке подтверждённых дропов",
+    "text_ru": "Recipient is on the list of confirmed mule accounts",
     "value_feature": null,
-    "fallback_ru": "Получатель в списке подтверждённых дропов"
+    "fallback_ru": "Recipient is on the list of confirmed mule accounts"
   },
   "CUSTOMER_ANSWER": {
     "code": "CUSTOMER_ANSWER",
-    "text_ru": "Тревожный ответ клиента на вопросы",
+    "text_ru": "Concerning answer to the questions",
     "value_feature": null,
-    "fallback_ru": "Тревожный ответ клиента на вопросы"
+    "fallback_ru": "Concerning answer to the questions"
   },
   "UNUSUAL_COMBINATION": {
     "code": "UNUSUAL_COMBINATION",
-    "text_ru": "Сочетание деталей этого платежа необычно для клиента",
+    "text_ru": "This combination of payment details is unusual for you",
     "value_feature": null,
-    "fallback_ru": "Сочетание деталей этого платежа необычно для клиента"
+    "fallback_ru": "This combination of payment details is unusual for you"
   }
 }

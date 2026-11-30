@@ -80,7 +80,7 @@ def atomic_write_text(path: Path, text: str) -> None:
 
 def check_limit(limit: int) -> int:
     if not 1 <= int(limit) <= MAX_PAGE_LIMIT:
-        raise ValueError(f"limit должен быть от 1 до {MAX_PAGE_LIMIT}")
+        raise ValueError(f"limit must be between 1 and {MAX_PAGE_LIMIT}")
     return int(limit)
 
 

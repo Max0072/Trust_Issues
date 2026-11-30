@@ -22,12 +22,12 @@ def test_guard_routes_follow_naming_rules() -> None:
         if r.path == "/healthz":
             continue
         if not r.path.startswith("/v1/"):
-            bad.append(f"{r.path}: не под /v1/")
+            bad.append(f"{r.path}: not under /v1/")
             continue
         segs = r.path[len("/v1/"):].split("/")
         if segs[0] not in TOP_LEVEL:
-            bad.append(f"{r.path}: первый сегмент {segs[0]!r} не из утверждённого списка")
+            bad.append(f"{r.path}: first segment {segs[0]!r} is not in the approved list")
         for s in segs:
             if not (PARAM.match(s) or SEGMENT.match(s)):
-                bad.append(f"{r.path}: сегмент {s!r} (строчные слова через дефис)")
+                bad.append(f"{r.path}: segment {s!r} (lowercase words separated by hyphens)")
     assert not bad, "\n".join(bad)

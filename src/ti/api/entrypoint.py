@@ -49,8 +49,8 @@ def check_writable(data_dir: Path) -> str | None:
             pass
     except OSError as exc:
         st = data_dir.stat() if data_dir.exists() else None
-        owner = f"владелец uid={st.st_uid} gid={st.st_gid}, права {oct(st.st_mode & 0o777)}" if st else "нет каталога"
-        return (f"каталог данных {data_dir} недоступен для записи пользователю uid={os.geteuid()} "
+        owner = f"owner uid={st.st_uid} gid={st.st_gid}, mode {oct(st.st_mode & 0o777)}" if st else "no directory"
+        return (f"data directory {data_dir} is not writable by user uid={os.geteuid()} "
                 f"({owner}): {exc.strerror or exc}")
     return None
 
@@ -62,12 +62,12 @@ def prepare(data_dir: Path, *, user: str = DEFAULT_USER) -> None:
         try:
             pw = pwd.getpwnam(user)
         except KeyError:
-            log.error("пользователь %s не найден в образе: не могу понизить права", user)
+            log.error("user %s not found in the image: cannot drop privileges", user)
             raise SystemExit(EXIT_NOT_WRITABLE) from None
         data_dir.mkdir(parents=True, exist_ok=True)
         n = _chown_tree(data_dir, pw.pw_uid, pw.pw_gid)
         if n:
-            log.warning("том %s: владелец изменён на %s у %d путей", data_dir, user, n)
+            log.warning("volume %s: owner changed to %s on %d paths", data_dir, user, n)
         os.setgroups([])
         os.setgid(pw.pw_gid)
         os.setuid(pw.pw_uid)
@@ -75,8 +75,8 @@ def prepare(data_dir: Path, *, user: str = DEFAULT_USER) -> None:
         os.environ["USER"] = user
     problem = check_writable(data_dir)
     if problem is not None:
-        log.error("%s. Запустите контейнер от root (entrypoint сам сделает chown и понизит права до %s) "
-                  "или выдайте права на том пользователю %s.", problem, user, user)
+        log.error("%s. Run the container as root (the entrypoint will chown and drop privileges to %s itself) "
+                  "or grant user %s access to the volume.", problem, user, user)
         raise SystemExit(EXIT_NOT_WRITABLE)
 
 

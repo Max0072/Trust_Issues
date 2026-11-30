@@ -47,7 +47,7 @@ def test_oof_reports_folds(tmp_path: Path) -> None:
 
 def test_broken_callback_does_not_stop_training(tmp_path: Path) -> None:
     def boom(phase: str, iteration: int, iterations: int) -> None:
-        raise RuntimeError("callback сломан")
+        raise RuntimeError("callback broken")
 
     m = training.train_mule(FT_ACCOUNTS, tmp_path / "mule-0002", version="mule-0002", params=FAST, progress=boom)
     assert m.version == "mule-0002"

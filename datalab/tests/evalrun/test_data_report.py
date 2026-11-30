@@ -71,21 +71,21 @@ def test_customer_attributes_vulnerable() -> None:
 
 
 def test_report_renders_no_data_sections() -> None:
-    nd = {"status": "нет данных", "reason": "в наборе нет платежей"}
+    nd = {"status": "no data", "reason": "no payments in the dataset"}
     report = {
         "created_at": "2026-11-28T00:00:00Z",
-        "method": "метод",
+        "method": "method",
         "train": {"upload_dir": "x", "dataset_id": "ds_0001", "models": {"fraud": "fraud-0001"},
                   "decision_config_version": "dc-0001", "forced": True, "blocking_failures": {"fraud-0001": ["calibration"]},
                   "training_reports": {}, "threshold_fit": None},
         "tests": {"empty": {"upload_dir": "y", "dataset_id": "ds_0001", "entities": {}, "replay": {"requests": 0},
                             "fraud_model": nd, "decision_layer": nd, "scam_type_model": nd,
-                            "fraud_model_pit_mule": nd, "mule_model": {"status": "нет данных", "reason": "в наборе нет счетов"}},
-                  "broken": {"upload_dir": "z", "error": "commit не прошёл"}},
+                            "fraud_model_pit_mule": nd, "mule_model": {"status": "no data", "reason": "no accounts in the dataset"}},
+                  "broken": {"upload_dir": "z", "error": "commit failed"}},
     }
     report["summary"] = summary_rows(report)
     md = render_markdown(report)
-    assert "**ВНИМАНИЕ" in md and "calibration" in md
-    assert md.count("нет данных: в наборе нет платежей") >= 3
-    assert "нет данных: в наборе нет счетов" in md and "commit не прошёл" in md
+    assert "**WARNING" in md and "calibration" in md
+    assert md.count("no data: no payments in the dataset") >= 3
+    assert "no data: no accounts in the dataset" in md and "commit failed" in md
     assert all(r["tests"]["empty"]["value"] is None for r in report["summary"])

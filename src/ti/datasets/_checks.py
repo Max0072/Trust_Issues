@@ -54,10 +54,10 @@ AMOUNT_FIELDS: dict[str, tuple[str, ...]] = {
 }
 OPTIONAL_FEATURE_FIELDS: dict[str, dict[str, str]] = {
     "payments": {
-        "device_id": "признаки устройства (device_*, call_detection_available) будут NaN",
-        "session_id": "признаки сессии (minutes_since_login, on_active_call и др.) будут NaN",
+        "device_id": "device features (device_*, call_detection_available) will be NaN",
+        "session_id": "session features (minutes_since_login, on_active_call, etc.) will be NaN",
     },
-    "payees": {"bank_bic": "BIC получателя не используется признаками; тип банка — по коду банка из IBAN"},
+    "payees": {"bank_bic": "recipient BIC is not used by features; bank type comes from the bank code in the IBAN"},
 }
 """Необязательные поля (B2B-выгрузки часто без них): нет колонки → warning missing_optional_field,
 а не ошибка; пропуски в колонке → обычный null_share."""
@@ -166,7 +166,7 @@ def check_entity(entity: str, table: pa.Table, *, now: datetime) -> EntityCheck:
     names = set(table.column_names)
 
     for unknown in [c for c in table.column_names if c not in set(spec.column_names)]:
-        warnings.append(CheckIssue(check="schema", field=unknown, expected="колонки нет в контракте, пропущена"))
+        warnings.append(CheckIssue(check="schema", field=unknown, expected="column not in the contract, skipped"))
 
     derived_stored: set[str] = set()
     supplier_hash_cols: set[str] = set()
@@ -192,7 +192,7 @@ def check_entity(entity: str, table: pa.Table, *, now: datetime) -> EntityCheck:
                 arrays[col.name] = pa.nulls(n, arrow_type(col.type))
                 continue
             if col.required:
-                errors.append(CheckIssue(check="schema", field=col.name, expected=f"обязательная колонка {_type_name(col.type)}"))
+                errors.append(CheckIssue(check="schema", field=col.name, expected=f"required column {_type_name(col.type)}"))
             elif col.name not in SERVICE_ONLY_FIELDS.get(entity, ()):
                 missing_optional.append(f"{entity}.{col.name}")
             continue
@@ -208,7 +208,7 @@ def check_entity(entity: str, table: pa.Table, *, now: datetime) -> EntityCheck:
             if bad_n:
                 bad_vals = [str(v) for v in pc.filter(arr, bad_mask).to_pylist()]
                 errors.append(CheckIssue(check="schema", field=col.name, count=bad_n, examples=_first(bad_vals),
-                                         expected="одно из: " + ", ".join(col.enum)))
+                                         expected="one of: " + ", ".join(col.enum)))
                 arr = pc.if_else(bad_mask, pa.scalar(None, pa.string()), arr)
         nulls_in_source = table.column(col.name).null_count
         if not col.nullable and nulls_in_source:
@@ -254,7 +254,7 @@ def check_entity(entity: str, table: pa.Table, *, now: datetime) -> EntityCheck:
         ]
         if bad:
             errors.append(CheckIssue(check="schema", field="label", count=len(bad), examples=_first(bad),
-                                     expected="PaymentLabel для PAYMENT, AccountLabel для ACCOUNT"))
+                                     expected="PaymentLabel for PAYMENT, AccountLabel for ACCOUNT"))
 
     # Дубликаты ключей
     if all(k in coerced.column_names for k in spec.key):
@@ -299,7 +299,7 @@ def check_entity(entity: str, table: pa.Table, *, now: datetime) -> EntityCheck:
         cnt = pc.sum(pc.fill_null(pc.greater(coerced.column(col.name), limit), False)).as_py() or 0
         if cnt:
             warnings.append(CheckIssue(check="out_of_range", field=col.name, count=cnt,
-                                       expected=f"<= {now.isoformat()} (дата в будущем)"))
+                                       expected=f"<= {now.isoformat()} (date in the future)"))
 
     return EntityCheck(entity=entity, form=form, spec=spec, table=coerced,
                        report=EntityReport(rows=n, errors=errors, warnings=warnings),
@@ -520,7 +520,7 @@ def label_share_issues(
             cnt = counts.get((st, lab), 0)
             if cnt < MIN_LABEL_COUNT:
                 out.append(CheckIssue(check="label_share", label=lab, value=round(cnt / total, 4), count=cnt,
-                                      expected=f">= {MIN_LABEL_COUNT} строк ({st.value})"))
+                                      expected=f">= {MIN_LABEL_COUNT} rows ({st.value})"))
     return out
 
 

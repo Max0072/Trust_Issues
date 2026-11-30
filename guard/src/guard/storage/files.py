@@ -44,7 +44,7 @@ M = TypeVar("M", bound=BaseModel)
 
 def _safe(value: str) -> str:
     if not _SAFE_ID.fullmatch(value) or value.startswith("."):
-        raise ValueError(f"недопустимый идентификатор: {value!r}")
+        raise ValueError(f"invalid identifier: {value!r}")
     return value
 
 

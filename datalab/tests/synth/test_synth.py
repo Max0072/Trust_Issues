@@ -48,7 +48,7 @@ def test_files_and_schemas(world: Path, t: dict[str, pd.DataFrame]) -> None:
     read_control_cases(world / "control_cases.json")
     rep = json.loads((world / "generator_report.json").read_text(encoding="utf-8"))
     assert rep["rows"] == {e: len(t[e]) for e in ENTITIES}
-    assert rep["assumptions"], "допущения должны попасть в отчёт"
+    assert rep["assumptions"], "assumptions must be in the report"
 
 
 def test_keys_unique_and_references(t: dict[str, pd.DataFrame]) -> None:
@@ -174,7 +174,7 @@ def test_params_override_and_profiles(tmp_path: Path) -> None:
         reps[prof] = json.loads((out / "generator_report.json").read_text(encoding="utf-8"))
     sig = {k: json.dumps([r["assumptions"], r["persona_counts"], r["cases_by_scheme"]], sort_keys=True)
            for k, r in reps.items()}
-    assert len(set(sig.values())) == len(sig), "профили должны давать разные миры"
+    assert len(set(sig.values())) == len(sig), "profiles must produce different worlds"
     base = reps["base"]
     for prof, r in reps.items():
         if prof != "base":
@@ -215,10 +215,10 @@ def test_sources_cite_existing_findings(world: Path) -> None:
             cited.add(m)
     missing = sorted(c for c in cited if c not in keys)
     assert not missing, missing
-    assert len(cited) >= 40, "калибровка должна ссылаться на факты"
+    assert len(cited) >= 40, "calibration must cite facts"
     # у каждого простого параметра есть происхождение: факт, перенос, расчёт, data-spec, допущение, завышение
-    kinds = ("факт", "перенос", "расчёт", "data-spec", "допущение", "ЗАВЫШЕНИЕ", "профиль", "условный", "models-and-features",
-             "VoP", "SEPA", "имена", "справочник", "сценарий")
+    kinds = ("fact", "borrowed", "computed", "data-spec", "assumption", "INFLATED", "profile", "placeholder", "models-and-features",
+             "VoP", "SEPA", "names", "directory", "scenario")
     for s in srcs:
         assert any(k in s for k in kinds), s
 

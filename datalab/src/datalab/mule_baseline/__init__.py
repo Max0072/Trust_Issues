@@ -36,17 +36,17 @@ CATEGORICAL = categorical_feature_names(SubjectType.ACCOUNT)
 
 # Признаки реестра, которые здесь намеренно NaN, и почему.
 NOT_COMPUTED: dict[str, str] = {
-    "outflow_crypto_share": "нет типа учреждения получателя",
-    "inflow_remittance_keywords": "нет назначения платежа",
-    "account_age_days": "дата открытия в источнике — константа, признак стал бы счётчиком дней",
-    "reported_fraud_count": "нет жалоб жертв",
-    "shared_device_clients": "нет устройств",
-    "hops_to_known_mule": "граф не строится",
-    "contact_change_days": "нет AccountEvent",
-    "age": "KYC — константа",
-    "employment_status": "KYC — константа",
-    "income_band": "KYC — константа",
-    "analyst_dismissed_days": "нет отклонённых алертов",
+    "outflow_crypto_share": "no recipient institution type",
+    "inflow_remittance_keywords": "no payment purpose",
+    "account_age_days": "account opening date in the source is a constant; the feature would become a day counter",
+    "reported_fraud_count": "no victim complaints",
+    "shared_device_clients": "no devices",
+    "hops_to_known_mule": "graph is not built",
+    "contact_change_days": "no AccountEvent",
+    "age": "KYC is a constant",
+    "employment_status": "KYC is a constant",
+    "income_band": "KYC is a constant",
+    "analyst_dismissed_days": "no dismissed alerts",
 }
 
 

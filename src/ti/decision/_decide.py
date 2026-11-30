@@ -62,10 +62,10 @@ def _check_prediction(pred: Prediction | None, name: ModelName, expected: str) -
     if pred is None:
         return
     if pred.model_name != name:
-        raise ContractMismatch(f"ожидалась оценка модели {name}, получена {pred.model_name}")
+        raise ContractMismatch(f"expected a score from model {name}, got {pred.model_name}")
     if pred.model_version != expected:
         raise ContractMismatch(
-            f"оценка модели {pred.model_version}, а конфигурация решений рассчитана на {expected}"
+            f"score from model {pred.model_version}, but the decision configuration is built for {expected}"
         )
 
 
@@ -122,11 +122,11 @@ def decide(
 ) -> DecisionRecord:
     facts = snapshot.facts
     if snapshot.payment_id != request.payment_id:
-        raise ValueError(f"снимок {snapshot.payment_id} не относится к платежу {request.payment_id}")
+        raise ValueError(f"snapshot {snapshot.payment_id} does not belong to payment {request.payment_id}")
     own = facts.is_own_account
     if fraud is None and not own:
-        raise ValueError(f"{request.payment_id}: нет оценки модели 1; без неё решение принимается только "
-                         "для перевода на свой счёт")
+        raise ValueError(f"{request.payment_id}: no score from model 1; without it a decision is made only "
+                         "for transfers to the customer's own account")
     _check_prediction(fraud, ModelName.FRAUD, config.models.fraud)
     _check_prediction(scam_type, ModelName.SCAM_TYPE, config.models.scam_type)
 
@@ -185,7 +185,7 @@ def decide(
 def _flow_questions(config: DecisionConfig, flow: FlowId) -> dict[str, Question]:
     questions = config.challenge.flows.get(flow)
     if questions is None:
-        raise ValueError(f"decision_config {config.version}: нет сценария вопросов {flow}")
+        raise ValueError(f"decision_config {config.version}: no question flow {flow}")
     return {q.question_id: q for q in questions}
 
 
@@ -202,10 +202,10 @@ def apply_challenge_answers(
     for a in answers:
         q = questions.get(a.question_id)
         if q is None:
-            raise ValueError(f"вопроса {a.question_id!r} нет в сценарии {flow}")
+            raise ValueError(f"question {a.question_id!r} is not in flow {flow}")
         option = next((o for o in q.answers if o.code == a.value), None)
         if option is None:
-            raise ValueError(f"ответа {a.value!r} нет у вопроса {a.question_id!r}")
+            raise ValueError(f"answer {a.value!r} is not an option of question {a.question_id!r}")
         alarming = alarming or option.alarming
 
     current = record.decision.decision
@@ -265,7 +265,7 @@ def check_control_case(
     case: ControlCase, record: DecisionRecord, config: DecisionConfig | None = None
 ) -> ControlCaseResult:
     if record.payment_id != case.request.payment_id:
-        raise ValueError(f"запись {record.payment_id} не относится к случаю {case.case_id}")
+        raise ValueError(f"record {record.payment_id} does not belong to case {case.case_id}")
     action = record.decision.decision
     passed = case.check(action)
     expect = []
@@ -280,14 +280,14 @@ def check_control_case(
         threshold = boundary_threshold(case, segment_by_name(config, record.segment))
     thr_text = ""
     if threshold is not None:
-        thr_text = (f" (порог {'>=' if case.expect_at_least is not None else '<'} {threshold:.4f})")
+        thr_text = (f" (threshold {'>=' if case.expect_at_least is not None else '<'} {threshold:.4f})")
     detail = (
-        f"{'OK' if passed else 'FAIL'}: решение {action} (ожидалось {' и '.join(expect) or 'любое'}); "
-        f"risk_score={record.decision.risk_score:.4f}{thr_text}, по порогам {record.threshold_action}, "
-        f"сегмент {record.segment}, правила {rules}"
-        + (f", настройки {cfg_version}" if cfg_version else "")
+        f"{'OK' if passed else 'FAIL'}: decision {action} (expected {' and '.join(expect) or 'any'}); "
+        f"risk_score={record.decision.risk_score:.4f}{thr_text}, by thresholds {record.threshold_action}, "
+        f"segment {record.segment}, rules {rules}"
+        + (f", settings {cfg_version}" if cfg_version else "")
         + (", holdout" if record.holdout else "")
-        + (", нет части данных о клиенте" if record.degraded else "")
+        + (", some customer data missing" if record.degraded else "")
     )
     return ControlCaseResult(
         case_id=case.case_id,

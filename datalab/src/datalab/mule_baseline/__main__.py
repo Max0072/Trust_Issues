@@ -10,7 +10,7 @@ from datalab.mule_baseline import build_features, train
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description="Базовая модель 3 на датасете в upload-форме")
+    p = argparse.ArgumentParser(description="Baseline model 3 on a dataset in upload form")
     p.add_argument("--upload", type=Path, required=True)
     p.add_argument("--out", type=Path, required=True)
     a = p.parse_args()

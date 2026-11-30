@@ -39,4 +39,4 @@ packages = ["src/ti"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q --import-mode=importlib"
-markers = ["slow: долгие тесты (обучение, полный цикл); пропуск: -m \"not slow\""]
+markers = ["slow: long tests (training, full cycle); skip with -m \"not slow\""]

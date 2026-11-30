@@ -107,7 +107,7 @@ def test_manifest_features_must_match_model(tmp_path: Path) -> None:
     raw = json.loads((pkg / "manifest.json").read_text())
     raw["features"] = list(reversed(raw["features"]))
     (pkg / "manifest.json").write_text(json.dumps(raw))
-    with pytest.raises(ContractMismatch, match="признаки"):
+    with pytest.raises(ContractMismatch, match="features"):
         models.load_model(pkg)
 
 
@@ -116,7 +116,7 @@ def test_multiclass_classes_must_match(tmp_path: Path) -> None:
     raw = json.loads((pkg / "manifest.json").read_text())
     raw["classes"] = list(reversed(raw["classes"]))
     (pkg / "manifest.json").write_text(json.dumps(raw))
-    with pytest.raises(ContractMismatch, match="классы"):
+    with pytest.raises(ContractMismatch, match="classes"):
         models.load_model(pkg)
 
 
@@ -205,7 +205,7 @@ def test_predict_bool_and_bad_values() -> None:
     r = models.load_model(PKG / "fraud-0001")
     assert 0 <= r.predict({"payee_is_new": True, "on_active_call": False}).probability <= 1
     with pytest.raises(ValueError):
-        r.predict({"amount_eur_log": "много"})
+        r.predict({"amount_eur_log": "a lot"})
 
 
 def test_predict_multiclass() -> None:
@@ -293,8 +293,8 @@ def test_contributions_aggregate_by_code() -> None:
     reasons = models.contributions_to_reasons(contrib, SubjectType.PAYMENT, {"amount_x_p95": 4.0})
     assert [r.code for r in reasons] == [ReasonCode.AMOUNT_X_P95, ReasonCode.ON_ACTIVE_CALL, ReasonCode.NEW_PAYEE]
     assert reasons[0].weight == 0.7
-    assert reasons[0].text == "Сумма в 4 раза больше обычной"
-    assert reasons[1].text == "Перевод во время телефонного звонка"
+    assert reasons[0].text == "This amount is 4 times your usual"
+    assert reasons[1].text == "You're on a call while making this payment"
 
 
 def test_contributions_top_k_and_empty() -> None:
@@ -304,13 +304,13 @@ def test_contributions_top_k_and_empty() -> None:
     assert models.contributions_to_reasons({}, SubjectType.ACCOUNT) == []
     # без значения признака — запасной текст
     r = models.contributions_to_reasons({"amount_x_p95": 1.234}, SubjectType.PAYMENT)
-    assert r[0].text == "Сумма намного больше обычной для клиента" and r[0].weight == 1.23
+    assert r[0].text == "This amount is much higher than you usually pay" and r[0].weight == 1.23
 
 
 def test_contributions_subject_registry() -> None:
     # account_age_days есть в обоих реестрах: у счёта — NEW_ACCOUNT, у платежа — без кода
     acc = models.contributions_to_reasons({"account_age_days": 1.0}, SubjectType.ACCOUNT, {"account_age_days": 9.0})
-    assert acc[0].code == ReasonCode.NEW_ACCOUNT and acc[0].text == "Счёт открыт 9 дн. назад"
+    assert acc[0].code == ReasonCode.NEW_ACCOUNT and acc[0].text == "Account opened 9 days ago"
     assert models.contributions_to_reasons({"account_age_days": 1.0}, SubjectType.PAYMENT) == []
 
 
@@ -323,7 +323,7 @@ def test_missing_feature_value_is_not_a_reason() -> None:
              "payment_type": CAT_MISSING}
     reasons = models.contributions_to_reasons(contrib, SubjectType.PAYMENT, feats)
     assert [r.code for r in reasons] == [ReasonCode.AMOUNT_X_P95]
-    assert reasons[0].text == "Сумма в 3 раза больше обычной"
+    assert reasons[0].text == "This amount is 3 times your usual"
     # известное значение — причина остаётся
     known = models.contributions_to_reasons(contrib, SubjectType.PAYMENT, {**feats, "on_active_call": 1.0})
     assert known[0].code == ReasonCode.ON_ACTIVE_CALL
@@ -340,7 +340,7 @@ def test_amount_ratio_below_one_is_not_a_reason() -> None:
     reasons = models.contributions_to_reasons({"amount_x_p95": 0.4, "payee_is_new": 0.1}, SubjectType.PAYMENT,
                                               {"amount_x_p95": 0.5, "payee_is_new": 1.0})
     assert [r.code for r in reasons] == [ReasonCode.NEW_PAYEE]
-    assert all("0 раз" not in r.text for r in reasons)
+    assert all("0 times" not in r.text for r in reasons)
 
 
 def test_missing_payee_added_counts_for_new_payee() -> None:
@@ -405,7 +405,7 @@ def test_many_senders_text_without_7d_count() -> None:
     r = models.contributions_to_reasons({"payee_boc_senders_30d": 1.0}, SubjectType.PAYMENT,
                                         {"payee_boc_senders_7d": 0.0, "payee_boc_senders_30d": 6.0})
     assert r[0].code == ReasonCode.PAYEE_MANY_SENDERS
-    assert r[0].text == "Этому получателю недавно платили многие разные клиенты"
+    assert r[0].text == "Many different customers have paid this recipient recently"
 
 
 def test_probability_below_one(monkeypatch: pytest.MonkeyPatch) -> None:

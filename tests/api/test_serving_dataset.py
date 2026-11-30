@@ -286,7 +286,7 @@ def test_control_cases_from_all_versions_on_serving_history(released: Settings, 
                                          skipped=skipped)
     assert "andreas_srv_usual_supplier" not in {r.case_id for r in results}
     assert "maria_safe_account" in {r.case_id for r in results}
-    assert any("andreas_srv_usual_supplier" in w and "пропущен" in w for w in skipped)
+    assert any("andreas_srv_usual_supplier" in w and "skipped" in w for w in skipped)
 
     # тот же клиент в SERVING → случай считается
     pipeline.run_commit(persona_upload(tmp_path / "srv", with_control_case=True), released,
@@ -329,7 +329,7 @@ def test_stand_with_old_manifest_only(stand: Settings, tmp_path: Path) -> None:
 
         cfg_before = c.get("/v1/settings/decision-config", headers=DATA).json()["version"]
         r = c.patch("/v1/settings/decision-config", headers=ADMIN, json={
-            "comment": "стенд", "changes": [{"path": "segments[*].budgets.cooling_off_or_above", "value": 0.005}]})
+            "comment": "test bench", "changes": [{"path": "segments[*].budgets.cooling_off_or_above", "value": 0.005}]})
         assert r.status_code == 200, r.text
         assert r.json()["refit_segments"]
         assert c.get("/v1/settings/decision-config", headers=DATA).json()["version"] != cfg_before

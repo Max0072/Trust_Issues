@@ -33,7 +33,7 @@
           "required": true,
           "nullable": false,
           "enum": null,
-          "description": "Полных лет (или середина 5-летней группы)"
+          "description": "Full years (or midpoint of a 5-year band)"
         },
         {
           "name": "customer_since",
@@ -159,7 +159,7 @@
           "required": true,
           "nullable": false,
           "enum": null,
-          "description": "Когда событие случилось (UTC)"
+          "description": "When the event happened (UTC)"
         },
         {
           "name": "known_at",
@@ -167,10 +167,10 @@
           "required": true,
           "nullable": false,
           "enum": null,
-          "description": "Когда банк узнал и мог использовать (UTC), >= event_time"
+          "description": "When the bank learned of it and could use it (UTC), >= event_time"
         }
       ],
-      "description": "Customer — клиент и KYC. event_time = начало отношений/изменение KYC.",
+      "description": "Customer — customer and KYC. event_time = start of relationship / KYC change.",
       "entity_required": true,
       "references": {}
     },
@@ -202,7 +202,7 @@
           "required": true,
           "nullable": true,
           "enum": null,
-          "description": "Открытый IBAN; при commit заменяется на iban_hash. Пусто — у счёта нет IBAN (карточный счёт CARD): счёт не сопоставляется с контрагентами проводок (1.3)"
+          "description": "Plain IBAN; replaced with iban_hash on commit. Empty — the account has no IBAN (card account CARD): the account is not matched to transaction counterparties (1.3)"
         },
         {
           "name": "account_type",
@@ -265,7 +265,7 @@
           "required": true,
           "nullable": false,
           "enum": null,
-          "description": "Когда событие случилось (UTC)"
+          "description": "When the event happened (UTC)"
         },
         {
           "name": "known_at",
@@ -273,10 +273,10 @@
           "required": true,
           "nullable": false,
           "enum": null,
-          "description": "Когда банк узнал и мог использовать (UTC), >= event_time"
+          "description": "When the bank learned of it and could use it (UTC), >= event_time"
         }
       ],
-      "description": "Account — счёт клиента в BoC. balance — остаток на known_at. event_time = opened_at.",
+      "description": "Account — customer account at BoC. balance — balance at known_at. event_time = opened_at.",
       "entity_required": true,
       "references": {
         "customer_id": [
@@ -298,7 +298,7 @@
           "required": true,
           "nullable": false,
           "enum": null,
-          "description": "Хеш fingerprint"
+          "description": "Fingerprint hash"
         },
         {
           "name": "customer_id",
@@ -358,7 +358,7 @@
           "required": true,
           "nullable": false,
           "enum": null,
-          "description": "Когда событие случилось (UTC)"
+          "description": "When the event happened (UTC)"
         },
         {
           "name": "known_at",
@@ -366,7 +366,7 @@
           "required": true,
           "nullable": false,
           "enum": null,
-          "description": "Когда банк узнал и мог использовать (UTC), >= event_time"
+          "description": "When the bank learned of it and could use it (UTC), >= event_time"
         }
       ],
       "description": "Device / DeviceLink. event_time = first_seen_at.",
@@ -398,7 +398,7 @@
           "required": true,
           "nullable": false,
           "enum": null,
-          "description": "Добавлено к Session для связи с клиентом"
+          "description": "Added to Session to link it to the customer"
         },
         {
           "name": "device_id",
@@ -454,7 +454,7 @@
           "required": false,
           "nullable": true,
           "enum": null,
-          "description": "null = неизвестно, не false"
+          "description": "null = unknown, not false"
         },
         {
           "name": "remote_access_active",
@@ -510,7 +510,7 @@
           "required": true,
           "nullable": false,
           "enum": null,
-          "description": "Когда событие случилось (UTC)"
+          "description": "When the event happened (UTC)"
         },
         {
           "name": "known_at",
@@ -518,10 +518,10 @@
           "required": true,
           "nullable": false,
           "enum": null,
-          "description": "Когда банк узнал и мог использовать (UTC), >= event_time"
+          "description": "When the bank learned of it and could use it (UTC), >= event_time"
         }
       ],
-      "description": "Session. В файле добавлены customer_id и device_id для связи. event_time = login_at.",
+      "description": "Session. customer_id and device_id added in the file for linking. event_time = login_at.",
       "entity_required": true,
       "references": {
         "customer_id": [
@@ -558,7 +558,7 @@
           "required": true,
           "nullable": false,
           "enum": null,
-          "description": "Открытый IBAN; при commit → iban_hash"
+          "description": "Plain IBAN; on commit → iban_hash"
         },
         {
           "name": "name",
@@ -574,7 +574,7 @@
           "required": false,
           "nullable": true,
           "enum": null,
-          "description": "Необязательно (B2B-выгрузки часто без BIC)"
+          "description": "Optional (B2B exports often lack BIC)"
         },
         {
           "name": "bank_country",
@@ -582,7 +582,7 @@
           "required": true,
           "nullable": false,
           "enum": null,
-          "description": "ISO 3166, из IBAN"
+          "description": "ISO 3166, from IBAN"
         },
         {
           "name": "institution_type",
@@ -604,7 +604,7 @@
           "required": true,
           "nullable": true,
           "enum": null,
-          "description": "null = новый получатель"
+          "description": "null = new recipient"
         },
         {
           "name": "payments_count",
@@ -636,7 +636,7 @@
           "required": false,
           "nullable": true,
           "enum": null,
-          "description": "Когда получатель добавлен"
+          "description": "When the recipient was added"
         },
         {
           "name": "name_type",
@@ -656,7 +656,7 @@
           "required": false,
           "nullable": true,
           "enum": null,
-          "description": "ИНН поставщика (TIN); при commit → supplier_id_hash"
+          "description": "Supplier TIN; on commit → supplier_id_hash"
         },
         {
           "name": "supplier_vat",
@@ -664,7 +664,7 @@
           "required": false,
           "nullable": true,
           "enum": null,
-          "description": "VAT-номер поставщика; при commit → supplier_id_hash"
+          "description": "Supplier VAT number; on commit → supplier_id_hash"
         },
         {
           "name": "supplier_reg_no",
@@ -672,7 +672,7 @@
           "required": false,
           "nullable": true,
           "enum": null,
-          "description": "Регистрационный номер компании; при commit → supplier_id_hash"
+          "description": "Company registration number; on commit → supplier_id_hash"
         },
         {
           "name": "event_time",
@@ -680,7 +680,7 @@
           "required": true,
           "nullable": false,
           "enum": null,
-          "description": "Когда событие случилось (UTC)"
+          "description": "When the event happened (UTC)"
         },
         {
           "name": "known_at",
@@ -688,10 +688,10 @@
           "required": true,
           "nullable": false,
           "enum": null,
-          "description": "Когда банк узнал и мог использовать (UTC), >= event_time"
+          "description": "When the bank learned of it and could use it (UTC), >= event_time"
         }
       ],
-      "description": "Payee — пара клиент–IBAN. first_paid_at/payments_count/total_paid_eur — снимок на known_at; признаки на момент события считаются из transactions, а не из этих полей. event_time = created_at.",
+      "description": "Payee — customer–IBAN pair. first_paid_at/payments_count/total_paid_eur — snapshot at known_at; point-in-time features are computed from transactions, not from these fields. event_time = created_at.",
       "entity_required": true,
       "references": {
         "customer_id": [
@@ -747,7 +747,7 @@
           "required": true,
           "nullable": false,
           "enum": null,
-          "description": "В валюте проводки"
+          "description": "In transaction currency"
         },
         {
           "name": "currency",
@@ -763,7 +763,7 @@
           "required": true,
           "nullable": false,
           "enum": null,
-          "description": "Сумма в EUR (формат: EUR плюс исходные сумма и валюта)"
+          "description": "Amount in EUR (format: EUR plus the original amount and currency)"
         },
         {
           "name": "counterparty_iban",
@@ -771,7 +771,7 @@
           "required": true,
           "nullable": true,
           "enum": null,
-          "description": "При commit → counterparty_iban_hash. Пусто — контрагент неизвестен (выписка без реквизитов, как в песочнице BoC): проводка не связывается ни с каким получателем или отправителем и не склеивается с другими пустыми (1.3)"
+          "description": "On commit → counterparty_iban_hash. Empty — counterparty unknown (statement without account details, as in the BoC sandbox): the transaction is not linked to any recipient or sender and is not merged with other empty ones (1.3)"
         },
         {
           "name": "counterparty_name",
@@ -779,7 +779,7 @@
           "required": true,
           "nullable": true,
           "enum": null,
-          "description": "Пусто — имя контрагента неизвестно (1.3)"
+          "description": "Empty — counterparty name unknown (1.3)"
         },
         {
           "name": "payment_type",
@@ -793,7 +793,7 @@
             "SWIFT",
             "CARD"
           ],
-          "description": "Пусто — тип неизвестен: не CARD и не перевод; в историю переводов клиента проводка не входит (1.3)"
+          "description": "Empty — type unknown: neither CARD nor a transfer; the transaction is not part of the customer's transfer history (1.3)"
         },
         {
           "name": "category",
@@ -848,7 +848,7 @@
             "FRAUD_INVOICE",
             "FRAUD_OTHER"
           ],
-          "description": "Только синтетика"
+          "description": "Synthetic only"
         },
         {
           "name": "device_id",
@@ -864,7 +864,7 @@
           "required": true,
           "nullable": true,
           "enum": null,
-          "description": "Остаток после проводки. Пусто — не известен (выписка без остатка или он не выводится корректно, как в песочнице BoC): признаки остатка по такой проводке — NaN (1.4)"
+          "description": "Balance after the transaction. Empty — unknown (statement without balance, or it cannot be derived correctly, as in the BoC sandbox): balance features for such a transaction are NaN (1.4)"
         },
         {
           "name": "event_time",
@@ -872,7 +872,7 @@
           "required": true,
           "nullable": false,
           "enum": null,
-          "description": "Когда событие случилось (UTC)"
+          "description": "When the event happened (UTC)"
         },
         {
           "name": "known_at",
@@ -880,10 +880,10 @@
           "required": true,
           "nullable": false,
           "enum": null,
-          "description": "Когда банк узнал и мог использовать (UTC), >= event_time"
+          "description": "When the bank learned of it and could use it (UTC), >= event_time"
         }
       ],
-      "description": "Transaction — проводки. event_time = booking_datetime.",
+      "description": "Transaction — booked transactions. event_time = booking_datetime.",
       "entity_required": true,
       "references": {
         "account_id": [
@@ -952,7 +952,7 @@
           "required": true,
           "nullable": false,
           "enum": null,
-          "description": "При commit → creditor_iban_hash"
+          "description": "On commit → creditor_iban_hash"
         },
         {
           "name": "creditor_name",
@@ -1031,7 +1031,7 @@
           "required": false,
           "nullable": true,
           "enum": null,
-          "description": "Необязательно (B2B): пропуск → признаки устройства NaN"
+          "description": "Optional (B2B): missing → device features NaN"
         },
         {
           "name": "session_id",
@@ -1039,7 +1039,7 @@
           "required": false,
           "nullable": true,
           "enum": null,
-          "description": "Необязательно (B2B): пропуск → признаки сессии NaN"
+          "description": "Optional (B2B): missing → session features NaN"
         },
         {
           "name": "requested_at",
@@ -1087,7 +1087,7 @@
           "required": false,
           "nullable": true,
           "enum": null,
-          "description": "Проводка, если платёж исполнен"
+          "description": "Booked transaction, if the payment was executed"
         },
         {
           "name": "holdout",
@@ -1111,7 +1111,7 @@
           "required": false,
           "nullable": true,
           "enum": null,
-          "description": "ИНН поставщика (TIN); при commit → supplier_id_hash"
+          "description": "Supplier TIN; on commit → supplier_id_hash"
         },
         {
           "name": "supplier_vat",
@@ -1119,7 +1119,7 @@
           "required": false,
           "nullable": true,
           "enum": null,
-          "description": "VAT-номер поставщика; при commit → supplier_id_hash"
+          "description": "Supplier VAT number; on commit → supplier_id_hash"
         },
         {
           "name": "supplier_reg_no",
@@ -1127,7 +1127,7 @@
           "required": false,
           "nullable": true,
           "enum": null,
-          "description": "Регистрационный номер компании; при commit → supplier_id_hash"
+          "description": "Company registration number; on commit → supplier_id_hash"
         },
         {
           "name": "event_time",
@@ -1135,7 +1135,7 @@
           "required": true,
           "nullable": false,
           "enum": null,
-          "description": "Когда событие случилось (UTC)"
+          "description": "When the event happened (UTC)"
         },
         {
           "name": "known_at",
@@ -1143,10 +1143,10 @@
           "required": true,
           "nullable": false,
           "enum": null,
-          "description": "Когда банк узнал и мог использовать (UTC), >= event_time"
+          "description": "When the bank learned of it and could use it (UTC), >= event_time"
         }
       ],
-      "description": "PaymentRequest, плоско: вместо объекта session — ссылка session_id. Поручения, включая отменённые. event_time = requested_at.",
+      "description": "PaymentRequest, flattened: a session_id reference instead of the session object. Payment orders, including cancelled ones. event_time = requested_at.",
       "entity_required": true,
       "references": {
         "customer_id": [
@@ -1292,7 +1292,7 @@
           "required": true,
           "nullable": false,
           "enum": null,
-          "description": "Когда событие случилось (UTC)"
+          "description": "When the event happened (UTC)"
         },
         {
           "name": "known_at",
@@ -1300,10 +1300,10 @@
           "required": true,
           "nullable": false,
           "enum": null,
-          "description": "Когда банк узнал и мог использовать (UTC), >= event_time"
+          "description": "When the bank learned of it and could use it (UTC), >= event_time"
         }
       ],
-      "description": "Прошлые решения (необязательно; в модели не идут). event_time = время решения.",
+      "description": "Past decisions (optional; not used by the models). event_time = decision time.",
       "entity_required": false,
       "references": {
         "payment_id": [
@@ -1345,7 +1345,7 @@
           "required": true,
           "nullable": false,
           "enum": null,
-          "description": "PaymentLabel для PAYMENT, AccountLabel для ACCOUNT"
+          "description": "PaymentLabel for PAYMENT, AccountLabel for ACCOUNT"
         },
         {
           "name": "scam_type",
@@ -1390,7 +1390,7 @@
           "required": true,
           "nullable": false,
           "enum": null,
-          "description": "Когда событие случилось (UTC)"
+          "description": "When the event happened (UTC)"
         },
         {
           "name": "known_at",
@@ -1398,10 +1398,10 @@
           "required": true,
           "nullable": false,
           "enum": null,
-          "description": "Когда банк узнал и мог использовать (UTC), >= event_time"
+          "description": "When the bank learned of it and could use it (UTC), >= event_time"
         }
       ],
-      "description": "Метки (data-spec.md, «Метки»). Действует строка с самым поздним known_at.",
+      "description": "Labels (data-spec.md, \"Labels\"). The row with the latest known_at is in effect.",
       "entity_required": true,
       "references": {}
     }

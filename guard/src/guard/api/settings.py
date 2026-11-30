@@ -14,7 +14,7 @@ def _int(name: str, default: int) -> int:
     try:
         return int(raw) if raw else default
     except ValueError:
-        raise RuntimeError(f"{name}: ожидалось целое число") from None
+        raise RuntimeError(f"{name}: expected an integer") from None
 
 
 @dataclass(frozen=True)
@@ -36,12 +36,12 @@ class GuardSettings:
         try:
             timeout = float(os.environ.get("GUARD_CORE_TIMEOUT_S", "") or 5.0)
         except ValueError:
-            raise RuntimeError("GUARD_CORE_TIMEOUT_S: ожидалось число секунд") from None
+            raise RuntimeError("GUARD_CORE_TIMEOUT_S: expected a number of seconds") from None
         raw_mode = (os.environ.get("GUARD_FAIL_MODE", "") or "open").strip().lower()
         try:
             fail_mode = FailMode(raw_mode)
         except ValueError:
-            raise RuntimeError("GUARD_FAIL_MODE: ожидалось open или closed") from None
+            raise RuntimeError("GUARD_FAIL_MODE: expected open or closed") from None
         return cls(
             data_dir=Path(os.environ.get("GUARD_DATA_DIR", "") or "./guard-data"),
             core_url=os.environ.get("GUARD_CORE_URL", "") or "http://localhost:8000",
@@ -64,12 +64,12 @@ class GuardSettings:
 
     def validate(self) -> None:
         if not self.core_timeout_s > 0:
-            raise RuntimeError("GUARD_CORE_TIMEOUT_S: нужно число секунд больше нуля")
+            raise RuntimeError("GUARD_CORE_TIMEOUT_S: must be a number of seconds greater than zero")
         if not self.auth_enabled and not self.allow_no_auth:
-            raise RuntimeError("не заданы GUARD_BANK_KEY / GUARD_OPERATOR_KEY: без авторизации guard "
-                               "стартует только с GUARD_ALLOW_NO_AUTH=1")
+            raise RuntimeError("GUARD_BANK_KEY / GUARD_OPERATOR_KEY not set: guard starts without authorization "
+                               "only with GUARD_ALLOW_NO_AUTH=1")
         if self.auth_enabled and not (self.bank_key and self.operator_key):
-            raise RuntimeError("нужны оба ключа: GUARD_BANK_KEY и GUARD_OPERATOR_KEY")
+            raise RuntimeError("both keys required: GUARD_BANK_KEY and GUARD_OPERATOR_KEY")
         if self.bank_key and self.operator_key and self.bank_key == self.operator_key:
-            raise RuntimeError("GUARD_BANK_KEY и GUARD_OPERATOR_KEY совпадают: ключ банка открыл бы маршруты "
-                               "оператора; задайте разные ключи")
+            raise RuntimeError("GUARD_BANK_KEY and GUARD_OPERATOR_KEY are identical: the bank key would open operator routes; "
+                               "set different keys")

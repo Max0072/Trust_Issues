@@ -26,7 +26,7 @@ def _wait_run(client: TestClient, run_id: str, timeout: float = 120) -> dict:
         if run["status"] in ("SUCCEEDED", "FAILED"):
             return run
         time.sleep(0.2)
-    raise AssertionError(f"обучение {run_id} не завершилось за {timeout} с")
+    raise AssertionError(f"training {run_id} did not finish within {timeout} s")
 
 
 def test_full_cycle_over_http(client: TestClient, settings: Settings) -> None:
@@ -78,7 +78,7 @@ def test_full_cycle_over_http(client: TestClient, settings: Settings) -> None:
         r = client.post(f"/v1/training/models/{fraud_v}/approve", headers=ADMIN)
         assert r.status_code == 409 and "force" in r.json()["message"]
     for v in (versions["mule"], versions["fraud"], versions["scam_type"]):
-        r = client.post(f"/v1/training/models/{v}/approve", json={"force": True, "reason": "образец", "actor": "tester"},
+        r = client.post(f"/v1/training/models/{v}/approve", json={"force": True, "reason": "sample", "actor": "tester"},
                         headers=ADMIN)
         assert r.status_code == 200, r.text
         # forced_approval непуст, только если были блокирующие провалы (у scam_type их может не быть)

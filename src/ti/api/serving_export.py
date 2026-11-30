@@ -151,10 +151,10 @@ def export_serving(
 
     ds = pipeline.serving_dataset_id(s)
     if ds is None:
-        raise FileNotFoundError("истории работы нет: SERVING-версий не загружено")
+        raise FileNotFoundError("no serving history: no SERVING versions uploaded")
     out = Path(out_dir)
     if out.exists() and any(out.iterdir()):
-        raise FileExistsError(f"каталог {out} не пуст")
+        raise FileExistsError(f"directory {out} is not empty")
     as_of = _aware(as_of) if as_of is not None else datetime.now(timezone.utc)
     window = maturation_days if maturation_days is not None else TrainingParams().maturation_days
     if cancelled_after_warning is None:
@@ -196,7 +196,7 @@ def export_serving(
     if new_ses:
         tables["sessions"] = _concat(tables.get("sessions"), new_ses, "sessions")  # type: ignore[assignment]
     if payments is None:
-        raise FileNotFoundError("в истории работы нет платежей")
+        raise FileNotFoundError("no payments in serving history")
 
     # Holdout mark from the decision log.
     shares = _holdout_shares(s, recs)
@@ -243,7 +243,7 @@ def export_serving(
         cancelled_after_warning=policy, rules=harvest.counts(), labels=dict(sorted(by_label.items())),
         trainable=by_label.get("FRAUD", 0) + by_label.get("HONEST", 0),
         holdout=sum(1 for h in hold if h), added_from_decision_log=len(new_pay), skipped_unknown_customer=skipped,
-        next_step=f"проверьте каталог, затем: ti datasets commit {out} --purpose training",
+        next_step=f"review the directory, then: ti datasets commit {out} --purpose training",
     )
     report = {**result.model_dump(mode="json"), "excluded_rules": list(EXCLUDED_RULES),
               "rules_doc": "ti.api.feedback (docs/spec/data-spec.md, 'Feedback from serving')"}

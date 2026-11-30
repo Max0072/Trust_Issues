@@ -63,7 +63,7 @@ class EntitySpec:
         for c in self.columns:
             if c.name == name:
                 return c
-        raise KeyError(f"{self.name}: нет колонки {name}")
+        raise KeyError(f"{self.name}: no column {name}")
 
     @property
     def column_names(self) -> list[str]:
@@ -107,16 +107,16 @@ S, I, F, B, DT, D, J = (
 )
 
 _SERVICE = (
-    _c("event_time", DT, description="Когда событие случилось (UTC)"),
-    _c("known_at", DT, description="Когда банк узнал и мог использовать (UTC), >= event_time"),
+    _c("event_time", DT, description="When the event happened (UTC)"),
+    _c("known_at", DT, description="When the bank learned of it and could use it (UTC), >= event_time"),
 )
 
 # Реквизиты поставщика (payees, payments). При commit → supplier_id_hash (см. SUPPLIER_COLUMNS).
 _SUPPLIER_IDS = (
-    _c("supplier_tin", S, required=False, description="ИНН поставщика (TIN); при commit → supplier_id_hash"),
-    _c("supplier_vat", S, required=False, description="VAT-номер поставщика; при commit → supplier_id_hash"),
+    _c("supplier_tin", S, required=False, description="Supplier TIN; on commit → supplier_id_hash"),
+    _c("supplier_vat", S, required=False, description="Supplier VAT number; on commit → supplier_id_hash"),
     _c("supplier_reg_no", S, required=False,
-       description="Регистрационный номер компании; при commit → supplier_id_hash"),
+       description="Company registration number; on commit → supplier_id_hash"),
 )
 
 # ---------------------------------------------------------------------------
@@ -126,11 +126,11 @@ _SUPPLIER_IDS = (
 CUSTOMERS = EntitySpec(
     name="customers",
     key=("customer_id",),
-    description="Customer — клиент и KYC. event_time = начало отношений/изменение KYC.",
+    description="Customer — customer and KYC. event_time = start of relationship / KYC change.",
     columns=(
         _c("customer_id", S),
         _c("customer_type", S, enum=E.CustomerType),
-        _c("age", I, description="Полных лет (или середина 5-летней группы)"),
+        _c("age", I, description="Full years (or midpoint of a 5-year band)"),
         _c("customer_since", D),
         _c("residency_country", S, description="ISO 3166 alpha-2"),
         _c("kyc_risk_rating", S, enum=E.KycRiskRating),
@@ -150,14 +150,14 @@ CUSTOMERS = EntitySpec(
 ACCOUNTS = EntitySpec(
     name="accounts",
     key=("account_id",),
-    description="Account — счёт клиента в BoC. balance — остаток на known_at. event_time = opened_at.",
+    description="Account — customer account at BoC. balance — balance at known_at. event_time = opened_at.",
     references={"customer_id": ("customers", "customer_id")},
     columns=(
         _c("account_id", S),
         _c("customer_id", S),
         _c("iban", S, nullable=True,
-           description="Открытый IBAN; при commit заменяется на iban_hash. Пусто — у счёта нет IBAN "
-                       "(карточный счёт CARD): счёт не сопоставляется с контрагентами проводок (1.3)"),
+           description="Plain IBAN; replaced with iban_hash on commit. Empty — the account has no IBAN "
+                       "(card account CARD): the account is not matched to transaction counterparties (1.3)"),
         _c("account_type", S, enum=E.AccountType),
         _c("currency", S, description="ISO 4217"),
         _c("balance", F),
@@ -176,7 +176,7 @@ DEVICES = EntitySpec(
     description="Device / DeviceLink. event_time = first_seen_at.",
     references={"customer_id": ("customers", "customer_id")},
     columns=(
-        _c("device_id", S, description="Хеш fingerprint"),
+        _c("device_id", S, description="Fingerprint hash"),
         _c("customer_id", S),
         _c("first_seen_at", DT),
         _c("platform", S, enum=E.Platform),
@@ -190,18 +190,18 @@ DEVICES = EntitySpec(
 SESSIONS = EntitySpec(
     name="sessions",
     key=("session_id",),
-    description="Session. В файле добавлены customer_id и device_id для связи. event_time = login_at.",
+    description="Session. customer_id and device_id added in the file for linking. event_time = login_at.",
     references={"customer_id": ("customers", "customer_id")},
     columns=(
         _c("session_id", S),
-        _c("customer_id", S, description="Добавлено к Session для связи с клиентом"),
+        _c("customer_id", S, description="Added to Session to link it to the customer"),
         _c("device_id", S, required=False),
         _c("login_at", DT),
         _c("payee_added_in_session", B),
         _c("iban_pasted", B, required=False),
         _c("limit_changed_in_session", B, required=False),
         _c("password_reset_last_7d", B, required=False),
-        _c("on_active_call", B, required=False, description="null = неизвестно, не false"),
+        _c("on_active_call", B, required=False, description="null = unknown, not false"),
         _c("remote_access_active", B, required=False),
         _c("screen_sharing_active", B, required=False),
         _c("ip_country", S, required=False),
@@ -216,23 +216,23 @@ PAYEES = EntitySpec(
     name="payees",
     key=("payee_id",),
     description=(
-        "Payee — пара клиент–IBAN. first_paid_at/payments_count/total_paid_eur — снимок на known_at; "
-        "признаки на момент события считаются из transactions, а не из этих полей. event_time = created_at."
+        "Payee — customer–IBAN pair. first_paid_at/payments_count/total_paid_eur — snapshot at known_at; "
+        "point-in-time features are computed from transactions, not from these fields. event_time = created_at."
     ),
     references={"customer_id": ("customers", "customer_id")},
     columns=(
         _c("payee_id", S),
         _c("customer_id", S),
-        _c("iban", S, description="Открытый IBAN; при commit → iban_hash"),
+        _c("iban", S, description="Plain IBAN; on commit → iban_hash"),
         _c("name", S),
-        _c("bank_bic", S, required=False, description="Необязательно (B2B-выгрузки часто без BIC)"),
-        _c("bank_country", S, description="ISO 3166, из IBAN"),
+        _c("bank_bic", S, required=False, description="Optional (B2B exports often lack BIC)"),
+        _c("bank_country", S, description="ISO 3166, from IBAN"),
         _c("institution_type", S, enum=E.InstitutionType),
-        _c("first_paid_at", DT, required=True, nullable=True, description="null = новый получатель"),
+        _c("first_paid_at", DT, required=True, nullable=True, description="null = new recipient"),
         _c("payments_count", I),
         _c("total_paid_eur", F),
         _c("is_own_account", B),
-        _c("created_at", DT, required=False, description="Когда получатель добавлен"),
+        _c("created_at", DT, required=False, description="When the recipient was added"),
         _c("name_type", S, required=False, enum=E.PayeeNameType),
         *_SUPPLIER_IDS,
         *_SERVICE,
@@ -242,32 +242,32 @@ PAYEES = EntitySpec(
 TRANSACTIONS = EntitySpec(
     name="transactions",
     key=("transaction_id",),
-    description="Transaction — проводки. event_time = booking_datetime.",
+    description="Transaction — booked transactions. event_time = booking_datetime.",
     references={"account_id": ("accounts", "account_id")},
     columns=(
         _c("transaction_id", S),
         _c("account_id", S),
         _c("booking_datetime", DT),
         _c("direction", S, enum=E.Direction),
-        _c("amount", F, description="В валюте проводки"),
+        _c("amount", F, description="In transaction currency"),
         _c("currency", S),
-        _c("amount_eur", F, description="Сумма в EUR (формат: EUR плюс исходные сумма и валюта)"),
+        _c("amount_eur", F, description="Amount in EUR (format: EUR plus the original amount and currency)"),
         _c("counterparty_iban", S, nullable=True,
-           description="При commit → counterparty_iban_hash. Пусто — контрагент неизвестен (выписка без "
-                       "реквизитов, как в песочнице BoC): проводка не связывается ни с каким получателем или "
-                       "отправителем и не склеивается с другими пустыми (1.3)"),
-        _c("counterparty_name", S, nullable=True, description="Пусто — имя контрагента неизвестно (1.3)"),
+           description="On commit → counterparty_iban_hash. Empty — counterparty unknown (statement without "
+                       "account details, as in the BoC sandbox): the transaction is not linked to any recipient or "
+                       "sender and is not merged with other empty ones (1.3)"),
+        _c("counterparty_name", S, nullable=True, description="Empty — counterparty name unknown (1.3)"),
         _c("payment_type", S, nullable=True, enum=E.PaymentType,
-           description="Пусто — тип неизвестен: не CARD и не перевод; в историю переводов клиента проводка "
-                       "не входит (1.3)"),
+           description="Empty — type unknown: neither CARD nor a transfer; the transaction is not part of the "
+                       "customer's transfer history (1.3)"),
         _c("category", S, required=False, enum=E.TransactionCategory),
         _c("channel", S, required=False, enum=E.Channel),
         _c("remittance_info", S, required=False),
-        _c("fraud_label", S, required=False, enum=E.FraudLabel, description="Только синтетика"),
+        _c("fraud_label", S, required=False, enum=E.FraudLabel, description="Synthetic only"),
         _c("device_id", S, required=False),
         _c("balance_after", F, nullable=True,
-           description="Остаток после проводки. Пусто — не известен (выписка без остатка или он не выводится "
-                       "корректно, как в песочнице BoC): признаки остатка по такой проводке — NaN (1.4)"),
+           description="Balance after the transaction. Empty — unknown (statement without balance, or it cannot be "
+                       "derived correctly, as in the BoC sandbox): balance features for such a transaction are NaN (1.4)"),
         *_SERVICE,
     ),
 )
@@ -276,8 +276,8 @@ PAYMENTS = EntitySpec(
     name="payments",
     key=("payment_id",),
     description=(
-        "PaymentRequest, плоско: вместо объекта session — ссылка session_id. "
-        "Поручения, включая отменённые. event_time = requested_at."
+        "PaymentRequest, flattened: a session_id reference instead of the session object. "
+        "Payment orders, including cancelled ones. event_time = requested_at."
     ),
     references={
         "customer_id": ("customers", "customer_id"),
@@ -291,7 +291,7 @@ PAYMENTS = EntitySpec(
         _c("amount", F),
         _c("currency", S),
         _c("amount_eur", F),
-        _c("creditor_iban", S, description="При commit → creditor_iban_hash"),
+        _c("creditor_iban", S, description="On commit → creditor_iban_hash"),
         _c("creditor_name", S),
         _c("creditor_bic", S, required=False),
         _c("remittance_info", S, required=False),
@@ -299,13 +299,13 @@ PAYMENTS = EntitySpec(
         _c("vop_result", S, enum=E.VopResult),
         _c("vop_overridden", B),
         _c("channel", S, enum=E.Channel),
-        _c("device_id", S, required=False, description="Необязательно (B2B): пропуск → признаки устройства NaN"),
-        _c("session_id", S, required=False, description="Необязательно (B2B): пропуск → признаки сессии NaN"),
+        _c("device_id", S, required=False, description="Optional (B2B): missing → device features NaN"),
+        _c("session_id", S, required=False, description="Optional (B2B): missing → session features NaN"),
         _c("requested_at", DT),
         _c("mode", S, required=False, enum=E.DecisionMode),
         _c("bank_fraud_score", F, required=False),
         _c("outcome", S, required=False, enum=E.PaymentOutcome),
-        _c("transaction_id", S, required=False, description="Проводка, если платёж исполнен"),
+        _c("transaction_id", S, required=False, description="Booked transaction, if the payment was executed"),
         _c("holdout", B, required=False,
            description="Service column (export-serving): the payment was in the holdout — let through regardless "
                        "of the score. Not a feature; training may weight these rows."),
@@ -320,7 +320,7 @@ DECISIONS = EntitySpec(
     name="decisions",
     key=("decision_id",),
     entity_required=False,
-    description="Прошлые решения (необязательно; в модели не идут). event_time = время решения.",
+    description="Past decisions (optional; not used by the models). event_time = decision time.",
     references={"payment_id": ("payments", "payment_id")},
     columns=(
         _c("decision_id", S),
@@ -341,14 +341,14 @@ DECISIONS = EntitySpec(
 LABELS = EntitySpec(
     name="labels",
     key=("subject_type", "subject_id", "known_at"),
-    description="Метки (data-spec.md, «Метки»). Действует строка с самым поздним known_at.",
+    description="Labels (data-spec.md, \"Labels\"). The row with the latest known_at is in effect.",
     columns=(
         _c("subject_type", S, enum=E.SubjectType),
         _c("subject_id", S),
         _c(
             "label",
             S,
-            description="PaymentLabel для PAYMENT, AccountLabel для ACCOUNT",
+            description="PaymentLabel for PAYMENT, AccountLabel for ACCOUNT",
         ),
         _c("scam_type", S, required=False, enum=E.ScamType),
         _c("case_id", S, required=False),
@@ -514,18 +514,18 @@ def stored_spec(entity: str) -> EntitySpec:
         if sup is not None and c.name == "event_time":
             if sup.id_hash:
                 cols.append(_c(sup.id_hash, S, required=False,
-                               description="HMAC первого непустого реквизита поставщика (TIN, VAT, рег. номер)"))
+                               description="HMAC of the first non-empty supplier identifier (TIN, VAT, reg. number)"))
             cols.append(_c(sup.name_hash, S, required=False,
-                           description=f"HMAC нормализованного {sup.name_column} (без правовой формы)"))
+                           description=f"HMAC of normalized {sup.name_column} (without legal form)"))
         if c.name not in mapping:
             cols.append(c)
             continue
         hash_col, country_col, bank_col = mapping[c.name]
-        cols.append(replace(c, name=hash_col, description=f"HMAC от {c.name}"))
+        cols.append(replace(c, name=hash_col, description=f"HMAC of {c.name}"))
         if country_col:
-            cols.append(_c(country_col, S, required=True, nullable=True, description=f"Страна из {c.name}"))
+            cols.append(_c(country_col, S, required=True, nullable=True, description=f"Country from {c.name}"))
         if bank_col:
-            cols.append(_c(bank_col, S, required=True, nullable=True, description=f"Код банка из {c.name}"))
+            cols.append(_c(bank_col, S, required=True, nullable=True, description=f"Bank code from {c.name}"))
     return replace(spec, columns=tuple(cols))
 
 
@@ -573,7 +573,7 @@ def conform_table(table: pa.Table, entity: str, stored: bool = True) -> pa.Table
     unknown = sorted(names - set(spec.column_names))
     if missing or unknown:
         raise ContractMismatch(
-            f"{entity}: нет обязательных колонок {missing}, неизвестные колонки {unknown}"
+            f"{entity}: missing required columns {missing}, unknown columns {unknown}"
         )
     present = [c for c in spec.column_names if c in names]
     schema = arrow_schema(entity, stored, present)

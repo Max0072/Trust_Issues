@@ -30,7 +30,7 @@ class PackageScorer:
     def __init__(self, package_dir: Path) -> None:
         self.manifest = read_model_manifest(Path(package_dir))
         if self.manifest.task != ModelTask.BINARY:
-            raise ValueError(f"{self.manifest.version}: ожидалась бинарная модель")
+            raise ValueError(f"{self.manifest.version}: expected a binary model")
         self.model = CatBoostClassifier()
         self.model.load_model(str(model_file_path(Path(package_dir))))
         self.features = list(self.manifest.features)

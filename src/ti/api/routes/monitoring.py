@@ -75,7 +75,7 @@ def read_policy(svc: Service) -> RetrainPolicy:
     try:
         return RetrainPolicy.model_validate(raw)
     except ValidationError:
-        log.warning("политика переобучения в состоянии сервиса не читается: берутся значения по умолчанию")
+        log.warning("retraining policy in service state is unreadable: using defaults")
         return RetrainPolicy()
 
 
@@ -192,7 +192,7 @@ def _quality_allowed(svc: Service, last_trigger: dict[str, Any] | None, champion
     except NotFound:  # запуска нет в хранилище → не состоялся
         return True
     except Exception as exc:  # noqa: BLE001 - не прочитали: что с запуском, не известно — не запускаем
-        log.warning("запуск %s последнего автозапуска не прочитан (%s): дрейф качества не запускает обучение",
+        log.warning("run %s of the last auto-start not read (%s): quality drift does not trigger training",
                     run_id, type(exc).__name__)
         return False
     if not failed:
@@ -211,7 +211,7 @@ def run_check(svc: Service, *, forced: bool, now: datetime | None = None) -> Ret
     report = None
     inputs = gather_inputs(svc, policy, now, last_trigger)
     if inputs is None:
-        check.skipped = "нет выпущенной модели (CHAMPION): сравнивать не с чем"
+        check.skipped = "no released model (CHAMPION): nothing to compare with"
     else:
         champion = inputs.pop("champion")
         report = monitoring.drift_report(**inputs, policy=policy, now=now)
@@ -219,9 +219,9 @@ def run_check(svc: Service, *, forced: bool, now: datetime | None = None) -> Ret
                                                    quality=_quality_allowed(svc, last_trigger, champion, now))
         if check.reasons:
             if not policy.enabled:
-                check.skipped = "автозапуск выключен политикой (enabled=false)"
+                check.skipped = "auto-start disabled by policy (enabled=false)"
             elif svc.training_active:
-                check.skipped = f"уже идёт обучение {svc.training_run_id}"
+                check.skipped = f"training already running: {svc.training_run_id}"
             else:
                 try:
                     run = svc.start_training(None, None, trigger="monitoring")
@@ -237,7 +237,7 @@ def run_check(svc: Service, *, forced: bool, now: datetime | None = None) -> Ret
                                "by": by.role if by is not None else "system"}
                     state["last_trigger"] = trigger
                     state["triggers"] = ([trigger] + list(state.get("triggers") or []))[:TRIGGER_HISTORY]
-                    log.info("мониторинг запустил обучение %s: %s", run.run_id, "; ".join(check.reasons))
+                    log.info("monitoring started training %s: %s", run.run_id, "; ".join(check.reasons))
     state["last_check_at"] = now.isoformat()
     state["last_check"] = check.model_dump(mode="json")
     state["last_report"] = report.model_dump(mode="json") if report is not None else None
@@ -275,7 +275,7 @@ def _maybe_check(svc: Service, *, forced: bool) -> bool:
         return False
     if not _check_lock.acquire(blocking=False):
         if forced:
-            raise ApiError(409, "monitoring_busy", "проверка мониторинга уже выполняется")
+            raise ApiError(409, "monitoring_busy", "monitoring check already running")
         return False
     try:
         # пока ждали, проверку могли уже сделать
@@ -292,7 +292,7 @@ def _background_check(svc: Service) -> None:
         try:
             _maybe_check(svc, forced=False)
         except Exception:  # noqa: BLE001 - проверка не влияет на решения
-            log.exception("фоновая проверка мониторинга не выполнена")
+            log.exception("background monitoring check failed")
 
 
 def schedule_check(svc: Service, *, now: float | None = None) -> threading.Thread | None:
@@ -309,7 +309,7 @@ def schedule_check(svc: Service, *, now: float | None = None) -> threading.Threa
         if not monitoring.due(_parse_dt(_state(svc).get("last_check_at")), read_policy(svc), _now()):
             return None
     except Exception:  # noqa: BLE001 - состояние не читается: решение важнее
-        log.exception("мониторинг: состояние не прочитано")
+        log.exception("monitoring: state not read")
         return None
     th = threading.Thread(target=_background_check, args=(svc,), name="monitoring-check", daemon=True)
     th.start()
@@ -346,5 +346,5 @@ def put_policy(svc: AdminSvc, body: dict[str, Any] = Body(...)) -> dict[str, Any
     except ValidationError as exc:
         raise ApiError(422, "bad_policy", "; ".join(f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in exc.errors()))
     svc.storage.state.set(POLICY_KEY, policy.model_dump(mode="json"))
-    log.info("политика переобучения изменена: %s", policy.model_dump(mode="json"))
+    log.info("retraining policy changed: %s", policy.model_dump(mode="json"))
     return policy.model_dump(mode="json")

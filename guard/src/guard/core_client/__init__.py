@@ -94,7 +94,7 @@ def parse_decision(data: dict[str, Any]) -> CoreDecision:
         applied = PaymentAction(raw_applied) if raw_applied is not None else None
         decision = Decision.model_validate(known)
     except (ValidationError, ValueError) as e:
-        raise CoreUnavailable(f"ядро вернуло ответ не по контракту Decision: {e.__class__.__name__}") from None
+        raise CoreUnavailable(f"core returned a response that does not match the Decision contract: {e.__class__.__name__}") from None
     if applied is None:
         # До появления applied_action: SHADOW — платёж проходит (BUILD-2), иначе применяем decision
         applied = PaymentAction.ALLOW if decision.mode == DecisionMode.SHADOW else decision.decision
@@ -133,19 +133,19 @@ class HttpCoreClient:
         try:
             r = self._http.request(method, path, json=body)
         except httpx.TimeoutException:
-            log.warning("ядро: таймаут %s %s", method, path)
-            raise CoreUnavailable(f"ядро не ответило вовремя ({method} {path})", "core_timeout") from None
+            log.warning("core: timeout %s %s", method, path)
+            raise CoreUnavailable(f"core did not respond in time ({method} {path})", "core_timeout") from None
         except httpx.HTTPError as e:
-            log.warning("ядро недоступно: %s %s (%s)", method, path, e.__class__.__name__)
-            raise CoreUnavailable(f"ядро недоступно ({method} {path}): {e.__class__.__name__}") from None
+            log.warning("core unavailable: %s %s (%s)", method, path, e.__class__.__name__)
+            raise CoreUnavailable(f"core unavailable ({method} {path}): {e.__class__.__name__}") from None
         if r.status_code >= 500:
-            log.warning("ядро: %s на %s %s", r.status_code, method, path)
+            log.warning("core: %s on %s %s", r.status_code, method, path)
             if r.status_code == 503 and self._error_code(r) == "not_ready":
-                raise CoreUnavailable(f"ядро не готово принимать решения ({method} {path}): {self._message(r)}",
+                raise CoreUnavailable(f"core is not ready to make decisions ({method} {path}): {self._message(r)}",
                                       "core_not_ready")
-            raise CoreUnavailable(f"ядро ответило {r.status_code} ({method} {path})")
+            raise CoreUnavailable(f"core responded {r.status_code} ({method} {path})")
         if r.status_code >= 400:
-            raise CoreRejected(f"ядро отклонило {method} {path}: {self._message(r)}", r.status_code)
+            raise CoreRejected(f"core rejected {method} {path}: {self._message(r)}", r.status_code)
         return r
 
     @staticmethod
@@ -174,14 +174,14 @@ class HttpCoreClient:
             if r.status_code == 404:
                 r = self._http.get("/healthz", timeout=timeout_s)
         except httpx.TimeoutException:
-            return "core_timeout", f"ядро не ответило на пробу за {timeout_s:g} с"
+            return "core_timeout", f"core did not answer the probe within {timeout_s:g} s"
         except httpx.HTTPError as e:
-            return "core_unavailable", f"ядро недоступно (проба): {e.__class__.__name__}"
+            return "core_unavailable", f"core unavailable (probe): {e.__class__.__name__}"
         if r.status_code == 200:
             return "ok", ""
         if r.status_code == 503:
-            return "core_not_ready", f"ядро не готово принимать решения: {self._message(r)}"
-        return "core_unavailable", f"проба ядра: HTTP {r.status_code}"
+            return "core_not_ready", f"core is not ready to make decisions: {self._message(r)}"
+        return "core_unavailable", f"core probe: HTTP {r.status_code}"
 
     # --- маршруты ядра ---------------------------------------------------------
     def decide(self, request: PaymentRequest) -> CoreDecision:

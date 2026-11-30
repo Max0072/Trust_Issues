@@ -62,7 +62,7 @@ def test_same_payment_id_with_other_body_is_409(client: TestClient, core: FakeCo
     other = request_body(amount=99000.0)
     other["creditor_iban"] = "CY21002001950000357001234567"
     r = client.post("/v1/payments", json=other, headers=BANK)
-    assert r.status_code == 409 and "другим телом" in r.json()["message"]
+    assert r.status_code == 409 and "different request body" in r.json()["message"]
     assert "CY21" not in r.text
     same = client.post("/v1/payments", json=request_body(), headers=BANK)
     assert same.status_code == 200 and same.json()["status"] == "CONFIRMED"
@@ -103,7 +103,7 @@ def test_watchlist_rejected_after_label_resolves_case(client: TestClient, core: 
     body = r.json()
     assert body["case"]["status"] == "RESOLVED" and body["payment"]["status"] == "REJECTED"
     assert body["sent"] == {"label": "FRAUD", "watchlist": False}
-    assert body["undelivered"][0]["what"] == "watchlist" and "решения по платежу нет" in body["undelivered"][0]["message"]
+    assert body["undelivered"][0]["what"] == "watchlist" and "no decision for this payment" in body["undelivered"][0]["message"]
     assert len(core.labels) == 1 and core.watchlist == []
     c = client.get(f"/v1/cases/{cid}", headers=OP).json()["case"]
     assert c["sent"]["watchlist_rejected"] and c["sent"]["watchlist_at"] is None
@@ -119,7 +119,7 @@ def test_outcome_rejected_is_visible_and_not_marked_reported(client: TestClient,
     core.outcome_rejects = True
     v = client.post("/v1/payments/pay_1/confirm", headers=BANK).json()
     assert v["status"] == "CONFIRMED" and v["outcome_reported"] is False
-    assert "другой исход" in v["outcome_error"]
+    assert "different outcome" in v["outcome_error"]
     client.get("/v1/payments/pay_1", headers=BANK)
     assert [c for c in core.calls if c[0] == "outcome"] == [("outcome", "pay_1")]  # без повторов
     entries = [e for e in _log(client) if e["action"] == "core_rejected"]
@@ -156,7 +156,7 @@ def _fail_once(monkeypatch: pytest.MonkeyPatch, store: FileStore, method: str) -
     def flaky(*a: Any, **kw: Any) -> Any:
         if state["left"]:
             state["left"] -= 1
-            raise RuntimeError(f"сбой {method}")
+            raise RuntimeError(f"failure {method}")
         return original(*a, **kw)
 
     monkeypatch.setattr(store, method, flaky)
@@ -252,9 +252,9 @@ def test_expiry_closes_open_cases(client: TestClient, core: FakeCore, clock: Fak
     clock.advance(hours=73)
     assert client.post("/v1/payments/expire-due", headers=OP).json()["expired"] == ["pay_1"]
     c = client.get("/v1/cases", headers=OP, params={"kind": "REVIEW_REQUEST"}).json()["items"][0]
-    assert c["case_id"] == review and c["status"] == "RESOLVED" and c["resolution"]["comment"] == "срок платежа истёк"
+    assert c["case_id"] == review and c["status"] == "RESOLVED" and c["resolution"]["comment"] == "payment expired"
 
 
 def test_same_bank_and_operator_key_refused(tmp_path) -> None:
-    with pytest.raises(RuntimeError, match="совпадают"):
+    with pytest.raises(RuntimeError, match="identical"):
         GuardSettings(data_dir=tmp_path, bank_key="same", operator_key="same").validate()

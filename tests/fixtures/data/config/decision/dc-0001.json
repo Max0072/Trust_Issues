@@ -164,7 +164,7 @@
       "safe_account_scam": [
         {
           "question_id": "called_by",
-          "text": "Вам звонили и просили перевести деньги?",
+          "text": "Did someone call you and ask you to transfer money?",
           "answer_type": "single_choice",
           "answers": [
             {
@@ -183,7 +183,7 @@
         },
         {
           "question_id": "purpose",
-          "text": "Зачем этот перевод?",
+          "text": "What is this transfer for?",
           "answer_type": "single_choice",
           "answers": [
             {
@@ -206,7 +206,7 @@
         },
         {
           "question_id": "helper",
-          "text": "Вам кто-то помогает с этим переводом?",
+          "text": "Is someone helping you with this transfer?",
           "answer_type": "single_choice",
           "answers": [
             {
@@ -227,7 +227,7 @@
       "investment_scam": [
         {
           "question_id": "purpose",
-          "text": "Зачем этот перевод?",
+          "text": "What is this transfer for?",
           "answer_type": "single_choice",
           "answers": [
             {
@@ -250,7 +250,7 @@
         },
         {
           "question_id": "helper",
-          "text": "Вам кто-то помогает с этим переводом?",
+          "text": "Is someone helping you with this transfer?",
           "answer_type": "single_choice",
           "answers": [
             {
@@ -271,7 +271,7 @@
       "romance_scam": [
         {
           "question_id": "met_payee",
-          "text": "Вы встречались с получателем лично?",
+          "text": "Have you met the recipient in person?",
           "answer_type": "single_choice",
           "answers": [
             {
@@ -286,7 +286,7 @@
         },
         {
           "question_id": "purpose",
-          "text": "Зачем этот перевод?",
+          "text": "What is this transfer for?",
           "answer_type": "single_choice",
           "answers": [
             {
@@ -311,7 +311,7 @@
       "invoice_change": [
         {
           "question_id": "details_source",
-          "text": "Откуда у вас эти реквизиты?",
+          "text": "Where did you get these payment details?",
           "answer_type": "single_choice",
           "answers": [
             {
@@ -328,7 +328,7 @@
       "general_scam": [
         {
           "question_id": "called_by",
-          "text": "Вам звонили и просили перевести деньги?",
+          "text": "Did someone call you and ask you to transfer money?",
           "answer_type": "single_choice",
           "answers": [
             {
@@ -347,7 +347,7 @@
         },
         {
           "question_id": "purpose",
-          "text": "Зачем этот перевод?",
+          "text": "What is this transfer for?",
           "answer_type": "single_choice",
           "answers": [
             {

@@ -28,7 +28,7 @@ from ti.contracts import ControlCaseResult, DecisionConfig
 
 log = logging.getLogger("ti.api.config_guard")
 
-RULE = "regression: блокирует случай, который проходит на действующей конфигурации и не проходит на новой"
+RULE = "regression: blocks a case that passes on the active configuration and fails on the new one"
 PROPOSED = "proposed"
 """Версия новой конфигурации в результатах, пока она не записана (PUT/PATCH)."""
 
@@ -62,18 +62,18 @@ def check(s: pipeline.Settings, new: DecisionConfig, *, label: str | None = None
                            "models": rel.models.as_dict() if rel.models is not None else None,
                            "cases": [], "regressions": [], "still_failing": [], "warnings": []}
     if rel.models is None:
-        out["warnings"].append("нет CHAMPION всех трёх моделей: контрольные случаи не проверялись")
+        out["warnings"].append("no CHAMPION for all three models: control cases not checked")
         return out
     if not pipeline.control_case_sets(s):
-        out["warnings"].append("контрольных случаев нет ни в одной версии датасета: проверка пропущена")
+        out["warnings"].append("no control cases in any dataset version: check skipped")
         return out
     cand = new.model_copy(update={"version": label}) if label else new
     skipped: list[str] = []
     after = pipeline.run_control_cases(None, rel.models, cand, s, skipped=skipped)  # type: ignore[arg-type]
     out["warnings"] += skipped
     if not after:
-        out["warnings"].append("ни один контрольный случай не посчитан (клиентов нет в истории движка): "
-                               "проверка пропущена")
+        out["warnings"].append("no control case evaluated (customers not in engine history): "
+                               "check skipped")
         return out
     before: dict[str, ControlCaseResult] = {}
     if active is not None and active.version != cand.version:
@@ -86,7 +86,7 @@ def check(s: pipeline.Settings, new: DecisionConfig, *, label: str | None = None
     out["still_failing"] = [r.case_id for r in after if not r.passed and r.case_id not in out["regressions"]]
     out["status"] = "failed" if out["regressions"] else "passed"
     if out["still_failing"]:
-        out["warnings"].append("не проходят и на действующей конфигурации (смену не блокируют): "
+        out["warnings"].append("also failing on the active configuration (do not block the change): "
                                + ", ".join(out["still_failing"]))
     return out
 
@@ -95,24 +95,24 @@ def enforce(result: dict[str, Any], *, force: bool, reason: str) -> str:
     """Регрессия без ``force`` → ApiError 409 ``control_cases_failed`` с перечнем случаев.
     ``force`` без ``reason`` → 422. Возвращает detail для события реестра/аудита ("" — не принудительно)."""
     if force and not reason.strip():
-        raise ApiError(422, "invalid_setting", "force требует reason: зачем менять вопреки контрольным случаям",
-                       errors=[{"path": "reason", "message": "обязательное поле при force", "allowed": None}])
+        raise ApiError(422, "invalid_setting", "force requires reason: why change despite the control cases",
+                       errors=[{"path": "reason", "message": "required with force", "allowed": None}])
     bad = result["regressions"]
     if not bad:
         return ""
     if not force:
         failed = [c for c in result["cases"] if c["case_id"] in bad]
         lines = "; ".join(
-            f"{c['case_id']}: {c['decision']} (было {c['decision_before']}), risk_score={c['risk_score']:.4f}, "
-            f"порог {c['threshold'] if c['threshold'] is None else round(c['threshold'], 4)}, сегмент {c['segment']}"
+            f"{c['case_id']}: {c['decision']} (was {c['decision_before']}), risk_score={c['risk_score']:.4f}, "
+            f"threshold {c['threshold'] if c['threshold'] is None else round(c['threshold'], 4)}, segment {c['segment']}"
             for c in failed)
         raise ApiError(409, "control_cases_failed",
-                       f"после смены не проходят контрольные случаи, которые проходят сейчас: {lines}. "
-                       "Провести вопреки им — force=true и reason (пишется в аудит)",
+                       f"after the change these control cases fail that pass now: {lines}. "
+                       "To proceed despite them: force=true and reason (written to audit)",
                        control_cases=result)
     result["status"] = "forced"
     detail = f"FORCED control_cases: {', '.join(bad)}; {reason.strip()}"
-    log.warning("конфигурация решений меняется вопреки контрольным случаям: %s", detail)
+    log.warning("decision configuration changed despite control cases: %s", detail)
     return detail
 
 
@@ -123,5 +123,5 @@ def relabel(result: dict[str, Any], version: str) -> dict[str, Any]:
         for c in result["cases"]:
             if c["decision_config_version"] == PROPOSED:
                 c["decision_config_version"] = version
-                c["detail"] = c["detail"].replace(f"настройки {PROPOSED}", f"настройки {version}")
+                c["detail"] = c["detail"].replace(f"settings {PROPOSED}", f"settings {version}")
     return result

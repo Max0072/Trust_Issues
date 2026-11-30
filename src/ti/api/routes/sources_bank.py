@@ -45,7 +45,7 @@ router = APIRouter(tags=["serving-sources-bank"])
 SOURCE_PREFIX = pipeline.BANK_SOURCE_PREFIX
 """``source`` SERVING-версии из базы банка: ``bank:<отпечаток содержимого>``. Новая версия из банка заменяет
 прежнюю в истории клиентов (``pipeline.serving_bases``); версии из других источников (BoC) остаются."""
-NOT_LOADED = "история клиентов ещё не загружена: идёт инициализация из базы банка"
+NOT_LOADED = "customer history not loaded yet: initialising from the bank database"
 
 # итоги инициализации
 RUNNING, COMMITTED, UNCHANGED, FAILED = "RUNNING", "COMMITTED", "UNCHANGED", "FAILED"
@@ -80,7 +80,7 @@ def init_from_bank(s: Settings, client: bank.BankClient, commit: Commit | None =
     m = client.manifest()
     existing = loaded_version(s, m.fingerprint)
     if existing is not None:
-        log.info("база банка не изменилась (отпечаток %s…): версия %s", m.fingerprint[:12], existing)
+        log.info("bank database unchanged (fingerprint %s…): version %s", m.fingerprint[:12], existing)
         return {"status": UNCHANGED, "dataset_id": existing, "fingerprint": m.fingerprint, "rows": m.rows}
     commit = commit or (lambda up, src: pipeline.upload_commit(up, s, source=src))
     root = paths.uploads_root(s.data_root)
@@ -90,11 +90,11 @@ def init_from_bank(s: Settings, client: bank.BankClient, commit: Commit | None =
         files, skipped = bank.download(client, m, Path(tmp),
                                        accept=lambda e: e in ENTITY_SPECS or e == "control_cases")
         if "customers" not in files:
-            raise bank.BankResponseError("в выгрузке банка нет customers.parquet")
+            raise bank.BankResponseError("bank export has no customers.parquet")
         for entity, path in files.items():
             pipeline.upload_put(upload_id, entity, path, s, fmt=None if entity == "control_cases" else "parquet")
     report = commit(upload_id, source_of(m.fingerprint))
-    log.info("история клиентов загружена из базы банка: %s (загрузка %s)", report.dataset_id, upload_id)
+    log.info("customer history loaded from the bank database: %s (upload %s)", report.dataset_id, upload_id)
     return {"status": COMMITTED, "dataset_id": report.dataset_id, "upload_id": upload_id,
             "fingerprint": m.fingerprint, "rows": {e: r.rows for e, r in report.entities.items()},
             "skipped_files": skipped}
@@ -148,7 +148,7 @@ def state(app: FastAPI) -> BankInit:
 def _settings() -> bank.BankSettings:
     cfg = bank.BankSettings.from_env()
     if cfg is None:
-        raise bank.BankConfigError(f"база банка не настроена: задайте {bank.ENV_URL} и {bank.ENV_KEY}")
+        raise bank.BankConfigError(f"bank database not configured: set {bank.ENV_URL} and {bank.ENV_KEY}")
     return cfg
 
 
@@ -162,7 +162,7 @@ def _run(app: FastAPI, svc: Any, trigger: str) -> dict[str, Any]:
     except Exception as exc:
         st.status, st.finished_at = FAILED, _now()
         st.error = _error_text(exc)
-        log.warning("инициализация из базы банка (%s) не выполнена: %s", trigger, st.error)
+        log.warning("initialisation from the bank database (%s) failed: %s", trigger, st.error)
         raise
     st.status, st.finished_at, st.result, st.error = res["status"], _now(), res, None
     return res
@@ -171,7 +171,7 @@ def _run(app: FastAPI, svc: Any, trigger: str) -> dict[str, Any]:
 def _begin(st: BankInit, trigger: str) -> None:
     with st.lock:
         if st.running:
-            raise ApiError(409, "bank_init_busy", "инициализация из базы банка уже идёт")
+            raise ApiError(409, "bank_init_busy", "initialisation from the bank database already running")
         st.status, st.trigger, st.started_at, st.finished_at, st.error = RUNNING, trigger, _now(), None, None
 
 
@@ -179,7 +179,7 @@ def _error_text(exc: Exception) -> str:
     if isinstance(exc, (bank.BankError, ApiError)):
         return str(exc)
     if isinstance(exc, datasets.DatasetRejected):
-        return "данные банка отклонены проверками commit"
+        return "bank data rejected by commit checks"
     return f"{type(exc).__name__}"
 
 
@@ -192,12 +192,12 @@ def on_startup(app: FastAPI, svc: Any) -> None:
     try:
         cfg = bank.BankSettings.from_env()
     except bank.BankConfigError as exc:
-        log.warning("база банка: %s", exc)
+        log.warning("bank database: %s", exc)
         return
     if cfg is None:
         return
     if pipeline.serving_dataset_ids(svc.settings):
-        log.info("база банка настроена, история клиентов уже есть: инициализация при старте не нужна")
+        log.info("bank database configured and customer history already present: no initialisation needed at startup")
         return
     st = state(app)
     _begin(st, "startup")

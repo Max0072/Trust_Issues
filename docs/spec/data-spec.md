@@ -141,7 +141,7 @@ One record per bank customer. `vulnerability_score` is computed from these field
 | `protection_mode` | enum: `STANDARD`, `ENHANCED` | yes | SYN | In `ENHANCED` mode thresholds are lower and cooling-off is longer |
 | `trusted_contact_id` | string \| null | no | SYN | Trusted contact (see TrustedContact) |
 | `previous_fraud_victim` | bool | no | SYN | Victims are often targeted again ("we'll get your money back") |
-| `display_name` | string | yes | SYN | For display only (operator screens), for example "Деспина, 78"; not a model input |
+| `display_name` | string | yes | SYN | For display only (operator screens), for example "Despina, 78"; not a model input |
 
 Age alone blocks nothing: it only amplifies signals of deviation from usual behaviour.
 
@@ -449,7 +449,7 @@ An error-level issue rejects the whole upload and no dataset version is created.
 
 An optional field can be left out. The upload passes, the features that depend on it will be NaN, and the report lists the field as missing.
 
-Example report (numbers are illustrative; `expected` strings are service messages, currently in Russian):
+Example report (numbers are illustrative):
 
 ```json
 {
@@ -462,7 +462,7 @@ Example report (numbers are illustrative; `expected` strings are service message
       {"check": "null_share", "field": "device_id", "value": 0.18, "threshold": 0.10}
     ]},
     "labels": {"rows": 900, "errors": [], "warnings": [
-      {"check": "label_share", "label": "FRAUD", "value": 0.0002, "count": 24, "expected": ">= 30 строк (PAYMENT)"}
+      {"check": "label_share", "label": "FRAUD", "value": 0.0002, "count": 24, "expected": ">= 30 rows (PAYMENT)"}
     ]}
   },
   "missing_entities": ["decisions"],
@@ -570,7 +570,7 @@ All sources write through one upload format. Only a bank export and synthetic da
 | `payment_id` | string | From the request |
 | `decision` | enum: `ALLOW`, `WARN`, `CHALLENGE`, `COOLING_OFF`, `HOLD` | Recommended response |
 | `risk_score` | float 0–1 | Fraud probability from the fraud model (raw CatBoost score, no separate calibration); 0 if the model was not called (own account) |
-| `reasons` | `[{code, weight, text}]` | For example `{"code":"AMOUNT_X_P95","weight":0.50,"text":"Сумма в 171 раз больше обычной"}` (reason texts are currently in Russian). weight is the feature's contribution to the score by TreeSHAP (1.0 for a rule); the three strongest are returned |
+| `reasons` | `[{code, weight, text}]` | For example `{"code":"AMOUNT_X_P95","weight":0.50,"text":"This amount is 171 times your usual"}`. weight is the feature's contribution to the score by TreeSHAP (1.0 for a rule); the three strongest are returned |
 | `scam_type_guess` | enum: `SAFE_ACCOUNT`, `INVESTMENT`, `ROMANCE`, `INVOICE`, `PURCHASE`, `OTHER`, `UNKNOWN` | Most likely scheme type from the scam type model; UNKNOWN — the model was not called. It selects the question flow |
 | `action` | `{type, flow_id?, cooling_off_hours?, notify_trusted_contact?}` | What to show the customer |
 | `override` | enum: `OWN_ACCOUNT`, `MATERIALITY_CAP`, `PAYEE_ON_WATCHLIST`, `WATCHLIST_ESTABLISHED_PAYEE`, `HOLDOUT`, `CUSTOMER_ANSWER` \| null | The rule that changed the threshold decision; `risk_score` stays as computed |

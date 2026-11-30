@@ -46,7 +46,7 @@ class FakeBank:
         if self.gate is not None:
             self.gate.wait(10)
         if self.down:
-            raise bank.BankNetworkError("банк не ответил (ConnectionRefusedError)")
+            raise bank.BankNetworkError("bank did not respond (ConnectionRefusedError)")
         if headers.get("X-API-Key") != KEY:
             return bank.Response(401, b"{}")
         if path == bank.MANIFEST_PATH:

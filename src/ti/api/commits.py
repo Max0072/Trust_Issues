@@ -61,7 +61,7 @@ def _run(tracker: CommitTracker, upload_id: str, s: Settings, source: str | None
         try:
             on_committed(report)  # версия уже записана; сбой здесь commit не отменяет
         except Exception:  # noqa: BLE001
-            log.exception("обработка после commit %s не выполнена", upload_id)
+            log.exception("post-commit processing %s failed", upload_id)
     tracker.succeeded(report)
     return report
 
@@ -81,11 +81,11 @@ def commit(upload_id: str, s: Settings, *, source: str | None = None,
     def work() -> None:
         try:
             _run(tracker, upload_id, s, source, on_committed)
-            log.info("commit %s завершён", upload_id)
+            log.info("commit %s finished", upload_id)
         except datasets.DatasetRejected:
-            log.info("commit %s: данные отклонены проверками", upload_id)
+            log.info("commit %s: data rejected by checks", upload_id)
         except Exception as exc:  # noqa: BLE001 - итог уже записан в состояние
-            log.warning("commit %s не выполнен: %s", upload_id, type(exc).__name__)
+            log.warning("commit %s failed: %s", upload_id, type(exc).__name__)
 
     th = threading.Thread(target=work, name=f"commit-{upload_id}", daemon=True)
     _THREADS[upload_id] = th
@@ -119,7 +119,7 @@ def upload_status(upload_id: str, s: Settings) -> DatasetUploadStatus:
         return DatasetUploadStatus(upload_id=upload_id, status=DatasetCommitStatus.FAILED,
                                    files=datasets.upload_files(d), report=report,
                                    error=(st.error if st is not None and st.error else
-                                          "данные отклонены проверками: ошибки — в report"), **times)
+                                          "data rejected by checks: errors are in report"), **times)
     if st is not None:  # FAILED без отчёта: прерван или внутренняя ошибка
         return DatasetUploadStatus(upload_id=upload_id, status=DatasetCommitStatus.FAILED,
                                    files=datasets.upload_files(d), error=st.error, **times)
@@ -136,8 +136,8 @@ def sweep(s: Settings) -> list[str]:
     try:
         fixed = sweep_interrupted_commits(_state_store(s))
     except Exception:  # noqa: BLE001
-        log.exception("состояния фиксации датасетов не проверены")
+        log.exception("dataset commit states not checked")
         return []
     if fixed:
-        log.warning("прерванные commit отмечены FAILED: %s", ", ".join(fixed))
+        log.warning("interrupted commits marked FAILED: %s", ", ".join(fixed))
     return fixed

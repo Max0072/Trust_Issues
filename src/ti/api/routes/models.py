@@ -55,6 +55,6 @@ def rollback(version: str, svc: AdminSvc, body: ActorRequest | None = None) -> d
     try:
         model = ModelName(name)
     except ValueError:
-        raise ApiError(400, "bad_request", f"неизвестная модель: {version!r}") from None
+        raise ApiError(400, "bad_request", f"unknown model: {version!r}") from None
     change = svc.rollback(model, actor=actor(body.actor if body else None))
     return {"entry": dump(change.entry), "engine": svc.status_view(), "changed": True}

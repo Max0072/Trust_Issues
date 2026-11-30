@@ -131,7 +131,7 @@ def _find(state: RegistryState, version: str) -> ModelEntry:
     for e in state.entries:
         if e.version == version:
             return e
-    raise RegistryError(f"нет версии {version} в реестре")
+    raise RegistryError(f"version {version} not in the registry")
 
 
 def _champion(state: RegistryState, name: ModelName) -> ModelEntry | None:
@@ -173,7 +173,7 @@ def register(registry_path: Registry, package_dir: Path, *, data_root: Path, act
     manifest = read_model_manifest(package_dir)
     with _transaction(registry_path) as state:
         if any(e.version == manifest.version for e in state.entries):
-            raise RegistryError(f"версия {manifest.version} уже зарегистрирована")
+            raise RegistryError(f"version {manifest.version} already registered")
         entry = ModelEntry(
             name=manifest.name,
             version=manifest.version,
@@ -225,14 +225,14 @@ def approve(
     with _transaction(registry_path) as state:
         entry = _find(state, version)
         if entry.status != ModelStatus.CANDIDATE:
-            raise RegistryError(f"{version}: approve только из CANDIDATE, сейчас {entry.status}")
+            raise RegistryError(f"{version}: approve only from CANDIDATE, current status {entry.status}")
         if report.model_version != version:
-            raise RegistryError(f"{version}: отчёт относится к {report.model_version}")
+            raise RegistryError(f"{version}: the report belongs to {report.model_version}")
         failures = report.blocking_failures
         if failures and not force:
             raise RegistryError(
-                f"{version}: блокирующие проверки не пройдены: {', '.join(failures)} "
-                "(одобрить вопреки им можно только явным force)"
+                f"{version}: blocking checks failed: {', '.join(failures)} "
+                "(approving despite them requires an explicit force)"
             )
         entry.status = ModelStatus.CHALLENGER
         if failures:
@@ -251,7 +251,7 @@ def set_active_decision_config(registry_path: Registry, decision_config_version:
     дописывается к событию после ``from <прежняя>`` (например, принудительная смена вопреки контрольным случаям)."""
     with _transaction(registry_path) as state:
         if _champion(state, ModelName.FRAUD) is None:
-            raise RegistryError("нет CHAMPION модели fraud: конфигурацию решений выпускает promote")
+            raise RegistryError("no CHAMPION fraud model: the decision configuration is released by promote")
         prev = state.active_decision_config
         state.active_decision_config = decision_config_version
         _event(state, "set_config", decision_config_version, actor, f"from {prev}" + (f"; {detail}" if detail else ""))
@@ -277,13 +277,13 @@ def _release_of(state: RegistryState) -> ActiveRelease:
 def _release_members(state: RegistryState, training_run_id: str | None, what: str) -> dict[ModelName, ModelEntry]:
     """Три модели одного запуска обучения (последняя версия каждого имени)."""
     if training_run_id is None:
-        raise RegistryError(f"{what}: нет training_run_id — выпуск (три модели одного запуска) не определить")
+        raise RegistryError(f"{what}: no training_run_id — cannot determine the release (three models from one run)")
     found: dict[ModelName, ModelEntry] = {}
     for e in sorted((e for e in state.entries if e.training_run_id == training_run_id), key=_sort_key):
         found[e.name] = e
     missing = [n.value for n in ModelName if n not in found]
     if missing:
-        raise RegistryError(f"выпуск {training_run_id}: нет моделей {', '.join(missing)}")
+        raise RegistryError(f"release {training_run_id}: missing models {', '.join(missing)}")
     return found
 
 
@@ -293,7 +293,7 @@ def _activate(
     """Сделать ``members`` CHAMPION (прежние CHAMPION → RETIRED) и активной — конфигурацию их fraud."""
     fraud = members[ModelName.FRAUD]
     if not fraud.decision_config_version:
-        raise RegistryError(f"{fraud.version}: к модели fraud не привязана конфигурация решений")
+        raise RegistryError(f"{fraud.version}: no decision configuration is attached to the fraud model")
     for name, entry in members.items():
         prev = _champion(state, name)
         if prev is not None and prev.version != entry.version:
@@ -320,8 +320,8 @@ def promote(registry_path: Registry, version: str, *, actor: str, check: Release
         not_ready = [m.version for m in members.values() if m.status not in (ModelStatus.CHALLENGER, ModelStatus.CHAMPION)]
         if not_ready:
             raise RegistryError(
-                f"{version}: promote выпуска {entry.training_run_id} только когда все его модели CHALLENGER; "
-                f"не одобрены: {', '.join(f'{v} ({_find(state, v).status})' for v in not_ready)}"
+                f"{version}: promote of release {entry.training_run_id} only when all its models are CHALLENGER; "
+                f"not approved: {', '.join(f'{v} ({_find(state, v).status})' for v in not_ready)}"
             )
         _activate(state, members, actor=actor, action="promote", retire_detail=f"replaced by release {entry.training_run_id}")
         if check is not None:
@@ -360,14 +360,14 @@ def rollback(registry_path: Registry, name: ModelName, *, actor: str, check: Rel
     name = ModelName(name)
     with _transaction(registry_path) as state:
         if _champion(state, name) is None:
-            raise RegistryError(f"{name}: нет CHAMPION, откатывать нечего")
+            raise RegistryError(f"{name}: no CHAMPION, nothing to roll back")
         current = {n: e for n in ModelName if (e := _champion(state, n)) is not None}
         target = _rollback_target(state, current)
         if target is None:
-            raise RegistryError(f"{name}: нет прежнего выпуска (три модели одного запуска) для отката")
+            raise RegistryError(f"{name}: no previous release (three models from one run) to roll back to")
         run_id = target[ModelName.FRAUD].training_run_id
         if not target[ModelName.FRAUD].decision_config_version:
-            raise RegistryError(f"{target[ModelName.FRAUD].version}: нет привязанной конфигурации решений")
+            raise RegistryError(f"{target[ModelName.FRAUD].version}: no attached decision configuration")
         _activate(state, target, actor=actor, action="rollback", retire_detail=f"{_ROLLBACK_DETAIL} to release {run_id}")
         if check is not None:
             check(_release_of(state))
@@ -385,7 +385,7 @@ def release_versions(registry_path: Registry, training_run_id: str) -> ModelVers
         found[e.name] = e
     missing = [n.value for n in ModelName if n not in found]
     if missing:
-        raise RegistryError(f"запуск {training_run_id}: нет моделей {', '.join(missing)}")
+        raise RegistryError(f"run {training_run_id}: missing models {', '.join(missing)}")
     return ModelVersions(
         fraud=found[ModelName.FRAUD].version,
         scam_type=found[ModelName.SCAM_TYPE].version,

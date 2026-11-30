@@ -93,7 +93,7 @@ def get_decision(decision_id: str, svc: ReadSvc, include_features: bool = True) 
     check_id(decision_id, DECISION_ID, "decision_id")
     rec = svc.storage.decisions.get(decision_id)
     if rec is None:
-        raise ApiError(404, "not_found", f"решения {decision_id} нет в журнале")
+        raise ApiError(404, "not_found", f"decision {decision_id} is not in the journal")
     return record_view(rec, svc.settings.iban_hash_key, include_features=include_features)
 
 
@@ -199,12 +199,12 @@ def account_graph(
     check_id(account_id, ACCOUNT_ID, "account_id")
     ds = pipeline.serving_dataset_id(svc.settings)  # история движка решений: SERVING
     if ds is None:
-        raise ApiError(404, "not_found", "история движка пуста: нет SERVING-версий датасета")
+        raise ApiError(404, "not_found", "engine history is empty: no SERVING dataset versions")
     ds_dir = paths.dataset_dir(ds, svc.settings.data_root)
     accounts = _read(ds_dir, "accounts", ["account_id", "customer_id", "iban_hash"])
     acc = accounts[accounts["account_id"] == account_id]
     if acc.empty:
-        raise ApiError(404, "not_found", f"счёта {account_id} нет в актуальном датасете {ds}")
+        raise ApiError(404, "not_found", f"account {account_id} is not in the current dataset {ds}")
     customer_id = str(acc.iloc[-1]["customer_id"])
     iban_hash = acc.iloc[-1]["iban_hash"]
     account_of = {str(h): str(a) for h, a in zip(accounts["iban_hash"], accounts["account_id"]) if h is not None}
@@ -258,7 +258,7 @@ def model_report(version: str, svc: ReadSvc) -> dict[str, Any]:
     check_id(version, MODEL_VERSION, "version")
     pkg = paths.model_package_dir(version, svc.settings.data_root)
     if not pkg.exists():
-        raise ApiError(404, "not_found", f"пакета модели {version} нет")
+        raise ApiError(404, "not_found", f"model package {version} does not exist")
     return pipeline.dump(read_training_report(pkg))
 
 
@@ -292,7 +292,7 @@ def timeseries(
     u = _aware(until) or datetime.now(timezone.utc)
     s = _aware(since) or (u - timedelta(days=30))
     if s >= u:
-        raise ApiError(400, "bad_request", "since должен быть раньше until")
+        raise ApiError(400, "bad_request", "since must be earlier than until")
     q = DecisionLogQuery(since=s, until=u, mode=mode, segment=segment)
     latest: dict[str, DecisionRecord] = {}
     cursor: str | None = None

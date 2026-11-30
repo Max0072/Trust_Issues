@@ -59,7 +59,7 @@ def _stack(tmp_path: Path, data_root: Path) -> Iterator[tuple[TestClient, TestCl
 def stack(tmp_path: Path) -> Iterator[tuple[TestClient, TestClient]]:
     """Ядро с выпущенными моделями образца, режим LIVE."""
     if not (FIX / "data" / "registry").is_dir():
-        pytest.skip("нет образца tests/fixtures/data")
+        pytest.skip("no tests/fixtures/data sample")
     root = tmp_path / "core"
     shutil.copytree(FIX / "data", root)
     for guard, core_http in _stack(tmp_path, root):
@@ -153,6 +153,6 @@ def test_mule_confirmed_goes_to_core_watchlist(stack: tuple[TestClient, TestClie
     cid = _mule_case(guard, "ma_e2e_2")
     r = guard.post(f"/v1/cases/{cid}/resolve", headers=OP, json={"decision": "mule_confirmed"})
     if r.status_code == 200 and any(u["what"] == "watchlist" for u in r.json()["undelivered"]):
-        pytest.xfail("ядро не приняло POST /v1/serving/watchlist (BUILD-2, шаг 1: ti.watchlist)")
+        pytest.xfail("core did not accept POST /v1/serving/watchlist (BUILD-2, step 1: ti.watchlist)")
     assert r.status_code == 200, r.text
     assert r.json()["sent"] == {"label": "MULE", "watchlist": True}

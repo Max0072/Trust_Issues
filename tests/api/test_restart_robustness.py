@@ -104,7 +104,7 @@ def test_single_instance_fails_fresh_foreign_work_at_start(committed: Settings, 
         code = c.post(f"/v1/training/datasets/{up}/commit", headers=DATA).status_code
     if single:
         assert run.status == TrainingRunStatus.FAILED and run.error == progress.TRAINING_INTERRUPTED
-        assert commit["status"] == "FAILED" and "прерван" in commit["error"]
+        assert commit["status"] == "FAILED" and "interrupted" in commit["error"]
         assert code != 409
     else:
         assert run.status == TrainingRunStatus.RUNNING

@@ -146,7 +146,7 @@ def action_shares(actions: pd.Series) -> dict[str, Any]:
 def _fraud_block(fr: pd.DataFrame) -> dict[str, Any]:
     """Recall по сумме, по платежам и по случаям для мошеннических платежей ``fr``."""
     if fr.empty:
-        return {"payments": 0, "status": "нет данных", "reason": "нет мошеннических платежей с меткой"}
+        return {"payments": 0, "status": "no data", "reason": "no labelled fraud payments"}
     rank = fr["rank"]
     amt = fr["amount_eur"].astype(float)
     total = float(amt.sum())
@@ -169,7 +169,7 @@ def _fraud_block(fr: pd.DataFrame) -> dict[str, Any]:
 def _honest_block(ho: pd.DataFrame) -> dict[str, Any]:
     """Трение у честных: доля платежей с вмешательством / на паузе / WARN, доля клиентов с вмешательством."""
     if ho.empty:
-        return {"payments": 0, "status": "нет данных", "reason": "нет честных платежей с меткой"}
+        return {"payments": 0, "status": "no data", "reason": "no labelled honest payments"}
     rank = ho["rank"]
     by_cust = ho.groupby("customer_id")["rank"].max()
     return {
@@ -204,7 +204,7 @@ def decision_metrics(df: pd.DataFrame) -> dict[str, Any]:
     }
     vul = ho[ho["vulnerable"] == True]  # noqa: E712 - None → не уязвим и не «нет»
     out["honest_vulnerable"] = _honest_block(vul) if len(vul) else {
-        "payments": 0, "status": "нет данных", "reason": "нет честных платежей уязвимых клиентов (70+ / ENHANCED)"}
+        "payments": 0, "status": "no data", "reason": "no honest payments from vulnerable customers (70+ / ENHANCED)"}
     out["honest_by_customer_type"] = {str(t): _honest_block(g) for t, g in ho.groupby(ho["customer_type"].fillna("UNKNOWN"))}
     vf = fr[fr["vulnerable"] == True]  # noqa: E712
     out["fraud_vulnerable"] = _fraud_block(vf)

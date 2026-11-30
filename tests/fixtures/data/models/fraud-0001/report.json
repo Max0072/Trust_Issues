@@ -146,6 +146,6 @@
   ],
   "decision_config_version": "dc-0001",
   "notes": [
-    "Образец: обучено на крошечной таблице, метрики на train."
+    "Sample: trained on a tiny table, metrics on train."
   ]
 }

@@ -101,7 +101,7 @@ def test_outcome_recorded_without_models(c: TestClient, released: Settings) -> N
     """Модели не загрузились — исход всё равно пишется в события (раньше 503 / потеря исхода)."""
     d = c.post("/v1/serving/decisions", json=req("andreas_usual_supplier", payment_id="pay_out_nm"), headers=DATA).json()
     svc = c.app.state.service  # type: ignore[attr-defined]
-    svc._set_not_ready(pipeline.NotReady(pipeline.NotReady.LOAD_FAILED, "тест"), svc._loaded_key)
+    svc._set_not_ready(pipeline.NotReady(pipeline.NotReady.LOAD_FAILED, "test"), svc._loaded_key)
     assert d["payment_id"] == "pay_out_nm"
     at = req("andreas_usual_supplier")["requested_at"]
     r = c.post("/v1/serving/payments/pay_out_nm/outcome", json={"outcome": "EXECUTED", "occurred_at": at}, headers=DATA)
@@ -154,7 +154,7 @@ def test_erase_resumes_with_saved_ids(c: TestClient, released: Settings, monkeyp
     def fail_once() -> None:
         calls["n"] += 1
         if calls["n"] == 1:
-            raise OSError("диск переполнен")
+            raise OSError("disk full")
 
     _wrap_features(monkeypatch, fail_once)
     svc = c.app.state.service  # type: ignore[attr-defined]
@@ -196,7 +196,7 @@ def test_decisions_do_not_wait_for_erase(c: TestClient, released: Settings, monk
             svc.engine.decide_record(PaymentRequest.model_validate(req(payment_id="pay_during_erase")))), daemon=True)
         t2.start()
         t2.join(30)
-        assert res, "решение ждало конца удаления"
+        assert res, "decision waited for the erasure to finish"
     finally:
         release.set()
         th.join(120)
@@ -304,7 +304,7 @@ def test_service_mode_follows_storage_after_ttl(c: TestClient, released: Setting
     """Режим, сменённый другим экземпляром, раньше не виделся до перезапуска."""
     svc = c.app.state.service  # type: ignore[attr-defined]
     assert svc.mode.mode == DecisionMode.LIVE
-    pipeline.set_service_mode(released, DecisionMode.SHADOW, actor="admin:other", reason="другой экземпляр")
+    pipeline.set_service_mode(released, DecisionMode.SHADOW, actor="admin:other", reason="another instance")
     assert svc.mode.mode == DecisionMode.LIVE  # в пределах TTL — из памяти
     svc._mode_at = time.monotonic() - svc.MODE_TTL_S - 1
     assert svc.mode.mode == DecisionMode.SHADOW

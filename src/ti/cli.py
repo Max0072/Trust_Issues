@@ -21,15 +21,15 @@ from pydantic import BaseModel, ValidationError
 
 from ti.contracts import ModelName, PaymentRequest, SubjectType, paths
 
-app = typer.Typer(help="Trust Issues: данные → обучение → решения.", no_args_is_help=True)
-datasets_app = typer.Typer(help="Версии датасета.", no_args_is_help=True)
-features_app = typer.Typer(help="Таблицы признаков.", no_args_is_help=True)
-models_app = typer.Typer(help="Реестр моделей.", no_args_is_help=True)
-thresholds_app = typer.Typer(help="Пороги слоя решений.", no_args_is_help=True)
-contracts_app = typer.Typer(help="Контракты и JSON Schema.", no_args_is_help=True)
-storage_app = typer.Typer(help="Хранилища сервиса (файлы или Postgres).", no_args_is_help=True)
-sources_app = typer.Typer(help="Внешние источники: выгрузка базы банка.", no_args_is_help=True)
-bank_app = typer.Typer(help="База банка: история клиентов контура работы (TI_BANK_URL, TI_BANK_KEY).",
+app = typer.Typer(help="Trust Issues: data → training → decisions.", no_args_is_help=True)
+datasets_app = typer.Typer(help="Dataset versions.", no_args_is_help=True)
+features_app = typer.Typer(help="Feature tables.", no_args_is_help=True)
+models_app = typer.Typer(help="Model registry.", no_args_is_help=True)
+thresholds_app = typer.Typer(help="Decision layer thresholds.", no_args_is_help=True)
+contracts_app = typer.Typer(help="Contracts and JSON Schema.", no_args_is_help=True)
+storage_app = typer.Typer(help="Service stores (files or Postgres).", no_args_is_help=True)
+sources_app = typer.Typer(help="External sources: bank database export.", no_args_is_help=True)
+bank_app = typer.Typer(help="Bank database: serving customer history (TI_BANK_URL, TI_BANK_KEY).",
                        no_args_is_help=True)
 sources_app.add_typer(bank_app, name="bank")
 for sub, name in (
@@ -87,22 +87,22 @@ def _errors(fn: F) -> F:
         except (typer.Exit, typer.Abort):
             raise
         except NotReady as exc:  # нет загруженных моделей выпуска: решений нет
-            typer.echo(f"Ошибка: решения не принимаются — {exc}", err=True)
+            typer.echo(f"Error: decisions are not being made — {exc}", err=True)
             raise typer.Exit(code=1)
         except DatasetRejected as exc:
             _print(exc.report)
-            typer.echo("Ошибка: данные отклонены проверками (см. отчёт выше)", err=True)
+            typer.echo("Error: data rejected by checks (see report above)", err=True)
             raise typer.Exit(code=1)
         except (RegistryError, ContractMismatch, TrainingDataError, ValueError, FileNotFoundError,
                 RuntimeError, ValidationError) as exc:
-            typer.echo(f"Ошибка: {type(exc).__name__}: {exc}", err=True)
+            typer.echo(f"Error: {type(exc).__name__}: {exc}", err=True)
             raise typer.Exit(code=1)
 
     return wrapper  # type: ignore[return-value]
 
 
 @app.callback()
-def _main(verbose: bool = typer.Option(False, "--verbose", "-v", help="Подробный журнал процесса")) -> None:
+def _main(verbose: bool = typer.Option(False, "--verbose", "-v", help="Verbose process log")) -> None:
     logging.basicConfig(level=logging.INFO if verbose else logging.WARNING, format="%(levelname)s %(name)s: %(message)s")
 
 
@@ -114,23 +114,23 @@ def _main(verbose: bool = typer.Option(False, "--verbose", "-v", help="Подр�
 def datasets_commit(
     src_dir: Path = typer.Argument(..., exists=True, file_okay=False),
     purpose: str = typer.Option(..., "--purpose",
-                                help="Контур, обязательно: training (обучение, пороги, мониторинг) "
-                                     "или serving (история движка решений)"),
+                                help="Contour, required: training (training, thresholds, monitoring) "
+                                     "or serving (decision engine history)"),
 ) -> None:
-    """Проверка → версия датасета контура --purpose; печатает id и отчёт."""
+    """Check → dataset version in the --purpose contour; prints the id and the report."""
     from ti.api.pipeline import run_commit
     from ti.contracts import DatasetPurpose
 
     try:
         p = DatasetPurpose(purpose.upper())
     except ValueError:
-        raise typer.BadParameter("training или serving", param_hint="--purpose") from None
+        raise typer.BadParameter("training or serving", param_hint="--purpose") from None
     _print(run_commit(src_dir, _settings(), purpose=p))
 
 
 @datasets_app.command("list")
 def datasets_list() -> None:
-    """Версии датасета."""
+    """Dataset versions."""
     from ti import datasets
 
     _print(datasets.list_datasets(paths.datasets_root(_settings().data_root)))
@@ -162,7 +162,7 @@ def features_build(
     dataset: str = typer.Option(..., "--dataset"),
     for_: FeatureSubject = typer.Option(..., "--for"),
 ) -> None:
-    """Таблица признаков платежей или счетов."""
+    """Feature table for payments or accounts."""
     from ti.api.pipeline import run_features
 
     subject = SubjectType.PAYMENT if for_ == FeatureSubject.payments else SubjectType.ACCOUNT
@@ -174,7 +174,7 @@ def features_build(
 
 @app.command()
 def train(dataset: str = typer.Option(..., "--dataset")) -> None:
-    """3 → 1 → 2, отчёт, черновик порогов, контрольные случаи."""
+    """3 → 1 → 2, report, draft thresholds, control cases."""
     from ti.api.pipeline import read_training_run, run_training
 
     s = _settings()
@@ -186,7 +186,7 @@ def train(dataset: str = typer.Option(..., "--dataset")) -> None:
         runs = storage(s).training_runs.list()
         if runs:
             _print(read_training_run(runs[-1].run_id, s))
-        typer.echo(f"Ошибка: обучение не выполнено: {type(exc).__name__}: {exc}", err=True)
+        typer.echo(f"Error: training failed: {type(exc).__name__}: {exc}", err=True)
         raise typer.Exit(code=1)
 
 
@@ -203,10 +203,10 @@ def models_list() -> None:
 def models_approve(
     version: str,
     actor: str | None = typer.Option(None, "--actor"),
-    force: bool = typer.Option(False, "--force", help="Одобрить вопреки блокирующим провалам (пишется в реестр)"),
-    reason: str = typer.Option("", "--reason", help="Почему одобрено (в историю реестра)"),
+    force: bool = typer.Option(False, "--force", help="Approve despite blocking failures (written to the registry)"),
+    reason: str = typer.Option("", "--reason", help="Why approved (goes to registry history)"),
 ) -> None:
-    """CANDIDATE → CHALLENGER (если проверки и контрольные случаи пройдены, иначе только с --force)."""
+    """CANDIDATE → CHALLENGER (if checks and control cases pass; otherwise only with --force)."""
     from ti.api.pipeline import run_approve
 
     _print(run_approve(version, _settings(), actor=_actor(actor), force=force, reason=reason))
@@ -215,8 +215,8 @@ def models_approve(
 @models_app.command("promote")
 @_errors
 def models_promote(version: str, actor: str | None = typer.Option(None, "--actor")) -> None:
-    """Выпуск (три модели запуска + пороги) CHALLENGER → CHAMPION целиком. Если выпуск не
-    загружается — отказ, реестр не меняется (как HTTP 409)."""
+    """Release (the run's three models + thresholds) CHALLENGER → CHAMPION as a whole. If the release
+    does not load, it is refused and the registry is unchanged (like HTTP 409)."""
     from ti.api.pipeline import run_promote
 
     change = run_promote(version, _settings(), actor=_actor(actor))
@@ -227,7 +227,7 @@ def models_promote(version: str, actor: str | None = typer.Option(None, "--actor
 @models_app.command("rollback")
 @_errors
 def models_rollback(name: ModelName, actor: str | None = typer.Option(None, "--actor")) -> None:
-    """Вернуть прежний выпуск целиком (три модели + пороги); проверка полного режима — как у promote."""
+    """Restore the previous release as a whole (three models + thresholds); full-mode check as in promote."""
     from ti.api.pipeline import run_rollback
 
     change = run_rollback(name, _settings(), actor=_actor(actor))
@@ -237,11 +237,11 @@ def models_rollback(name: ModelName, actor: str | None = typer.Option(None, "--a
 @models_app.command("score")
 @_errors
 def models_score(
-    model: str = typer.Option(..., "--model", help="Версия модели, например mule-0003"),
-    features: str = typer.Option(..., "--features", help="id таблицы признаков (ft_NNNN) или путь к её папке"),
-    out: Path = typer.Option(..., "--out", dir_okay=False, help="Parquet: ключ, момент, оценка"),
+    model: str = typer.Option(..., "--model", help="Model version, e.g. mule-0003"),
+    features: str = typer.Option(..., "--features", help="feature table id (ft_NNNN) or path to its folder"),
+    out: Path = typer.Option(..., "--out", dir_okay=False, help="Parquet: key, timestamp, score"),
 ) -> None:
-    """Оценить моделью таблицу признаков (в том числе другого датасета); есть метки — метрики."""
+    """Score a feature table with a model (including another dataset's); with labels, also metrics."""
     from ti import models as runner_mod
     from ti import training
     from ti.contracts import AS_OF_COLUMN, ContractMismatch, read_feature_table_manifest
@@ -251,15 +251,15 @@ def models_score(
     as_path = Path(features)
     table_dir = as_path if as_path.is_dir() else paths.feature_table_dir(features, s.data_root)
     if not table_dir.is_dir():
-        raise FileNotFoundError(f"таблица признаков не найдена: {features}")
+        raise FileNotFoundError(f"feature table not found: {features}")
     runner = runner_mod.load_model(pkg)  # пакет: feature_set_version == текущий набор признаков
     table = read_feature_table_manifest(table_dir, expected_feature_set_version=runner.feature_set_version)
     want = SubjectType.ACCOUNT if runner.name == ModelName.MULE else SubjectType.PAYMENT
     if table.subject != want:
-        raise ContractMismatch(f"{model}: нужна таблица {want}, а {table.feature_table_id} — {table.subject}")
+        raise ContractMismatch(f"{model}: needs a {want} table, but {table.feature_table_id} is {table.subject}")
     if runner.name == ModelName.FRAUD and table.mule_scores_from is None:
-        typer.echo("Внимание: в таблице нет mule_score (attach_mule_scores не выполнялся) — "
-                   "payee_mule_score и sender_mule_score пусты", err=True)
+        typer.echo("Warning: the table has no mule_score (attach_mule_scores was not run); "
+                   "payee_mule_score and sender_mule_score are empty", err=True)
 
     scored = runner_mod.score_feature_table(runner, table_dir)
     key = table.key_columns[0]
@@ -280,8 +280,8 @@ def models_score(
 
 @thresholds_app.command("fit")
 @_errors
-def thresholds_fit(model: str = typer.Option(..., "--model", help="Версия модели fraud, например fraud-0001")) -> None:
-    """Пороги из бюджетов → черновик конфигурации решений."""
+def thresholds_fit(model: str = typer.Option(..., "--model", help="fraud model version, e.g. fraud-0001")) -> None:
+    """Thresholds from budgets → draft decision configuration."""
     from ti.api.pipeline import run_fit_thresholds
 
     _print(run_fit_thresholds(model, _settings()))
@@ -293,7 +293,7 @@ def thresholds_fit(model: str = typer.Option(..., "--model", help="Версия 
 @app.command()
 @_errors
 def decide(request: Path = typer.Option(..., "--request", exists=True, dir_okay=False)) -> None:
-    """Решение по PaymentRequest из JSON-файла (текущий выпуск). Модели не загружены — ошибка, код 1."""
+    """Decision for a PaymentRequest from a JSON file (current release). Models not loaded: error, exit code 1."""
     from ti.api.pipeline import DecisionEngine
 
     req = PaymentRequest.model_validate_json(request.read_text(encoding="utf-8"))
@@ -303,7 +303,7 @@ def decide(request: Path = typer.Option(..., "--request", exists=True, dir_okay=
 
 @app.command()
 def monitor() -> None:
-    """Сводка по журналу решений и меткам."""
+    """Summary of the decision journal and labels."""
     from ti.api.pipeline import run_monitor
 
     _print(run_monitor(_settings()))
@@ -312,30 +312,30 @@ def monitor() -> None:
 @app.command()
 @_errors
 def bootstrap(
-    src_dir: Path = typer.Argument(..., exists=True, file_okay=False, help="Каталог с файлами загрузки"),
-    force: bool = typer.Option(False, "--force", help="Одобрить вопреки блокирующим провалам (пишется в реестр)"),
+    src_dir: Path = typer.Argument(..., exists=True, file_okay=False, help="Directory with upload files"),
+    force: bool = typer.Option(False, "--force", help="Approve despite blocking failures (written to the registry)"),
     actor: str | None = typer.Option(None, "--actor"),
     serving: bool = typer.Option(True, "--serving/--no-serving",
-                                 help="Загрузить каталог и в контур работы (историю клиентов). --no-serving — "
-                                      "только обучение: история придёт из базы банка (`ti sources bank init`)"),
+                                 help="Also load the directory into the serving contour (customer history). --no-serving: "
+                                      "training only; history will come from the bank database (`ti sources bank init`)"),
 ) -> None:
-    """commit каталога дважды (TRAINING и SERVING) → признаки → обучение 3 → 1 → 2 → пороги →
-    контрольные случаи → approve → promote."""
+    """Commit the directory twice (TRAINING and SERVING) → features → training 3 → 1 → 2 → thresholds →
+    control cases → approve → promote."""
     from ti.api.pipeline import run_bootstrap
 
     res = run_bootstrap(src_dir, _settings(), actor=_actor(actor), force=force, serving=serving)
     _print(res)
     if serving:
-        typer.echo(f"Каталог загружен в оба контура: {res.dataset_id} — TRAINING (обучение, пороги, мониторинг), "
-                   f"{res.serving_dataset_id} — SERVING (история движка решений).", err=True)
+        typer.echo(f"Directory loaded into both contours: {res.dataset_id} is TRAINING (training, thresholds, monitoring), "
+                   f"{res.serving_dataset_id} is SERVING (decision engine history).", err=True)
     else:
-        typer.echo(f"Каталог загружен только в контур обучения: {res.dataset_id}. История клиентов пуста — "
-                   "загрузите её из базы банка (`ti sources bank init`) или `ti datasets commit --purpose serving`.",
+        typer.echo(f"Directory loaded into the training contour only: {res.dataset_id}. Customer history is empty; "
+                   "load it from the bank database (`ti sources bank init`) or `ti datasets commit --purpose serving`.",
                    err=True)
     for note in res.notes:
         typer.echo(note, err=True)
     if res.stopped:
-        typer.echo(f"Остановлено: {res.stopped}", err=True)
+        typer.echo(f"Stopped: {res.stopped}", err=True)
         raise typer.Exit(code=2)
     from ti.api.pipeline import mode_notice
 
@@ -354,13 +354,13 @@ def serve(host: str = typer.Option("127.0.0.1", "--host"), port: int = typer.Opt
 @storage_app.command("migrate")
 @_errors
 def storage_migrate() -> None:
-    """Схема Postgres (миграции) и перенос файловых данных из TI_DATA_DIR в TI_DATABASE_URL.
-    Повторяемо: переносится только то, чего в базе ещё нет."""
+    """Postgres schema (migrations) and transfer of file data from TI_DATA_DIR to TI_DATABASE_URL.
+    Repeatable: only what is not yet in the database is transferred."""
     from ti.storage import copy_storage, open_files, open_postgres
 
     s = _settings()
     if not s.database_url:
-        typer.echo("Ошибка: не задан TI_DATABASE_URL — переносить некуда", err=True)
+        typer.echo("Error: TI_DATABASE_URL is not set; nowhere to migrate to", err=True)
         raise typer.Exit(code=1)
     s.validate()  # без TI_IBAN_HASH_KEY открытые IBAN старого журнала не захешировать тем же ключом
     dst = open_postgres(s.database_url)
@@ -369,8 +369,8 @@ def storage_migrate() -> None:
         copied = copy_storage(open_files(s.data_root), dst, iban_hash_key=s.iban_hash_key)
         _print({"from": str(s.data_root), "to": "postgres", "copied": copied})
         if isinstance(copied.get("audit"), str):
-            typer.echo(f"Внимание: аудит из файлов не перенесён ({copied['audit']}). Переносите данные до "
-                       "первого запуска сервиса на Postgres: цепочку хешей нельзя дописать в начало.", err=True)
+            typer.echo(f"Warning: audit from files was not migrated ({copied['audit']}). Migrate data before "
+                       "the first service start on Postgres: the hash chain cannot be prepended to.", err=True)
     finally:
         dst.close()
 
@@ -388,7 +388,7 @@ def _source_errors(fn: F) -> F:
         try:
             return fn(*args, **kwargs)
         except BankError as exc:
-            typer.echo(f"Ошибка: {type(exc).__name__}: {exc}", err=True)
+            typer.echo(f"Error: {type(exc).__name__}: {exc}", err=True)
             raise typer.Exit(code=1)
 
     return wrapper  # type: ignore[return-value]
@@ -398,8 +398,8 @@ def _source_errors(fn: F) -> F:
 @_errors
 @_source_errors
 def sources_bank_init() -> None:
-    """Забрать базу банка (TI_BANK_URL, ключ TI_BANK_KEY) → загрузка SERVING → commit. Та же выгрузка уже
-    загружена — UNCHANGED, новой версии нет. Работающий сервис подхватит новую версию сам (сверка выпуска)."""
+    """Fetch the bank database (TI_BANK_URL, key TI_BANK_KEY) → SERVING upload → commit. If the same export is
+    already loaded: UNCHANGED, no new version. A running service picks up the new version itself (release check)."""
     from ti.api.routes.sources_bank import _settings as bank_settings
     from ti.api.routes.sources_bank import init_from_bank
     from ti.sources import bank
@@ -409,7 +409,7 @@ def sources_bank_init() -> None:
 
 @contracts_app.command("export")
 def contracts_export(out: Path = typer.Option(DEFAULT_SCHEMAS_DIR, "--out")) -> None:
-    """Пересоздать contracts/schemas/*.json из pydantic-моделей."""
+    """Regenerate contracts/schemas/*.json from the pydantic models."""
     from ti.contracts.schema_export import export_json_schemas
 
     for p in export_json_schemas(out):

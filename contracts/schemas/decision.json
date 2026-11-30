@@ -218,7 +218,7 @@
     },
     "decision": {
       "$ref": "#/$defs/PaymentAction",
-      "description": "Что решил сервис. В режиме SHADOW только пишется в журнал; применять банку — applied_action."
+      "description": "What the service decided. In SHADOW mode it is only written to the journal; the bank applies applied_action."
     },
     "risk_score": {
       "maximum": 1.0,
@@ -270,17 +270,17 @@
     },
     "mode": {
       "$ref": "#/$defs/DecisionMode",
-      "description": "SHADOW — решение считается и пишется в журнал, банку возвращается applied_action = ALLOW; LIVE — applied_action = decision."
+      "description": "SHADOW — the decision is computed and written to the journal, the bank gets applied_action = ALLOW; LIVE — applied_action = decision."
     },
     "latency_ms": {
       "default": 0,
-      "description": "Время запроса в движке, мс: ожидание очереди, проверка повтора, признаки, модели, слой решений, запись в журнал и аудит, обновление истории (без разбора HTTP).",
+      "description": "Request time in the engine, ms: queue wait, replay check, features, models, decision layer, journal and audit writes, history update (excluding HTTP parsing).",
       "title": "Latency Ms",
       "type": "integer"
     },
     "applied_action": {
       "$ref": "#/$defs/PaymentAction",
-      "description": "Что банк должен применить к платежу: в SHADOW — всегда ALLOW, в LIVE — decision."
+      "description": "What the bank must apply to the payment: in SHADOW always ALLOW, in LIVE the decision."
     },
     "questions": {
       "anyOf": [
@@ -345,7 +345,7 @@
         }
       ],
       "default": null,
-      "description": "Есть, только когда applied_action ≠ decision (режим SHADOW): почему банку возвращено не само решение.",
+      "description": "Present only when applied_action ≠ decision (SHADOW mode): why the bank was not returned the decision itself.",
       "title": "Applied Action Note"
     }
   },

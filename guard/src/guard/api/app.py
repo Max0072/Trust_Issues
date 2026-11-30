@@ -219,7 +219,7 @@ NOT_SENT_NO_DECISION = "not sent: core has no decision for this payment"
 _NEVER_SAW = frozenset({"core_unavailable", "core_not_ready"})
 """Причины, при которых запрос решения до ядра не дошёл или ядро его не приняло: исход слать некуда."""
 
-_OUTCOME_PENDING = "исход EXECUTED не доставлен в ядро: повтор при обращении к платежу или POST /v1/payments/expire-due"
+_OUTCOME_PENDING = "EXECUTED outcome not delivered to core: retried on the next access to the payment or POST /v1/payments/expire-due"
 
 
 def _unscreened_view(u: UnscreenedPayment) -> PaymentView:
@@ -418,7 +418,7 @@ class GuardService:
             try:
                 state, error = probe()
             except Exception as e:  # проба не должна ронять /healthz
-                state, error = "core_unavailable", f"проба ядра: {e.__class__.__name__}"
+                state, error = "core_unavailable", f"core probe: {e.__class__.__name__}"
             self._tracked.mark(state, error)  # readyz 200 — ядро решения принимает: снимает core_not_ready
         finally:
             self._probe_lock.release()
@@ -440,19 +440,19 @@ class GuardService:
         p = self.store.get_payment(payment_id)
         if p is None:
             if self.store.get_unscreened(payment_id) is not None:
-                raise Conflict(f"платёж {payment_id} пропущен без проверки (ядро не ответило): "
-                               "он не остановлен, действий с ним нет")
-            raise NotFound(f"остановленного платежа {payment_id} нет")
+                raise Conflict(f"payment {payment_id} passed unscreened (core did not respond): "
+                               "it was not stopped, no actions are available")
+            raise NotFound(f"no stopped payment {payment_id}")
         return self._settle(p)
 
     def _settle(self, p: StoppedPayment) -> StoppedPayment:
         """Истечение срока, закрытие кейсов отменённого или истёкшего платежа, кейс для HOLD, досылка исхода."""
         p, changed = lifecycle.expire_if_due(p, self.now())
         if changed:
-            log.info("платёж %s: срок истёк", p.payment_id)
+            log.info("payment %s: expired", p.payment_id)
             self.store.put_payment(p)
         if p.final in (FinalState.CANCELLED, FinalState.EXPIRED):
-            self._close_cases(p, "платёж отменён клиентом" if p.final == FinalState.CANCELLED else "срок платежа истёк")
+            self._close_cases(p, "payment cancelled by the customer" if p.final == FinalState.CANCELLED else "payment expired")
         p = self._ensure_hold_case(p)
         return self._report(p)
 
@@ -466,14 +466,14 @@ class GuardService:
         try:
             self.core.report_outcome(p.payment_id, outcome, p.final_at)
         except CoreUnavailable:
-            log.warning("платёж %s: исход %s не доставлен в ядро, повтор позже", p.payment_id, p.final.value)
+            log.warning("payment %s: outcome %s not delivered to core, will retry later", p.payment_id, p.final.value)
             return p
         except CoreRejected as e:
-            log.warning("платёж %s: ядро не приняло исход (%s)", p.payment_id, e.core_status)
+            log.warning("payment %s: core did not accept the outcome (%s)", p.payment_id, e.core_status)
             p = lifecycle.mark_outcome_rejected(p, e.core_status, str(e), self.now())
             self.store.put_payment(p)
             self._log("guard", None, "core_rejected", payment_id=p.payment_id,
-                      comment=f"исход {outcome} не принят ядром (HTTP {e.core_status}): {str(e)[:300]}")
+                      comment=f"outcome {outcome} not accepted by core (HTTP {e.core_status}): {str(e)[:300]}")
             return p
         p = lifecycle.mark_reported(p)
         self.store.put_payment(p)
@@ -495,19 +495,19 @@ class GuardService:
         try:
             self.core.report_outcome(u.payment_id, "EXECUTED", u.passed_at)
         except CoreUnavailable:
-            log.warning("платёж %s (без проверки): исход не доставлен в ядро, повтор позже", u.payment_id)
+            log.warning("payment %s (unscreened): outcome not delivered to core, will retry later", u.payment_id)
             u = u.model_copy(update={"outcome_attempt_at": now})
         except CoreRejected as e:
             if e.core_status == 404:
-                log.info("платёж %s (без проверки): у ядра нет решения по нему, исход не шлётся", u.payment_id)
+                log.info("payment %s (unscreened): core has no decision for it, outcome not sent", u.payment_id)
                 u = u.model_copy(update={"outcome_attempt_at": now, "outcome_not_sent": NOT_SENT_NO_DECISION})
                 self.store.put_unscreened(u)
                 return u
-            log.warning("платёж %s (без проверки): ядро не приняло исход (%s)", u.payment_id, e.core_status)
+            log.warning("payment %s (unscreened): core did not accept the outcome (%s)", u.payment_id, e.core_status)
             u = u.model_copy(update={"outcome_attempt_at": now, "outcome_rejected": OutcomeRejection(
                 core_status=e.core_status, message=str(e)[:500], at=now)})
             self._log("guard", None, "core_rejected", payment_id=u.payment_id,
-                      comment=f"исход EXECUTED (платёж без проверки) не принят ядром (HTTP {e.core_status}): "
+                      comment=f"EXECUTED outcome (unscreened payment) not accepted by core (HTTP {e.core_status}): "
                               f"{str(e)[:300]}")
         else:
             u = u.model_copy(update={"outcome_attempt_at": now, "outcome_reported": True})
@@ -528,9 +528,9 @@ class GuardService:
         self.store.put_unscreened(u)
         self.unscreened_since_start += 1
         self._log("guard", None, "unscreened", payment_id=u.payment_id,
-                  comment=f"платёж пропущен без проверки ({e.reason}): {u.amount:.2f} {u.currency}, "
-                          f"клиент {u.customer_id}; {str(e)[:200]}")
-        log.warning("платёж %s пропущен без проверки: %s", u.payment_id, e.reason)
+                  comment=f"payment passed unscreened ({e.reason}): {u.amount:.2f} {u.currency}, "
+                          f"customer {u.customer_id}; {str(e)[:200]}")
+        log.warning("payment %s passed unscreened: %s", u.payment_id, e.reason)
         return _unscreened_view(u)
 
     def list_unscreened(self, offset: int, limit: int) -> dict[str, Any]:
@@ -550,7 +550,7 @@ class GuardService:
             p = p.model_copy(update={"case_ids": [*p.case_ids, cid]})
             self.store.put_payment(p)
         self.store.put_case(case_ops.payment_case(cid, kind, p, self.now()))
-        log.info("кейс %s (%s) по платежу %s", cid, kind.value, p.payment_id)
+        log.info("case %s (%s) for payment %s", cid, kind.value, p.payment_id)
         return p
 
     def _ensure_hold_case(self, p: StoppedPayment, exclude: str | None = None,
@@ -578,7 +578,7 @@ class GuardService:
         for c in self.store.payment_cases(p.payment_id):
             self.store.put_case(case_ops.auto_close(c, reason, self.now()))
             self._log("guard", c.case_id, "close", payment_id=p.payment_id, comment=reason)
-            log.info("кейс %s закрыт: %s", c.case_id, reason)
+            log.info("case %s closed: %s", c.case_id, reason)
 
     def _fingerprint(self, req: PaymentRequest) -> str:
         """Отпечаток тела запроса банка. HMAC (ключ — ключ банка), чтобы по отпечатку на диске нельзя
@@ -596,8 +596,8 @@ class GuardService:
             prev = stored or unscreened
             if prev is not None:
                 if prev.request_fingerprint is not None and not hmac.compare_digest(prev.request_fingerprint, fp):
-                    raise Conflict(f"payment_id {req.payment_id} уже использован с другим телом запроса: "
-                                   "реквизиты, сумма или другие поля отличаются; новый платёж — новый payment_id")
+                    raise Conflict(f"payment_id {req.payment_id} already used with a different request body: "
+                                   "account details, amount or other fields differ; a new payment needs a new payment_id")
                 if unscreened is not None:  # уже пропущен и исполняется банком: повтор отдаёт то же
                     return _unscreened_view(self._report_unscreened(unscreened))
                 p = self._load(req.payment_id)
@@ -605,7 +605,7 @@ class GuardService:
             try:
                 core = self.core.decide(req)
                 if core.decision.payment_id != req.payment_id:
-                    raise CoreUnavailable("ядро вернуло решение по другому платежу")
+                    raise CoreUnavailable("core returned a decision for a different payment")
             except CoreUnavailable as e:
                 if self.rt.settings.fail_mode == FailMode.CLOSED:
                     raise
@@ -621,7 +621,7 @@ class GuardService:
             now = self.now()
             p = lifecycle.open_payment(req, core, info, self.policy, now)
             if p is None:
-                log.info("платёж %s: применяется ALLOW (решение ядра %s)", req.payment_id, d.decision.value)
+                log.info("payment %s: applying ALLOW (core decision %s)", req.payment_id, d.decision.value)
                 return {
                     "payment_id": req.payment_id, "decision_id": d.decision_id, "status": PaymentStatus.ALLOWED,
                     "decision": d.decision, "applied_action": core.applied_action, "mode": d.mode.value,
@@ -630,7 +630,7 @@ class GuardService:
             p = p.model_copy(update={"request_fingerprint": fp})
             p = self._ensure_hold_case(p)  # HOLD: платёж с номером кейса, затем кейс
             self.store.put_payment(p)
-            log.info("платёж %s: %s", p.payment_id, p.action.value)
+            log.info("payment %s: %s", p.payment_id, p.action.value)
             return _view(p, now)
 
     def get_payment(self, payment_id: str) -> PaymentView:
@@ -646,7 +646,7 @@ class GuardService:
             p = self._load(payment_id)
             now = self.now()
             if not lifecycle.can_answer(p, now):
-                raise Conflict(f"ответы не принимаются: {lifecycle.status(p, now).value}")
+                raise Conflict(f"answers are not accepted: {lifecycle.status(p, now).value}")
             core = self.core.answer(p.decision_id, answers)
             self._saw_mode(core.decision.mode.value)
             p, raised = lifecycle.apply_core_update(p, core, answers, self.policy, self.now())
@@ -691,14 +691,14 @@ class GuardService:
                 p = p.model_copy(update={"review_case_id": case.case_id, "case_ids": ids, "updated_at": now})
                 self.store.put_payment(p)  # сначала платёж, затем кейс
                 self.store.put_case(case)
-                log.info("кейс %s: клиент просит ускорить паузу %s", case.case_id, payment_id)
+                log.info("case %s: customer asks to speed up the pause %s", case.case_id, payment_id)
             return {"case_id": case.case_id, "created": created, "payment": _view(p, now)}
 
     # --- оператор ----------------------------------------------------------------
     def _case(self, case_id: str) -> Case:
         c = self.store.get_case(case_id)
         if c is None:
-            raise NotFound(f"кейса {case_id} нет")
+            raise NotFound(f"no case {case_id}")
         return c
 
     def _log(self, operator: str, case_id: str | None, action: LogAction,
@@ -724,14 +724,14 @@ class GuardService:
                 return existing, False
             case = case_ops.mule_case(self.store.next_case_id(), body.alert, self.now(), body.priority)
             self.store.put_case(case)
-            self._log(operator, case.case_id, "create", comment=f"алерт {body.alert.alert_id}")
+            self._log(operator, case.case_id, "create", comment=f"alert {body.alert.alert_id}")
             return case, True
 
     def assign(self, case_id: str, assignee: str, operator: str) -> Case:
         with self.store.transaction():
             c = case_ops.assign(self._case(case_id), assignee, self.now())
             self.store.put_case(c)
-            self._log(operator, case_id, "assign", comment=f"исполнитель {assignee}")
+            self._log(operator, case_id, "assign", comment=f"assignee {assignee}")
             return c
 
     def expire_due(self, operator: str) -> dict[str, Any]:
@@ -766,8 +766,8 @@ class GuardService:
                 else:
                     out["pending"].append(after_u.payment_id)
             self._log(operator, None, "expire_due",
-                      comment=f"истекло {len(out['expired'])}, исходов доставлено {len(out['reported'])}, "
-                              f"отклонено ядром {len(out['rejected'])}, ждут ядра {len(out['pending'])}")
+                      comment=f"expired {len(out['expired'])}, outcomes delivered {len(out['reported'])}, "
+                              f"rejected by core {len(out['rejected'])}, awaiting core {len(out['pending'])}")
             return out
 
     def _send(self, case: Case, fx: ResolutionEffects, decision: OperatorDecision, now: datetime) -> Case:
@@ -776,8 +776,8 @@ class GuardService:
         Метка ушла, а watchlist ядро отклонило (4xx) — отказ записывается в кейс и журнал, кейс решается."""
         sent = case.sent
         if sent.decision is not None and sent.decision != decision:
-            raise Conflict(f"по кейсу {case.case_id} в ядро уже ушло решение {sent.decision.value}; "
-                           "повторите его же")
+            raise Conflict(f"decision {sent.decision.value} has already been sent to core for case {case.case_id}; "
+                           "repeat the same decision")
         if fx.label is not None and sent.label_at is None:
             self.core.send_label(fx.label)
             sent = sent.model_copy(update={"decision": decision, "label": fx.label.label, "label_at": now})
@@ -794,8 +794,8 @@ class GuardService:
                 case = case.model_copy(update={"sent": sent})
                 self.store.put_case(case)
                 self._log("guard", case.case_id, "core_rejected", decision, payment_id=case.payment_id,
-                          comment=f"запись watchlist не принята ядром (HTTP {e.core_status}): {str(e)[:300]}")
-                log.warning("кейс %s: ядро отклонило watchlist (%s), метка уже ушла", case.case_id, e.core_status)
+                          comment=f"watchlist entry not accepted by core (HTTP {e.core_status}): {str(e)[:300]}")
+                log.warning("case %s: core rejected the watchlist entry (%s), label already sent", case.case_id, e.core_status)
             else:
                 sent = sent.model_copy(update={"decision": decision, "watchlist_at": now})
                 case = case.model_copy(update={"sent": sent})
@@ -809,9 +809,10 @@ class GuardService:
             return
         others = [c for c in payment.case_ids if c != case.case_id]
         raise Conflict(
-            f"кейс {case.case_id} открыт, когда к платежу применялось {case.payment_action.value}, а сейчас "
-            f"{payment.action.value}: состояние изменило другое событие (кейсы платежа: {', '.join(others) or '—'}). "
-            "Решение этого кейса к платежу не применяется: решите кейс текущего состояния, этот закройте решением keep")
+            f"case {case.case_id} was opened when {case.payment_action.value} applied to the payment, but it is now "
+            f"{payment.action.value}: another event changed the state (payment cases: {', '.join(others) or '—'}). "
+            "This case's decision does not apply to the payment: resolve the case for the current state and close this one "
+            "with decision keep")
 
     def resolve(self, case_id: str, body: ResolveBody, operator: str) -> dict[str, Any]:
         failed: GuardError | None = None
@@ -825,13 +826,13 @@ class GuardService:
             fx = case_ops.effects(case, body.decision, now, body.scam_type)
             takeover_from = case_ops.check_operator(case, operator, body.takeover)
             if case.sent.decision is not None and case.sent.decision != body.decision:
-                raise Conflict(f"по кейсу {case_id} уже начато решение {case.sent.decision.value}; повторите его же")
+                raise Conflict(f"decision {case.sent.decision.value} already started for case {case_id}; repeat the same decision")
             new_payment = payment
             applied = payment is not None and lifecycle.applied_by_case(payment, case_id)
             if payment is not None and not applied and fx.payment_op not in (None, PaymentOp.KEEP):
                 if payment.final is not None:
                     if fx.label is None:
-                        raise Conflict(f"платёж уже завершён: {payment.final.value}")
+                        raise Conflict(f"payment already finalized: {payment.final.value}")
                 else:
                     self._check_same_state(case, payment)
                     new_payment = lifecycle.apply_operator(payment, fx.payment_op, self.policy, now, operator,
@@ -845,7 +846,7 @@ class GuardService:
             else:
                 return self._finish_resolve(case, body, operator, takeover_from, payment, new_payment, fx, now)
         assert failed is not None
-        log.warning("кейс %s: ядро не приняло итог (%s), кейс не решён", case_id, failed.code)
+        log.warning("case %s: core did not accept the result (%s), case not resolved", case_id, failed.code)
         raise failed
 
     def _finish_resolve(self, case: Case, body: ResolveBody, operator: str, takeover_from: str | None,
@@ -862,7 +863,7 @@ class GuardService:
         if not any(e.action == "resolve" for e in self.store.read_log(0, 10_000, case_id).items):
             if takeover_from is not None:
                 self._log(operator, case_id, "takeover", body.decision,
-                          comment=f"кейс был назначен на {takeover_from}")
+                          comment=f"case was assigned to {takeover_from}")
             self._log(operator, case_id, "resolve", body.decision, body.comment)
         resolved = case_ops.resolve(case, body.decision, operator, body.comment, now, takeover_from)
         self.store.put_case(resolved)
@@ -870,7 +871,7 @@ class GuardService:
         if new_payment is not None:
             new_payment = self._report(new_payment)
             view = _view(new_payment, now)
-        log.info("кейс %s решён: %s", case_id, body.decision.value)
+        log.info("case %s resolved: %s", case_id, body.decision.value)
         undelivered = []
         if resolved.sent.watchlist_rejected is not None:
             undelivered.append({"what": "watchlist", "message": resolved.sent.watchlist_rejected})
@@ -891,7 +892,7 @@ def _err(status: int, error: str, message: str) -> JSONResponse:
 
 def _check_id(value: str, what: str) -> str:
     if not _ID.fullmatch(value):
-        raise GuardError(f"некорректный {what}")
+        raise GuardError(f"invalid {what}")
     return value
 
 
@@ -912,7 +913,7 @@ def create_app(runtime: Runtime | None = None) -> FastAPI:
     def service(request: Request) -> GuardService:
         svc = getattr(request.app.state, "service", None)
         if svc is None:
-            raise GuardError("сервис ещё не запущен")
+            raise GuardError("service not started yet")
         return svc
 
     def _key_ok(given: str | None, expected: str | None, settings: GuardSettings) -> bool:
@@ -934,7 +935,7 @@ def create_app(runtime: Runtime | None = None) -> FastAPI:
 
     def operator_name(x_operator: Annotated[str | None, Header()] = None) -> str:
         if not x_operator or not _OPERATOR.fullmatch(x_operator.strip()):
-            raise GuardError("нужен заголовок X-Operator: кто действует")
+            raise GuardError("X-Operator header required: who is acting")
         return x_operator.strip()
 
     Bank = Annotated[GuardService, Depends(bank)]
@@ -943,7 +944,7 @@ def create_app(runtime: Runtime | None = None) -> FastAPI:
 
     @app.exception_handler(_AuthError)
     async def _auth(_: Request, exc: _AuthError) -> JSONResponse:
-        return _err(401, "unauthorized", "нужен верный X-API-Key")
+        return _err(401, "unauthorized", "valid X-API-Key required")
 
     @app.exception_handler(GuardError)
     async def _guard(_: Request, exc: GuardError) -> JSONResponse:
@@ -957,7 +958,7 @@ def create_app(runtime: Runtime | None = None) -> FastAPI:
     async def _validation(_: Request, exc: RequestValidationError) -> JSONResponse:
         # Без значений полей: в теле платежа есть IBAN
         details = [{"loc": list(e.get("loc", [])), "msg": e.get("msg", "")} for e in exc.errors()]
-        return JSONResponse(status_code=422, content={"error": "validation", "message": "тело запроса не по схеме",
+        return JSONResponse(status_code=422, content={"error": "validation", "message": "request body does not match the schema",
                                                       "details": details})
 
     @app.exception_handler(StarletteHTTPException)
@@ -966,8 +967,8 @@ def create_app(runtime: Runtime | None = None) -> FastAPI:
 
     @app.exception_handler(Exception)
     async def _internal(request: Request, exc: Exception) -> JSONResponse:
-        log.exception("ошибка на %s %s", request.method, request.url.path)
-        return _err(500, "internal", "внутренняя ошибка guard")
+        log.exception("error on %s %s", request.method, request.url.path)
+        return _err(500, "internal", "guard internal error")
 
     @app.get("/healthz")
     def healthz(request: Request) -> dict[str, Any]:
@@ -989,7 +990,7 @@ def create_app(runtime: Runtime | None = None) -> FastAPI:
     def create_payment(req: PaymentRequest, svc: Bank) -> Any:
         _check_id(req.payment_id, "payment_id")
         if req.payment_id in RESERVED_PAYMENT_IDS:
-            raise GuardError(f"payment_id {req.payment_id!r} занят маршрутом guard")
+            raise GuardError(f"payment_id {req.payment_id!r} is taken by a guard route")
         return svc.create_payment(req)
 
     @app.post("/v1/payments/expire-due")

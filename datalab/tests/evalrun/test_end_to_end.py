@@ -59,12 +59,12 @@ def test_run_eval_end_to_end(work: Path, tmp_path: Path) -> None:
     js = json.loads((out / "report.json").read_text(encoding="utf-8"))
     md = (out / "report.md").read_text(encoding="utf-8")
     assert js["summary"] and set(js["tests"]) == {"fixture", "nopay", "noacclab"}
-    assert "## Сводка: train vs test" in md and "## Тест: nopay" in md
+    assert "## Summary: train vs test" in md and "## Test: nopay" in md
 
     # обучение: образец останавливается на approve → принудительный выпуск помечен
     tr = rep["train"]
     assert tr["forced"] is True and tr["blocking_failures"]
-    assert "**ВНИМАНИЕ" in md
+    assert "**WARNING" in md
     assert set(tr["models"]) == {"mule", "fraud", "scam_type"}
 
     # образец: все платежи прошли через /v1/decision, журнал совпал с ответами, скорер совпал с сервисом
@@ -87,7 +87,7 @@ def test_run_eval_end_to_end(work: Path, tmp_path: Path) -> None:
     npy = rep["tests"]["nopay"]
     assert "error" not in npy, npy.get("error")
     for k in ("fraud_model", "decision_layer", "scam_type_model"):
-        assert npy[k]["status"] == "нет данных"
+        assert npy[k]["status"] == "no data"
     assert npy["mule_model"]["labels"]["MULE"] >= 1 and npy["mule_model"]["account_level"]["n"] > 0
 
     # без меток счетов: метрики модели 3 — «нет данных», рекомендации есть; платежи посчитаны
@@ -96,6 +96,6 @@ def test_run_eval_end_to_end(work: Path, tmp_path: Path) -> None:
     ml = nl["mule_model"]
     # MULE может быть выведен сервисом из меток FRAUD; если меток нет совсем — «нет данных»
     if ml["labels"]["MULE"] + ml["labels"]["NOT_MULE"] == 0:
-        assert ml["snapshot_level"]["status"] == "нет данных"
+        assert ml["snapshot_level"]["status"] == "no data"
     assert ml["recommended_actions"]["by_label"]
     assert nl["replay"]["answered"] == 37

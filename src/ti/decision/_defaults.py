@@ -50,9 +50,9 @@ def _q(question_id: str, text: str, answers: list[str]) -> Question:
     )
 
 
-CALLED_BY = ("called_by", "Вам звонили и просили перевести деньги?", ["no", "!bank_police_support", "other_person"])
-HELPER = ("helper", "Вам кто-то помогает с этим переводом?", ["no", "relative", "!remote_access"])
-PURPOSE = "Зачем этот перевод?"
+CALLED_BY = ("called_by", "Did someone call you and ask you to transfer money?", ["no", "!bank_police_support", "other_person"])
+HELPER = ("helper", "Is someone helping you with this transfer?", ["no", "relative", "!remote_access"])
+PURPOSE = "What is this transfer for?"
 
 
 def default_flows() -> dict[FlowId, list[Question]]:
@@ -67,11 +67,11 @@ def default_flows() -> dict[FlowId, list[Question]]:
             _q(*HELPER),
         ],
         FlowId.ROMANCE_SCAM: [
-            _q("met_payee", "Вы встречались с получателем лично?", ["yes", "!online_only"]),
+            _q("met_payee", "Have you met the recipient in person?", ["yes", "!online_only"]),
             _q("purpose", PURPOSE, ["family", "purchase", "!promised_income_or_recovery", "other"]),
         ],
         FlowId.INVOICE_CHANGE: [
-            _q("details_source", "Откуда у вас эти реквизиты?", ["contract_or_known", "!new_details_by_message"]),
+            _q("details_source", "Where did you get these payment details?", ["contract_or_known", "!new_details_by_message"]),
         ],
         FlowId.GENERAL_SCAM: [
             _q(*CALLED_BY),

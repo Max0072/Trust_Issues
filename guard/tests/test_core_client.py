@@ -80,7 +80,7 @@ def test_answers_outcome_labels_watchlist_paths() -> None:
 
 
 def test_parse_questions_and_deadlines_from_decision() -> None:
-    q = [{"question_id": "called_by", "text": "Вам звонили?",
+    q = [{"question_id": "called_by", "text": "Did someone call you?",
           "answers": [{"code": "nobody", "alarming": False}, {"code": "bank_police_support", "alarming": True}]}]
     d = parse_decision(decision_json(PA.CHALLENGE, questions=q, expires_at="2026-11-27T14:35:00Z",
                                      creditor_country="cy", creditor_iban_last4="0004"))
@@ -89,7 +89,7 @@ def test_parse_questions_and_deadlines_from_decision() -> None:
     assert (d.creditor_country, d.creditor_iban_last4) == ("CY", "0004")
     base = decision_json(PA.COOLING_OFF)
     base["action"] = {**base["action"], "can_confirm_from": "2026-11-28T14:05:00Z",
-                      "questions": [{"question_id": "purpose", "text": "Зачем?", "options": ["own_account", "!x"]}]}
+                      "questions": [{"question_id": "purpose", "text": "What is this transfer for?", "options": ["own_account", "!x"]}]}
     d = parse_decision(base)
     assert d.can_confirm_from.isoformat().startswith("2026-11-28T14:05") and d.questions[0].options == ["own_account", "x"]
     d = parse_decision(decision_json(PA.COOLING_OFF))
@@ -97,8 +97,8 @@ def test_parse_questions_and_deadlines_from_decision() -> None:
 
 
 def test_errors() -> None:
-    c, _ = client_with(lambda r: httpx.Response(404, json={"error": "not_found", "message": "нет решения"}))
-    with pytest.raises(CoreRejected, match="нет решения") as e:
+    c, _ = client_with(lambda r: httpx.Response(404, json={"error": "not_found", "message": "no decision"}))
+    with pytest.raises(CoreRejected, match="no decision") as e:
         c.report_outcome("pay_1", "EXECUTED", T0)
     assert e.value.core_status == 404
     c, _ = client_with(lambda r: httpx.Response(500, json={}))
@@ -108,7 +108,7 @@ def test_errors() -> None:
     def boom(r: httpx.Request) -> httpx.Response:
         raise httpx.ConnectTimeout("timeout", request=r)
     c, _ = client_with(boom)
-    with pytest.raises(CoreUnavailable, match="вовремя"):
+    with pytest.raises(CoreUnavailable, match="in time"):
         c.decide(PaymentRequest.model_validate(request_body()))
 
     def refused(r: httpx.Request) -> httpx.Response:
@@ -122,12 +122,12 @@ def test_errors() -> None:
 
 def test_challenge_info_hides_alarming_flag() -> None:
     cfg = {"challenge": {"expires_after_minutes": 15, "flows": {"safe_account_scam": [
-        {"question_id": "called_by", "text": "Вам звонили?",
+        {"question_id": "called_by", "text": "Did someone call you?",
          "answers": [{"code": "nobody", "alarming": False}, {"code": "bank_police_support", "alarming": True}]}]}}}
     c, seen = client_with(lambda r: httpx.Response(200, json=cfg))
     info = c.challenge_info(FlowId.SAFE_ACCOUNT_SCAM)
     assert seen[0].url.path == "/v1/settings/decision-config" and info.expires_after_minutes == 15
     assert info.questions[0].options == ["nobody", "bank_police_support"]
     assert "alarming" not in info.model_dump_json()
-    c, _ = client_with(lambda r: httpx.Response(404, json={"message": "нет конфигурации"}))
+    c, _ = client_with(lambda r: httpx.Response(404, json={"message": "no configuration"}))
     assert c.challenge_info(FlowId.SAFE_ACCOUNT_SCAM) is None

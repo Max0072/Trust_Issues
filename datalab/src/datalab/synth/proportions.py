@@ -63,11 +63,11 @@ def check(world: Path, out_file: Path | None = None) -> dict[str, Any]:
       where p.outcome = 'EXECUTED' and coalesce(t.fraud_label, 'LEGIT') = 'LEGIT' and s.payee_added_in_session""").fetchone()
     out = {
         "world": str(world),
-        "source": "UK Finance, годовой отчёт о мошенничестве (данные 2025 г.): доли типов APP по числу случаев и "
-                  "средняя потеря на случай — ключи uk.app.by_type.2025 в calibration/findings.json; курс 1,17 EUR/GBP. "
-                  "Разбивки по типам для Кипра и ЕС (EBA/ECB) не публикуется — только общие ставки, они в calibration_check",
-        "note": "доли по числу намеренно смещены полами min_cases_per_1000 (см. intentional_inflation): редкие "
-                "схемы завышены ради обучаемости; FRAUD_OTHER в сигналах = PURCHASE + OTHER + входящие дропам",
+        "source": "UK Finance, Annual Fraud Report (2025 data): APP type shares by case count and "
+                  "average loss per case — keys uk.app.by_type.2025 in calibration/findings.json; rate 1.17 EUR/GBP. "
+                  "No per-type breakdown is published for Cyprus and the EU (EBA/ECB) — only overall rates, they are in calibration_check",
+        "note": "count shares are deliberately skewed by min_cases_per_1000 floors (see intentional_inflation): rare "
+                "schemes are inflated for learnability; FRAUD_OTHER in signals = PURCHASE + OTHER + incoming to mules",
         "fraud_share_by_count": rep["world"]["fraud_share_by_count_true"],
         "schemes": schemes, "signals_by_group": signals,
         "honest_new_payee_large": {"payments_1000_plus": new[0], "payments_5000_plus": new[1],

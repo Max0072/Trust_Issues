@@ -108,7 +108,7 @@ class WatchlistEntry(_M):
     def _one_subject(self) -> "WatchlistEntry":
         has_payment = self.payment_id is not None or self.decision_id is not None
         if has_payment == (self.account_id is not None):
-            raise ValueError("watchlist: нужен платёж (payment_id / decision_id) или account_id, ровно одно")
+            raise ValueError("watchlist: requires a payment (payment_id / decision_id) or account_id, exactly one")
         return self
 
 

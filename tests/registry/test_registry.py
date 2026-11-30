@@ -161,7 +161,7 @@ def test_full_release_promote_and_rollback(reg: Path, root: Path) -> None:
     assert R.active_release(reg).models is None
     for v in v1:
         R.approve(reg, v, report(root, v), actor="a")
-    with pytest.raises(R.RegistryError, match="конфигурация"):
+    with pytest.raises(R.RegistryError, match="decision configuration"):
         R.promote(reg, "fraud-0001", actor="a")  # fraud без конфигурации решений не выпускается
     assert R.get_entry(reg, "fraud-0001").status == ModelStatus.CHALLENGER
     for v in v1:
@@ -224,7 +224,7 @@ def test_promote_refuses_partial_release(reg: Path, root: Path) -> None:
     versions = make_release(reg, root, 2, "dc-0002", approve=False)
     R.approve(reg, "mule-0002", report(root, "mule-0002"), actor="a")  # одобрена только mule
     before = reg.read_text()
-    with pytest.raises(R.RegistryError, match="не одобрены"):
+    with pytest.raises(R.RegistryError, match="not approved"):
         R.promote(reg, "mule-0002", actor="a")
     assert reg.read_text() == before
     assert champions(reg) == ModelVersions(fraud="fraud-0001", scam_type="scam_type-0001", mule="mule-0001")
@@ -239,7 +239,7 @@ def test_check_hook_cancels_transaction(reg: Path, root: Path) -> None:
 
     def refuse(rel):  # type: ignore[no-untyped-def]
         seen.append(rel)
-        raise RuntimeError("не грузится")
+        raise RuntimeError("does not load")
 
     before = reg.read_text()
     with pytest.raises(RuntimeError):
@@ -321,11 +321,11 @@ def test_force_approve_is_recorded(reg: Path, root: Path) -> None:
     })
     with pytest.raises(R.RegistryError, match="force"):
         R.approve(reg, "fraud-0001", failed, actor="a")
-    entry = R.approve(reg, "fraud-0001", failed, actor="bob", force=True, reason="демо")
+    entry = R.approve(reg, "fraud-0001", failed, actor="bob", force=True, reason="demo")
     assert entry.status == ModelStatus.CHALLENGER
     assert entry.forced_approval == ["log_loss_not_worse", "control_case:maria"]
     ev = [h for h in R.load_state(reg).history if h.action == "approve"][-1]
-    assert ev.actor == "bob" and ev.detail == "FORCED: log_loss_not_worse, control_case:maria; демо"
+    assert ev.actor == "bob" and ev.detail == "FORCED: log_loss_not_worse, control_case:maria; demo"
     assert R.get_entry(reg, "fraud-0001").forced_approval == entry.forced_approval
 
 

@@ -134,11 +134,11 @@
         "vop_result": {
           "$ref": "#/$defs/VopResult",
           "default": "NOT_AVAILABLE",
-          "description": "Итог проверки получателя (Verification of Payee). Не проводилась (INTERNAL, SWIFT, нет сервиса) — NOT_AVAILABLE, это и значение по умолчанию."
+          "description": "Verification of Payee result. Not performed (INTERNAL, SWIFT, no service) — NOT_AVAILABLE, which is also the default."
         },
         "vop_overridden": {
           "default": false,
-          "description": "Клиент продолжил платёж вопреки предупреждению VoP. По умолчанию false (предупреждения не было).",
+          "description": "The customer continued the payment despite a VoP warning. Default false (no warning).",
           "title": "Vop Overridden",
           "type": "boolean"
         },
@@ -155,7 +155,7 @@
             }
           ],
           "default": null,
-          "description": "Устройство клиента (хеш fingerprint). Нет (B2B, отделение) — признаки устройства пропущены, как в payments.device_id загрузки.",
+          "description": "Customer device (fingerprint hash). Absent (B2B, branch) — device features are skipped, as with payments.device_id in an upload.",
           "title": "Device Id"
         },
         "session": {

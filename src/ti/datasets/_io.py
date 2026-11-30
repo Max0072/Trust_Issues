@@ -37,7 +37,7 @@ _FALSE = {"false", "f", "0", "no", "n"}
 def detect_format(source: Path | bytes, fmt: Fmt | None) -> Fmt:
     if fmt is not None:
         if fmt not in ("parquet", "csv"):
-            raise ValueError(f"неизвестный формат {fmt!r}: нужен parquet или csv")
+            raise ValueError(f"unknown format {fmt!r}: parquet or csv required")
         return fmt
     if isinstance(source, (bytes, bytearray)):
         return "parquet" if bytes(source[:4]) == PARQUET_MAGIC else "csv"
@@ -46,7 +46,7 @@ def detect_format(source: Path | bytes, fmt: Fmt | None) -> Fmt:
         return "parquet"
     if suffix == ".csv":
         return "csv"
-    raise ValueError(f"формат файла {Path(source).name} не определён: укажите fmt (parquet или csv)")
+    raise ValueError(f"cannot determine the format of {Path(source).name}: specify fmt (parquet or csv)")
 
 
 def read_source(source: Path | bytes, fmt: Fmt) -> pa.Table:
@@ -64,9 +64,9 @@ def read_source(source: Path | bytes, fmt: Fmt) -> pa.Table:
         ]
         return pa.Table.from_arrays(arrays, names=[str(c) for c in df.columns])
     except UnicodeDecodeError as exc:
-        raise ValueError(f"CSV не в UTF-8: {exc}") from exc
+        raise ValueError(f"CSV is not UTF-8: {exc}") from exc
     except (pa.ArrowException, OSError, pd.errors.ParserError, pd.errors.EmptyDataError) as exc:
-        raise ValueError(f"файл не читается как {fmt}: {exc}") from exc
+        raise ValueError(f"file cannot be read as {fmt}: {exc}") from exc
 
 
 def atomic_write_new(final: Path, write) -> bool:  # type: ignore[no-untyped-def]
@@ -223,4 +223,4 @@ def coerce(col: pa.ChunkedArray | pa.Array, ctype: ColumnType) -> Coerced:
             return _from_series(arr, parsed, target)
         return _all_bad(arr, target)
 
-    raise AssertionError(f"неизвестный тип {ctype}")  # pragma: no cover
+    raise AssertionError(f"unknown type {ctype}")  # pragma: no cover

@@ -114,7 +114,7 @@ MIGRATIONS: list[tuple[int, str]] = [
 def _num(identifier: str, prefix: str) -> int:
     tail = identifier[len(prefix):]
     if not identifier.startswith(prefix) or not tail.isdigit():
-        raise ValueError(f"некорректный идентификатор {identifier!r}: ожидался {prefix}NNNN")
+        raise ValueError(f"invalid identifier {identifier!r}: expected {prefix}NNNN")
     return int(tail)
 
 
@@ -122,7 +122,7 @@ def _seq_cursor(cursor: str | None) -> int:
     if cursor is None:
         return 0
     if not cursor.isdigit():
-        raise ValueError(f"некорректный курсор {cursor!r}")
+        raise ValueError(f"invalid cursor {cursor!r}")
     return int(cursor)
 
 
@@ -152,7 +152,7 @@ class PostgresDatabase:
         kwargs: dict[str, Any] = {"autocommit": True}
         if schema is not None:
             if not _SCHEMA_RE.match(schema):
-                raise ValueError(f"некорректное имя схемы {schema!r}")
+                raise ValueError(f"invalid schema name {schema!r}")
             with Connection.connect(url, autocommit=True) as c:
                 c.execute(sql.SQL("CREATE SCHEMA IF NOT EXISTS {}").format(sql.Identifier(schema)))
             kwargs["options"] = f"-c search_path={schema}"
@@ -262,13 +262,13 @@ class PgDecisionConfigStore:
                  config.created_at),
             )
             if cur.rowcount == 0:
-                raise StorageConflict(f"конфигурация {config.version} уже есть")
+                raise StorageConflict(f"configuration {config.version} already exists")
 
     def get(self, version: str) -> DecisionConfig:
         with self.db.tx() as c:
             row = c.execute("SELECT doc FROM ti_decision_configs WHERE version = %s", (version,)).fetchone()
         if row is None:
-            raise NotFound(f"конфигурации решений {version} нет")
+            raise NotFound(f"decision configuration {version} not found")
         check_schema_version(row[0].get("schema_version"), DECISION_CONFIG_SCHEMA_VERSION, "decision_config")
         return DecisionConfig.model_validate(row[0])
 
@@ -343,7 +343,7 @@ class PgDecisionLog:
             try:
                 day, seq = date.fromisoformat(day_s), int(seq_s)
             except ValueError:
-                raise ValueError(f"некорректный курсор {cursor!r}") from None
+                raise ValueError(f"invalid cursor {cursor!r}") from None
             where.append(sql.SQL("(day, seq) < (%s, %s)" if q.descending else "(day, seq) > (%s, %s)"))
             args += [day, seq]
         order = sql.SQL("ORDER BY day DESC, seq DESC" if q.descending else "ORDER BY day, seq")
@@ -381,7 +381,7 @@ class PgTrainingRuns:
                 (run.run_id, _num(run.run_id, "tr_"), Jsonb(run.model_dump(mode="json", by_alias=True))),
             )
             if cur.rowcount == 0:
-                raise StorageConflict(f"запуск обучения {run.run_id} уже есть")
+                raise StorageConflict(f"training run {run.run_id} already exists")
 
     @staticmethod
     def _parse(doc: Any) -> TrainingRun:
@@ -392,7 +392,7 @@ class PgTrainingRuns:
         with self.db.tx() as c:
             row = c.execute("SELECT doc FROM ti_training_runs WHERE run_id = %s", (run_id,)).fetchone()
         if row is None:
-            raise NotFound(f"запуска обучения {run_id} нет")
+            raise NotFound(f"training run {run_id} not found")
         return self._parse(row[0])
 
     def list(self) -> list[TrainingRun]:
@@ -425,20 +425,20 @@ class PgWatchlist:
                 (entry.entry_id, entry.removed_at is not None, Jsonb(entry.model_dump(mode="json"))),
             )
             if cur.rowcount == 0:
-                raise StorageConflict(f"запись watchlist {entry.entry_id} уже есть")
+                raise StorageConflict(f"watchlist entry {entry.entry_id} already exists")
 
     def get(self, entry_id: str) -> WatchlistEntry:
         with self.db.tx() as c:
             row = c.execute("SELECT doc FROM ti_watchlist WHERE entry_id = %s", (entry_id,)).fetchone()
         if row is None:
-            raise NotFound(f"записи watchlist {entry_id} нет")
+            raise NotFound(f"watchlist entry {entry_id} not found")
         return WatchlistEntry.model_validate(row[0])
 
     def remove(self, entry_id: str, *, at: datetime, by: str) -> WatchlistEntry:
         with self.db.tx() as c:
             row = c.execute("SELECT doc FROM ti_watchlist WHERE entry_id = %s FOR UPDATE", (entry_id,)).fetchone()
             if row is None:
-                raise NotFound(f"записи watchlist {entry_id} нет")
+                raise NotFound(f"watchlist entry {entry_id} not found")
             entry = WatchlistEntry.model_validate(row[0])
             if entry.removed_at is not None:
                 return entry
@@ -477,13 +477,13 @@ class PgAudit:
             row = c.execute("SELECT hash FROM ti_audit ORDER BY seq DESC LIMIT 1").fetchone()
             expected = row[0] if row else None
             if event.prev_hash != expected:
-                raise StorageConflict(f"prev_hash {event.prev_hash!r} ≠ hash последней записи {expected!r}")
+                raise StorageConflict(f"prev_hash {event.prev_hash!r} ≠ hash of the last record {expected!r}")
             cur = c.execute(
                 "INSERT INTO ti_audit (event_id, at, hash, doc) VALUES (%s, %s, %s, %s) ON CONFLICT DO NOTHING",
                 (event.event_id, event.at, event.hash, Jsonb(event.model_dump(mode="json"))),
             )
             if cur.rowcount == 0:
-                raise StorageConflict(f"событие аудита {event.event_id} уже есть")
+                raise StorageConflict(f"audit event {event.event_id} already exists")
 
     def list(
         self,

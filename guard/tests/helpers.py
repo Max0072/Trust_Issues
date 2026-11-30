@@ -61,7 +61,7 @@ def make_decision(payment_id: str, action: PaymentAction, *, decision_id: str | 
         cooling_off_hours = 24
     return Decision.model_validate({
         "decision_id": decision_id or f"dec_{payment_id}", "payment_id": payment_id, "decision": action,
-        "risk_score": 0.9, "reasons": [{"code": "NEW_PAYEE", "weight": 0.4, "text": "Новый получатель"}],
+        "risk_score": 0.9, "reasons": [{"code": "NEW_PAYEE", "weight": 0.4, "text": "First payment to this recipient"}],
         "scam_type_guess": "SAFE_ACCOUNT",
         "action": {"type": action, "flow_id": flow, "cooling_off_hours": cooling_off_hours},
         "override": override, "model_version": "fraud-0001+scam_type-0001+mule-0001@dc-0001", "mode": mode,
@@ -94,7 +94,7 @@ class FakeCore:
 
     def _up(self, what: str) -> None:
         if not self.available:
-            raise CoreUnavailable(f"ядро недоступно ({what})", self.down_reason)  # type: ignore[arg-type]
+            raise CoreUnavailable(f"core unavailable ({what})", self.down_reason)  # type: ignore[arg-type]
 
     def decide(self, request: PaymentRequest) -> CoreDecision:
         self._up("decide")
@@ -121,16 +121,16 @@ class FakeCore:
         self._up("outcome")
         self.calls.append(("outcome", payment_id))
         if payment_id not in self.decided:  # как настоящее ядро: исход без решения — 404
-            raise CoreRejected(f"ядро отклонило POST /v1/serving/payments/{payment_id}/outcome: решения по платежу нет", 404)
+            raise CoreRejected(f"core rejected POST /v1/serving/payments/{payment_id}/outcome: no decision for this payment", 404)
         if self.outcome_rejects:
-            raise CoreRejected("ядро отклонило POST /v1/serving/payments/x/outcome: уже записан другой исход", 409)
+            raise CoreRejected("core rejected POST /v1/serving/payments/x/outcome: a different outcome is already recorded", 409)
         self.outcomes.append((payment_id, outcome, occurred_at))
 
     def probe_ready(self) -> tuple[str, str]:
         """Проба /readyz: как HttpCoreClient.probe_ready."""
         self.calls.append(("probe", None))
         if not self.available:
-            return self.down_reason, f"ядро недоступно (проба, {self.down_reason})"
+            return self.down_reason, f"core unavailable (probe, {self.down_reason})"
         return "ok", ""
 
     def send_label(self, label: LabelRow) -> None:
@@ -140,9 +140,9 @@ class FakeCore:
     def add_watchlist(self, entry: WatchlistEntry) -> None:
         self._up("watchlist")
         if self.watchlist_down:
-            raise CoreUnavailable("ядро недоступно (watchlist)")
+            raise CoreUnavailable("core unavailable (watchlist)")
         if self.watchlist_rejects:
-            raise CoreRejected("ядро отклонило POST /v1/serving/watchlist: решения по платежу нет", 404)
+            raise CoreRejected("core rejected POST /v1/serving/watchlist: no decision for this payment", 404)
         self.watchlist.append(entry)
 
     def challenge_info(self, flow_id: FlowId) -> ChallengeInfo | None:
@@ -150,7 +150,7 @@ class FakeCore:
         if not self.available:
             return None
         return ChallengeInfo(flow_id=flow_id, expires_after_minutes=30, questions=[
-            ClientQuestion(question_id="called_by", text="Вам звонили и просили перевести деньги?",
+            ClientQuestion(question_id="called_by", text="Did someone call you and ask you to transfer money?",
                            options=["nobody", "bank_police_support", "other"])])
 
 

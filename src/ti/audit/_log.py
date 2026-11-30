@@ -189,7 +189,7 @@ def _decode_cursor(cursor: str) -> tuple[str | None, int]:
             raise ValueError
         return raw["c"], skip
     except Exception:  # noqa: BLE001
-        raise ValueError("некорректный cursor") from None
+        raise ValueError("invalid cursor") from None
 
 
 class AuditLog:
@@ -208,7 +208,7 @@ class AuditLog:
         try:
             self.store.last()
         except Exception as exc:  # noqa: BLE001
-            raise AuditUnavailable(f"аудит недоступен: {type(exc).__name__}: {exc}") from exc
+            raise AuditUnavailable(f"audit unavailable: {type(exc).__name__}: {exc}") from exc
 
     def record(
         self,
@@ -235,8 +235,8 @@ class AuditLog:
         except AuditUnavailable:
             raise
         except Exception as exc:  # noqa: BLE001
-            raise AuditUnavailable(f"запись аудита не удалась: {type(exc).__name__}: {exc}") from exc
-        raise AuditUnavailable(f"запись аудита не удалась: цепочка занята ({self.RETRIES} попыток)")
+            raise AuditUnavailable(f"audit write failed: {type(exc).__name__}: {exc}") from exc
+        raise AuditUnavailable(f"audit write failed: chain busy ({self.RETRIES} attempts)")
 
     def iter_all(self, *, since: datetime | None = None, until: datetime | None = None) -> Iterator[AuditEvent]:
         cursor: str | None = None

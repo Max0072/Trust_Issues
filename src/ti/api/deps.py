@@ -33,13 +33,13 @@ class ApiError(Exception):
 def get_service(request: Request) -> Service:
     svc = getattr(request.app.state, "service", None)
     if svc is None:
-        raise ApiError(503, "starting", "сервис ещё не запущен")
+        raise ApiError(503, "starting", "service not started yet")
     return svc
 
 
 _FORBIDDEN = {
-    "data": "нужен ключ данных (TI_DATA_KEY) или администратора",
-    "admin": "нужен ключ администратора (TI_ADMIN_KEY)",
+    "data": "data key (TI_DATA_KEY) or admin key required",
+    "admin": "admin key (TI_ADMIN_KEY) required",
 }
 
 
@@ -61,7 +61,7 @@ def require(scope: Scope) -> Callable[..., Any]:
         if svc.auth.enabled:
             ok = svc.auth.allows(x_api_key, scope)
             if ok is None:
-                raise ApiError(401, "unauthorized", "нужен верный заголовок X-API-Key")
+                raise ApiError(401, "unauthorized", "valid X-API-Key header required")
             if not ok:
                 raise ApiError(403, "forbidden", _FORBIDDEN[scope])
             role = svc.auth.scope_of(x_api_key) or scope
@@ -86,7 +86,7 @@ AdminSvc = Annotated[Service, Depends(require_admin)]
 
 def check_id(value: str, pattern: re.Pattern[str], what: str) -> str:
     if not pattern.match(value):
-        raise ApiError(400, "bad_request", f"некорректный {what}: {value!r}")
+        raise ApiError(400, "bad_request", f"invalid {what}: {value!r}")
     return value
 
 

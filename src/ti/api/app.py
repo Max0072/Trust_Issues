@@ -42,7 +42,7 @@ def _install_error_handlers(app: FastAPI) -> None:
 
     @app.exception_handler(datasets.DatasetRejected)
     async def _rejected(_: Request, exc: datasets.DatasetRejected) -> JSONResponse:
-        return _err(422, "dataset_rejected", "данные отклонены проверками", report=dump(exc.report))
+        return _err(422, "dataset_rejected", "data rejected by checks", report=dump(exc.report))
 
     @app.exception_handler(registry.RegistryError)
     async def _registry(_: Request, exc: registry.RegistryError) -> JSONResponse:
@@ -80,7 +80,7 @@ def _install_error_handlers(app: FastAPI) -> None:
     async def _validation(_: Request, exc: RequestValidationError) -> JSONResponse:
         errors = [{"loc": list(e.get("loc", ())), "msg": e.get("msg", ""), "type": e.get("type", "")}
                   for e in exc.errors()]
-        return _err(422, "validation_error", "тело запроса не соответствует схеме", errors=errors)
+        return _err(422, "validation_error", "request body does not match the schema", errors=errors)
 
     @app.exception_handler(StarletteHTTPException)
     async def _http(_: Request, exc: StarletteHTTPException) -> JSONResponse:
@@ -88,8 +88,8 @@ def _install_error_handlers(app: FastAPI) -> None:
 
     @app.exception_handler(Exception)
     async def _internal(request: Request, exc: Exception) -> JSONResponse:
-        log.exception("ошибка обработки %s %s", request.method, request.url.path)
-        return _err(500, "internal_error", "внутренняя ошибка сервиса; подробности в журнале процесса")
+        log.exception("error handling %s %s", request.method, request.url.path)
+        return _err(500, "internal_error", "internal service error; details in the process log")
 
 
 def create_app(settings: Settings | None = None, auth: AuthConfig | None = None) -> FastAPI:
@@ -104,7 +104,7 @@ def create_app(settings: Settings | None = None, auth: AuthConfig | None = None)
             try:
                 hook(app, svc)
             except Exception:  # noqa: BLE001 - сбой дополнительного шага старта не роняет сервис
-                log.exception("шаг старта %s не выполнен", getattr(hook, "__module__", hook))
+                log.exception("startup step %s failed", getattr(hook, "__module__", hook))
         try:
             yield
         finally:

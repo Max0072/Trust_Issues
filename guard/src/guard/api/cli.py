@@ -10,7 +10,7 @@ import os
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="guard")
     sub = parser.add_subparsers(dest="cmd", required=True)
-    serve = sub.add_parser("serve", help="запустить HTTP API guard")
+    serve = sub.add_parser("serve", help="run the guard HTTP API")
     serve.add_argument("--host", default=os.environ.get("HOST", "0.0.0.0"))
     serve.add_argument("--port", type=int, default=int(os.environ.get("PORT", "") or 8080))
     args = parser.parse_args(argv)

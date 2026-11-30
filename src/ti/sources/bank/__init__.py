@@ -57,7 +57,7 @@ class BankNetworkError(BankError):
 
 class BankHTTPError(BankError):
     def __init__(self, what: str, status: int) -> None:
-        super().__init__(f"банк: {what}: HTTP {status}")
+        super().__init__(f"bank: {what}: HTTP {status}")
         self.status = status
 
 
@@ -89,17 +89,17 @@ class BankSettings:
         if not url:
             return None
         if not url.startswith(("http://", "https://")):
-            raise BankConfigError(f"{ENV_URL} должен начинаться с http:// или https://")
+            raise BankConfigError(f"{ENV_URL} must start with http:// or https://")
         key = (e.get(ENV_KEY) or "").strip()
         if not key:
-            raise BankConfigError(f"задан {ENV_URL}, но не задан {ENV_KEY} (ключ выгрузки банка)")
+            raise BankConfigError(f"{ENV_URL} is set but {ENV_KEY} is not (bank export key)")
         raw = (e.get(ENV_TIMEOUT) or "").strip()
         try:
             timeout = float(raw) if raw else 30.0
         except ValueError:
-            raise BankConfigError(f"{ENV_TIMEOUT} должно быть числом секунд") from None
+            raise BankConfigError(f"{ENV_TIMEOUT} must be a number of seconds") from None
         if timeout <= 0:
-            raise BankConfigError(f"{ENV_TIMEOUT} должно быть больше нуля")
+            raise BankConfigError(f"{ENV_TIMEOUT} must be greater than zero")
         return cls(url=url, key=key, timeout_s=timeout)
 
 
@@ -111,7 +111,7 @@ def _urllib(url: str, headers: Mapping[str, str], timeout: float) -> Response:
     except urllib.error.HTTPError as e:
         return Response(e.code, e.read(64 * 1024))
     except (urllib.error.URLError, socket.timeout, TimeoutError, ConnectionError, OSError) as e:
-        raise BankNetworkError(f"банк не ответил ({type(e).__name__})") from None
+        raise BankNetworkError(f"bank did not respond ({type(e).__name__})") from None
 
 
 @dataclass(frozen=True)
@@ -145,7 +145,7 @@ class BankClient:
         return r.body
 
     def manifest(self) -> Manifest:
-        raw = self._get(MANIFEST_PATH, "манифест выгрузки")
+        raw = self._get(MANIFEST_PATH, "export manifest")
         try:
             data = json.loads(raw)
             fp = str(data["fingerprint"])
@@ -153,22 +153,22 @@ class BankClient:
                                      bytes=_opt_int(f.get("bytes")), rows=_opt_int(f.get("rows")))
                           for f in data["files"])
         except (ValueError, KeyError, TypeError):
-            raise BankResponseError("манифест выгрузки банка не в ожидаемом формате") from None
+            raise BankResponseError("bank export manifest has an unexpected format") from None
         if not _SHA.match(fp):
-            raise BankResponseError("отпечаток выгрузки банка не sha256")
+            raise BankResponseError("bank export fingerprint is not sha256")
         for f in files:
             if not _NAME.match(f.name) or not _SHA.match(f.sha256):
-                raise BankResponseError("в манифесте банка недопустимое имя файла или sha256")
+                raise BankResponseError("bank manifest has an invalid file name or sha256")
         if len({f.name for f in files}) != len(files):
-            raise BankResponseError("в манифесте банка повторяются файлы")
+            raise BankResponseError("bank manifest has duplicate files")
         return Manifest(fp, files)
 
     def file(self, f: ExportFile) -> bytes:
-        body = self._get(FILES_PATH + urllib.parse.quote(f.name), f"файл {f.name}")
+        body = self._get(FILES_PATH + urllib.parse.quote(f.name), f"file {f.name}")
         if len(body) > MAX_FILE_BYTES:
-            raise BankResponseError(f"файл {f.name} больше {MAX_FILE_BYTES // (1024 * 1024)} МБ")
+            raise BankResponseError(f"file {f.name} exceeds {MAX_FILE_BYTES // (1024 * 1024)} MB")
         if hashlib.sha256(body).hexdigest() != f.sha256:
-            raise BankResponseError(f"файл {f.name} не совпал с манифестом (sha256): выгрузка менялась на ходу")
+            raise BankResponseError(f"file {f.name} does not match the manifest (sha256): the export changed mid-transfer")
         return body
 
 
@@ -192,7 +192,7 @@ def download(client: BankClient, manifest: Manifest, out_dir: Path,
     """Скачать файлы манифеста, которые ``accept`` (по имени сущности), в ``out_dir``.
     → (сущность → файл, пропущенные имена). Отпечаток манифеста сверяется с файлами."""
     if fingerprint({f.name: f.sha256 for f in manifest.files}) != manifest.fingerprint:
-        raise BankResponseError("отпечаток выгрузки не совпал со списком файлов манифеста")
+        raise BankResponseError("export fingerprint does not match the manifest file list")
     out_dir.mkdir(parents=True, exist_ok=True)
     got: dict[str, Path] = {}
     skipped: list[str] = []
@@ -204,7 +204,7 @@ def download(client: BankClient, manifest: Manifest, out_dir: Path,
         path = out_dir / f.name
         path.write_bytes(client.file(f))
         got[entity] = path
-    log.info("выгрузка банка получена: %d файлов, пропущено %d", len(got), len(skipped))
+    log.info("bank export received: %d files, %d skipped", len(got), len(skipped))
     return got, skipped
 
 

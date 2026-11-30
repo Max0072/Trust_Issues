@@ -40,7 +40,7 @@ class FakeTraining:
     def __call__(self, dataset_id: str | None, params: Any, *, trigger: str | None = None) -> TrainingRun:
         self.trigger = trigger
         if self.busy:
-            raise TrainingBusy("уже идёт обучение tr_0099")
+            raise TrainingBusy("training already running: tr_0099")
         self.calls += 1
         run = TrainingRun(run_id=f"tr_{self.calls:04d}", status=TrainingRunStatus.QUEUED, dataset_id="ds_0001",
                           created_at=datetime.now(timezone.utc))
@@ -197,7 +197,7 @@ def test_trigger_and_no_trigger(client: TestClient, fake: FakeTraining) -> None:
     r = client.post("/v1/monitoring/check", headers=ADMIN).json()
     chk = r["retrain"]["last_check"]
     assert chk["triggered"] is True and chk["run_id"] == "tr_0001" and chk["forced"] is True
-    assert "новых меток 3" in chk["reasons"][0]
+    assert "new labels 3" in chk["reasons"][0]
     lt = r["retrain"]["last_trigger"]
     assert lt["run_id"] == "tr_0001" and lt["champion"] == "fraud-0001" and lt["reasons"] == chk["reasons"]
     state = client.app.state.service.storage.state.get(STATE_KEY)
@@ -228,14 +228,14 @@ def test_training_already_running(client: TestClient, fake: FakeTraining, monkey
     fake.new_labels = 1  # type: ignore[attr-defined]
     fake.busy = True
     chk = client.post("/v1/monitoring/check", headers=ADMIN).json()["retrain"]["last_check"]
-    assert chk["triggered"] is False and "уже идёт обучение" in chk["skipped"] and chk["reasons"]
+    assert chk["triggered"] is False and "training already running" in chk["skipped"] and chk["reasons"]
     assert fake.calls == 0
     # обучение идёт в этом процессе — start_training даже не вызывается
     svc = client.app.state.service
     monkeypatch.setattr(type(svc), "training_active", property(lambda self: True))
     fake.busy = False
     chk = client.post("/v1/monitoring/check", headers=ADMIN).json()["retrain"]["last_check"]
-    assert "уже идёт обучение" in chk["skipped"] and fake.calls == 0
+    assert "training already running" in chk["skipped"] and fake.calls == 0
     # проверка уже выполняется другим запросом: POST → 409, GET — без проверки
     assert R._check_lock.acquire(blocking=False)
     try:

@@ -102,7 +102,7 @@ def test_challenge_answers(ready_client: TestClient) -> None:
         if d["decision"] == "CHALLENGE":
             break
     else:
-        pytest.skip("в образце нет запроса с CHALLENGE")
+        pytest.skip("no CHALLENGE request in the sample")
     qid = d["questions"][0]["question_id"]
     ans = {"answers": [{"question_id": qid, "value": d["questions"][0]["options"][0],
                         "answered_at": "2026-11-27T14:10:00Z"}]}

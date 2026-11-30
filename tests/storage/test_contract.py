@@ -43,7 +43,7 @@ FIX = Path(__file__).resolve().parents[1] / "fixtures" / "data"
 PG_URL = os.environ.get("TI_TEST_DATABASE_URL")
 T0 = datetime(2026, 11, 26, 9, 0, tzinfo=timezone.utc)
 
-KINDS = ["files", pytest.param("postgres", marks=pytest.mark.skipif(not PG_URL, reason="TI_TEST_DATABASE_URL не задан"))]
+KINDS = ["files", pytest.param("postgres", marks=pytest.mark.skipif(not PG_URL, reason="TI_TEST_DATABASE_URL not set"))]
 
 
 def _drop_schema(schema: str) -> None:
@@ -134,7 +134,7 @@ def test_registry_transaction_commit_rollback_nested(opener) -> None:  # noqa: A
     with pytest.raises(RuntimeError):
         with st.registry.transaction() as state:
             state.entries.append(_entry("fraud-0002"))
-            raise RuntimeError("отмена")
+            raise RuntimeError("cancel")
     loaded = st.registry.load()
     assert [e.version for e in loaded.entries] == ["fraud-0001"] and loaded.active_decision_config == "dc-0001"
 

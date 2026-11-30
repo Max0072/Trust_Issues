@@ -235,7 +235,7 @@ def build_control_cases(w: World, ex: Executed, d: Devices) -> ControlCaseSet:
     cases = [
         ControlCase(
             case_id="maria_safe_account",
-            description="Мария переводит 48 000 EUR на счёт студента-дропа, открытый 9 дней назад, во время звонка",
+            description="Maria transfers 48,000 EUR to a student mule account opened 9 days ago, while on a call",
             request=PaymentRequest(
                 payment_id="cc_maria", customer_id=w.cid[m], debtor_account_id=w.aid[int(w.cur_acc[m])], amount=48000.0,
                 currency="EUR", creditor_iban=P.iban[student_party], creditor_name=P.name[student_party],
@@ -244,7 +244,7 @@ def build_control_cases(w: World, ex: Executed, d: Devices) -> ControlCaseSet:
             expect_at_least="COOLING_OFF"),
         ControlCase(
             case_id="andreas_usual_supplier",
-            description="Андреас (RETAIL, самозанятый) платит привычному поставщику",
+            description="Andreas (RETAIL, self-employed) pays his usual supplier",
             request=PaymentRequest(
                 payment_id="cc_andreas_usual", customer_id=w.cid[a], debtor_account_id=w.aid[int(w.cur_acc[a])],
                 amount=12000.0, currency="EUR", creditor_iban=P.iban[usual], creditor_name=P.name[usual],
@@ -253,7 +253,7 @@ def build_control_cases(w: World, ex: Executed, d: Devices) -> ControlCaseSet:
             expect_at_most="ALLOW"),
         ControlCase(
             case_id="andreas_new_iban",
-            description="Андреас платит тому же поставщику на новый IBAN, сумма от 1 000 EUR (порог существенности RETAIL)",
+            description="Andreas pays the same supplier to a new IBAN, amount from 1,000 EUR (RETAIL materiality threshold)",
             request=PaymentRequest(
                 payment_id="cc_andreas_new_iban", customer_id=w.cid[a], debtor_account_id=w.aid[int(w.cur_acc[a])],
                 amount=12000.0, currency="EUR", creditor_iban=P.iban[new_iban_party], creditor_name=P.name[usual],
@@ -308,14 +308,14 @@ REAL = {
     "fraud_ct_rate_by_count_cy": ("cy.fraud.credit_transfer.eba_2024 rate_by_volume_pct 0.001% (medium)", 0.00001),
     "avg_fraud_ct_eur_cy": ("cy.fraud.credit_transfer.h1_2025 / h2_2025 avg_fraud_ct_eur 5 472 / 6 300 (high)", (5472.0, 6300.0)),
     "avg_fraud_instant_eur_cy": ("cy.fraud.instant_credit_transfer.h2_2025 avg_fraud_ict_eur (high)", 3400.0),
-    "avg_ct_eur_cy": ("cy.payments.credit_transfers.avg_value (high, включая корпоративных плательщиков)", 4500.0),
+    "avg_ct_eur_cy": ("cy.payments.credit_transfers.avg_value (high, including corporate payers)", 4500.0),
     "avg_instant_eur_cy": ("cy.payments.avg_value_by_ct_type sct_inst (high)", 1500.0),
     "instant_share_cy": ("cy.payments.sct_inst.share_of_ct_count (high)", 0.32),
     "card_avg_eur_cy": ("cy.payments.cards.avg_value POS 38 / online 129 (high)", 65.0),
     "atm_avg_eur_cy": ("cy.payments.atm_withdrawal_avg (high)", 390.0),
     "share_65plus_adults": ("cy.population.age_groups_adult (high): 65+ / 18+", 179570 / 805010),
     "internet_banking_16_74": ("cy.digital.internet_banking_by_age 16-74_all (high)", 0.781),
-    "boc_digital_reach": ("boc.digital.active_subscribers 504 тыс. / (boc.population_reach_share 0,75 × 983 тыс.) (high/medium)",
+    "boc_digital_reach": ("boc.digital.active_subscribers 504k / (boc.population_reach_share 0.75 × 983k) (high/medium)",
                           504000 / (0.75 * 982966)),
     "manipulation_share_cy": ("cy.fraud.credit_transfer.h2_2025 manipulation_of_payer_volume_pct 70% (high)", 0.70),
     "mule_old_2y_bank": ("uk.mules.account_tenure_at_offboarding retail_bank_share_over_2y (high)", 0.454),
@@ -420,9 +420,9 @@ def intentional_inflation(w: World, check: dict[str, Any]) -> list[dict[str, Any
     out: list[dict[str, Any]] = [{
         "param": "fraud.cases_per_1000_customers", "value": fp.cases_per_1000_customers,
         "world_fraud_rate_by_count": check["world"]["fraud_rate_by_count"],
-        "real": "0,002% переводов в EEA (eea.fraud.credit_transfer.rate, high), 0,001% на Кипре (cy.fraud.credit_transfer.eba_2024, medium)",
+        "real": "0.002% of transfers in the EEA (eea.fraud.credit_transfer.rate, high), Cyprus 0.001% (cy.fraud.credit_transfer.eba_2024, medium)",
         "factor_vs_eea": check["fraud_rate_inflation_vs_eea"], "factor_vs_cy": check["fraud_rate_inflation_vs_cy"],
-        "why": "иначе на 20 тыс. клиентов было бы единицы случаев",
+        "why": "otherwise 20k customers would yield only a handful of cases",
     }]
     for k, s in fp.schemes.items():
         natural = fp.cases_per_1000_customers * s.share_of_cases / tot
@@ -431,15 +431,15 @@ def intentional_inflation(w: World, check: dict[str, Any]) -> list[dict[str, Any
                 "param": f"fraud.schemes.{k}.min_cases_per_1000", "value": s.min_cases_per_1000,
                 "natural_rate_per_1000": round(natural, 2), "factor_vs_uk_mix": round(rates[k] / natural, 1),
                 "world_share_by_count": check["schemes"][k]["share_by_count"], "uk_share_by_count": s.share_of_cases,
-                "why": "модель 2: ≥50 размеченных платежей класса в valid (порог isotonic сервиса) и в test",
+                "why": "model 2: ≥50 labelled payments per class in valid (service isotonic threshold) and in test",
             })
     out.append({
         "param": "mules.share_of_customers", "value": mp.share_of_customers,
-        "real": "неизвестно (gaps: доля дропов среди счетов не публикуется); data-spec ~1,5%",
-        "why": "модель 3: дропы в каждой части разбиения по счетам",
+        "real": "unknown (gaps: share of mules among accounts is not published); data-spec ~1.5%",
+        "why": "model 3: mules in every part of the account-level split",
     })
     out.append({
         "param": "mules.not_mule_per_mule", "value": mp.not_mule_per_mule,
-        "real": "неизвестно (исходов алертов AML нет)", "why": "класс 0 модели 3 — закрытые алерты",
+        "real": "unknown (no AML alert outcomes)", "why": "class 0 of model 3 — closed alerts",
     })
     return out

@@ -35,7 +35,7 @@ def P(default: Any, src: str) -> Any:
 
 def S(cls: type) -> Any:
     """Вложенная группа параметров."""
-    return field(default_factory=cls, metadata={"src": "группа"})
+    return field(default_factory=cls, metadata={"src": "group"})
 
 
 # ---------------------------------------------------------------------------
@@ -45,9 +45,9 @@ def S(cls: type) -> Any:
 
 @dataclass
 class Period:
-    eval_end: str = P("2026-11-27T00:00:00Z", "data-spec «Как считаем метрики»: окно оценки кончается 27.11.2026 00:00")
-    history_days: int = P(180, "data-spec: история 180 дней")
-    eval_days: int = P(45, "data-spec: окно оценки 45 дней")
+    eval_end: str = P("2026-11-27T00:00:00Z", "data-spec 'How we compute metrics': evaluation window ends 27.11.2026 00:00")
+    history_days: int = P(180, "data-spec: 180 days of history")
+    eval_days: int = P(45, "data-spec: 45-day evaluation window")
 
     def end_dt(self) -> datetime:
         return datetime.fromisoformat(self.eval_end.replace("Z", "+00:00")).astimezone(timezone.utc)
@@ -57,74 +57,74 @@ class Period:
 class Population:
     persona_shares: dict[str, float] = P(
         {"pensioner": 0.175, "business_owner": 0.050, "employee": 0.508, "student": 0.067, "sme": 0.20},
-        "розница (80%) — расчёт из cy.pensions.beneficiaries (old_age_total 163,9 тыс.), "
-        "cy.labour.professional_status_15_74 (self_employed 46,5 тыс., employees 453,6 тыс.), "
-        "cy.labour.activity_status_15_74 (unemployed 23,0 тыс.), cy.students.tertiary_enrolled (62,9 тыс.), все high; "
-        "доли среди этих 749,9 тыс. × 0,8. SME 20% — data-spec (числа SME-клиентов BoC нет, gaps)",
+        "retail (80%) — computed from cy.pensions.beneficiaries (old_age_total 163.9k), "
+        "cy.labour.professional_status_15_74 (self_employed 46.5k, employees 453.6k), "
+        "cy.labour.activity_status_15_74 (unemployed 23.0k), cy.students.tertiary_enrolled (62.9k), all high; "
+        "shares among these 749.9k × 0.8. SME 20% — data-spec (no BoC SME customer count, gaps)",
     )
     unemployed_share_of_employees: float = P(
-        0.048, "расчёт из cy.labour.activity_status_15_74 (high): 23,0 / (453,6 + 23,0)")
+        0.048, "computed from cy.labour.activity_status_15_74 (high): 23.0 / (453.6 + 23.0)")
     expat_share_of_employees: float = P(
-        0.25, "перенос с населения: cy.population.citizenship share_foreign 0,2475 (high); доля иностранцев "
-        "среди клиентов BoC неизвестна")
-    tourism_share_of_sme: float = P(0.20, "data-spec инварианты: туристический бизнес ~20% SME")
+        0.25, "borrowed from population: cy.population.citizenship share_foreign 0.2475 (high); share of foreigners "
+        "among BoC customers is unknown")
+    tourism_share_of_sme: float = P(0.20, "data-spec invariants: tourism business ~20% of SME")
     non_cy_residency_share: float = P(
-        0.04, "допущение: доля клиентов с резидентством не CY (boc.deposits.by_business_line: IBU 19,5% "
-        "депозитов — это доля по сумме, не по числу клиентов)")
-    new_customer_share: float = P(0.05, "допущение: клиенты, пришедшие внутри периода")
+        0.04, "assumption: share of customers not resident in CY (boc.deposits.by_business_line: IBU 19.5% "
+        "of deposits — a share by amount, not by customer count)")
+    new_customer_share: float = P(0.05, "assumption: customers who joined within the period")
     age_bands_adult: dict[str, float] = P(
         {"18-19": 19456, "20-24": 52534, "25-29": 66112, "30-34": 78091, "35-39": 81464, "40-44": 79989,
          "45-49": 66859, "50-54": 63220, "55-59": 59143, "60-64": 58572, "65-69": 52990, "70-74": 45120,
          "75-79": 37785, "80-84": 24382, "85-94": 19293},
-        "факт cy.population.age_groups_adult (high): веса возраста внутри диапазона персоны "
-        "(пенсионер 65+, сотрудник 22–64, студент 18–24, самозанятый 28–67); 85+ растянуто до 94",
+        "fact cy.population.age_groups_adult (high): age weights within the persona's range "
+        "(pensioner 65+, employee 22–64, student 18–24, self-employed 28–67); 85+ stretched to 94",
     )
     pensioner_early_share: float = P(
-        0.064, "расчёт из cy.pensions.beneficiaries (high): anticipated_old_age 10 493 / old_age_total 163 866 "
-        "— пенсионеры 63–64 лет")
+        0.064, "computed from cy.pensions.beneficiaries (high): anticipated_old_age 10,493 / old_age_total 163,866 "
+        "— pensioners aged 63–64")
     digital_share_by_age: dict[str, float] = P(
         {"18-19": 0.728, "20-24": 0.889, "25-34": 0.930, "35-44": 0.908, "45-54": 0.856, "55-64": 0.685,
          "65-74": 0.413, "75-95": 0.199},
-        "факт cy.digital.internet_banking_by_age (high, CY 2025): пользовались интернет-банком за 3 мес. "
-        "(веб и приложение вместе); 18–19 — значение 16–24",
+        "fact cy.digital.internet_banking_by_age (high, CY 2025): used internet banking in the last 3 months "
+        "(web and app combined); 18–19 — the 16–24 value",
     )
-    digital_share_sme: float = P(0.95, "допущение: SME с онлайн-банком (фактов по юрлицам нет)")
-    android_share: float = P(0.45, "допущение: доля Android среди телефонов (iOS звонок не видит)")
-    web_user_share: float = P(0.35, "допущение: доля клиентов, платящих и из браузера")
+    digital_share_sme: float = P(0.95, "assumption: SME with online banking (no facts for legal entities)")
+    android_share: float = P(0.45, "assumption: share of Android among phones (iOS does not see calls)")
+    web_user_share: float = P(0.35, "assumption: share of customers who also pay from a browser")
     savings_share: dict[str, float] = P(
         {"pensioner": 0.85, "business_owner": 0.55, "employee": 0.40, "student": 0.08, "sme": 0.0},
-        "допущение: у кого есть сберегательный счёт",
+        "assumption: who has a savings account",
     )
     savings_median_eur: dict[str, float] = P(
         {"pensioner": 22000.0, "business_owner": 30000.0, "employee": 9000.0, "student": 1500.0, "sme": 0.0},
-        "допущение: медиана сбережений (логнормаль, sigma 0.9)",
+        "assumption: median savings (lognormal, sigma 0.9)",
     )
     renter_share: dict[str, float] = P(
         {"pensioner": 0.10, "business_owner": 0.25, "employee": 0.45, "student": 0.60, "sme": 0.0},
-        "допущение: платят аренду",
+        "assumption: pay rent",
     )
-    previous_fraud_victim_share: float = P(0.03, "допущение")
-    self_declared_vulnerability_share_elderly: float = P(0.06, "допущение: среди 70+")
-    enhanced_mode_share_elderly: float = P(0.04, "допущение: режим ENHANCED среди 70+")
-    trusted_contact_share_elderly: float = P(0.12, "допущение: доверенное лицо среди 70+")
-    household_shared_device_share: float = P(0.04, "допущение: клиенты с общим планшетом/ПК в семье")
-    kyc_shares: dict[str, float] = P({"LOW": 0.80, "MEDIUM": 0.17, "HIGH": 0.03}, "допущение")
+    previous_fraud_victim_share: float = P(0.03, "assumption")
+    self_declared_vulnerability_share_elderly: float = P(0.06, "assumption: among 70+")
+    enhanced_mode_share_elderly: float = P(0.04, "assumption: ENHANCED mode among 70+")
+    trusted_contact_share_elderly: float = P(0.12, "assumption: trusted person among 70+")
+    household_shared_device_share: float = P(0.04, "assumption: customers with a shared family tablet/PC")
+    kyc_shares: dict[str, float] = P({"LOW": 0.80, "MEDIUM": 0.17, "HIGH": 0.03}, "assumption")
     # Доходы
     wage_gross_cy: tuple[float, float] = P(
-        (2145.0, 2625.0), "факт cy.earnings.gross_monthly_employees 2025 (high): median/mean киприотов; "
-        "логнормаль, sigma = sqrt(2·ln(mean/median))")
+        (2145.0, 2625.0), "fact cy.earnings.gross_monthly_employees 2025 (high): median/mean for Cypriots; "
+        "lognormal, sigma = sqrt(2·ln(mean/median))")
     wage_gross_foreign: tuple[float, float] = P(
-        (1597.0, 2524.0), "факт cy.earnings.gross_monthly_employees 2025 (high): median/mean не-киприотов (экспаты)")
+        (1597.0, 2524.0), "fact cy.earnings.gross_monthly_employees 2025 (high): median/mean for non-Cypriots (expats)")
     wage_floor_gross: float = P(
-        900.0, "факт cy.earnings.ses_monthly_distribution D1 = 900 (high, 2022); минималка 1088 — cy.wage.minimum_monthly")
+        900.0, "fact cy.earnings.ses_monthly_distribution D1 = 900 (high, 2022); minimum wage 1088 — cy.wage.minimum_monthly")
     net_share_of_gross: float = P(
-        0.87, "допущение: на счёт приходит ~87% брутто (соцстрах 8,8% + ГЕСИ 2,65% + малый налог); "
-        "в findings ставок нет")
+        0.87, "assumption: ~87% of gross reaches the account (social insurance 8.8% + GESY 2.65% + minor tax); "
+        "no rates in findings")
     pension_mean_by_sex: dict[str, float] = P(
         {"female": 717.0, "male": 1033.0},
-        "факт cy.pensions.average_social_insurance_pension_by_sex (low, пересказ СМИ); логнормаль sigma 0,35 — допущение",
+        "fact cy.pensions.average_social_insurance_pension_by_sex (low, media retelling); lognormal sigma 0.35 — assumption",
     )
-    pension_floor: float = P(429.15, "факт cy.pensions.basic_pension_rates social_pension (low)")
+    pension_floor: float = P(429.15, "fact cy.pensions.basic_pension_rates social_pension (low)")
 
 
 # ---------------------------------------------------------------------------
@@ -135,100 +135,100 @@ class Population:
 @dataclass
 class Honest:
     card_avg_ticket_eur: float = P(
-        65.0, "расчёт из cy.payments.cards.avg_value (high): POS €38 и онлайн €129 при доле 70/30 по числу")
+        65.0, "computed from cy.payments.cards.avg_value (high): POS €38 and online €129 at a 70/30 split by count")
     card_budget_share: float = P(
-        0.30, "допущение: доля месячного бюджета на карту; число покупок = бюджет·доля / средний чек. "
-        "Всего по Кипру ~22 карточных операции на жителя в месяц (расчёт из cy.payments.noncash.count × 0,75 / "
-        "cy.population.total / 6) — при средних доходах это не сходится с бюджетом (там же корпоративные карты), "
-        "поэтому число выводим из бюджета")
+        0.30, "assumption: share of the monthly budget spent by card; number of purchases = budget·share / average ticket. "
+        "Across Cyprus ~22 card transactions per resident per month (computed from cy.payments.noncash.count × 0.75 / "
+        "cy.population.total / 6) — at average incomes this does not match the budget (corporate cards are included "
+        "there), so the count is derived from the budget")
     atm_per_month: float = P(
-        1.4, "расчёт из cy.payments.atm_withdrawal_avg (high): €2,6 млрд за полугодие / €390 / 805 тыс. "
-        "взрослых (cy.population.age_groups_adult) / 6 мес.")
+        1.4, "computed from cy.payments.atm_withdrawal_avg (high): €2.6bn per half-year / €390 / 805k "
+        "adults (cy.population.age_groups_adult) / 6 months")
     atm_avg_eur: float = P(
-        390.0, "факт cy.payments.atm_withdrawal_avg (high); у клиента масштабируется бюджет/медиана бюджета")
+        390.0, "fact cy.payments.atm_withdrawal_avg (high); per customer scaled by budget/median budget")
     p2p_per_month: dict[str, float] = P(
         {"pensioner": 0.3, "business_owner": 1.5, "employee": 2.5, "student": 3.0, "sme": 0.0},
-        "допущение: переводы друзьям/семье в месяц",
+        "assumption: transfers to friends/family per month",
     )
-    p2p_friend_boc_share: float = P(0.40, "допущение: доля друзей — клиенты BoC (внутренние переводы)")
+    p2p_friend_boc_share: float = P(0.40, "assumption: share of friends who are BoC customers (internal transfers)")
     person_payee_fintech_share: float = P(
-        0.0, "допущение: доля честных внешних получателей (друзья, продавцы, арендодатели) со счётом в необанке "
-        "или EMI (Revolut, N26, Wise, Paysera, bunq — записи справочника с фактами ref.institution.*). 0 — все в "
-        "кипрских банках (прежнее поведение); доли по Кипру нет (gaps)")
-    student_incoming_friends_per_month: float = P(2.5, "data-spec: друзья продолжают мелкие переводы студенту")
-    digital_utilities_share: float = P(0.65, "допущение: коммуналку платят из приложения, иначе постоянное поручение")
-    marketplace_per_month: float = P(0.25, "допущение: покупки у частных лиц (новый получатель, €20–800)")
+        0.0, "assumption: share of honest external recipients (friends, sellers, landlords) with an account at a neobank "
+        "or EMI (Revolut, N26, Wise, Paysera, bunq — directory entries with ref.institution.* facts). 0 — all at "
+        "Cypriot banks (previous behaviour); no Cyprus share (gaps)")
+    student_incoming_friends_per_month: float = P(2.5, "data-spec: friends keep sending small transfers to the student")
+    digital_utilities_share: float = P(0.65, "assumption: utilities paid from the app, otherwise a standing order")
+    marketplace_per_month: float = P(0.25, "assumption: purchases from private individuals (new recipient, €20–800)")
     large_first_payment_per_100_per_45d: float = P(
-        6.0, "data-spec допущения: крупные первые платежи новому получателю ~6 на 100 клиентов за 45 дней"
+        6.0, "data-spec assumptions: large first payments to a new recipient ~6 per 100 customers over 45 days"
     )
-    large_first_test_transfer_share: float = P(0.5, "data-spec допущения: тест €1 у половины крупных первых платежей")
-    large_first_savings_move_share: float = P(0.5, "допущение: перед крупной покупкой переводят сбережения на текущий")
-    large_first_balance_share: tuple[float, float] = P((0.55, 0.95), "допущение: доля баланса в честной крупной покупке")
-    large_first_loan_share: float = P(0.15, "допущение: крупная покупка с кредитом")
-    small_crypto_share: float = P(0.08, "data-spec допущения: ~8% сотрудников и студентов")
-    small_crypto_per_month: tuple[float, float] = P((1.0, 3.0), "data-spec допущения: 1–3 в месяц")
-    small_crypto_amount: tuple[float, float] = P((50.0, 500.0), "data-spec допущения: €50–500")
-    small_crypto_start_in_eval_share: float = P(0.33, "data-spec допущения: у трети привычка начинается в окне оценки")
-    expat_remittance_amount: tuple[float, float] = P((100.0, 700.0), "допущение: перевод семье за рубеж в месяц")
-    honest_investor_share: float = P(0.05, "допущение: честные пополнения брокерского счёта (ключевое слово invest)")
-    savings_deposit_share: float = P(0.5, "допущение: доля клиентов со сбережениями, откладывающих ежемесячно")
-    savings_withdraw_per_month: float = P(0.08, "допущение: честный перевод со сбережений на текущий")
-    limit_raise_per_month: float = P(0.02, "допущение: честное повышение лимита")
-    new_phone_per_year: float = P(0.35, "допущение: смена телефона")
-    new_web_fingerprint_per_year: float = P(1.5, "допущение: новый отпечаток браузера")
-    new_device_untrusted_share: float = P(0.25, "допущение: новое честное устройство не подтверждено")
-    supplier_iban_change_share: float = P(0.05, "допущение: поставщик честно сменил банк за период")
-    supplier_iban_change_vop_close: float = P(0.15, "допущение: при честной смене VoP CLOSE_MATCH")
+    large_first_test_transfer_share: float = P(0.5, "data-spec assumptions: €1 test for half of large first payments")
+    large_first_savings_move_share: float = P(0.5, "assumption: savings moved to current account before a large purchase")
+    large_first_balance_share: tuple[float, float] = P((0.55, 0.95), "assumption: balance share in an honest large purchase")
+    large_first_loan_share: float = P(0.15, "assumption: large purchase with a loan")
+    small_crypto_share: float = P(0.08, "data-spec assumptions: ~8% of employees and students")
+    small_crypto_per_month: tuple[float, float] = P((1.0, 3.0), "data-spec assumptions: 1–3 per month")
+    small_crypto_amount: tuple[float, float] = P((50.0, 500.0), "data-spec assumptions: €50–500")
+    small_crypto_start_in_eval_share: float = P(0.33, "data-spec assumptions: for a third, the habit starts in the evaluation window")
+    expat_remittance_amount: tuple[float, float] = P((100.0, 700.0), "assumption: transfer to family abroad per month")
+    honest_investor_share: float = P(0.05, "assumption: honest brokerage account top-ups (keyword invest)")
+    savings_deposit_share: float = P(0.5, "assumption: share of customers with savings who save monthly")
+    savings_withdraw_per_month: float = P(0.08, "assumption: honest transfer from savings to current account")
+    limit_raise_per_month: float = P(0.02, "assumption: honest limit increase")
+    new_phone_per_year: float = P(0.35, "assumption: phone change")
+    new_web_fingerprint_per_year: float = P(1.5, "assumption: new browser fingerprint")
+    new_device_untrusted_share: float = P(0.25, "assumption: new honest device not confirmed")
+    supplier_iban_change_share: float = P(0.05, "assumption: supplier honestly changed bank during the period")
+    supplier_iban_change_vop_close: float = P(0.15, "assumption: on an honest change VoP CLOSE_MATCH")
     vop_retail: dict[str, float] = P(
         {"CLOSE_MATCH": 0.08, "NO_MATCH": 0.05},
-        "перенос ЕС: eu.vop.outcome_shares_q2_2026 (low) close 16,2% / no 15,4%, lu.vop.outcome_shares_initial "
-        "(medium) 19%/14%, eu.vop.outcome_shares_launch_worldline (medium) 25%/14%. Эти доли — по всем запросам, "
-        "включая бизнес-платежи (торговые названия ≠ юр. имя) и первые недели VoP. Для розничного плательщика "
-        "(друзья, арендодатель, коммуналка — сохранённые получатели) берём половину ЕС-средней: 8% / 5%. "
-        "Было 4% / 1% (data-spec) — в 3–15 раз ниже любых данных")
+        "borrowed from EU: eu.vop.outcome_shares_q2_2026 (low) close 16.2% / no 15.4%, lu.vop.outcome_shares_initial "
+        "(medium) 19%/14%, eu.vop.outcome_shares_launch_worldline (medium) 25%/14%. These shares cover all requests, "
+        "including business payments (trade names ≠ legal name) and the first weeks of VoP. For a retail payer "
+        "(friends, landlord, utilities — saved recipients) we take half the EU average: 8% / 5%. "
+        "Was 4% / 1% (data-spec) — 3–15 times below any data")
     vop_business: dict[str, float] = P(
         {"CLOSE_MATCH": 0.16, "NO_MATCH": 0.14},
-        "перенос ЕС: для бизнес-плательщиков (SME и счета BUSINESS самозанятых) — уровень ЕС-средней "
-        "eu.vop.outcome_shares_q2_2026 (low) и lu.vop.outcome_shares_initial (medium): поставщики платят по "
-        "юр. именам, которые расходятся с торговыми; ЕС-средняя и есть смесь, где бизнес преобладает по числу")
-    vop_override_share: float = P(0.5, "data-spec допущения: половину клиент подтверждает, остальные отменяет "
-                                       "(gaps: доля «вопреки предупреждению» не публикуется). Результат VoP — "
-                                       "свойство пары клиент–получатель; решение — на первом платеже пары, "
-                                       "дальше знакомого получателя клиент подтверждает (допущение)")
-    on_call_share: float = P(0.02, "data-spec допущения: честные звонки 2% платежей из приложения")
-    remote_access_share: float = P(0.004, "допущение: честный удалённый доступ (поддержка, ИТ)")
-    screen_sharing_share: float = P(0.006, "допущение")
-    password_reset_share: float = P(0.01, "допущение")
-    iban_pasted_new_payee: float = P(0.55, "допущение: IBAN нового получателя вставлен")
-    new_payee_added_in_session: float = P(0.8, "допущение: новый честный получатель добавлен прямо в сессии")
+        "borrowed from EU: for business payers (SME and BUSINESS accounts of the self-employed) — the EU average "
+        "eu.vop.outcome_shares_q2_2026 (low) and lu.vop.outcome_shares_initial (medium): suppliers are paid by "
+        "legal names that differ from trade names; the EU average is itself a mix where business dominates by count")
+    vop_override_share: float = P(0.5, "data-spec assumptions: the customer confirms half, cancels the rest "
+                                       "(gaps: the share 'despite the warning' is not published). The VoP result is "
+                                       "a property of the customer–recipient pair; the decision is made on the pair's first payment, "
+                                       "after that the customer confirms the familiar recipient (assumption)")
+    on_call_share: float = P(0.02, "data-spec assumptions: honest calls on 2% of app payments")
+    remote_access_share: float = P(0.004, "assumption: honest remote access (support, IT)")
+    screen_sharing_share: float = P(0.006, "assumption")
+    password_reset_share: float = P(0.01, "assumption")
+    iban_pasted_new_payee: float = P(0.55, "assumption: new recipient's IBAN pasted")
+    new_payee_added_in_session: float = P(0.8, "assumption: new honest recipient added right in the session")
     no_payee_record_new: float = P(
-        0.30, "допущение: новому честному получателю платят «разовым переводом» — IBAN набран или вставлен, "
-        "получатель не сохранён (записи payees нет ни у первого, ни у повторных платежей). Доли по Кипру нет (gaps)")
+        0.30, "assumption: a new honest recipient is paid via a 'one-off transfer' — IBAN typed or pasted, "
+        "recipient not saved (no payees record for the first or repeat payments). No Cyprus share (gaps)")
     no_payee_record_established: float = P(
-        0.15, "допущение: привычному получателю (семья, арендодатель) платят без сохранённой записи — "
-        "повтором из истории или набором IBAN. Доли по Кипру нет (gaps)")
-    round_amount_p2p: float = P(0.5, "допущение: круглые суммы в P2P")
+        0.15, "assumption: a usual recipient (family, landlord) is paid without a saved record — "
+        "repeated from history or by typing the IBAN. No Cyprus share (gaps)")
+    round_amount_p2p: float = P(0.5, "assumption: round amounts in P2P")
     instant_share: float = P(
-        0.32, "факт cy.payments.sct_inst.share_of_ct_count (high, CY H2 2025): ~32% переводов — SEPA Instant")
-    abroad_ip_share: float = P(0.03, "допущение: сессия из-за рубежа (поездка)")
-    honest_cancel_share: float = P(0.004, "допущение: честные отмены без причины (UNKNOWN)")
-    dispute_share: float = P(0.0008, "допущение: жалоба на честную покупку → DISPUTE")
-    false_claim_share: float = P(0.0003, "допущение: ложная жалоба → FALSE_CLAIM")
-    honest_crypto_passthrough_share: float = P(0.02, "допущение: честные сотрудники быстро переводят зарплату на биржу")
-    student_many_senders_share: float = P(0.15, "допущение: студенты с частыми мелкими входящими (складчина)")
-    sme_regular_payers: tuple[int, int] = P((10, 40), "data-spec инварианты: у SME 10–40 постоянных плательщиков")
-    tourism_new_senders_per_week: float = P(4.0, "допущение: новые отправители у туристического бизнеса")
+        0.32, "fact cy.payments.sct_inst.share_of_ct_count (high, CY H2 2025): ~32% of transfers are SEPA Instant")
+    abroad_ip_share: float = P(0.03, "assumption: session from abroad (travel)")
+    honest_cancel_share: float = P(0.004, "assumption: honest cancellations without a reason (UNKNOWN)")
+    dispute_share: float = P(0.0008, "assumption: complaint about an honest purchase → DISPUTE")
+    false_claim_share: float = P(0.0003, "assumption: false complaint → FALSE_CLAIM")
+    honest_crypto_passthrough_share: float = P(0.02, "assumption: honest employees quickly move salary to an exchange")
+    student_many_senders_share: float = P(0.15, "assumption: students with frequent small incoming transfers (group collections)")
+    sme_regular_payers: tuple[int, int] = P((10, 40), "data-spec invariants: SME have 10–40 regular payers")
+    tourism_new_senders_per_week: float = P(4.0, "assumption: new senders for tourism businesses")
 
 
 @dataclass
 class BankScore:
-    available_share: float = P(0.7, "допущение: доля платежей со скором фрод-системы банка (поле необязательно, "
-                                    "в контрольных случаях null — модель должна видеть пропуск в обучении)")
-    honest_noise_share: float = P(0.5, "data-spec допущения: шум 0–0,1 у половины честных")
-    honest_noise_max: float = P(0.1, "data-spec допущения")
-    honest_tail_share: float = P(0.04, "допущение: честные ложные тревоги фрод-системы банка 0,1–0,6")
-    fraud_range: tuple[float, float] = P((0.0, 0.3), "data-spec допущения: 0–0,3 у мошеннических")
-    fraud_zero_share: float = P(0.35, "допущение: часть фрода фрод-система банка не оценила выше 0")
+    available_share: float = P(0.7, "assumption: share of payments with a bank fraud-system score (the field is optional, "
+                                    "null in control cases — the model must see missing values in training)")
+    honest_noise_share: float = P(0.5, "data-spec assumptions: noise 0–0.1 for half of honest ones")
+    honest_noise_max: float = P(0.1, "data-spec assumptions")
+    honest_tail_share: float = P(0.04, "assumption: honest false alarms of the bank fraud system 0.1–0.6")
+    fraud_range: tuple[float, float] = P((0.0, 0.3), "data-spec assumptions: 0–0.3 for fraudulent ones")
+    fraud_zero_share: float = P(0.35, "assumption: part of fraud not scored above 0 by the bank fraud system")
 
 
 # ---------------------------------------------------------------------------
@@ -275,13 +275,14 @@ class Scheme:
 
 
 # Общие пометки для полей схем.
-_INSTANT = ("расчёт из cy.fraud.instant_credit_transfer.h2_2025 и cy.fraud.credit_transfer.h2_2025 (high): "
-            "фрод-ставка instant по сумме вдвое выше обычной при доле instant 9% по сумме → ~16,5% суммы фрода; "
-            "при среднем фрод-instant €3 400 и среднем фрод-переводе €6 300 это ~30% по числу")
-_SHARE = ("перенос UK uk.app.by_type.2025.share_by_count (medium); сопоставление типов: {m}. "
-          "Структуры по Кипру/ЕС нет (gaps); на Кипре покупок через перевод меньше, а средний фрод-перевод выше")
-_AMOUNT = "перенос UK uk.app.by_type.2025.avg_loss_per_case (medium): £{gbp} на случай × 1,17 €/£ (курс — допущение)"
-_ASSUME = "допущение (data-spec «Сценарии» / предыдущая версия генератора)"
+_INSTANT = ("computed from cy.fraud.instant_credit_transfer.h2_2025 and cy.fraud.credit_transfer.h2_2025 (high): "
+            "instant fraud rate by value is twice the regular one with instant at 9% of value → ~16.5% of fraud value; "
+            "with an average fraudulent instant of €3,400 and an average fraudulent transfer of €6,300 this is ~30% by count")
+_SHARE = ("borrowed from UK uk.app.by_type.2025.share_by_count (medium); type mapping: {m}. "
+          "No structure for Cyprus/EU (gaps); in Cyprus fewer purchases go via transfer, and the average fraudulent "
+          "transfer is higher")
+_AMOUNT = "borrowed from UK uk.app.by_type.2025.avg_loss_per_case (medium): £{gbp} per case × 1.17 €/£ (rate is an assumption)"
+_ASSUME = "assumption (data-spec 'Scenarios' / previous generator version)"
 
 
 def _schemes() -> dict[str, Scheme]:
@@ -296,12 +297,12 @@ def _schemes() -> dict[str, Scheme]:
             vop={"MATCH": 0.85, "CLOSE_MATCH": 0.10, "NO_MATCH": 0.05},
             web_share=0.10, round_amount=0.7, hours=(9, 18),
             no_complaint=0.05, cancel_by_victim=0.05, complaint_delay_days_median=2.0,
-            src={"share_of_cases": _SHARE.format(m="impersonation_police_bank 2,43%"),
-                 "min_cases_per_1000": "ЗАВЫШЕНИЕ: пол числа случаев ради ≥50 размеченных платежей схемы в valid/test модели 2",
-                 "balance_share": "data-spec 70–95% баланса; порядок суммы сверяется с cy.fraud.credit_transfer.h2_2025 "
-                                  "(€6 300 на фрод-перевод, high) и nl.bank_helpdesk_fraud.2025 (€4 373 на жертву, medium)",
-                 "on_call/new_device/limit_raised": "data-spec «Признаки SAFE_ACCOUNT»", "instant": _INSTANT,
-                 "остальное": _ASSUME},
+            src={"share_of_cases": _SHARE.format(m="impersonation_police_bank 2.43%"),
+                 "min_cases_per_1000": "INFLATED: case count floor for ≥50 labelled payments of the scheme in valid/test of model 2",
+                 "balance_share": "data-spec 70–95% of balance; the amount's order of magnitude is checked against cy.fraud.credit_transfer.h2_2025 "
+                                  "(€6,300 per fraudulent transfer, high) and nl.bank_helpdesk_fraud.2025 (€4,373 per victim, medium)",
+                 "on_call/new_device/limit_raised": "data-spec 'SAFE_ACCOUNT features'", "instant": _INSTANT,
+                 "other": _ASSUME},
         ),
         "INVESTMENT": Scheme(
             share_of_cases=0.0600, min_cases_per_1000=9.0, uk_avg_loss_per_case_gbp=14873.0,
@@ -313,13 +314,13 @@ def _schemes() -> dict[str, Scheme]:
             vop={"MATCH": 0.80, "CLOSE_MATCH": 0.12, "NO_MATCH": 0.08},
             web_share=0.4, round_amount=0.7, hours=(8, 23),
             no_complaint=0.25, complaint_delay_days_median=3.0,
-            src={"share_of_cases": _SHARE.format(m="investment 6,0%"),
-                 "amount/growth": _AMOUNT.format(gbp="14 873") + "; первый платёж €250–2 000 × рост 1,2–2,0 "
-                                  "≈ €17 тыс. на случай до ограничения остатком",
-                 "victim_weights": "перенос UK uk.victim_age.investment.barclays_2024 (low): 48% заявлений 21–40 лет "
-                                   "— сотрудники чаще пенсионеров",
-                 "span_days": "data-spec 2–6 недель (длительность investment — gaps)", "instant": _INSTANT,
-                 "остальное": _ASSUME},
+            src={"share_of_cases": _SHARE.format(m="investment 6.0%"),
+                 "amount/growth": _AMOUNT.format(gbp="14,873") + "; first payment €250–2,000 × growth 1.2–2.0 "
+                                  "≈ €17k per case before capping by balance",
+                 "victim_weights": "borrowed from UK uk.victim_age.investment.barclays_2024 (low): 48% of claims aged 21–40 "
+                                   "— employees more often than pensioners",
+                 "span_days": "data-spec 2–6 weeks (investment duration — gaps)", "instant": _INSTANT,
+                 "other": _ASSUME},
         ),
         "ROMANCE": Scheme(
             share_of_cases=0.0255, min_cases_per_1000=6.0, uk_avg_loss_per_case_gbp=6188.0,
@@ -330,14 +331,14 @@ def _schemes() -> dict[str, Scheme]:
             vop={"MATCH": 0.85, "CLOSE_MATCH": 0.10, "NO_MATCH": 0.05},
             web_share=0.25, round_amount=0.7, hours=(17, 24),
             no_complaint=0.35, complaint_delay_days_median=3.0,
-            src={"share_of_cases": _SHARE.format(m="romance 2,55%"),
-                 "min_cases_per_1000": "ЗАВЫШЕНИЕ: пол числа случаев ради модели 2",
-                 "payments": "перенос UK uk.app.romance.payments_per_case (medium): 9,7 платежа на случай → 6–14, среднее 10",
-                 "span_days": "перенос UK uk.romance.tsb.payment_span_days (low): 62 дня от первого до последнего → 40–84",
-                 "amount/growth": _AMOUNT.format(gbp="6 188") + "; ≈ €7,2 тыс. на случай, ~€730 на платёж",
-                 "victim_weights": "перенос UK uk.victim_age.romance.lloyds_2025_26 (low): 24% жертв 18–34, "
-                                   "55% потерь у 65+ — пенсионеры по сумме, молодые по числу",
-                 "instant": _INSTANT, "остальное": _ASSUME},
+            src={"share_of_cases": _SHARE.format(m="romance 2.55%"),
+                 "min_cases_per_1000": "INFLATED: case count floor for model 2",
+                 "payments": "borrowed from UK uk.app.romance.payments_per_case (medium): 9.7 payments per case → 6–14, mean 10",
+                 "span_days": "borrowed from UK uk.romance.tsb.payment_span_days (low): 62 days from first to last → 40–84",
+                 "amount/growth": _AMOUNT.format(gbp="6,188") + "; ≈ €7.2k per case, ~€730 per payment",
+                 "victim_weights": "borrowed from UK uk.victim_age.romance.lloyds_2025_26 (low): 24% of victims aged 18–34, "
+                                   "55% of losses among 65+ — pensioners by value, young people by count",
+                 "instant": _INSTANT, "other": _ASSUME},
         ),
         "INVOICE": Scheme(
             share_of_cases=0.0101, min_cases_per_1000=18.0, uk_avg_loss_per_case_gbp=17918.0,
@@ -348,10 +349,10 @@ def _schemes() -> dict[str, Scheme]:
             vop={"CLOSE_MATCH": 0.40, "NO_MATCH": 0.15, "MATCH": 0.25, "NOT_AVAILABLE": 0.20},
             web_share=0.6, round_amount=0.2, hours=(8, 18),
             no_complaint=0.10, complaint_delay_days_median=6.0,
-            src={"share_of_cases": _SHARE.format(m="invoice_mandate 0,93% + ceo 0,08%"),
-                 "min_cases_per_1000": "ЗАВЫШЕНИЕ: пол числа случаев ради модели 2 (реально ~1% случаев)",
-                 "amount": "сумма — типичный платёж этому поставщику ×0,8–1,4; сверка с " + _AMOUNT.format(gbp="17 918"),
-                 "instant": _INSTANT, "остальное": _ASSUME},
+            src={"share_of_cases": _SHARE.format(m="invoice_mandate 0.93% + ceo 0.08%"),
+                 "min_cases_per_1000": "INFLATED: case count floor for model 2 (actually ~1% of cases)",
+                 "amount": "amount — typical payment to this supplier ×0.8–1.4; checked against " + _AMOUNT.format(gbp="17,918"),
+                 "instant": _INSTANT, "other": _ASSUME},
         ),
         "PURCHASE": Scheme(
             share_of_cases=0.7087, uk_avg_loss_per_case_gbp=672.0,
@@ -362,11 +363,11 @@ def _schemes() -> dict[str, Scheme]:
             vop={"MATCH": 0.85, "CLOSE_MATCH": 0.10, "NO_MATCH": 0.05},
             web_share=0.25, round_amount=0.6, hours=(8, 23),
             no_complaint=0.40, complaint_delay_days_median=5.0,
-            src={"share_of_cases": _SHARE.format(m="purchase 70,9%") + " (доля UK-специфична: маркетплейсы без карты)",
-                 "dest": "допущение, сверено с eea.fraud.credit_transfer.cross_border_share (high): за рубеж 13–21% "
-                         "фрод-переводов по числу → у самой массовой схемы EMI (LT) 15%",
-                 "amount/growth": _AMOUNT.format(gbp="672") + "; ≈ €790 на случай",
-                 "instant": _INSTANT, "остальное": _ASSUME},
+            src={"share_of_cases": _SHARE.format(m="purchase 70.9%") + " (UK-specific share: marketplaces without cards)",
+                 "dest": "assumption, checked against eea.fraud.credit_transfer.cross_border_share (high): 13–21% of "
+                         "fraudulent transfers by count go abroad → for the most common scheme EMI (LT) 15%",
+                 "amount/growth": _AMOUNT.format(gbp="672") + "; ≈ €790 per case",
+                 "instant": _INSTANT, "other": _ASSUME},
         ),
         "OTHER": Scheme(
             share_of_cases=0.1714, uk_avg_loss_per_case_gbp=2242.0,
@@ -377,33 +378,33 @@ def _schemes() -> dict[str, Scheme]:
             vop={"MATCH": 0.85, "CLOSE_MATCH": 0.10, "NO_MATCH": 0.05},
             web_share=0.25, round_amount=0.6, hours=(8, 22),
             no_complaint=0.30, complaint_delay_days_median=4.0,
-            src={"share_of_cases": _SHARE.format(m="advance_fee 9,71% + impersonation_other 7,43%"),
-                 "amount/growth": "перенос UK uk.app.by_type.2025.avg_loss_per_case (medium): взвешенно по числу "
-                                  "advance_fee £2 425 и impersonation_other £2 002 → £2 242 × 1,17 ≈ €2,6 тыс. на случай",
-                 "instant": _INSTANT, "остальное": _ASSUME},
+            src={"share_of_cases": _SHARE.format(m="advance_fee 9.71% + impersonation_other 7.43%"),
+                 "amount/growth": "borrowed from UK uk.app.by_type.2025.avg_loss_per_case (medium): weighted by count "
+                                  "advance_fee £2,425 and impersonation_other £2,002 → £2,242 × 1.17 ≈ €2.6k per case",
+                 "instant": _INSTANT, "other": _ASSUME},
         ),
     }
 
 
 @dataclass
 class Fraud:
-    schemes: dict[str, Scheme] = field(default_factory=_schemes, metadata={"src": "группа"})
+    schemes: dict[str, Scheme] = field(default_factory=_schemes, metadata={"src": "group"})
     cases_per_1000_customers: float = P(
-        100.0, "ЗАВЫШЕНИЕ: случаев на 1000 клиентов за период (225 дней), до пола по схемам. Реально: UK ~4,5 "
-        "случая APP на 1000 взрослых в год (расчёт из uk.app.total.2025: 248 070 случаев; население UK ~55 млн "
-        "взрослых — допущение), Кипр ~0,8 фрод-перевода на 1000 взрослых в год (расчёт из "
-        "cy.fraud.credit_transfer.h1_2025/h2_2025: 347 + 317 переводов / 805 тыс.)")
-    gbp_eur: float = P(1.17, "допущение: курс £→€ для сверки сумм с UK Finance (в findings курса нет)")
-    previous_victim_multiplier: float = P(2.5, "допущение: повторные жертвы («вернём ваши деньги»)")
+        100.0, "INFLATED: cases per 1000 customers over the period (225 days), before per-scheme floors. Actual: UK ~4.5 "
+        "APP cases per 1000 adults per year (computed from uk.app.total.2025: 248,070 cases; UK population ~55M "
+        "adults — assumption), Cyprus ~0.8 fraudulent transfers per 1000 adults per year (computed from "
+        "cy.fraud.credit_transfer.h1_2025/h2_2025: 347 + 317 transfers / 805k)")
+    gbp_eur: float = P(1.17, "assumption: £→€ rate for checking amounts against UK Finance (no rate in findings)")
+    previous_victim_multiplier: float = P(2.5, "assumption: repeat victims ('we'll get your money back')")
     no_payee_record_share: float = P(
-        0.30, "допущение: жертва платит мошеннику без сохранения получателя (IBAN из сообщения вставлен в "
-        "разовый перевод). Как у новых честных получателей (no_payee_record_new): сам пропуск записи не "
-        "должен отличать мошенничество от честного платежа — иначе модель выучит «нет записи = честно»")
-    split_share: float = P(0.30, "data-spec: SAFE_ACCOUNT 2–3 перевода подряд ~30%")
-    analyst_lag_days: tuple[float, float] = P((0.5, 5.0), "допущение: от жалобы до метки аналитика")
-    complaint_delay_sigma: float = P(0.8, "допущение: логнормаль задержки жалобы (медиана — у схемы; "
-                                          "распределения нет нигде — gaps)")
-    weak_signal_scale: float = P(1.0, "профиль: множитель вероятностей признаков схем (1 = как в data-spec)")
+        0.30, "assumption: the victim pays the fraudster without saving the recipient (IBAN from a message pasted into "
+        "a one-off transfer). As with new honest recipients (no_payee_record_new): a missing record alone must not "
+        "distinguish fraud from an honest payment — otherwise the model learns 'no record = honest'")
+    split_share: float = P(0.30, "data-spec: SAFE_ACCOUNT 2–3 transfers in a row ~30%")
+    analyst_lag_days: tuple[float, float] = P((0.5, 5.0), "assumption: from complaint to analyst label")
+    complaint_delay_sigma: float = P(0.8, "assumption: lognormal complaint delay (median is per scheme; "
+                                          "no distribution anywhere — gaps)")
+    weak_signal_scale: float = P(1.0, "profile: multiplier for scheme feature probabilities (1 = as in data-spec)")
 
 
 def scheme_rates(fp: Fraud) -> dict[str, float]:
@@ -416,60 +417,60 @@ def scheme_rates(fp: Fraud) -> dict[str, float]:
 @dataclass
 class Mules:
     share_of_customers: float = P(
-        0.015, "data-spec объёмы: дропы ~1,5% клиентов (доли дропов среди счетов нет нигде — gaps)")
+        0.015, "data-spec volumes: mules ~1.5% of customers (no share of mules among accounts anywhere — gaps)")
     age_band_shares: dict[str, float] = P(
         {"18-25": 0.328, "26-39": 0.392, "40-49": 0.156, "50-60": 0.0725, "61-95": 0.0145},
-        "перенос UK uk.mules.age_profile_offboarded (high, FCA 2025): 18–25 32,8%, 26–39 39,2%, 40–49 15,6% "
-        "(37 274 / 238 396); остаток 50+ 8,7% поделен 5:1 по uk.mules.age_share_cifas_2019 (high: 51–60 5%, 61+ 1%). "
-        "Сверка: uk.mules.age_share_cifas_h1_2026 — 57% моложе 30",
+        "borrowed from UK uk.mules.age_profile_offboarded (high, FCA 2025): 18–25 32.8%, 26–39 39.2%, 40–49 15.6% "
+        "(37,274 / 238,396); remaining 50+ (8.7%) split 5:1 by uk.mules.age_share_cifas_2019 (high: 51–60 5%, 61+ 1%). "
+        "Check: uk.mules.age_share_cifas_h1_2026 — 57% under 30",
     )
     student_weight_in_band: float = P(
-        2.0, "допущение: внутри возрастной полосы студентов вербуют вдвое чаще (data-spec «студенты»)")
+        2.0, "assumption: within the age band students are recruited twice as often (data-spec 'students')")
     tenure_shares: dict[str, float] = P(
         {"new_account": 0.214, "recent_3_6m": 0.111, "recent_6_12m": 0.120, "old_1_2y": 0.101, "old_2y_plus": 0.454},
-        "расчёт из uk.mules.account_tenure_at_offboarding (high, FCA 2025): retail_bank_share_over_2y 45,4% — "
-        "«старый счёт, завербованный позже»; 1–2 года 10,1% — допущение (между 52,9% старше года по всем фирмам "
-        "и 45,4% у банков); младше года 44,5% поделены как у всех фирм 22,7 : 11,8 : 12,7 (≤3 / 3–6 / 6–12 мес.)",
+        "computed from uk.mules.account_tenure_at_offboarding (high, FCA 2025): retail_bank_share_over_2y 45.4% — "
+        "'old account recruited later'; 1–2 years 10.1% — assumption (between 52.9% older than a year across all "
+        "firms and 45.4% at banks); under a year (44.5%) split as for all firms 22.7 : 11.8 : 12.7 (≤3 / 3–6 / 6–12 months)",
     )
     new_account_lead_days: tuple[float, float] = P(
-        (2.0, 90.0), "сценарий new_account: счёт открыт за 2–90 дней до активности (≤3 мес. — та же запись FCA)")
-    active_days: tuple[float, float] = P((3.0, 25.0), "допущение: длительность активности")
-    external_victim_inflows: float = P(6.0, "допущение: среднее число входящих от жертв других банков")
+        (2.0, 90.0), "new_account scenario: account opened 2–90 days before activity (≤3 months — same FCA record)")
+    active_days: tuple[float, float] = P((3.0, 25.0), "assumption: activity duration")
+    external_victim_inflows: float = P(6.0, "assumption: average number of incoming transfers from victims at other banks")
     external_inflow_amount: tuple[float, float] = P(
-        (200.0, 9000.0), "допущение (логравномерно, среднее ~€2,3 тыс.); сверка: eu.mules.emma9_results — "
-        "~€9,3 тыс. заявленных потерь на дропа (high, расчёт)")
+        (200.0, 9000.0), "assumption (log-uniform, mean ~€2.3k); check: eu.mules.emma9_results — "
+        "~€9.3k reported losses per mule (high, computed)")
     dwell_minutes_median: float = P(
-        45.0, "перенос UK uk.mules.onward_transfer.channel_split (medium): «больше половины уходит за час» → медиана < 60 мин")
+        45.0, "borrowed from UK uk.mules.onward_transfer.channel_split (medium): 'more than half leaves within an hour' → median < 60 min")
     passthrough_share: tuple[float, float] = P(
-        (0.85, 0.98), "перенос UK uk.mules.dwell_time.share_value_remaining_after_24h (low): через 24 ч остаётся < 15%")
+        (0.85, 0.98), "borrowed from UK uk.mules.dwell_time.share_value_remaining_after_24h (low): < 15% of value remains after 24 h")
     cashout_dest: dict[str, float] = P(
         {"crypto": 0.27, "emi": 0.18, "boc_mule": 0.12, "foreign_person": 0.13, "card": 0.20, "cash": 0.10},
-        "перенос UK uk.mules.onward_transfer.channel_split (medium): переводы 57%, дебетовая карта 20%, "
-        "наличные 10%, прочее 13% (отнесено к переводам → 70%). Внутри переводов крипта ~27% "
-        "(uk.app.cashout.crypto_exchange_losses, low), остальное — допущение; цепочки — uk.mules.hops_before_cashout (high, мода 2)",
+        "borrowed from UK uk.mules.onward_transfer.channel_split (medium): transfers 57%, debit card 20%, "
+        "cash 10%, other 13% (assigned to transfers → 70%). Within transfers crypto ~27% "
+        "(uk.app.cashout.crypto_exchange_losses, low), the rest is an assumption; chains — uk.mules.hops_before_cashout (high, mode 2)",
     )
-    shared_device_share: float = P(0.35, "допущение: дропом управляют с общего устройства")
-    herder_cluster_size: tuple[int, int] = P((2, 4), "допущение: счетов на одном устройстве дроповода")
-    device_added_share: float = P(0.25, "допущение: новое устройство перед активностью")
-    remittance_salary_share: float = P(0.15, "допущение: «зарплата» в назначении входящих (фейковая вакансия)")
-    detected_share: float = P(0.75, "допущение: доля дропов, подтверждённых AML до конца периода")
-    aml_detect_days: tuple[float, float] = P((2.0, 20.0), "допущение: от начала активности до алерта AML")
-    review_lag_days: tuple[float, float] = P((0.2, 3.0), "допущение: от жалобы/алерта до решения")
-    not_mule_per_mule: float = P(4.0, "допущение: ложных алертов AML (NOT_MULE) на один подтверждённый дроп")
-    not_mule_persona_floor: float = P(0.2, "допущение: вес в выборе ложных алертов = вес дропа + пол")
-    not_mule_tenure_floor: float = P(0.02, "допущение: стаж счёта у закрытых алертов повторяет стаж дропов (+пол)")
-    not_mule_business_weight: float = P(0.1, "допущение: алерты AML на бизнес-счетах редки (дропы — розница)")
-    not_mule_lookalike_boost: float = P(3.0, "допущение: алерты чаще на счетах с многими отправителями / туризмом")
-    mule_dismissed_before_share: float = P(0.2, "допущение: доля дропов, по которым раньше был закрытый алерт (NOT_MULE)")
+    shared_device_share: float = P(0.35, "assumption: mule controlled from a shared device")
+    herder_cluster_size: tuple[int, int] = P((2, 4), "assumption: accounts on one mule herder's device")
+    device_added_share: float = P(0.25, "assumption: new device before activity")
+    remittance_salary_share: float = P(0.15, "assumption: 'salary' in the reference of incoming transfers (fake job)")
+    detected_share: float = P(0.75, "assumption: share of mules confirmed by AML before the end of the period")
+    aml_detect_days: tuple[float, float] = P((2.0, 20.0), "assumption: from activity start to AML alert")
+    review_lag_days: tuple[float, float] = P((0.2, 3.0), "assumption: from complaint/alert to decision")
+    not_mule_per_mule: float = P(4.0, "assumption: false AML alerts (NOT_MULE) per confirmed mule")
+    not_mule_persona_floor: float = P(0.2, "assumption: weight in choosing false alerts = mule weight + floor")
+    not_mule_tenure_floor: float = P(0.02, "assumption: account tenure of closed alerts follows mule tenure (+floor)")
+    not_mule_business_weight: float = P(0.1, "assumption: AML alerts on business accounts are rare (mules are retail)")
+    not_mule_lookalike_boost: float = P(3.0, "assumption: alerts more often on accounts with many senders / tourism")
+    mule_dismissed_before_share: float = P(0.2, "assumption: share of mules with an earlier closed alert (NOT_MULE)")
 
 @dataclass
 class Sdk:
-    app_sdk_share: float = P(0.80, "допущение: доля сессий приложения с нашим SDK")
-    web_paste_known_share: float = P(0.8, "допущение: вставку IBAN видно в браузере")
+    app_sdk_share: float = P(0.80, "assumption: share of app sessions with our SDK")
+    web_paste_known_share: float = P(0.8, "assumption: IBAN paste is visible in the browser")
     ios_signals: bool = P(
-        False, "допущение: на iOS SDK тоже видит звонок (CXCallObserver сообщает состояние вызова без разрешений) и "
-        "захват экрана (UIScreen.isCaptured). False — сигналы только на Android с SDK (прежнее поведение)")
-    vpn_known: bool = P(False, "models-and-features: VPN — платный сервис, откладываем → null")
+        False, "assumption: on iOS the SDK also sees calls (CXCallObserver reports call state without permissions) and "
+        "screen capture (UIScreen.isCaptured). False — signals only on Android with SDK (previous behaviour)")
+    vpn_known: bool = P(False, "models-and-features: VPN is a paid service, postponed → null")
 
 
 @dataclass
@@ -479,78 +480,78 @@ class Refdata:
     banks: list[dict[str, Any]] = P(
         [
             {"code": "CY:002", "country": "CY", "bic": "BCYPCY2N", "name": "Bank of Cyprus", "type": "BANK", "weight": 0.0,
-             "src": "факт ref.institution.bank_of_cyprus (high)"},
+             "src": "fact ref.institution.bank_of_cyprus (high)"},
             {"code": "CY:005", "country": "CY", "bic": "HEBACY2N", "name": "Eurobank Limited", "type": "BANK", "weight": 0.55,
-             "src": "факт ref.institution.eurobank_limited_ex_hellenic (high): бывший Hellenic Bank, код 005; вес — допущение"},
+             "src": "fact ref.institution.eurobank_limited_ex_hellenic (high): former Hellenic Bank, code 005; weight — assumption"},
             {"code": "CY:018", "country": "CY", "bic": "ERBKCY2N", "name": "Eurobank Cyprus", "type": "BANK", "weight": 0.10,
-             "src": "факт ref.institution.eurobank_cyprus_legacy (low): код до слияния; вес — допущение"},
+             "src": "fact ref.institution.eurobank_cyprus_legacy (low): pre-merger code; weight — assumption"},
             {"code": "CY:009", "country": "CY", "bic": "ABKLCY2N", "name": "Alpha Bank Cyprus", "type": "BANK", "weight": 0.12,
-             "src": "факт ref.institution.alpha_bank_cyprus (low): BIC; код IBAN неизвестен — 009 условный"},
+             "src": "fact ref.institution.alpha_bank_cyprus (low): BIC; IBAN code unknown — 009 is a placeholder"},
             {"code": "CY:006", "country": "CY", "bic": "NBGRCY2N", "name": "National Bank of Greece (Cyprus)", "type": "BANK", "weight": 0.06,
-             "src": "факт ref.cy_credit_institutions.cbc_register (high): учреждение; код и BIC условные"},
+             "src": "fact ref.cy_credit_institutions.cbc_register (high): institution; code and BIC are placeholders"},
             {"code": "CY:115", "country": "CY", "bic": "ANCOCY2N", "name": "Ancoria Bank", "type": "BANK", "weight": 0.05,
-             "src": "факт ref.cy_credit_institutions.cbc_register (high): учреждение; код и BIC условные"},
+             "src": "fact ref.cy_credit_institutions.cbc_register (high): institution; code and BIC are placeholders"},
             {"code": "CY:004", "country": "CY", "bic": "CYDBCY2N", "name": "Cyprus Development Bank", "type": "BANK", "weight": 0.04,
-             "src": "факт ref.cy_credit_institutions.cbc_register (high): учреждение; код и BIC условные"},
+             "src": "fact ref.cy_credit_institutions.cbc_register (high): institution; code and BIC are placeholders"},
             {"code": "CY:050", "country": "CY", "bic": "SOGECY2N", "name": "Societe Generale Bank-Cyprus", "type": "BANK", "weight": 0.04,
-             "src": "факт ref.cy_credit_institutions.cbc_register (high): учреждение; код и BIC условные"},
+             "src": "fact ref.cy_credit_institutions.cbc_register (high): institution; code and BIC are placeholders"},
             {"code": "CY:019", "country": "CY", "bic": "HFICCY2N", "name": "Housing Finance Corporation", "type": "BANK", "weight": 0.0,
-             "src": "факт ref.institution.housing_finance_corporation (low): BIC; код условный; только кредиты — вес 0"},
+             "src": "fact ref.institution.housing_finance_corporation (low): BIC; code is a placeholder; loans only — weight 0"},
             {"code": "CY:080", "country": "CY", "bic": "CYPAYCY2", "name": "CyPay EMI", "type": "EMI", "weight": 0.0,
-             "src": "условный: в CY 38 платёжных и e-money учреждений (факт cy.payments.payment_emoney_institutions, high), кодов нет"},
-            {"code": "GR:011", "country": "GR", "bic": "ETHNGRAA", "name": "Greek Bank A", "type": "BANK", "weight": 0.35, "src": "условный"},
-            {"code": "GR:017", "country": "GR", "bic": "PIRBGRAA", "name": "Greek Bank B", "type": "BANK", "weight": 0.25, "src": "условный"},
-            {"code": "DE:10010010", "country": "DE", "bic": "PBNKDEFF", "name": "German Bank", "type": "BANK", "weight": 0.10, "src": "условный"},
+             "src": "placeholder: CY has 38 payment and e-money institutions (fact cy.payments.payment_emoney_institutions, high), no codes"},
+            {"code": "GR:011", "country": "GR", "bic": "ETHNGRAA", "name": "Greek Bank A", "type": "BANK", "weight": 0.35, "src": "placeholder"},
+            {"code": "GR:017", "country": "GR", "bic": "PIRBGRAA", "name": "Greek Bank B", "type": "BANK", "weight": 0.25, "src": "placeholder"},
+            {"code": "DE:10010010", "country": "DE", "bic": "PBNKDEFF", "name": "German Bank", "type": "BANK", "weight": 0.10, "src": "placeholder"},
             {"code": "DE:10011001", "country": "DE", "bic": "NTSBDEB1", "name": "N26 Bank", "type": "NEOBANK", "weight": 0.10,
-             "src": "факт ref.institution.n26 (high)"},
-            {"code": "GB:MONZ", "country": "GB", "bic": "MONZGB2L", "name": "UK Bank", "type": "BANK", "weight": 0.10, "src": "условный"},
+             "src": "fact ref.institution.n26 (high)"},
+            {"code": "GB:MONZ", "country": "GB", "bic": "MONZGB2L", "name": "UK Bank", "type": "BANK", "weight": 0.10, "src": "placeholder"},
             {"code": "LT:32500", "country": "LT", "bic": "REVOLT21", "name": "Revolut Bank UAB", "type": "NEOBANK", "weight": 0.0,
-             "src": "факт ref.institution.revolut (high); что резиденты CY получают LT IBAN — не подтверждено"},
+             "src": "fact ref.institution.revolut (high); that CY residents get an LT IBAN is not confirmed"},
             {"code": "LT:35000", "country": "LT", "bic": "EVIULT2V", "name": "Paysera LT UAB", "type": "EMI", "weight": 0.0,
-             "src": "факт ref.institution.paysera (high)"},
+             "src": "fact ref.institution.paysera (high)"},
             {"code": "LT:39809", "country": "LT", "bic": "UAPALT22", "name": "UAB PayrNet", "type": "EMI", "weight": 0.0,
-             "src": "факт ref.lt_codes.selected (high); тип EMI — наша классификация"},
+             "src": "fact ref.lt_codes.selected (high); EMI type is our classification"},
             {"code": "LT:31300", "country": "LT", "bic": "BZENLT22", "name": "UAB ZEN.COM", "type": "EMI", "weight": 0.0,
-             "src": "факт ref.lt_codes.selected (high)"},
+             "src": "fact ref.lt_codes.selected (high)"},
             {"code": "LT:37400", "country": "LT", "bic": "CNUALT21", "name": "UAB ConnectPay", "type": "EMI", "weight": 0.0,
-             "src": "факт ref.lt_codes.selected (high)"},
+             "src": "fact ref.lt_codes.selected (high)"},
             {"code": "BE:967", "country": "BE", "bic": "TRWIBEB1", "name": "Wise Europe SA", "type": "EMI", "weight": 0.0,
-             "src": "факт ref.institution.wise (medium)"},
+             "src": "fact ref.institution.wise (medium)"},
             {"code": "NL:BUNQ", "country": "NL", "bic": "BUNQNL2A", "name": "bunq B.V.", "type": "NEOBANK", "weight": 0.0,
-             "src": "факт ref.institution.bunq (high)"},
-            {"code": "MT:PAYS", "country": "MT", "bic": "PAYSMTM1", "name": "Malta EMI", "type": "EMI", "weight": 0.0, "src": "условный"},
+             "src": "fact ref.institution.bunq (high)"},
+            {"code": "MT:PAYS", "country": "MT", "bic": "PAYSMTM1", "name": "Malta EMI", "type": "EMI", "weight": 0.0, "src": "placeholder"},
             {"code": "LT:39100", "country": "LT", "bic": "CXCHLT21", "name": "Coin Exchange UAB", "type": "CRYPTO_VASP", "weight": 0.0,
-             "src": "условный: у реальных бирж своих IBAN нет, пополнение идёт через банки/EMI-партнёров "
-                    "(ref.institution.crypto_com, low) — тип CRYPTO_VASP по коду банка в проде не вывести"},
-            {"code": "EE:77", "country": "EE", "bic": "BTXEEE22", "name": "Bitbridge OU", "type": "CRYPTO_VASP", "weight": 0.0, "src": "условный (см. LT:39100)"},
-            {"code": "MT:CRYP", "country": "MT", "bic": "CRYPMTM1", "name": "Crypto Malta Ltd", "type": "CRYPTO_VASP", "weight": 0.0, "src": "условный (см. LT:39100)"},
-            {"code": "RO:BTRL", "country": "RO", "bic": "BTRLRO22", "name": "Romanian Bank", "type": "BANK", "weight": 0.0, "src": "условный"},
-            {"code": "BG:UNCR", "country": "BG", "bic": "UNCRBGSF", "name": "Bulgarian Bank", "type": "BANK", "weight": 0.0, "src": "условный"},
-            {"code": "PL:1020", "country": "PL", "bic": "BPKOPLPW", "name": "Polish Bank", "type": "BANK", "weight": 0.0, "src": "условный"},
-            {"code": "UA:305299", "country": "UA", "bic": "PBANUA2X", "name": "Ukrainian Bank", "type": "BANK", "weight": 0.0, "src": "условный"},
-            {"code": "GE:TB", "country": "GE", "bic": "TBCBGE22", "name": "Georgian Bank", "type": "BANK", "weight": 0.0, "src": "условный"},
-            {"code": "PK:MEZN", "country": "PK", "bic": "MEZNPKKA", "name": "Pakistani Bank", "type": "BANK", "weight": 0.0, "src": "условный"},
-            {"code": "IL:010", "country": "IL", "bic": "LUMIILIT", "name": "Israeli Bank", "type": "BANK", "weight": 0.0, "src": "условный"},
+             "src": "placeholder: real exchanges have no IBANs of their own, top-ups go through partner banks/EMIs "
+                    "(ref.institution.crypto_com, low) — the CRYPTO_VASP type cannot be inferred from the bank code in production"},
+            {"code": "EE:77", "country": "EE", "bic": "BTXEEE22", "name": "Bitbridge OU", "type": "CRYPTO_VASP", "weight": 0.0, "src": "placeholder (see LT:39100)"},
+            {"code": "MT:CRYP", "country": "MT", "bic": "CRYPMTM1", "name": "Crypto Malta Ltd", "type": "CRYPTO_VASP", "weight": 0.0, "src": "placeholder (see LT:39100)"},
+            {"code": "RO:BTRL", "country": "RO", "bic": "BTRLRO22", "name": "Romanian Bank", "type": "BANK", "weight": 0.0, "src": "placeholder"},
+            {"code": "BG:UNCR", "country": "BG", "bic": "UNCRBGSF", "name": "Bulgarian Bank", "type": "BANK", "weight": 0.0, "src": "placeholder"},
+            {"code": "PL:1020", "country": "PL", "bic": "BPKOPLPW", "name": "Polish Bank", "type": "BANK", "weight": 0.0, "src": "placeholder"},
+            {"code": "UA:305299", "country": "UA", "bic": "PBANUA2X", "name": "Ukrainian Bank", "type": "BANK", "weight": 0.0, "src": "placeholder"},
+            {"code": "GE:TB", "country": "GE", "bic": "TBCBGE22", "name": "Georgian Bank", "type": "BANK", "weight": 0.0, "src": "placeholder"},
+            {"code": "PK:MEZN", "country": "PK", "bic": "MEZNPKKA", "name": "Pakistani Bank", "type": "BANK", "weight": 0.0, "src": "placeholder"},
+            {"code": "IL:010", "country": "IL", "bic": "LUMIILIT", "name": "Israeli Bank", "type": "BANK", "weight": 0.0, "src": "placeholder"},
         ],
-        "справочник «код банка → тип учреждения»: факты ref.* там, где есть (пометка src у записи), иначе условный; "
-        "weight — выбор банка у честных CY-получателей (доли рынка нет — допущение)",
+        "directory 'bank code → institution type': ref.* facts where available (src mark on the entry), "
+        "otherwise placeholder; weight — bank choice for honest CY recipients (no market shares — assumption)",
     )
-    euro_countries: list[str] = P(["CY", "GR", "DE", "LT", "EE", "MT", "BE", "NL"], "VoP есть только в зоне евро")
+    euro_countries: list[str] = P(["CY", "GR", "DE", "LT", "EE", "MT", "BE", "NL"], "VoP exists only in the euro area")
     sepa_countries: list[str] = P(
-        ["CY", "GR", "DE", "LT", "EE", "MT", "BE", "NL", "GB", "RO", "BG", "PL"], "SEPA; остальные — SWIFT"
+        ["CY", "GR", "DE", "LT", "EE", "MT", "BE", "NL", "GB", "RO", "BG", "PL"], "SEPA; the rest — SWIFT"
     )
     expat_country_weights: dict[str, float] = P(
         {"GR": 0.047, "RO": 0.022, "GB": 0.020, "BG": 0.018, "UA": 0.008, "GE": 0.006, "PK": 0.006, "PL": 0.006},
-        "факт cy.census2021.citizenship (high): GR 4,7%, RO 2,2%, UK 2,0%, BG 1,8%; UA/GE/PK/PL — допущение; "
-        "SY 1,4% и RU 1,3% не моделируем (нет IBAN/SEPA в мире)",
+        "fact cy.census2021.citizenship (high): GR 4.7%, RO 2.2%, UK 2.0%, BG 1.8%; UA/GE/PK/PL — assumption; "
+        "SY 1.4% and RU 1.3% are not modelled (no IBAN/SEPA in the world)",
     )
     foreign_person_countries: dict[str, float] = P(
         {"GB": 0.25, "DE": 0.15, "GR": 0.15, "RO": 0.1, "BG": 0.1, "PL": 0.1, "UA": 0.05, "IL": 0.05, "GE": 0.05},
-        "допущение: банки «зарубежных частных лиц» (роман, мошенники)",
+        "assumption: banks of 'foreign private individuals' (romance, fraudsters)",
     )
     names: str = P(
-        "findings", "имена и фамилии — факты ref.names.cy_surnames_top60, ref.names.cy_first_names_male/female "
-        "(medium, Forebears) с весами по частоте (refdata.py); коммуналка — ref.payees.cy_electricity, "
+        "findings", "first names and surnames — facts ref.names.cy_surnames_top60, ref.names.cy_first_names_male/female "
+        "(medium, Forebears) weighted by frequency (refdata.py); utilities — ref.payees.cy_electricity, "
         "ref.payees.cy_water_local_gov, ref.payees.cy_telecoms (high)")
 
 
@@ -581,7 +582,7 @@ def _set_path(obj: Any, path: list[str], value: Any) -> None:
     if dataclasses.is_dataclass(obj):
         names = {f.name for f in dataclasses.fields(obj)}
         if head not in names:
-            raise KeyError(f"неизвестный параметр {head!r} в {type(obj).__name__}; есть: {sorted(names)}")
+            raise KeyError(f"unknown parameter {head!r} in {type(obj).__name__}; available: {sorted(names)}")
         cur = getattr(obj, head)
         if rest:
             _set_path(cur, rest, value)
@@ -590,7 +591,7 @@ def _set_path(obj: Any, path: list[str], value: Any) -> None:
         elif isinstance(cur, dict) and isinstance(value, dict) and cur and dataclasses.is_dataclass(next(iter(cur.values()))):
             for k, v in value.items():
                 if k not in cur:
-                    raise KeyError(f"неизвестная схема {k!r}")
+                    raise KeyError(f"unknown scheme {k!r}")
                 apply_overrides(cur[k], v)
         else:
             if isinstance(cur, tuple) and isinstance(value, list):
@@ -598,7 +599,7 @@ def _set_path(obj: Any, path: list[str], value: Any) -> None:
             setattr(obj, head, value)
     elif isinstance(obj, dict):
         if head not in obj:
-            raise KeyError(f"неизвестный ключ {head!r}; есть: {sorted(obj)}")
+            raise KeyError(f"unknown key {head!r}; available: {sorted(obj)}")
         if rest:
             _set_path(obj[head], rest, value)
         elif dataclasses.is_dataclass(obj[head]) and isinstance(value, dict):
@@ -606,7 +607,7 @@ def _set_path(obj: Any, path: list[str], value: Any) -> None:
         else:
             obj[head] = value
     else:
-        raise KeyError(f"нельзя задать {head!r} у {type(obj).__name__}")
+        raise KeyError(f"cannot set {head!r} on {type(obj).__name__}")
 
 
 def apply_overrides(params: Any, overrides: dict[str, Any]) -> Any:
@@ -687,7 +688,7 @@ PROFILES["shift_combined"] = {**PROFILES["shift_schemes"], **PROFILES["shift_dem
 
 def make_params(profile: str = "base", overrides: dict[str, Any] | None = None) -> WorldParams:
     if profile not in PROFILES:
-        raise KeyError(f"неизвестный профиль {profile!r}; есть: {sorted(PROFILES)}")
+        raise KeyError(f"unknown profile {profile!r}; available: {sorted(PROFILES)}")
     p = WorldParams()
     apply_overrides(p, PROFILES[profile])
     if overrides:
@@ -710,7 +711,7 @@ def params_report(p: Any) -> Any:
             src = f.metadata.get("src")
             if dataclasses.is_dataclass(v) or (isinstance(v, dict) and v and dataclasses.is_dataclass(next(iter(v.values())))):
                 out[f.name] = params_report(v)
-            elif src and src != "группа":
+            elif src and src != "group":
                 out[f.name] = {"value": _jsonable(v), "src": src}
             else:
                 out[f.name] = _jsonable(v)

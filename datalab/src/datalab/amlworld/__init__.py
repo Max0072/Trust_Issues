@@ -146,7 +146,7 @@ def _pick_home_banks(con: duckdb.DuckDBPyConnection, home_banks: str) -> list[st
     wanted = [b.strip().lstrip("0") or "0" for b in home_banks.split(",") if b.strip()]
     missing = sorted(set(wanted) - set(known))
     if missing:
-        raise ValueError(f"нет таких банков в данных: {missing}")
+        raise ValueError(f"no such banks in the data: {missing}")
     return wanted
 
 
@@ -187,7 +187,7 @@ def convert(
         if r[0] not in FX_TO_EUR
     ]
     if unknown:
-        raise ValueError(f"нет курса для валют: {sorted(unknown)}")
+        raise ValueError(f"no FX rate for currencies: {sorted(unknown)}")
     con.register("fx", pd.DataFrame([(k, iso, rate) for k, (iso, rate) in FX_TO_EUR.items()], columns=["cur", "iso", "rate"]))
 
     home = _pick_home_banks(con, home_banks)
@@ -201,7 +201,7 @@ def convert(
     acct["iban"] = [make_iban(b, a, h) for b, a, h in zip(acct["bank"], acct["acct"], acct["is_home"])]
     acct["account_id"] = "acc_" + acct["bank"] + "_" + acct["acct"]
     if acct["iban"].duplicated().any():
-        raise RuntimeError("коллизия синтетических IBAN")
+        raise RuntimeError("synthetic IBAN collision")
     con.register("acct_df", acct)
     con.execute("CREATE TABLE acct AS SELECT * FROM acct_df")
 
@@ -333,11 +333,11 @@ def convert(
                    "unlabelled": mules - labelled},
         "assumptions": {
             "placeholders": {**ph, "customer_since": str(opened), "accounts.opened_at": str(opened)},
-            "balance_after": "накопленная сумма проводок от минимального неотрицательного стартового остатка",
-            "external_bank_country": "случайно по хешу банка, веса COUNTRY_WEIGHTS",
+            "balance_after": "cumulative sum of postings from the minimal non-negative starting balance",
+            "external_bank_country": "random by bank hash, weights COUNTRY_WEIGHTS",
             "fx_to_eur": {iso: rate for iso, rate in FX_TO_EUR.values()},
-            "payment_type": {"Wire": "SWIFT", "Credit Card": "CARD", "между своими счетами": "INTERNAL", "остальное": "SEPA_CT"},
-            "category": "CASH_WITHDRAWAL для исходящих формата Cash, иначе пусто",
+            "payment_type": {"Wire": "SWIFT", "Credit Card": "CARD", "between own accounts": "INTERNAL", "other": "SEPA_CT"},
+            "category": "CASH_WITHDRAWAL for outgoing Cash-format payments, otherwise empty",
             "empty_entities": list(_EMPTY_ENTITIES),
         },
     }

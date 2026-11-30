@@ -60,7 +60,7 @@ def test_rejected_report_is_readable_and_broken_callback_ignored(src: Path, root
     datasets.put_entity_file(up, "customers", b"customer_id,customer_type\ncust_x,ALIEN\n", fmt="csv")
 
     def boom(_: CommitProgress) -> None:
-        raise RuntimeError("callback сломан")
+        raise RuntimeError("callback broken")
 
     with pytest.raises(datasets.DatasetRejected):
         datasets.commit_upload(up, roots["datasets"], iban_hash_key=KEY, now=NOW, progress=boom)

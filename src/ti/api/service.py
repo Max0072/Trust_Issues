@@ -90,7 +90,7 @@ class AuthConfig:
     def validate(self) -> None:
         if not self.enabled and not self.allow_no_auth:
             raise RuntimeError(
-                f"не заданы {READ_KEY_ENV} / {DATA_KEY_ENV} / {ADMIN_KEY_ENV}: сервис без авторизации стартует только с "
+                f"{READ_KEY_ENV} / {DATA_KEY_ENV} / {ADMIN_KEY_ENV} not set: the service starts without auth only with "
                 f"{ALLOW_NO_AUTH_ENV}=1"
             )
 
@@ -228,16 +228,16 @@ class Service:
             key = _release_key(registry.active_release(self.storage.registry),
                                pipeline.serving_dataset_ids(self.settings))
         except Exception:  # noqa: BLE001 - реестр недоступен: работаем на загруженном
-            log.exception("реестр не прочитан при сверке выпуска")
+            log.exception("registry not read while reconciling the release")
             return
         retry = (self._engine is None and self._not_ready is not None
                  and self._not_ready.reason != NotReady.NO_RELEASE
                  and now - (self._load_attempt_at or 0.0) >= self.RETRY_NOT_READY_S)
         if key != self._loaded_key or retry:
-            why = "повтор загрузки выпуска"
+            why = "release reload"
             if key != self._loaded_key:
-                why = ("выпуск в реестре изменился" if self._loaded_key is None or key[:2] != self._loaded_key[:2]
-                       else "новая SERVING-версия истории")
+                why = ("release changed in the registry" if self._loaded_key is None or key[:2] != self._loaded_key[:2]
+                       else "new SERVING history version")
             self._reload_in_background(why)
 
     def _reload_in_background(self, why: str) -> None:
@@ -252,7 +252,7 @@ class Service:
         try:
             self.reload(why)
         except Exception:  # noqa: BLE001
-            log.exception("фоновая перезагрузка движка не удалась")
+            log.exception("background engine reload failed")
 
     def wait_reload(self, timeout: float | None = None) -> None:
         """Дождаться фоновой перезагрузки движка, если она идёт (тесты, остановка)."""
@@ -302,16 +302,16 @@ class Service:
         self.auth.validate()
         self.settings.validate()  # пустой TI_IBAN_HASH_KEY — только с TI_ALLOW_EMPTY_IBAN_KEY=1
         if not self.settings.iban_hash_key:
-            log.warning("TI_IBAN_HASH_KEY пуст (разрешено TI_ALLOW_EMPTY_IBAN_KEY=1): только для разработки")
+            log.warning("TI_IBAN_HASH_KEY is empty (allowed by TI_ALLOW_EMPTY_IBAN_KEY=1): development only")
         self.settings.data_root.mkdir(parents=True, exist_ok=True)
-        log.info("данные: %s; хранилище: %s; авторизация: %s", self.settings.data_root, self.storage.kind,
-                 "по ключам" if self.auth.enabled else "ОТКЛЮЧЕНА (TI_ALLOW_NO_AUTH=1)")
+        log.info("data: %s; storage: %s; auth: %s", self.settings.data_root, self.storage.kind,
+                 "by keys" if self.auth.enabled else "DISABLED (TI_ALLOW_NO_AUTH=1)")
         from ti.api import commits  # прерванные commit датасетов (процесс упал в COMMITTING) → FAILED
         commits.sweep(self.settings)
         pipeline.sweep_training_runs(self.settings)  # оборванные запуски обучения (QUEUED/RUNNING) → FAILED
         self.reload("startup")
-        log.info("режим сервиса: %s; решения %s", self.mode.mode.value,
-                 "принимаются" if self._engine is not None else f"не принимаются ({self._not_ready})")
+        log.info("service mode: %s; decisions %s", self.mode.mode.value,
+                 "accepted" if self._engine is not None else f"not accepted ({self._not_ready})")
         if (notice := pipeline.mode_notice(self.mode)) is not None:
             log.warning("%s", notice)
         self._record_readiness()
@@ -325,7 +325,7 @@ class Service:
         try:
             pipeline.record_readiness(self.settings, None if self._engine is not None else self._not_ready)
         except Exception:  # noqa: BLE001 - след готовности не мешает работе
-            log.exception("готовность не записана")
+            log.exception("readiness not recorded")
 
     def _load(self) -> tuple[DecisionEngine | None, NotReady | None, ReleaseKey | None]:
         self._load_attempt_at = time.monotonic()
@@ -339,7 +339,7 @@ class Service:
         except NotReady as exc:
             return None, exc, key
         except Exception as exc:  # noqa: BLE001 - сервис должен стартовать и без моделей
-            log.exception("движок решений не собран")
+            log.exception("decision engine not built")
             return None, NotReady(NotReady.LOAD_FAILED, f"{type(exc).__name__}: {exc}"), key
 
     def reload(self, why: str) -> DecisionEngine | None:
@@ -353,9 +353,9 @@ class Service:
                 assert exc is not None
                 self._set_not_ready(exc, key)
         if engine is not None:
-            log.info("движок решений перезагружен (%s)", why)
+            log.info("decision engine reloaded (%s)", why)
         else:
-            log.warning("движок решений не загружен (%s): %s", why, exc)
+            log.warning("decision engine not loaded (%s): %s", why, exc)
         if why != "startup" and (was_ready != (engine is not None) or engine is None):
             self._record_readiness()
         return engine
@@ -369,9 +369,9 @@ class Service:
         try:
             m = read_dataset_manifest(paths.dataset_dir(report.dataset_id, self.settings.data_root))
             if m.purpose == DatasetPurpose.SERVING:
-                self.reload(f"SERVING-версия {report.dataset_id}")
+                self.reload(f"SERVING version {report.dataset_id}")
         except Exception:  # noqa: BLE001
-            log.exception("движок не пересобран после commit %s", report.dataset_id)
+            log.exception("engine not rebuilt after commit %s", report.dataset_id)
 
     def promote(self, version: str, *, actor: str) -> ReleaseChange:
         """Выпуск целиком; не грузится → ReleaseNotLoadable, движок прежний."""
@@ -380,7 +380,7 @@ class Service:
             change = pipeline.run_promote(version, self.settings, actor=actor, memory=self.memory)
             if change.engine is not None:
                 self._set_engine(change.engine)
-        log.info("promote %s: %s", version, "выпуск заменён" if change.engine else "выпуск уже действует")
+        log.info("promote %s: %s", version, "release replaced" if change.engine else "release already active")
         if change.engine is not None and not was_ready:
             self._record_readiness()
         return change
@@ -390,7 +390,7 @@ class Service:
             change = pipeline.run_rollback(name, self.settings, actor=actor, memory=self.memory)
             if change.engine is not None:
                 self._set_engine(change.engine)
-        log.info("rollback %s: выпуск заменён", name.value)
+        log.info("rollback %s: release replaced", name.value)
         return change
 
     # --- аудит и удаление по запросу субъекта ---------------------------------
@@ -407,7 +407,7 @@ class Service:
             try:
                 fn()
             except Exception:  # noqa: BLE001
-                log.exception("сброс после удаления субъекта не выполнен")
+                log.exception("reset after subject erasure failed")
 
     def erase_subject(self, customer_id: str, *, actor: str, dry_run: bool = False) -> audit_pkg.ErasureReport:
         """Удалить субъекта у всех владельцев данных; затем память решений и исходов процесса
@@ -436,7 +436,7 @@ class Service:
 
         with self._train_lock:
             if self.training_active:
-                raise TrainingBusy(f"идёт обучение {self.training_run_id}: удаление после его окончания")
+                raise TrainingBusy(f"training {self.training_run_id} in progress: erasure after it finishes")
             try:
                 report = pipeline.run_erase(self.settings, customer_id, actor=actor, dry_run=False, finalize=finalize)
             except BaseException:
@@ -446,7 +446,7 @@ class Service:
                     self.reload("erase interrupted")
                 raise
         if report.changed and not report.already_erased:
-            log.info("субъект %s удалён (%s); движок решений перезагружен", report.subject, report.erasure_id)
+            log.info("subject %s erased (%s); decision engine reloaded", report.subject, report.erasure_id)
         return report
 
     def record_outcome(self, payment_id: str, outcome: OutcomeKind, occurred_at: datetime) -> OutcomeResult:
@@ -476,10 +476,10 @@ class Service:
                        trigger: str | None = None) -> TrainingRun:
         with self._train_lock:
             if self.training_active:
-                raise TrainingBusy(f"уже идёт обучение {self.training_run_id}")
+                raise TrainingBusy(f"training {self.training_run_id} already in progress")
             ds = dataset_id or pipeline.current_dataset_id(self.settings)
             if ds is None:
-                raise FileNotFoundError("нет TRAINING-версий датасета: сначала загрузите обучающие данные "
+                raise FileNotFoundError("no TRAINING dataset versions: upload training data first "
                                         "(POST /v1/training/datasets)")
             run = pipeline.new_training_run(ds, self.settings, trigger=trigger)
             self.training_run_id = run.run_id
@@ -492,9 +492,9 @@ class Service:
     def _train(self, run_id: str, dataset_id: str, params: TrainingParams | None) -> None:
         try:
             pipeline.run_training(dataset_id, self.settings, params=params, run_id=run_id)
-            log.info("обучение %s завершено", run_id)
+            log.info("training %s finished", run_id)
         except Exception as exc:  # noqa: BLE001 - статус FAILED уже записан в запуск
-            log.warning("обучение %s не выполнено: %s: %s", run_id, type(exc).__name__, exc)
+            log.warning("training %s failed: %s: %s", run_id, type(exc).__name__, exc)
 
     def wait_training(self, timeout: float | None = None) -> None:
         t = self._train_thread

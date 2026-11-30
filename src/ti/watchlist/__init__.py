@@ -68,13 +68,13 @@ class WatchlistAdd(BaseModel):
     def _one_subject(self) -> "WatchlistAdd":
         given = [k for k in ("account_id", "iban", "iban_hash", "payment_id", "decision_id") if getattr(self, k)]
         if len(given) != 1:
-            raise ValueError("нужен ровно один из account_id, iban, iban_hash, payment_id, decision_id")
+            raise ValueError("exactly one of account_id, iban, iban_hash, payment_id, decision_id is required")
         if self.iban_hash is not None and not IBAN_HASH.match(self.iban_hash):
-            raise ValueError("iban_hash: ожидался формат ih_ + 32 hex")
+            raise ValueError("iban_hash: expected format ih_ + 32 hex")
         for k in ("account_id", "payment_id", "decision_id", "case_id"):
             v = getattr(self, k)
             if v is not None and not _ID_RE.match(v):
-                raise ValueError(f"{k}: недопустимые символы")
+                raise ValueError(f"{k}: invalid characters")
         if self.reference is not None:
             self.reference = normalize_reference(self.reference) or None
         return self
@@ -99,18 +99,18 @@ def resolve_subject(
         return "IBAN_HASH", body.iban_hash
     if body.iban:
         if len("".join(body.iban.split())) < 8:
-            raise WatchlistError("iban: слишком короткий")
+            raise WatchlistError("iban: too short")
         return "IBAN_HASH", hash_iban(body.iban, iban_hash_key)
     if journal is None:
-        raise WatchlistError("журнал решений недоступен", status=503)
+        raise WatchlistError("decision journal unavailable", status=503)
     rec = journal.by_payment(body.payment_id) if body.payment_id else journal.get(body.decision_id or "")
     if rec is None:
-        what = f"платежу {body.payment_id}" if body.payment_id else f"decision_id {body.decision_id}"
-        raise WatchlistError(f"решения по {what} нет в журнале", status=404)
+        what = f"payment {body.payment_id}" if body.payment_id else f"decision_id {body.decision_id}"
+        raise WatchlistError(f"no decision for {what} in the journal", status=404)
     req = rec.request
     ih = req.creditor_iban_hash or (hash_iban(req.creditor_iban, iban_hash_key) if req.creditor_iban else None)
     if not ih:
-        raise WatchlistError("в записи журнала нет хеша IBAN получателя", status=404)
+        raise WatchlistError("journal record has no recipient IBAN hash", status=404)
     return "IBAN_HASH", ih
 
 
@@ -177,7 +177,7 @@ def add(
                 return AddResult(got, created=False)
             continue
         return AddResult(entry, created=True)
-    raise WatchlistError("слишком много повторных записей одного субъекта", status=409)
+    raise WatchlistError("too many repeated entries for one subject", status=409)
 
 
 def remove(store: WatchlistStore, entry_id: str, *, actor: str, now: datetime | None = None) -> WatchlistEntry:

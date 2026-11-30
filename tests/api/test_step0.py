@@ -60,7 +60,7 @@ def test_new_install_is_shadow_and_live_needs_champion(empty: Settings) -> None:
         r = c.post("/v1/serving/decisions", json=req(), headers=DATA)
         assert r.status_code == 503 and r.json()["error"] == "not_ready"  # без моделей решений нет
         assert c.get("/healthz", headers=READ).json()["service_mode"] == "SHADOW"
-        assert c.put("/v1/settings/mode", json={"mode": "SHADOW", "reason": "тест"}, headers=ADMIN).status_code == 200
+        assert c.put("/v1/settings/mode", json={"mode": "SHADOW", "reason": "test"}, headers=ADMIN).status_code == 200
     assert read_decision_log(paths.decision_log_dir(empty.data_root)) == []
 
 
@@ -72,8 +72,8 @@ def test_mode_switch_persists_and_drives_applied_action(released: Settings) -> N
         assert live["mode"] == "LIVE" and live["applied_action"] == live["decision"]
         assert live["decision"] != "ALLOW"  # Мария: остановленный платёж
 
-        r = c.put("/v1/settings/mode", json={"mode": "SHADOW", "reason": "пилот"}, headers=ADMIN)
-        assert r.status_code == 200 and r.json()["mode"] == "SHADOW" and r.json()["reason"] == "пилот"
+        r = c.put("/v1/settings/mode", json={"mode": "SHADOW", "reason": "pilot"}, headers=ADMIN)
+        assert r.status_code == 200 and r.json()["mode"] == "SHADOW" and r.json()["reason"] == "pilot"
         shadow = c.post("/v1/serving/decisions", json=req(payment_id="pmt_shadow_1"), headers=DATA).json()
         assert shadow["mode"] == "SHADOW" and shadow["applied_action"] == "ALLOW"
         assert shadow["decision"] == live["decision"]  # сервис решает так же, банк применяет ALLOW
@@ -123,7 +123,7 @@ def test_answers_keep_mode_and_applied_action(released: Settings) -> None:
     with _client(released) as c:
         d = c.post("/v1/serving/decisions", json=req("andreas_new_iban", payment_id="pmt_ans_live"), headers=DATA).json()
         if d["decision"] != "CHALLENGE":
-            pytest.skip(f"на моделях образца решение {d['decision']}, а не CHALLENGE")
+            pytest.skip(f"sample models give decision {d['decision']}, not CHALLENGE")
         up = c.post(f"/v1/serving/decisions/{d['decision_id']}/answers", json=alarming(c, d), headers=DATA).json()
         assert up["mode"] == "LIVE" and up["applied_action"] == up["decision"]
         c.put("/v1/settings/mode", json={"mode": "SHADOW"}, headers=ADMIN)
@@ -139,7 +139,7 @@ def test_live_refused_while_models_not_loaded(released: Settings) -> None:
     with _client(released) as c:
         assert c.get("/v1/settings/mode", headers=READ).json()["mode"] == "SHADOW"  # выпуск не загрузился
         r = c.put("/v1/settings/mode", json={"mode": "LIVE"}, headers=ADMIN)
-        assert r.status_code == 409 and "модели не загружены" in r.json()["message"]
+        assert r.status_code == 409 and "models not loaded" in r.json()["message"]
         r = c.post("/v1/serving/decisions", json=req(), headers=DATA)
         assert r.status_code == 503 and r.json()["reason"] == NotReady.LOAD_FAILED
         assert c.get("/readyz").status_code == 503
@@ -272,7 +272,7 @@ def test_settings_repr_hides_database_url() -> None:
 def pg_url() -> Iterator[str]:
     """TI_TEST_DATABASE_URL с отдельной схемой на тест (search_path через options)."""
     if not PG_URL:
-        pytest.skip("TI_TEST_DATABASE_URL не задан")
+        pytest.skip("TI_TEST_DATABASE_URL not set")
     import psycopg
 
     schema = f"ti_test_{uuid.uuid4().hex[:12]}"

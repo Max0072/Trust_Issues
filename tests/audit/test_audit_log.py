@@ -139,7 +139,7 @@ def test_retry_when_chain_moved(log: audit.AuditLog, store: MemAudit) -> None:
 
 
 def test_store_failure_is_audit_unavailable(log: audit.AuditLog, store: MemAudit) -> None:
-    store.fail = OSError("диск")
+    store.fail = OSError("disk")
     with pytest.raises(audit.AuditUnavailable):
         log.record("mode", actor="admin")
     assert store.events == []
@@ -167,7 +167,7 @@ def test_query_filters_and_pages(log: audit.AuditLog) -> None:
     window = log.query(since=T0 + timedelta(minutes=2), until=T0 + timedelta(minutes=4))
     assert [e.subject for e in window.items] == ["obj2", "obj3"]
     with pytest.raises(ValueError):
-        log.query(cursor="не-курсор")
+        log.query(cursor="not-a-cursor")
 
 
 def test_actor_role_and_name() -> None:
@@ -233,7 +233,7 @@ def test_registry_changes_audited_inside_transaction(log: audit.AuditLog, store:
 def test_registry_change_rejected_when_audit_fails(log: audit.AuditLog, store: MemAudit) -> None:
     inner = MemRegistry()
     reg = audit.AuditedRegistryStore(inner, emit_for(log))
-    store.fail = OSError("нет места")
+    store.fail = OSError("no space left")
     with pytest.raises(audit.AuditUnavailable):
         with reg.transaction() as st:
             st.history.append(_ev("approve", "fraud-0002"))
@@ -368,7 +368,7 @@ class _FailingCommit(MemRegistry):
     def transaction(self) -> Iterator[RegistryState]:
         cur = self.state.model_copy(deep=True)
         yield cur
-        raise OSError("запись реестра не удалась")  # фиксация упала после событий аудита
+        raise OSError("registry write failed")  # фиксация упала после событий аудита
 
 
 def test_registry_commit_failure_gets_compensating_event(log: audit.AuditLog, store: MemAudit) -> None:

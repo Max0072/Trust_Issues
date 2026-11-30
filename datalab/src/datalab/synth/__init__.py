@@ -151,12 +151,12 @@ def generate(
         "calibration_check": check,
         "intentional_inflation": intentional_inflation(w, check),
         "contract_notes": [
-            "transactions.fraud_label: PURCHASE и OTHER записаны как FRAUD_OTHER (в FraudLabel нет отдельных значений)",
-            "payees: снимок на known_at = created_at (first_paid_at = null, счётчики 0) — признаки их не используют",
-            "accounts: known_at = конец периода, balance — остаток на этот момент (как в образце tests/fixtures)",
-            "devices.remote_access_detected, sessions.vpn_or_proxy/session_duration_s/amount_pasted — null (нет источника)",
-            "SDK-сигналы (звонок, удалённый доступ, демонстрация экрана) известны на Android с SDK (и на iOS с SDK, если sdk.ios_signals), иначе null",
-            "карта, банкомат, зарплата, постоянные поручения и платежи в отделении — только transactions, без payments",
+            "transactions.fraud_label: PURCHASE and OTHER are recorded as FRAUD_OTHER (FraudLabel has no separate values)",
+            "payees: snapshot at known_at = created_at (first_paid_at = null, counters 0) — features do not use them",
+            "accounts: known_at = end of period, balance — balance at that moment (as in the tests/fixtures sample)",
+            "devices.remote_access_detected, sessions.vpn_or_proxy/session_duration_s/amount_pasted — null (no source)",
+            "SDK signals (call, remote access, screen sharing) are known on Android with SDK (and on iOS with SDK if sdk.ios_signals), otherwise null",
+            "card, ATM, salary, standing orders and branch payments — transactions only, no payments",
         ],
         "assumptions": params_report(p),
     }

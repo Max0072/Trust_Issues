@@ -32,9 +32,9 @@ ACTION = re.compile(r"^[a-z_]{1,40}$")
 @router.get("/v1/audit", tags=["audit"])
 def list_audit(
     svc: AdminSvc,
-    event: Annotated[str | None, Query(description="Событие: decision, commit, approve, erase …")] = None,
-    subject: Annotated[str | None, Query(max_length=200, description="Объект: decision_id, версия, dataset_id …")] = None,
-    actor: Annotated[str | None, Query(max_length=200, description="Роль (admin) или роль:имя (admin:alice)")] = None,
+    event: Annotated[str | None, Query(description="Event: decision, commit, approve, erase …")] = None,
+    subject: Annotated[str | None, Query(max_length=200, description="Object: decision_id, version, dataset_id …")] = None,
+    actor: Annotated[str | None, Query(max_length=200, description="Role (admin) or role:name (admin:alice)")] = None,
     since: datetime | None = None,
     until: datetime | None = None,
     cursor: Annotated[str | None, Query(max_length=2000)] = None,
@@ -77,7 +77,7 @@ def erase_subject(
 
 async def _audit_unavailable(_: Request, exc: Exception) -> JSONResponse:
     return JSONResponse(status_code=503, content={"error": "audit_unavailable",
-                                                  "message": f"действие отклонено: {exc}"})
+                                                  "message": f"action rejected: {exc}"})
 
 
 EXCEPTION_HANDLERS = {audit.AuditUnavailable: _audit_unavailable}

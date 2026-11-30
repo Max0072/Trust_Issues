@@ -80,14 +80,14 @@ class PaymentRequest(BaseModel):
     remittance_info: str | None = None
     payment_type: PaymentType
     vop_result: VopResult = Field(default=VopResult.NOT_AVAILABLE, description=(
-        "Итог проверки получателя (Verification of Payee). Не проводилась (INTERNAL, SWIFT, нет сервиса) — "
-        "NOT_AVAILABLE, это и значение по умолчанию."))
+        "Verification of Payee result. Not performed (INTERNAL, SWIFT, no service) — "
+        "NOT_AVAILABLE, which is also the default."))
     vop_overridden: bool = Field(default=False, description=(
-        "Клиент продолжил платёж вопреки предупреждению VoP. По умолчанию false (предупреждения не было)."))
+        "The customer continued the payment despite a VoP warning. Default false (no warning)."))
     channel: Channel
     device_id: str | None = Field(default=None, description=(
-        "Устройство клиента (хеш fingerprint). Нет (B2B, отделение) — признаки устройства пропущены, "
-        "как в payments.device_id загрузки."))
+        "Customer device (fingerprint hash). Absent (B2B, branch) — device features are skipped, "
+        "as with payments.device_id in an upload."))
     session: SessionInfo
     requested_at: AwareDatetime
     mode: DecisionMode | None = None
@@ -242,7 +242,7 @@ class Decision(_Strict):
     decision_id: str
     payment_id: str
     decision: PaymentAction = Field(description=(
-        "Что решил сервис. В режиме SHADOW только пишется в журнал; применять банку — applied_action."))
+        "What the service decided. In SHADOW mode it is only written to the journal; the bank applies applied_action."))
     risk_score: Probability
     """Калиброванная вероятность от модели 1; 0.0, если модель не вызывалась (свой счёт)."""
     reasons: list[Reason] = Field(default_factory=list, max_length=3)
@@ -255,13 +255,13 @@ class Decision(_Strict):
     model_version: str
     """format_model_version(...): версии моделей и конфигурации решений."""
     mode: DecisionMode = Field(description=(
-        "SHADOW — решение считается и пишется в журнал, банку возвращается applied_action = ALLOW; "
+        "SHADOW — the decision is computed and written to the journal, the bank gets applied_action = ALLOW; "
         "LIVE — applied_action = decision."))
     latency_ms: int = Field(default=0, description=(
-        "Время запроса в движке, мс: ожидание очереди, проверка повтора, признаки, модели, слой решений, "
-        "запись в журнал и аудит, обновление истории (без разбора HTTP)."))
+        "Request time in the engine, ms: queue wait, replay check, features, models, decision layer, "
+        "journal and audit writes, history update (excluding HTTP parsing)."))
     applied_action: PaymentAction = Field(description=(
-        "Что банк должен применить к платежу: в SHADOW — всегда ALLOW, в LIVE — decision."))
+        "What the bank must apply to the payment: in SHADOW always ALLOW, in LIVE the decision."))
     """Что банк должен применить: в SHADOW — ALLOW, в LIVE — ``decision`` (журнал 1.3).
     Если не задано (старые записи журнала, конструктор без поля) — выводится из ``mode``;
     после смены ``decision``/``mode`` через model_copy пересчитать :func:`applied_action_for`."""
@@ -286,8 +286,8 @@ class Decision(_Strict):
         return data
 
 
-SHADOW_NOTE = ("Режим SHADOW: решение {decision} только записано в журнал, применять — applied_action "
-               "{applied}. Включить применение решений: PUT /v1/settings/mode {{\"mode\": \"LIVE\"}}.")
+SHADOW_NOTE = ("SHADOW mode: decision {decision} is only written to the journal; apply applied_action "
+               "{applied}. To apply decisions: PUT /v1/settings/mode {{\"mode\": \"LIVE\"}}.")
 
 
 class DecisionResponse(Decision):
@@ -295,7 +295,7 @@ class DecisionResponse(Decision):
     ``applied_action`` расходятся. Пояснение есть только в ответе (в журнал не пишется)."""
 
     applied_action_note: str | None = Field(default=None, description=(
-        "Есть, только когда applied_action ≠ decision (режим SHADOW): почему банку возвращено не само решение."))
+        "Present only when applied_action ≠ decision (SHADOW mode): why the bank was not returned the decision itself."))
 
     @classmethod
     def of(cls, d: Decision) -> "DecisionResponse":

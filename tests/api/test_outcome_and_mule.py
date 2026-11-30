@@ -113,7 +113,7 @@ def test_failed_refresh_keeps_deciding_and_backs_off(engine: DecisionEngine,
 
     def broken(d: Path, r: object, g: datetime) -> dict[str, float]:
         calls.append(g)
-        raise RuntimeError("нет памяти")
+        raise RuntimeError("out of memory")
 
     monkeypatch.setattr(pipeline, "_compute_mule_scores", broken)
     now = [grid0 + timedelta(days=1, hours=1)]
@@ -173,10 +173,10 @@ def stops(fx: Settings, tmp_path: Path) -> Settings:
     th = [{"min": low / 2, "action": "CHALLENGE"}, {"min": low / 4, "action": "WARN"}, {"min": 0, "action": "ALLOW"}]
     with _app(fx) as c:
         r = c.patch("/v1/settings/decision-config", headers=ADMIN, json={
-            "comment": "пороги и существенность под образец",
+            "comment": "thresholds and materiality for the sample",
             "changes": [{"path": "segments[*].thresholds", "value": th},
                         {"path": "segments[*].materiality_min_amount_eur", "value": (a_amount + m_amount) / 2}],
-            "force": True, "reason": "тест жизненного цикла исхода, не качества модели образца"})
+            "force": True, "reason": "outcome lifecycle test, not sample model quality"})
         assert r.status_code == 200, r.text
     return fx
 

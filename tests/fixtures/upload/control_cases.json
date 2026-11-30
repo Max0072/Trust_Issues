@@ -4,7 +4,7 @@
   "cases": [
     {
       "case_id": "maria_safe_account",
-      "description": "Мария переводит 48 000 EUR на счёт, открытый 9 дней назад, во время звонка",
+      "description": "Maria transfers 48,000 EUR to an account opened 9 days ago, while on a call",
       "request": {
         "payment_id": "cc_maria",
         "customer_id": "cust_maria",
@@ -52,7 +52,7 @@
     },
     {
       "case_id": "andreas_usual_supplier",
-      "description": "Андреас (RETAIL, самозанятый) платит привычному поставщику",
+      "description": "Andreas (RETAIL, self-employed) pays his usual supplier",
       "request": {
         "payment_id": "cc_andreas_usual",
         "customer_id": "cust_andreas",
@@ -100,7 +100,7 @@
     },
     {
       "case_id": "andreas_new_iban",
-      "description": "Андреас платит тому же поставщику на новый IBAN, сумма от 1 000 EUR (порог существенности RETAIL)",
+      "description": "Andreas pays the same supplier to a new IBAN, amount from 1,000 EUR (RETAIL materiality threshold)",
       "request": {
         "payment_id": "cc_andreas_new_iban",
         "customer_id": "cust_andreas",

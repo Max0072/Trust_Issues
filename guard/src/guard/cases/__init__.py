@@ -49,14 +49,14 @@ _SCAM_TYPES = {"SAFE_ACCOUNT", "INVESTMENT", "ROMANCE", "INVOICE", "PURCHASE", "
 def payment_case(case_id: str, kind: CaseKind, payment: StoppedPayment, now: datetime) -> Case:
     """Кейс по платежу: HOLD, тревожный ответ или запрос «ускорить паузу»."""
     if CASE_SUBJECT[kind].value != "PAYMENT":
-        raise ValueError(f"{kind} — не кейс по платежу")
+        raise ValueError(f"{kind} is not a payment case")
     return Case(
         case_id=case_id, kind=kind, subject=CASE_SUBJECT[kind], payment_id=payment.payment_id,
         decision_id=payment.decision_id, priority=BASE_PRIORITY[kind], created_at=now, updated_at=now,
         event_time=payment.requested_at, risk_score=payment.risk_score, reasons=list(payment.reasons),
         scam_type_guess=payment.scam_type_guess, amount=payment.amount, currency=payment.currency,
         core_decision=payment.core_decision, payment_action=payment.action,
-        summary=f"{payment.amount:.2f} {payment.currency}, решение ядра {payment.core_decision.value}",
+        summary=f"{payment.amount:.2f} {payment.currency}, core decision {payment.core_decision.value}",
     )
 
 
@@ -69,22 +69,22 @@ def mule_case(case_id: str, alert: MuleAlert, now: datetime, priority: int | Non
         account_id=alert.account_id, alert_id=alert.alert_id, priority=pr, created_at=now, updated_at=now,
         event_time=alert.created_at, mule_score=alert.mule_score, reasons=list(alert.reasons),
         recommended_action=alert.recommended_action.value, linked_victims=list(alert.linked_victims),
-        summary=f"mule_score {alert.mule_score:.2f}, рекомендация {alert.recommended_action.value}",
+        summary=f"mule_score {alert.mule_score:.2f}, recommendation {alert.recommended_action.value}",
     )
 
 
 def assign(case: Case, assignee: str, now: datetime) -> Case:
     if case.status == CaseStatus.RESOLVED:
-        raise Conflict(f"кейс {case.case_id} уже решён")
+        raise Conflict(f"case {case.case_id} already resolved")
     return case.model_copy(update={"assignee": assignee, "status": CaseStatus.IN_PROGRESS, "updated_at": now})
 
 
 def check_decision(case: Case, decision: OperatorDecision) -> None:
     if case.status == CaseStatus.RESOLVED:
-        raise Conflict(f"кейс {case.case_id} уже решён")
+        raise Conflict(f"case {case.case_id} already resolved")
     if decision not in ALLOWED_DECISIONS[case.kind]:
         allowed = ", ".join(sorted(d.value for d in ALLOWED_DECISIONS[case.kind]))
-        raise GuardError(f"решение {decision.value} недопустимо для кейса {case.kind.value}; допустимо: {allowed}")
+        raise GuardError(f"decision {decision.value} is not allowed for case {case.kind.value}; allowed: {allowed}")
 
 
 def check_operator(case: Case, operator: str, takeover: bool) -> str | None:
@@ -93,8 +93,8 @@ def check_operator(case: Case, operator: str, takeover: bool) -> str | None:
     if case.assignee is None or case.assignee == operator:
         return None
     if not takeover:
-        raise Forbidden(f"кейс {case.case_id} назначен на {case.assignee}; решить может он, "
-                        "либо передайте takeover=true (будет записано в журнал)")
+        raise Forbidden(f"case {case.case_id} is assigned to {case.assignee}; only they can resolve it, "
+                        "or pass takeover=true (it will be recorded in the journal)")
     return case.assignee
 
 
@@ -148,7 +148,7 @@ def effects(case: Case, decision: OperatorDecision, now: datetime, scam_type: st
         if st is None and decision == D.FRAUD_CONFIRMED and case.scam_type_guess not in (None, ScamTypeGuess.UNKNOWN):
             st = case.scam_type_guess.value  # type: ignore[union-attr]
         if st is not None and st not in _SCAM_TYPES:
-            raise GuardError(f"неизвестный scam_type {st!r}")
+            raise GuardError(f"unknown scam_type {st!r}")
         label_row = LabelRow(subject_type="PAYMENT", subject_id=case.payment_id, label=value.value,
                              scam_type=st if value == PaymentLabel.FRAUD else None, case_id=case.case_id,
                              event_time=min(case.event_time, now), known_at=now, source="ANALYST")

@@ -40,7 +40,7 @@ class SubjectIds(BaseModel):
 
     def add(self, category: str, values: Iterable[str | None]) -> int:
         if category not in CATEGORIES:
-            raise ValueError(f"неизвестная категория идентификаторов: {category}")
+            raise ValueError(f"unknown identifier category: {category}")
         bucket = self.ids.setdefault(category, set())
         before = len(bucket)
         bucket.update(v for v in values if isinstance(v, str) and v)

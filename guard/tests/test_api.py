@@ -88,7 +88,7 @@ def test_cooling_off_confirm_too_early_409(client: TestClient, core: FakeCore, c
     v = client.post("/v1/payments", json=request_body(), headers=BANK).json()
     assert v["show"]["confirm_from"].startswith("2026-11-28T14:05") and v["can_request_review"]
     r = client.post("/v1/payments/pay_1/confirm", headers=BANK)
-    assert r.status_code == 409 and "не раньше" in r.json()["message"]
+    assert r.status_code == 409 and "no earlier than" in r.json()["message"]
     clock.advance(hours=24)
     assert client.post("/v1/payments/pay_1/confirm", headers=BANK).json()["status"] == "CONFIRMED"
 
@@ -211,7 +211,7 @@ def test_healthz_reports_mode_of_last_decision(client: TestClient, core: FakeCor
 def test_client_reasons_are_codes(client: TestClient, core: FakeCore) -> None:
     core.actions["pay_1"] = PA.WARN
     v = client.post("/v1/payments", json=request_body(), headers=BANK).json()
-    assert v["show"]["reasons"] == [{"code": "NEW_PAYEE", "text": "Новый получатель"}]
+    assert v["show"]["reasons"] == [{"code": "NEW_PAYEE", "text": "First payment to this recipient"}]
     assert "notify_trusted_contact" not in v["show"] and "weight" not in str(v["show"])
 
 
@@ -219,7 +219,7 @@ def test_questions_from_core_skip_decision_config(client: TestClient, core: Fake
     from guard.contracts import ClientQuestion
 
     core.actions["pay_1"] = PA.CHALLENGE
-    core.extra["pay_1"] = {"questions": [ClientQuestion(question_id="purpose", text="Зачем?", options=["other"])],
+    core.extra["pay_1"] = {"questions": [ClientQuestion(question_id="purpose", text="What is this transfer for?", options=["other"])],
                            "expires_at": T0.replace(minute=20)}
     v = client.post("/v1/payments", json=request_body(), headers=BANK).json()
     assert [q["question_id"] for q in v["show"]["questions"]] == ["purpose"]

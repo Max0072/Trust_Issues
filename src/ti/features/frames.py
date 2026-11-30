@@ -122,7 +122,7 @@ def memory_limit() -> str | None:
     if raw:
         share = float(raw[:-1]) / 100.0
         if not 0 < share <= 1:
-            raise ValueError(f"{MEMORY_LIMIT_ENV}={raw!r}: доля должна быть в (0%, 100%]")
+            raise ValueError(f"{MEMORY_LIMIT_ENV}={raw!r}: share must be in (0%, 100%]")
     total = _total_memory_bytes()
     if total is None:
         return None

@@ -34,7 +34,7 @@ def test_table_drops_owned_rows_and_replaces_mentions() -> None:
         "account_id": ["acc_9", "acc_10", "acc_1", "acc_2"],
         "payee_account_id": ["x", "acc_1", "acc_10", None],
         "device_id": pa.array(["dev_1", "dev_1", "dev_2", None]).dictionary_encode(),
-        "note": ["", "платёж на acc_1.", None, "acc_1x"],
+        "note": ["", "payment to acc_1.", None, "acc_1x"],
         "n": [1, 2, 3, 4],
     }).replace_schema_metadata({"k": "v"})
     out, deleted, replaced = sc.table(t)
@@ -43,7 +43,7 @@ def test_table_drops_owned_rows_and_replaces_mentions() -> None:
     assert [r["n"] for r in rows] == [2, 4]
     p = audit.Pseudonymizer(KEY)
     assert rows[0]["payee_account_id"] == p("acc_1") and rows[0]["device_id"] == p("dev_1")
-    assert rows[0]["note"] == f"платёж на {p('acc_1')}." and rows[1]["note"] == "acc_1x"  # только целое слово
+    assert rows[0]["note"] == f"payment to {p('acc_1')}." and rows[1]["note"] == "acc_1x"  # только целое слово
     assert rows[0]["account_id"] == "acc_10"
     assert replaced == 3 and out.schema == t.schema and out.schema.metadata == {b"k": b"v"}
 
@@ -87,7 +87,7 @@ class Owner:
     def __init__(self) -> None:
         self.rows: list[dict[str, Any]] = [
             {"customer_id": "cust_1", "account_id": "acc_1"},
-            {"customer_id": "cust_2", "account_id": "acc_2", "note": "перевод на acc_1"},
+            {"customer_id": "cust_2", "account_id": "acc_2", "note": "transfer to acc_1"},
         ]
 
     def eraser(self) -> audit.Eraser:
@@ -142,7 +142,7 @@ def test_audit_written_before_changes_and_failure_aborts() -> None:
     o2 = Owner()
 
     def failing(_: audit.ErasureReport) -> None:
-        raise audit.AuditUnavailable("нет аудита")
+        raise audit.AuditUnavailable("no audit")
 
     with pytest.raises(audit.AuditUnavailable):
         audit.erase_subject("cust_1", [o2.eraser()], pseudonymize=audit.Pseudonymizer(KEY), record=failing)

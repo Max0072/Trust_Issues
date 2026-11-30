@@ -82,7 +82,7 @@ class DatasetRejected(Exception):
     """Загрузка отклонена проверкой уровня error. Отчёт — в ``report``."""
 
     def __init__(self, report: ValidationReport) -> None:
-        super().__init__(f"загрузка отклонена: {report.upload_id}")
+        super().__init__(f"upload rejected: {report.upload_id}")
         self.report = report
 
 
@@ -109,7 +109,7 @@ def create_upload(uploads_root: Path, purpose: DatasetPurpose | str = DatasetPur
             (uploads_root / upload_id / UPLOAD_PURPOSE_FILE).write_text(
                 json.dumps({"purpose": purpose.value}), encoding="utf-8")
         return upload_id
-    raise RuntimeError("не удалось выделить upload_id")  # pragma: no cover
+    raise RuntimeError("could not allocate upload_id")  # pragma: no cover
 
 
 def upload_purpose(upload_dir: Path) -> DatasetPurpose:
@@ -130,15 +130,15 @@ def _committed_report(upload_dir: Path) -> ValidationReport | None:
 
 def _ensure_open(upload_dir: Path) -> None:
     if not upload_dir.is_dir():
-        raise FileNotFoundError(f"нет загрузки {upload_dir.name}")
+        raise FileNotFoundError(f"no upload {upload_dir.name}")
     if _committed_report(upload_dir) is not None:
-        raise ValueError(f"загрузка {upload_dir.name} уже зафиксирована")
+        raise ValueError(f"upload {upload_dir.name} already committed")
 
 
 def put_entity_file(upload_dir: Path, entity: str, source: Path | bytes, *, fmt: Fmt | None = None) -> Path:
     upload_dir = Path(upload_dir)
     if entity not in ENTITY_SPECS:
-        raise ValueError(f"неизвестная сущность {entity!r}; допустимы: {', '.join(ENTITY_NAMES)}")
+        raise ValueError(f"unknown entity {entity!r}; allowed: {', '.join(ENTITY_NAMES)}")
     _ensure_open(upload_dir)
     table = read_source(source, detect_format(source, fmt))
     dest = upload_dir / f"{entity}.parquet"
@@ -163,7 +163,7 @@ def put_control_cases(upload_dir: Path, source: Path | bytes) -> Path:
         try:
             cases = read_control_cases(Path(tmp))
         except (ValueError, ContractMismatch) as exc:
-            raise ValueError(f"control_cases.json не соответствует контракту: {exc}") from exc
+            raise ValueError(f"control_cases.json does not match the contract: {exc}") from exc
     finally:
         Path(tmp).unlink(missing_ok=True)
     dest = upload_dir / CONTROL_CASES_FILE
@@ -212,7 +212,7 @@ def _run_checks(
             tell("entities", entity)
         if not path.exists():
             if spec.entity_required:
-                entities[entity] = EntityReport(rows=0, errors=[CheckIssue(check="required", expected="файл сущности")])
+                entities[entity] = EntityReport(rows=0, errors=[CheckIssue(check="required", expected="entity file")])
             else:
                 missing_entities.append(entity)
             continue
@@ -256,17 +256,17 @@ def _run_checks(
         if foreign:
             lab_chk.report.warnings.append(CheckIssue(
                 check="reference", field="subject_id", count=len(foreign),
-                expected="метки хранилища без субъекта в загрузке не вошли в версию",
+                expected="store labels whose subject is not in the upload were left out of the version",
                 examples=C._first(f"{r.subject_type.value}:{r.subject_id}" for r in foreign)))
         future = [r for r in own if r.known_at > now]
         if future:
             lab_chk.report.warnings.append(CheckIssue(check="out_of_range", field="known_at", count=len(future),
-                                                      expected="метки хранилища с known_at в будущем"))
+                                                      expected="store labels with known_at in the future"))
         merged, conflicts = C.merge_label_rows(upload_labels, own)
         if conflicts:
             lab_chk.report.warnings.append(CheckIssue(
                 check="duplicate_key", field="subject_type,subject_id,known_at", count=conflicts,
-                expected="метка хранилища заменила строку загрузки с тем же ключом"))
+                expected="a store label replaced the upload row with the same key"))
         labels = C.mature_labels(merged, tables.get("payments"), period_to=period.to, maturation_days=maturation_days)
         lab_chk.report.rows = len(labels)
         subjects = {
@@ -466,7 +466,7 @@ def _write_version(
                     continue
                 raise
             return final_report
-        raise RuntimeError("не удалось выделить dataset_id")  # pragma: no cover
+        raise RuntimeError("could not allocate dataset_id")  # pragma: no cover
     finally:
         if tmp.exists():
             shutil.rmtree(tmp, ignore_errors=True)
@@ -486,7 +486,7 @@ def commit_upload(
 ) -> ValidationReport:
     upload_dir = Path(upload_dir)
     if not upload_dir.is_dir():
-        raise FileNotFoundError(f"нет загрузки {upload_dir}")
+        raise FileNotFoundError(f"no upload {upload_dir}")
     done = _committed_report(upload_dir)
     if done is not None:
         return done  # повторный commit той же загрузки — та же версия
@@ -495,7 +495,7 @@ def commit_upload(
                             labels_store_dir=labels_store_dir)
     same = identical_latest(Path(datasets_root), purpose_, digest, source)
     if same is not None:  # то же содержимое, что у последней версии контура: вторая копия истории не нужна
-        log.warning("commit: содержимое совпадает с последней %s-версией %s — новая версия не создана",
+        log.warning("commit: content matches the latest %s version %s — no new version created",
                     purpose_.value, same.dataset_id)
         write_json(upload_dir / UPLOAD_REPORT_FILE, same.report)
         _purge_upload_files(upload_dir)
@@ -581,7 +581,7 @@ def upload_files(upload_dir: Path) -> dict[str, UploadedFile]:
     upload_dir = Path(upload_dir)
     out: dict[str, UploadedFile] = {}
     if not upload_dir.is_dir():
-        raise FileNotFoundError(f"нет загрузки {upload_dir.name}")
+        raise FileNotFoundError(f"no upload {upload_dir.name}")
     for entity in ENTITY_NAMES:
         p = upload_dir / f"{entity}.parquet"
         if p.is_file():
@@ -632,7 +632,7 @@ def commit_directory(
 ) -> ValidationReport:
     src_dir = Path(src_dir)
     if not src_dir.is_dir():
-        raise FileNotFoundError(f"нет папки {src_dir}")
+        raise FileNotFoundError(f"no folder {src_dir}")
     upload_id = create_upload(Path(uploads_root), purpose)
     upload_dir = Path(uploads_root) / upload_id
     for entity in ENTITY_NAMES:
@@ -658,13 +658,13 @@ def _append_numbered(directory: Path, prefix: str, write) -> Path:  # type: igno
         path = directory / (next_id(directory, prefix, ".parquet") + ".parquet")
         if atomic_write_new(path, write):
             return path
-    raise RuntimeError(f"не удалось выделить имя файла в {directory}")  # pragma: no cover
+    raise RuntimeError(f"could not allocate a file name in {directory}")  # pragma: no cover
 
 
 def append_labels(labels_store_dir: Path, rows: Sequence[LabelRow]) -> Path:
     rows = [r if isinstance(r, LabelRow) else LabelRow.model_validate(r) for r in rows]
     if not rows:
-        raise ValueError("пустой пакет меток")
+        raise ValueError("empty label batch")
     return _append_numbered(Path(labels_store_dir), LABELS_PREFIX, lambda p: write_labels(p, rows))
 
 
@@ -687,7 +687,7 @@ def append_events(
     Метки сюда не пишутся — для них :func:`append_labels`.
     """
     if entity not in ENTITY_SPECS or entity == "labels":
-        raise ValueError(f"сущность {entity!r} не принимается потоком событий")
+        raise ValueError(f"entity {entity!r} is not accepted by the event stream")
     table = read_source(source, detect_format(source, fmt))
     chk = C.check_entity(entity, table, now=_now(now))
     if chk.report.errors:
@@ -870,7 +870,7 @@ def current_dataset(
             fp = (pq.read_schema(f).metadata or {}).get(_META_FINGERPRINT)
             fingerprints.add(fp.decode() if fp else "?")
     if len(fingerprints) != 1:
-        raise ContractMismatch(f"версии и события хешированы разными ключами IBAN: {sorted(fingerprints)}")
+        raise ContractMismatch(f"versions and events hashed with different IBAN keys: {sorted(fingerprints)}")
     fingerprint = fingerprints.pop()
 
     # Сущности
@@ -940,6 +940,6 @@ def current_dataset(
     for m in reversed(list_datasets(datasets_root)):
         if m.source == source:
             return m
-    raise RuntimeError("собранная версия не найдена")  # pragma: no cover
+    raise RuntimeError("built version not found")  # pragma: no cover
 
 

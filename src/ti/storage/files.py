@@ -54,7 +54,7 @@ def _offset(cursor: str | None) -> int:
     if cursor is None:
         return 0
     if not cursor.isdigit():
-        raise ValueError(f"некорректный курсор {cursor!r}")
+        raise ValueError(f"invalid cursor {cursor!r}")
     return int(cursor)
 
 
@@ -152,13 +152,13 @@ class FileDecisionConfigStore:
         target = paths.decision_config_path(config.version, self.root)
         with file_lock(self.dir / ".lock"):
             if target.exists():
-                raise StorageConflict(f"конфигурация {config.version} уже есть")
+                raise StorageConflict(f"configuration {config.version} already exists")
             write_decision_config(target, config)
 
     def get(self, version: str) -> DecisionConfig:
         p = paths.decision_config_path(version, self.root)
         if not p.exists():
-            raise NotFound(f"конфигурации решений {version} нет")
+            raise NotFound(f"decision configuration {version} not found")
         return read_decision_config(p)
 
     def versions(self) -> list[str]:
@@ -338,7 +338,7 @@ class FileDecisionLog:
         if cursor is not None:
             day, _, line_no = cursor.partition(":")
             if not _DAY_RE.match(day) or not line_no.isdigit():
-                raise ValueError(f"некорректный курсор {cursor!r}")
+                raise ValueError(f"invalid cursor {cursor!r}")
             after = (day, int(line_no))
         lo = q.since.date() if q.since is not None else None
         hi = q.until.date() if q.until is not None else None
@@ -401,13 +401,13 @@ class FileTrainingRuns:
         target = paths.training_run_path(run.run_id, self.root)
         with file_lock(self.dir / ".lock"):
             if target.exists():
-                raise StorageConflict(f"запуск обучения {run.run_id} уже есть")
+                raise StorageConflict(f"training run {run.run_id} already exists")
             self._write(target, run)
 
     def get(self, run_id: str) -> TrainingRun:
         p = paths.training_run_path(run_id, self.root)
         if not p.exists():
-            raise NotFound(f"запуска обучения {run_id} нет")
+            raise NotFound(f"training run {run_id} not found")
         return read_json(p, TrainingRun, TRAINING_RUN_SCHEMA_VERSION, "training_run")
 
     def _load(self, p: Path) -> TrainingRun | None:
@@ -419,7 +419,7 @@ class FileTrainingRuns:
         except Exception as exc:  # noqa: BLE001 - один битый файл не должен ронять список и статус
             if p.name not in self._warned:
                 self._warned.add(p.name)
-                log.warning("запуск обучения %s не читается и пропущен: %s: %s", p.stem, type(exc).__name__, exc)
+                log.warning("training run %s is unreadable and skipped: %s: %s", p.stem, type(exc).__name__, exc)
             return None
 
     def list(self) -> list[TrainingRun]:
@@ -468,14 +468,14 @@ class FileWatchlist:
         with file_lock(self._lock_path):
             entries = self._read()
             if any(e.entry_id == entry.entry_id for e in entries):
-                raise StorageConflict(f"запись watchlist {entry.entry_id} уже есть")
+                raise StorageConflict(f"watchlist entry {entry.entry_id} already exists")
             self._write([*entries, entry])
 
     def get(self, entry_id: str) -> WatchlistEntry:
         for e in self._read():
             if e.entry_id == entry_id:
                 return e
-        raise NotFound(f"записи watchlist {entry_id} нет")
+        raise NotFound(f"watchlist entry {entry_id} not found")
 
     def remove(self, entry_id: str, *, at: datetime, by: str) -> WatchlistEntry:
         with file_lock(self._lock_path):
@@ -487,7 +487,7 @@ class FileWatchlist:
                     entries[i] = e.model_copy(update={"removed_at": at, "removed_by": by})
                     self._write(entries)
                     return entries[i]
-        raise NotFound(f"записи watchlist {entry_id} нет")
+        raise NotFound(f"watchlist entry {entry_id} not found")
 
     def list(
         self, *, include_removed: bool = False, cursor: str | None = None, limit: int = DEFAULT_PAGE_LIMIT
@@ -566,7 +566,7 @@ class FileAudit:
             last = self.last()
             expected = last.hash if last is not None else None
             if event.prev_hash != expected:
-                raise StorageConflict(f"prev_hash {event.prev_hash!r} ≠ hash последней записи {expected!r}")
+                raise StorageConflict(f"prev_hash {event.prev_hash!r} ≠ hash of the last record {expected!r}")
             self.path.parent.mkdir(parents=True, exist_ok=True)
             if self.path.exists():
                 end = _complete_end(self.path)

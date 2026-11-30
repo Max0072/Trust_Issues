@@ -178,9 +178,9 @@ INSTANCE = uuid.uuid4().hex[:12]
 STALE_AFTER_S = 120.0
 """COMMITTING без пульса дольше — процесс, который вёл commit, считается остановившимся."""
 HEARTBEAT_S = 10.0
-INTERRUPTED = ("commit прерван: процесс сервиса остановился во время проверки (перезапуск или сбой); "
-               "загрузка не изменена — повторите commit по адресу её контура: "
-               "POST /v1/training/datasets/{upload_id}/commit или /v1/serving/datasets/{upload_id}/commit")
+INTERRUPTED = ("commit interrupted: the service process stopped during checks (restart or crash); "
+               "upload unchanged; retry the commit at its pipeline's endpoint: "
+               "POST /v1/training/datasets/{upload_id}/commit or /v1/serving/datasets/{upload_id}/commit")
 
 
 SINGLE_INSTANCE_ENV = "TI_SINGLE_INSTANCE"
@@ -283,7 +283,7 @@ def sweep_interrupted_commits(store: ServiceStateStore, *, single: bool | None =
 # Запуск обучения: владелец и пульс, оборванные запуски
 # ---------------------------------------------------------------------------
 
-TRAINING_INTERRUPTED = "сервис перезапущен во время обучения: процесс, который вёл запуск, остановился"
+TRAINING_INTERRUPTED = "service restarted during training: the process running it stopped"
 """error оборванного запуска; шаг, на котором оборвалось, — в failed_step."""
 
 
@@ -383,7 +383,7 @@ class CommitTracker:
         with _COMMIT_LOCK:
             cur = read_commit_state(self.store, self.upload_id)
             if cur is not None and cur.status == DatasetCommitStatus.COMMITTING:
-                raise CommitBusy(f"commit загрузки {self.upload_id} уже идёт (с {cur.started_at.isoformat()})")
+                raise CommitBusy(f"commit of upload {self.upload_id} already in progress (since {cur.started_at.isoformat()})")
             t = _now()
             self.state = DatasetCommitState(upload_id=self.upload_id, status=DatasetCommitStatus.COMMITTING,
                                             started_at=t, updated_at=t, owner=owner())
@@ -439,7 +439,7 @@ class CommitTracker:
 
     def rejected(self, report: ValidationReport) -> DatasetCommitState:
         return self._finish(status=DatasetCommitStatus.FAILED, report=report,
-                            error="данные отклонены проверками: ошибки — в report")
+                            error="data rejected by checks: errors are in report")
 
     def failed(self, exc: BaseException) -> DatasetCommitState:
         return self._finish(status=DatasetCommitStatus.FAILED, error=short_error(exc))

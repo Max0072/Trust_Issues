@@ -34,7 +34,7 @@ def psi_from_counts(expected: Sequence[float], actual: Sequence[float]) -> float
     e = np.asarray(expected, dtype=float)
     a = np.asarray(actual, dtype=float)
     if e.shape != a.shape or e.sum() <= 0 or a.sum() <= 0:
-        raise ValueError("нужны непустые счётчики одинаковой длины")
+        raise ValueError("non-empty count arrays of equal length are required")
     e = np.clip(e / e.sum(), EPS, None)
     a = np.clip(a / a.sum(), EPS, None)
     return float(np.sum((a - e) * np.log(a / e)))

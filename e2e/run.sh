@@ -60,12 +60,12 @@ gen_key() {
 wait_http() {  # wait_http <url> <pgid> → 0, когда url отвечает 200; печатает итоговый код
   local url=$1 pgid=$2 deadline=$(( $(date +%s) + READY_TIMEOUT_S )) code
   while [ "$(date +%s)" -lt "$deadline" ]; do
-    if ! kill -0 -- "-$pgid" 2>/dev/null; then echo "процесс завершился"; return 1; fi
+    if ! kill -0 -- "-$pgid" 2>/dev/null; then echo "process exited"; return 1; fi
     code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 3 "$url" || true)
     [ "$code" = "200" ] && { echo 200; return 0; }
     sleep 1
   done
-  echo "нет 200 за ${READY_TIMEOUT_S} с (последний код ${code:-—})"
+  echo "no 200 within ${READY_TIMEOUT_S} s (last code ${code:-—})"
   return 1
 }
 
@@ -77,22 +77,22 @@ if os.path.exists(sys.argv[2]):
     rows += json.load(open(sys.argv[2], encoding="utf-8"))
 w = max([len(r["scenario"]) for r in rows] + [8])
 print()
-print(f"{'сценарий'.ljust(w)} | итог | что получено")
-print(f"{'-' * w}-+------+-{'-' * 60}")
+print(f"{'scenario'.ljust(w)} | result | details")
+print(f"{'-' * w}-+--------+-{'-' * 60}")
 for r in rows:
-    print(f"{r['scenario'].ljust(w)} | {r['status'].ljust(4)} | {r['detail']}")
+    print(f"{r['scenario'].ljust(w)} | {r['status'].ljust(6)} | {r['detail']}")
 fails = sum(r["status"] != "PASS" for r in rows)
-print(f"\nвсего {len(rows)}, FAIL {fails}; логи: e2e/.logs/")
+print(f"\ntotal {len(rows)}, FAIL {fails}; logs: e2e/.logs/")
 PY
 }
 
 abort() {  # остановка на подготовке: остальное не запускалось
-  step "сценарии" "FAIL" "не запускались: $1"
+  step "scenarios" "FAIL" "not run: $1"
   print_table
   exit 1
 }
 
-tail_log() { echo "--- хвост $1 ---" >&2; tail -n 30 "$1" >&2; }
+tail_log() { echo "--- tail of $1 ---" >&2; tail -n 30 "$1" >&2; }
 
 # --- ключи и окружение (сгенерированы на месте, наружу не уходят) ------------
 
@@ -114,13 +114,13 @@ mkdir -p "$TI_DATA_DIR"
 # На образце из нескольких десятков строк часть контрольных случаев не проходит: --force одобряет выпуск
 # вопреки им (это пишется в реестр).
 
-echo "ядро: bootstrap образца в $TI_DATA_DIR (лог e2e/.logs/bootstrap.log)" >&2
+echo "core: bootstrapping the sample into $TI_DATA_DIR (log e2e/.logs/bootstrap.log)" >&2
 if (cd "$ROOT" && uv run ti bootstrap "$FIXTURE_DIR" --force) >"$LOGS/bootstrap.log" 2>&1; then
-  step "ядро: bootstrap --force" PASS "commit TRAINING + SERVING → train → approve(force) → promote"
+  step "core: bootstrap --force" PASS "commit TRAINING + SERVING → train → approve(force) → promote"
 else
   rc=$?
-  step "ядро: bootstrap --force" FAIL "код $rc, см. e2e/.logs/bootstrap.log"
-  tail_log "$LOGS/bootstrap.log"; abort "bootstrap не прошёл"
+  step "core: bootstrap --force" FAIL "exit code $rc, see e2e/.logs/bootstrap.log"
+  tail_log "$LOGS/bootstrap.log"; abort "bootstrap failed"
 fi
 
 (cd "$ROOT" && TI_READ_KEY="$READ_KEY" TI_DATA_KEY="$DATA_KEY" TI_ADMIN_KEY="$ADMIN_KEY" \
@@ -128,9 +128,9 @@ fi
 CORE_PGID=$!; PGIDS="$PGIDS $CORE_PGID"
 
 if res=$(wait_http "$CORE_URL/readyz" "$CORE_PGID"); then
-  step "ядро: готово" PASS "/readyz 200 на :$CORE_PORT"
+  step "core: ready" PASS "/readyz 200 on :$CORE_PORT"
 else
-  step "ядро: готово" FAIL "$res"; tail_log "$LOGS/core.log"; abort "ядро не поднялось"
+  step "core: ready" FAIL "$res"; tail_log "$LOGS/core.log"; abort "core did not start"
 fi
 
 mode_out=$(curl -s -w '\n%{http_code}' --max-time 30 -X PUT "$CORE_URL/v1/settings/mode" \
@@ -142,10 +142,10 @@ mode_now=$(curl -s --max-time 10 "$CORE_URL/v1/settings/mode" -H "X-API-Key: $RE
 try: print(json.load(sys.stdin).get("mode"))
 except Exception: print("?")')
 if [ "$mode_code" = "200" ] && [ "$mode_now" = "LIVE" ]; then
-  step "ядро: режим LIVE" PASS "PUT /v1/settings/mode → 200, GET → LIVE"
+  step "core: LIVE mode" PASS "PUT /v1/settings/mode → 200, GET → LIVE"
 else
-  step "ядро: режим LIVE" FAIL "PUT → $mode_code ($(printf '%s' "$mode_out" | head -n 1 | cut -c1-200)), GET → $mode_now"
-  abort "ядро не перешло в LIVE"
+  step "core: LIVE mode" FAIL "PUT → $mode_code ($(printf '%s' "$mode_out" | head -n 1 | cut -c1-200)), GET → $mode_now"
+  abort "core did not switch to LIVE"
 fi
 
 # --- 2. guard ------------------------------------------------------------------
@@ -156,9 +156,9 @@ fi
   exec uv run guard serve --host 127.0.0.1 --port "$GUARD_PORT") </dev/null >"$LOGS/guard.log" 2>&1 &
 GUARD_PGID=$!; PGIDS="$PGIDS $GUARD_PGID"
 if res=$(wait_http "$GUARD_URL/healthz" "$GUARD_PGID"); then
-  step "guard: готов" PASS "/healthz 200 на :$GUARD_PORT, ядро $CORE_URL"
+  step "guard: ready" PASS "/healthz 200 on :$GUARD_PORT, core $CORE_URL"
 else
-  step "guard: готов" FAIL "$res"; tail_log "$LOGS/guard.log"; abort "guard не поднялся"
+  step "guard: ready" FAIL "$res"; tail_log "$LOGS/guard.log"; abort "guard did not start"
 fi
 
 # --- 3. сценарии ---------------------------------------------------------------
@@ -169,7 +169,7 @@ E2E_BANK_KEY="$BANK_KEY" E2E_OPERATOR_KEY="$OPERATOR_KEY" \
 E2E_CORE_PGID="$CORE_PGID" E2E_FIXTURE="$FIXTURE_DIR/control_cases.json" E2E_RESULTS="$RESULTS" \
   python3 -I "$E2E_DIR/scenarios.py"
 scen_rc=$?
-[ -f "$RESULTS" ] || step "сценарии" FAIL "scenarios.py завершился с кодом $scen_rc без результатов"
+[ -f "$RESULTS" ] || step "scenarios" FAIL "scenarios.py exited with code $scen_rc and no results"
 
 # --- 4. итог -------------------------------------------------------------------
 

@@ -89,7 +89,7 @@ def _check(svc: Any, monkeypatch: pytest.MonkeyPatch) -> tuple[Any, list[Any]]:
 
     def fake_start(dataset_id: Any, params: Any, *, trigger: str | None = None) -> Any:
         calls.append(trigger)
-        raise FileNotFoundError("обучение в тесте не запускается")
+        raise FileNotFoundError("training does not start in tests")
 
     monkeypatch.setattr(svc, "start_training", fake_start)
     chk = R.run_check(svc, forced=True)
@@ -108,7 +108,7 @@ def test_retrain_counts_only_training_versions(ready_client: TestClient, release
                              json={"labels": [label.model_dump(mode="json")]}).status_code == 201
     chk, calls = _check(svc, monkeypatch)
     assert svc.storage.state.get(STATE_KEY)["last_report"]["new_labels"] == 0
-    assert not any("меток" in x for x in chk.reasons) and calls == []
+    assert not any("labels" in x for x in chk.reasons) and calls == []
 
     # человек переносит проверенные данные работы в обучение: export-serving → commit TRAINING
     out = tmp_path / "reviewed"
@@ -122,7 +122,7 @@ def test_retrain_counts_only_training_versions(ready_client: TestClient, release
     assert key in _training_view(released)[2]  # теперь метка — в обучающих данных
     chk, calls = _check(svc, monkeypatch)
     assert svc.storage.state.get(STATE_KEY)["last_report"]["new_labels"] >= 1
-    assert any("меток" in x for x in chk.reasons) and calls == ["monitoring"]
+    assert any("labels" in x for x in chk.reasons) and calls == ["monitoring"]
 
 
 def test_export_serving_requires_history_and_empty_dir(settings: Settings, tmp_path: Path) -> None:

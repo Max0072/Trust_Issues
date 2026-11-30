@@ -168,7 +168,7 @@ def compute_table(
                 df["label_event_time"] = _utc_series(df["label_event_time"])
                 df["label_known_at"] = _utc_series(df["label_known_at"])
         else:  # pragma: no cover
-            raise ValueError(f"неизвестный subject {subject}")
+            raise ValueError(f"unknown subject {subject}")
     finally:
         con.close()
     df["as_of"] = _utc_series(df["as_of"])
@@ -317,9 +317,9 @@ def attach_mule_scores(
     pm, pdf = read_feature_table(payment_table_dir, FEATURE_SET_VERSION)
     sm, sdf = read_feature_table(scored_account_table_dir, FEATURE_SET_VERSION)
     if pm.subject != SubjectType.PAYMENT:
-        raise ContractMismatch(f"{pm.feature_table_id}: ожидалась таблица платежей, получено {pm.subject}")
+        raise ContractMismatch(f"{pm.feature_table_id}: expected a payment table, got {pm.subject}")
     if sm.subject != SubjectType.ACCOUNT or MULE_SCORE_COLUMN not in sdf.columns:
-        raise ContractMismatch(f"{sm.feature_table_id}: ожидалась оценённая таблица счетов с колонкой {MULE_SCORE_COLUMN}")
+        raise ContractMismatch(f"{sm.feature_table_id}: expected a scored account table with column {MULE_SCORE_COLUMN}")
 
     con = connect()
     try:

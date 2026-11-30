@@ -31,9 +31,6 @@ Documentation: [`docs/MODULES.md`](MODULES.md) (modules and contracts), [`docs/s
 (specifications), [`e2e/README.md`](../e2e/README.md) (end-to-end scenarios). The small sample in
 `tests/fixtures/upload/` checks the mechanics, not model quality.
 
-Service messages (error messages, reason texts, CLI help) are currently in Russian. Where this
-document quotes them, they are quoted as the service outputs them.
-
 ## Running the core locally
 
 ```sh
@@ -268,8 +265,7 @@ curl -s -X POST $URL/v1/serving/decisions -H "X-API-Key: $DK" -H "Content-Type: 
 }'
 ```
 
-Response after training on the sample (reason texts are service messages, currently in Russian:
-"Amount 600 times the usual", "New payee", "Transfer during a phone call"):
+Response after training on the sample:
 
 ```json
 {
@@ -281,17 +277,17 @@ Response after training on the sample (reason texts are service messages, curren
     {
       "code": "AMOUNT_X_P95",
       "weight": 0.99,
-      "text": "Сумма в 600 раз больше обычной"
+      "text": "This amount is 600 times your usual"
     },
     {
       "code": "NEW_PAYEE",
       "weight": 0.71,
-      "text": "Новый получатель"
+      "text": "First payment to this recipient"
     },
     {
       "code": "ON_ACTIVE_CALL",
       "weight": 0.28,
-      "text": "Перевод во время телефонного звонка"
+      "text": "You're on a call while making this payment"
     }
   ],
   "scam_type_guess": "SAFE_ACCOUNT",
@@ -314,7 +310,7 @@ A reason is returned only if the fact behind it holds (for example `NEW_PAYEE` o
 customer has no earlier accepted payment to the IBAN and no payee record older than 7 days;
 `NEW_DEVICE_24H` only for a device under 24 hours old). When the decision is above `ALLOW` and no
 specific reason holds (the risk comes from many small contributions), `reasons` has the generic
-`UNUSUAL_COMBINATION` ("Сочетание деталей этого платежа необычно для клиента", weight 0.0), so a
+`UNUSUAL_COMBINATION` ("This combination of payment details is unusual for you", weight 0.0), so a
 stopped payment always has an explanation; with any specific reason it is not added.
 
 `applied_action` is what the bank applies: in `SHADOW` it is always `ALLOW` while `decision` is
@@ -324,10 +320,10 @@ the decision log and audit write and the history update. `vop_result` (default `
 `vop_overridden` (default `false`) and `device_id` may be omitted.
 
 The same request on a service without released models returns 503, and nothing is written to the
-log (the message means "no released models (CHAMPION)"):
+log:
 
 ```json
-{"error": "not_ready", "message": "нет выпущенных моделей (CHAMPION): …", "reason": "нет выпущенных моделей (CHAMPION)"}
+{"error": "not_ready", "message": "no released models (CHAMPION): …", "reason": "no released models (CHAMPION)"}
 ```
 
 If the service is in `LIVE` and the models did not load after a restart (broken package,
@@ -406,7 +402,7 @@ ti storage migrate                          # Postgres schema + move TI_DATA_DIR
 | `POST /v1/training/models/{version}/rollback` | admin | roll the whole release back to the previous one (`version` is a model name such as `fraud` or any of its versions such as `fraud-0003`); does not load → 409 |
 | `PUT /v1/settings/decision-config[?dry_run=true&force=true&reason=…]` | admin | new config version for the current models, active immediately; control cases as for PATCH |
 | `POST /v1/settings/decision-config/simulate` | admin | run a config against the history |
-| `GET /v1/settings` | read | catalogue of all settings by section: what each does (Russian/English), type, units, range, default, current value, how to change it |
+| `GET /v1/settings` | read | catalogue of all settings by section: what each does, type, units, range, default, current value, how to change it |
 | `GET /v1/settings/{section}` | read | one section of the catalogue (`mode`, `budgets`, `segments`, `materiality`, `watchlist`, `challenge`, `pause`, `accounts`, `holdout`, `retrain`, `service`) |
 | `GET /v1/settings/help` | read | order of the decision layer, what works without models, typical scenarios |
 | `PATCH /v1/settings/decision-config[?dry_run=true]` | admin | edit `{"comment", "changes": [{"path", "value"}]}` by catalogue paths → new version; budgets (and `budgets.expected_unreported_fraud_share`) recompute thresholds; `dry_run` returns the diff, simulation and control cases without writing. A case that passed and stops passing under the new settings → 409 `control_cases_failed` (case, decision, risk_score, threshold); to override, `"force": true` + `"reason"` (goes to the audit log) |

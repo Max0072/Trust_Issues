@@ -12,8 +12,7 @@ Customer data does not enter guard and does not pass through it: the core gets c
 dataset upload or pulls the bank export directly (`/v1/serving/sources/bank`). guard sees only
 payment requests.
 
-Messages that the core returns (reason texts, error messages) are currently in Russian; guard passes
-them through as they are.
+Messages that the core returns (reason texts, error messages) are passed through as they are.
 
 ## Running
 

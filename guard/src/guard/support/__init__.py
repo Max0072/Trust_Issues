@@ -40,12 +40,12 @@ def review_case(
     if existing is not None and existing.status != CaseStatus.RESOLVED:
         return existing, False
     if not in_cooling_off:
-        raise Conflict("проверку можно запросить только во время паузы (COOLING_OFF)")
-    summary = f"клиент просит ускорить паузу: {payment.amount:.2f} {payment.currency}"
+        raise Conflict("a review can only be requested during the pause (COOLING_OFF)")
+    summary = f"customer asks to speed up the pause: {payment.amount:.2f} {payment.currency}"
     if payment.confirm_from is not None:
-        summary += f", пауза до {payment.confirm_from.isoformat()}"
+        summary += f", paused until {payment.confirm_from.isoformat()}"
     if reason:
-        summary += f". Клиент: {reason[:500]}"
+        summary += f". Customer: {reason[:500]}"
     case = Case(
         case_id=new_case_id, kind=CaseKind.REVIEW_REQUEST, subject=CASE_SUBJECT[CaseKind.REVIEW_REQUEST],
         payment_id=payment.payment_id, decision_id=payment.decision_id, priority=REVIEW_PRIORITY,

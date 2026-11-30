@@ -48,7 +48,7 @@ def test_mule_case_priority_by_action() -> None:
 def test_assign_and_resolve() -> None:
     c = cases.assign(cases.payment_case("case_1", CaseKind.PAYMENT_HOLD, payment(), T0), "olga", T0)
     assert c.status == CaseStatus.IN_PROGRESS and c.assignee == "olga"
-    r = cases.resolve(c, D.FRAUD_CONFIRMED, "olga", "звонок клиенту", T0)
+    r = cases.resolve(c, D.FRAUD_CONFIRMED, "olga", "called the customer", T0)
     assert r.status == CaseStatus.RESOLVED and r.resolution.decision == D.FRAUD_CONFIRMED
     with pytest.raises(Conflict):
         cases.resolve(r, D.RELEASE, "olga", "", T0)
@@ -110,6 +110,6 @@ def test_check_operator_and_takeover() -> None:
 def test_case_remembers_payment_action_and_auto_close() -> None:
     c = cases.payment_case("case_1", CaseKind.PAYMENT_HOLD, payment(), T0)
     assert c.payment_action == PA.HOLD
-    closed = cases.auto_close(c, "платёж отменён клиентом", T0)
+    closed = cases.auto_close(c, "payment cancelled by the customer", T0)
     assert closed.status == CaseStatus.RESOLVED and closed.resolution.auto and closed.resolution.decision is None
-    assert cases.auto_close(closed, "другое", T0) is closed
+    assert cases.auto_close(closed, "other", T0) is closed

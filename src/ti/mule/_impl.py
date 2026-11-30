@@ -51,10 +51,10 @@ def _now(now: datetime | None) -> datetime:
 def score_accounts(account_table_dir: Path, model: ModelRunner, out_root: Path) -> FeatureTableManifest:
     manifest, df = read_feature_table(account_table_dir, expected_feature_set_version=model.feature_set_version)
     if manifest.subject != SubjectType.ACCOUNT:
-        raise ContractMismatch(f"feature_table {manifest.feature_table_id}: нужна таблица счетов")
+        raise ContractMismatch(f"feature_table {manifest.feature_table_id}: an account table is required")
     missing = [f for f in model.features if f not in df.columns]
     if missing:
-        raise ContractMismatch(f"{model.version}: в таблице {manifest.feature_table_id} нет признаков {missing}")
+        raise ContractMismatch(f"{model.version}: table {manifest.feature_table_id} lacks features {missing}")
 
     extra = [c for c in manifest.extra_columns if c != MULE_SCORE_COLUMN]
     data = df.drop(columns=[MULE_SCORE_COLUMN], errors="ignore")
@@ -94,7 +94,7 @@ def _latest_rows(df: pd.DataFrame) -> pd.DataFrame:
 def _read_scored(scored_table_dir: Path) -> tuple[FeatureTableManifest, pd.DataFrame]:
     manifest, df = read_feature_table(scored_table_dir)
     if MULE_SCORE_COLUMN not in df.columns:
-        raise ContractMismatch(f"feature_table {manifest.feature_table_id}: нет колонки {MULE_SCORE_COLUMN}")
+        raise ContractMismatch(f"feature_table {manifest.feature_table_id}: no column {MULE_SCORE_COLUMN}")
     return manifest, df
 
 

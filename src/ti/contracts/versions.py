@@ -57,22 +57,22 @@ def _parse(version: str, artifact: str) -> tuple[int, int]:
         major, minor = version.split(".")
         return int(major), int(minor)
     except (AttributeError, ValueError) as exc:
-        raise ContractMismatch(f"{artifact}: некорректная schema_version {version!r}") from exc
+        raise ContractMismatch(f"{artifact}: invalid schema_version {version!r}") from exc
 
 
 def check_schema_version(found: Any, supported: str, artifact: str) -> None:
     """Проверить, что ``found`` совместима с ``supported``. Бросает ContractMismatch."""
     if found is None:
-        raise ContractMismatch(f"{artifact}: нет schema_version")
+        raise ContractMismatch(f"{artifact}: no schema_version")
     f_major, f_minor = _parse(str(found), artifact)
     s_major, s_minor = _parse(supported, artifact)
     if f_major != s_major:
         raise ContractMismatch(
-            f"{artifact}: schema_version {found} несовместима с {supported} (другой MAJOR)"
+            f"{artifact}: schema_version {found} is incompatible with {supported} (different MAJOR)"
         )
     if f_minor > s_minor:
         raise ContractMismatch(
-            f"{artifact}: schema_version {found} новее поддерживаемой {supported}"
+            f"{artifact}: schema_version {found} is newer than supported {supported}"
         )
 
 
@@ -80,5 +80,5 @@ def check_feature_set_version(found: str, expected: str, where: str) -> None:
     """Пакет модели и таблица признаков должны называть одну и ту же feature_set_version."""
     if found != expected:
         raise ContractMismatch(
-            f"{where}: feature_set_version {found!r} не совпадает с ожидаемой {expected!r}"
+            f"{where}: feature_set_version {found!r} does not match expected {expected!r}"
         )

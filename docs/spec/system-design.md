@@ -200,20 +200,20 @@ challenge:
   default_flow: general_scam
   flows:                         # closed list; an answer with ! is alarming: decision HOLD
     safe_account_scam:
-      - { id: called_by, text: "Вам звонили и просили перевести деньги?", answers: ["no", "!bank_police_support", "other_person"] }
-      - { id: purpose, text: "Зачем этот перевод?", answers: ["purchase", "family", "!safe_or_new_account", "other"] }
-      - { id: helper, text: "Вам кто-то помогает с этим переводом?", answers: ["no", "relative", "!remote_access"] }
+      - { id: called_by, text: "Did someone call you and ask you to transfer money?", answers: ["no", "!bank_police_support", "other_person"] }
+      - { id: purpose, text: "What is this transfer for?", answers: ["purchase", "family", "!safe_or_new_account", "other"] }
+      - { id: helper, text: "Is someone helping you with this transfer?", answers: ["no", "relative", "!remote_access"] }
     investment_scam:
-      - { id: purpose, text: "Зачем этот перевод?", answers: [own_account, purchase, "!promised_income_or_recovery", other] }
-      - { id: helper, text: "Вам кто-то помогает с этим переводом?", answers: ["no", "relative", "!remote_access"] }
+      - { id: purpose, text: "What is this transfer for?", answers: [own_account, purchase, "!promised_income_or_recovery", other] }
+      - { id: helper, text: "Is someone helping you with this transfer?", answers: ["no", "relative", "!remote_access"] }
     romance_scam:
-      - { id: met_payee, text: "Вы встречались с получателем лично?", answers: ["yes", "!online_only"] }
-      - { id: purpose, text: "Зачем этот перевод?", answers: [family, purchase, "!promised_income_or_recovery", other] }
+      - { id: met_payee, text: "Have you met the recipient in person?", answers: ["yes", "!online_only"] }
+      - { id: purpose, text: "What is this transfer for?", answers: [family, purchase, "!promised_income_or_recovery", other] }
     invoice_change:
-      - { id: details_source, text: "Откуда у вас эти реквизиты?", answers: [contract_or_known, "!new_details_by_message"] }
+      - { id: details_source, text: "Where did you get these payment details?", answers: [contract_or_known, "!new_details_by_message"] }
     general_scam:
-      - { id: called_by, text: "Вам звонили и просили перевести деньги?", answers: ["no", "!bank_police_support", "other_person"] }
-      - { id: purpose, text: "Зачем этот перевод?", answers: [purchase, family, "!safe_or_new_account", "!promised_income_or_recovery", other] }
+      - { id: called_by, text: "Did someone call you and ask you to transfer money?", answers: ["no", "!bank_police_support", "other_person"] }
+      - { id: purpose, text: "What is this transfer for?", answers: [purchase, family, "!safe_or_new_account", "!promised_income_or_recovery", other] }
 account_policy:                  # accounts at the bank, model 3
   thresholds:
     - { min: 0.90, action: FREEZE_AND_REPORT }
@@ -268,7 +268,7 @@ Levels are cumulative: COOLING\_OFF includes the CHALLENGE questions and notifyi
 
 Everything that needs a person becomes a `Case`. In the current version cases are kept by guard: kinds `PAYMENT_HOLD` (payment in HOLD), `ALARMING_ANSWER` (the core raised the decision after answers), `REVIEW_REQUEST` (a paused customer asks for a review), `MULE_ALERT` (a mule alert from the core); the subject is PAYMENT or ACCOUNT, and a case has an assignee (`assignee`), a status (OPEN, IN\_PROGRESS, RESOLVED) and an operator decision. The operator decision goes to the core as a label (`POST /v1/serving/labels`) and, if needed, a watchlist entry: `fraud_confirmed` → FRAUD and the payee on the watchlist, `honest_confirmed` → HONEST, `mule_confirmed` → MULE and the account on the watchlist, `not_mule` → NOT\_MULE; `release`, `keep`, `hold` set no labels. Labels are the only source of labelling for training and metrics. Linking a victim's case with the mule account's case (`linked_cases`) is not in the current version.
 
-**Reason catalogue.** A reason code (`AMOUNT_X_P95`) is linked to a text template (`ti.contracts.reasons`); service messages are currently in Russian, so templates are in Russian (for example `NEW_PAYEE` → "Новый получатель", "new payee"). The core's text goes into the decision response, the log and guard's case card; an interface can choose its own text by code. Templates in English and Greek and a shared catalogue for the SDK, the console and the Explainer are not in the current version.
+**Reason catalogue.** A reason code (`AMOUNT_X_P95`) is linked to a text template (`ti.contracts.reasons`); templates are in English (for example `NEW_PAYEE` → "First payment to this recipient"). The core's text goes into the decision response, the log and guard's case card; an interface can choose its own text by code. Templates in other languages (e.g. Greek) and a shared catalogue for the SDK, the console and the Explainer are not in the current version.
 
 **The scam type chooses the question flow.** The type is predicted by model 2; the most likely class is taken:
 

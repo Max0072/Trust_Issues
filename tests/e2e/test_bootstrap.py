@@ -36,7 +36,7 @@ def test_bootstrap_blocked_without_force(tmp_path: Path) -> None:
     r = CliRunner().invoke(app, ["bootstrap", str(UPLOAD)], env=_env(root))
     assert r.exit_code == 2, r.output
     res = _json(r.stdout)
-    assert res["promoted"] is False and "approve запрещён" in res["stopped"] and "--force" in res["stopped"]
+    assert res["promoted"] is False and "approve refused" in res["stopped"] and "--force" in res["stopped"]
     assert active_release(paths.registry_path(root)).models is None
     assert all(not a["approved"] for a in res["approvals"])
     # контрольные случаи: оценка, порог и итог по каждому
@@ -64,11 +64,11 @@ def test_bootstrap_force_then_decide(tmp_path: Path) -> None:
     purposes = {m.dataset_id: m.purpose for m in list_datasets(paths.datasets_root(root))}
     assert purposes[res["dataset_id"]] == DatasetPurpose.TRAINING
     assert purposes[res["serving_dataset_id"]] == DatasetPurpose.SERVING
-    assert "оба контура" in r.stderr and res["serving_dataset_id"] in r.stderr
+    assert "both contours" in r.stderr and res["serving_dataset_id"] in r.stderr
     # контрольные случаи посчитаны на истории каталога, ни один не пропущен
     assert {c["case_id"] for c in res["control_cases"]} == {"maria_safe_account", "andreas_usual_supplier",
                                                              "andreas_new_iban"}
-    assert not any("пропущен" in w for w in res["run"]["warnings"])
+    assert not any("skipped" in w for w in res["run"]["warnings"])
     # решения по клиентам каталога — на их истории
     s = Settings(data_root=root, iban_hash_key=KEY.encode())
     engine = DecisionEngine.from_registry(s)
@@ -107,7 +107,7 @@ def test_decide_without_models_is_refused(tmp_path: Path) -> None:
     req_file.write_text(req.model_dump_json(), encoding="utf-8")
     r = CliRunner().invoke(app, ["decide", "--request", str(req_file)], env=_env(tmp_path / "data"))
     assert r.exit_code == 1 and r.stdout.strip() == ""
-    assert "решения не принимаются" in r.stderr
+    assert "decisions are not being made" in r.stderr
 
 
 def test_train_with_one_class_fails_clearly(tmp_path: Path) -> None:
@@ -121,8 +121,8 @@ def test_train_with_one_class_fails_clearly(tmp_path: Path) -> None:
     assert r.exit_code == 1
     assert "TrainingDataError" in r.stderr and "Traceback" not in r.output
     run = json.loads((root / "training_runs" / "tr_0001.json").read_text())
-    assert run["status"] == "FAILED" and "минимум два" in run["error"]
-    assert any("недостаточно размеченных данных" in w for w in run["warnings"])
+    assert run["status"] == "FAILED" and "need at least two" in run["error"]
+    assert any("not enough labeled data" in w for w in run["warnings"])
 
 
 def test_commit_rejected_prints_report(tmp_path: Path) -> None:
@@ -131,7 +131,7 @@ def test_commit_rejected_prints_report(tmp_path: Path) -> None:
     cust = pd.read_parquet(src / "customers.parquet")
     pd.concat([cust, cust.iloc[:1]]).to_parquet(src / "customers.parquet", index=False)  # дубликат ключа
     r = CliRunner().invoke(app, ["datasets", "commit", str(src), "--purpose", "training"], env=_env(tmp_path / "data"))
-    assert r.exit_code == 1 and "REJECTED" in r.stdout and "отклонены" in r.stderr
+    assert r.exit_code == 1 and "REJECTED" in r.stdout and "rejected" in r.stderr
 
 
 def test_bootstrap_rerun_is_idempotent(tmp_path: Path) -> None:
@@ -148,7 +148,7 @@ def test_bootstrap_rerun_is_idempotent(tmp_path: Path) -> None:
     assert (r2["dataset_id"], r2["serving_dataset_id"]) == (r1["dataset_id"], r1["serving_dataset_id"])
     assert sorted(r2["reused"]) == sorted([r1["dataset_id"], r1["serving_dataset_id"]])
     assert r2["promoted"] is True and r2["already_bootstrapped"] is False  # выпуска не было: обучение было
-    assert "уже загружен" in again.stderr
+    assert "already uploaded" in again.stderr
     assert r2["service_mode"] == "SHADOW" and "SHADOW" in again.stderr
     ids = [m.dataset_id for m in list_datasets(paths.datasets_root(root))]
     assert ids == [r1["dataset_id"], r1["serving_dataset_id"]]
@@ -157,5 +157,5 @@ def test_bootstrap_rerun_is_idempotent(tmp_path: Path) -> None:
     assert third.exit_code == 0, third.output
     r3 = _json(third.stdout)
     assert r3["already_bootstrapped"] is True and r3["run"] is None and r3["release"]["models"] is not None
-    assert "ничего не делал" in third.stderr
+    assert "did nothing" in third.stderr
     assert [m.dataset_id for m in list_datasets(paths.datasets_root(root))] == ids

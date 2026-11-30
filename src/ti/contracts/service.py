@@ -354,10 +354,10 @@ class DemoPersona(_M):
 DEMO_PERSONAS: dict[str, DemoPersona] = {
     p.key: p
     for p in (
-        DemoPersona(key="maria", customer_id="cust_maria", account_id="acc_maria_cur", display_name="Деспина, 78"),
-        DemoPersona(key="andreas", customer_id="cust_andreas", account_id="acc_andreas_biz", display_name="Андреас, 41"),
+        DemoPersona(key="maria", customer_id="cust_maria", account_id="acc_maria_cur", display_name="Despina, 78"),
+        DemoPersona(key="andreas", customer_id="cust_andreas", account_id="acc_andreas_biz", display_name="Andreas, 41"),
         DemoPersona(
-            key="mule_student", customer_id="cust_student_mule", account_id="acc_student_mule", display_name="Студент, 20"
+            key="mule_student", customer_id="cust_student_mule", account_id="acc_student_mule", display_name="Student, 20"
         ),
     )
 }

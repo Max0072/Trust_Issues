@@ -299,13 +299,13 @@ def test_feature_registry() -> None:
 
 
 def test_reason_texts() -> None:
-    assert c.render_reason_text("AMOUNT_X_P95", {"amount_x_p95": 171.2}) == "Сумма в 171 раз больше обычной"
-    assert c.render_reason_text("AMOUNT_X_P95", {"amount_x_p95": math.nan}) == "Сумма намного больше обычной для клиента"
+    assert c.render_reason_text("AMOUNT_X_P95", {"amount_x_p95": 171.2}) == "This amount is 171 times your usual"
+    assert c.render_reason_text("AMOUNT_X_P95", {"amount_x_p95": math.nan}) == "This amount is much higher than you usually pay"
     # ревью decision №3: «Сумма в 0 раз больше обычной», дробные кратности округлялись до целого
-    assert c.render_reason_text("AMOUNT_X_P95", {"amount_x_p95": 0.5}) == "Сумма в пределах обычных для клиента"
-    assert c.render_reason_text("AMOUNT_X_P95", {"amount_x_p95": 1.5}) == "Сумма в 1,5 раза больше обычной"
-    assert c.render_reason_text("AMOUNT_X_P95", {"amount_x_p95": 2.0}) == "Сумма в 2 раза больше обычной"
-    assert c.render_reason_text("AMOUNT_X_P95", {"amount_x_p95": 22}) == "Сумма в 22 раза больше обычной"
+    assert c.render_reason_text("AMOUNT_X_P95", {"amount_x_p95": 0.5}) == "This amount is within your usual range"
+    assert c.render_reason_text("AMOUNT_X_P95", {"amount_x_p95": 1.5}) == "This amount is 1.5 times your usual"
+    assert c.render_reason_text("AMOUNT_X_P95", {"amount_x_p95": 2.0}) == "This amount is 2 times your usual"
+    assert c.render_reason_text("AMOUNT_X_P95", {"amount_x_p95": 22}) == "This amount is 22 times your usual"
     for code in c.ReasonCode:
         assert c.render_reason_text(code)
 
@@ -323,10 +323,10 @@ def test_json_schemas_up_to_date(tmp_path: Path) -> None:
     committed = REPO / "contracts" / "schemas"
     for p in written:
         assert (committed / p.name).read_text(encoding="utf-8") == p.read_text(encoding="utf-8"), (
-            f"{p.name} устарел: выполните `uv run ti contracts export`"
+            f"{p.name} is outdated: run `uv run ti contracts export`"
         )
     stale = sorted({f.name for f in committed.glob("*.json")} - {p.name for p in written})
-    assert not stale, f"лишние схемы в contracts/schemas (их больше не экспортируют): {stale}"
+    assert not stale, f"stale schemas in contracts/schemas (no longer exported): {stale}"
 
 
 def _bump(path: Path, version: str) -> None:

@@ -91,5 +91,5 @@ def test_decision_metrics_by_hand() -> None:
 def test_decision_metrics_without_fraud_is_no_data() -> None:
     df = _frame()
     d = M.decision_metrics(df[df["cls"] != "fraud"])
-    assert d["fraud"]["status"] == "нет данных"
+    assert d["fraud"]["status"] == "no data"
     assert d["honest"]["payments"] == 4

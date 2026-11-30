@@ -179,7 +179,7 @@ def erase_subject(
     7. ``record_done(итог)`` — итог в аудит.
     """
     if not customer_id:
-        raise ValueError("пустой customer_id")
+        raise ValueError("empty customer_id")
     erasers = list(erasers)
     subject = pseudonymize(customer_id)
     at = now or datetime.now(timezone.utc)

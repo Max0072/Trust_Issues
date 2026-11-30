@@ -55,7 +55,7 @@ def client(released: Settings) -> Iterator[TestClient]:
 
 def _patch(c: TestClient, changes: list[dict], *, dry: bool = False, **extra: Any):  # type: ignore[no-untyped-def]
     return c.patch("/v1/settings/decision-config" + ("?dry_run=true" if dry else ""),
-                   json={"comment": "тест", "changes": changes, **extra}, headers=ADMIN)
+                   json={"comment": "test", "changes": changes, **extra}, headers=ADMIN)
 
 
 def _case(body: dict, case_id: str = MARIA) -> dict:
@@ -91,7 +91,7 @@ def test_training_draft_inherits_active_settings_and_case_passes(client: TestCli
     rep = read_training_report(paths.model_package_dir(run.models["fraud"], released.data_root))
     maria = next(c for c in rep.control_cases if c.case_id == MARIA)
     assert maria.passed, maria.detail
-    assert maria.decision_config_version == draft.version and f"настройки {draft.version}" in maria.detail
+    assert maria.decision_config_version == draft.version and f"settings {draft.version}" in maria.detail
     assert maria.segment == "retail_payment" and maria.threshold is not None
     assert f"control_case:{MARIA}" not in rep.blocking_failures
 
@@ -123,7 +123,7 @@ def test_approve_rebuilds_stale_draft_from_active_settings(client: TestClient, r
               {"min": 0, "action": "ALLOW"}]
     # на действующей модели образца это может ломать другие случаи — не предмет теста
     assert _patch(client, [{"path": "segments[*].thresholds", "value": ladder}], force=True,
-                  reason="настройки на момент обучения").status_code == 200
+                  reason="settings at training time").status_code == 200
 
     run = pipeline.run_training("ds_0001", released, params=FAST)
     fraud = run.models["fraud"]
@@ -136,9 +136,9 @@ def test_approve_rebuilds_stale_draft_from_active_settings(client: TestClient, r
     assert maria0.decision != "COOLING_OFF" and maria0.threshold == pytest.approx(cool)
 
     # человек разрешает подбор на малом образце и задаёт надбавку: пороги подбираются заново
-    assert _patch(client, FIT_SMALL, force=True, reason="прочие случаи образца").status_code == 200
+    assert _patch(client, FIT_SMALL, force=True, reason="other sample cases").status_code == 200
     active = _active(released)
-    entry = pipeline.run_approve(fraud, released, actor="t", force=True, reason="прочие проверки образца")
+    entry = pipeline.run_approve(fraud, released, actor="t", force=True, reason="other sample checks")
     rep = read_training_report(pkg)
     draft = pipeline.storage(released).decision_configs.get(rep.decision_config_version)
     assert draft.based_on == active and draft.version != run.decision_config_version
@@ -178,7 +178,7 @@ def test_patch_breaking_case_rejected_dry_run_shows_force_audited(client: TestCl
     assert _active(released) == good  # ничего не записано
 
     assert _patch(client, BREAK, force=True).status_code == 422  # force без reason
-    r = _patch(client, BREAK, force=True, reason="решение комитета: крупные — без пауз")
+    r = _patch(client, BREAK, force=True, reason="committee decision: large amounts without pauses")
     assert r.status_code == 200, r.text
     cc = r.json()["control_cases"]
     assert cc["status"] == "forced" and cc["config_version"] == r.json()["version"]
@@ -189,10 +189,10 @@ def test_patch_breaking_case_rejected_dry_run_shows_force_audited(client: TestCl
     assert ev.action == "set_config" and ev.version == forced
     assert ev.detail.startswith(f"from {good};") and "FORCED control_cases: " + MARIA in ev.detail
     audit = client.get("/v1/audit", headers=ADMIN, params={"event": "config", "subject": forced}).json()["items"]
-    assert audit and "решение комитета" in audit[-1]["detail"]["detail"]
+    assert audit and "committee decision" in audit[-1]["detail"]["detail"]
 
     # откат на версию, где Мария проходит, — без force; это откат и в аудите
-    r = client.post(f"/v1/settings/decision-config/versions/{good}/activate", json={"comment": "вернуть"},
+    r = client.post(f"/v1/settings/decision-config/versions/{good}/activate", json={"comment": "restore"},
                     headers=ADMIN)
     assert r.status_code == 200, r.text
     assert r.json()["control_cases"]["status"] == "passed" and _active(released) == good
@@ -216,7 +216,7 @@ def test_put_breaking_case_rejected_then_forced(client: TestClient, released: Se
     r = client.put("/v1/settings/decision-config?dry_run=true", json=cfg, headers=ADMIN)
     assert r.status_code == 200 and MARIA in r.json()["control_cases"]["regressions"]
     r = client.put("/v1/settings/decision-config", json=cfg, headers=ADMIN,
-                   params={"force": "true", "reason": "проверка PUT"})
+                   params={"force": "true", "reason": "PUT check"})
     assert r.status_code == 200, r.text
     assert r.json()["control_cases"]["status"] == "forced"
 

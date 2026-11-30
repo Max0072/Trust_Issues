@@ -75,47 +75,47 @@ R = ReasonCode
 REASON_CATALOG: dict[ReasonCode, ReasonTemplate] = {
     t.code: t
     for t in (
-        _t(R.AMOUNT_X_P95, "Сумма намного больше обычной для клиента",
-           "Сумма в {value:.0f} раз больше обычной", "amount_x_p95"),
-        _t(R.INSTANT_PAYMENT, "Мгновенный перевод: деньги уйдут за секунды"),
-        _t(R.SUSPICIOUS_REFERENCE, "Назначение платежа типично для мошеннических схем"),
-        _t(R.UNUSUAL_BEHAVIOUR, "Необычное для клиента поведение при переводе"),
-        _t(R.NEW_PAYEE, "Новый получатель"),
-        _t(R.REPEAT_GROWING_PAYEE, "Растущие переводы одному получателю"),
-        _t(R.CRYPTO_OR_EMI_PAYEE, "Получатель — криптобиржа или платёжное учреждение"),
-        _t(R.FIRST_FOREIGN_TRANSFER, "Первый перевод за рубеж"),
-        _t(R.VOP_MISMATCH_OVERRIDDEN, "Имя получателя не совпало с владельцем счёта"),
-        _t(R.PAYEE_MANY_SENDERS, "Этому получателю недавно платили многие разные клиенты",
-           "Этому получателю за 7 дней платили {value:.0f} разных клиентов банка", "payee_boc_senders_7d"),
-        _t(R.PAYEE_MULE_SCORE, "Счёт получателя похож на счёт-дроп"),
-        _t(R.VULNERABILITY, "Клиент в группе повышенного риска мошенничества"),
-        _t(R.SAVINGS_DRAINED, "Недавно переведены сбережения",
-           "За 7 дней со сбережений переведено {value:,.0f} EUR", "savings_moved_7d"),
-        _t(R.NEW_LOAN, "Недавно получен кредит или овердрафт"),
-        _t(R.SPLIT_PAYMENTS, "Переводы нескольким новым получателям за сутки",
-           "Новых получателей за сутки: {value:.0f}", "count_to_new_payees_24h"),
-        _t(R.NEW_DEVICE_24H, "Перевод с нового устройства"),
-        _t(R.ON_ACTIVE_CALL, "Перевод во время телефонного звонка"),
-        _t(R.REMOTE_ACCESS, "Активен удалённый доступ или демонстрация экрана"),
-        _t(R.LIMIT_RAISED, "Лимит переводов недавно поднят"),
-        _t(R.BANK_FRAUD_SCORE, "Высокая оценка фрод-системы банка"),
-        _t(R.SENDER_MULE_SCORE, "Счёт отправителя похож на счёт-дроп"),
-        _t(R.SUPPLIER_IBAN_CHANGED, "Привычный поставщик, но новый счёт получателя: реквизиты могли подменить"),
-        _t(R.MANY_NEW_SENDERS_48H, "Много новых отправителей за 48 часов",
-           "{value:.0f} новых отправителей за 48 часов", "new_senders_48h"),
-        _t(R.PASSTHROUGH_FLOW, "Деньги быстро уходят со счёта дальше",
-           "{value:.0%} входящих ушло дальше за 24 часа", "passthrough_ratio_24h"),
-        _t(R.VICTIM_INFLOWS, "Входящие похожи на переводы жертв"),
-        _t(R.NEW_ACCOUNT, "Новый или долго не активный счёт",
-           "Счёт открыт {value:.0f} дн. назад", "account_age_days"),
-        _t(R.REPORTED_FRAUD, "На счёт уже поступали жалобы о мошенничестве"),
-        _t(R.TURNOVER_KYC_MISMATCH, "Оборот не соответствует доходу по KYC"),
-        _t(R.SHARED_DEVICE, "Устройство используется несколькими клиентами"),
-        _t(R.MULE_NETWORK, "Счёт связан с известными дропами"),
-        _t(R.ACCOUNT_TAKEOVER, "Недавно сменились контакты или устройство"),
-        _t(R.PAYEE_ON_WATCHLIST, "Получатель в списке подтверждённых дропов"),
-        _t(R.CUSTOMER_ANSWER, "Тревожный ответ клиента на вопросы"),
-        _t(R.UNUSUAL_COMBINATION, "Сочетание деталей этого платежа необычно для клиента"),
+        _t(R.AMOUNT_X_P95, "This amount is much higher than you usually pay",
+           "This amount is {value:.0f} times your usual", "amount_x_p95"),
+        _t(R.INSTANT_PAYMENT, "Instant payment: the money leaves within seconds"),
+        _t(R.SUSPICIOUS_REFERENCE, "The payment reference is typical of fraud schemes"),
+        _t(R.UNUSUAL_BEHAVIOUR, "Unusual activity while making this payment"),
+        _t(R.NEW_PAYEE, "First payment to this recipient"),
+        _t(R.REPEAT_GROWING_PAYEE, "Growing payments to the same recipient"),
+        _t(R.CRYPTO_OR_EMI_PAYEE, "The recipient is a crypto exchange or payment institution"),
+        _t(R.FIRST_FOREIGN_TRANSFER, "Your first payment abroad"),
+        _t(R.VOP_MISMATCH_OVERRIDDEN, "The recipient's name didn't match the account holder"),
+        _t(R.PAYEE_MANY_SENDERS, "Many different customers have paid this recipient recently",
+           "{value:.0f} different bank customers paid this recipient in the last 7 days", "payee_boc_senders_7d"),
+        _t(R.PAYEE_MULE_SCORE, "The recipient's account looks like a mule account"),
+        _t(R.VULNERABILITY, "Customer is in a higher fraud-risk group"),
+        _t(R.SAVINGS_DRAINED, "Savings were moved recently",
+           "{value:,.0f} EUR moved from savings in the last 7 days", "savings_moved_7d"),
+        _t(R.NEW_LOAN, "A loan or overdraft was received recently"),
+        _t(R.SPLIT_PAYMENTS, "Payments to several new recipients within a day",
+           "New recipients in the last day: {value:.0f}", "count_to_new_payees_24h"),
+        _t(R.NEW_DEVICE_24H, "Payment from a new device"),
+        _t(R.ON_ACTIVE_CALL, "You're on a call while making this payment"),
+        _t(R.REMOTE_ACCESS, "Remote access or screen sharing is active"),
+        _t(R.LIMIT_RAISED, "Your transfer limit was raised recently"),
+        _t(R.BANK_FRAUD_SCORE, "High score from the bank's fraud system"),
+        _t(R.SENDER_MULE_SCORE, "The sender's account looks like a mule account"),
+        _t(R.SUPPLIER_IBAN_CHANGED, "Familiar supplier but a new recipient account: the details may have been changed"),
+        _t(R.MANY_NEW_SENDERS_48H, "Many new senders in 48 hours",
+           "{value:.0f} new senders in 48 hours", "new_senders_48h"),
+        _t(R.PASSTHROUGH_FLOW, "Money quickly moves on from the account",
+           "{value:.0%} of incoming funds moved on within 24 hours", "passthrough_ratio_24h"),
+        _t(R.VICTIM_INFLOWS, "Incoming payments look like transfers from victims"),
+        _t(R.NEW_ACCOUNT, "New or long-inactive account",
+           "Account opened {value:.0f} days ago", "account_age_days"),
+        _t(R.REPORTED_FRAUD, "Fraud complaints have already been made about this account"),
+        _t(R.TURNOVER_KYC_MISMATCH, "Turnover doesn't match the income stated in KYC"),
+        _t(R.SHARED_DEVICE, "Device used by several customers"),
+        _t(R.MULE_NETWORK, "Account linked to known mules"),
+        _t(R.ACCOUNT_TAKEOVER, "Contact details or device changed recently"),
+        _t(R.PAYEE_ON_WATCHLIST, "Recipient is on the list of confirmed mule accounts"),
+        _t(R.CUSTOMER_ANSWER, "Concerning answer to the questions"),
+        _t(R.UNUSUAL_COMBINATION, "This combination of payment details is unusual for you"),
     )
 }
 
@@ -124,8 +124,8 @@ def _is_missing(v: object) -> bool:
     return v is None or (isinstance(v, float) and math.isnan(v))
 
 
-_AMOUNT_AT_P95 = "Сумма на уровне самых крупных обычных платежей клиента"
-_AMOUNT_WITHIN_USUAL = "Сумма в пределах обычных для клиента"
+_AMOUNT_AT_P95 = "This amount is in line with your largest usual payments"
+_AMOUNT_WITHIN_USUAL = "This amount is within your usual range"
 
 
 def _times_text(value: float) -> str | None:
@@ -135,12 +135,11 @@ def _times_text(value: float) -> str | None:
     if value < 10:
         r = round(value, 1)
         if r != int(r):
-            return f"в {r:.1f}".replace(".", ",") + " раза"
+            return f"{r:.1f} times"
         n = int(r)
     else:
         n = int(round(value))
-    word = "раза" if n % 10 in (2, 3, 4) and n % 100 not in (12, 13, 14) else "раз"
-    return f"в {n} {word}"
+    return f"{n} times"
 
 
 def render_reason_text(code: ReasonCode | str, features: Mapping[str, object] | None = None) -> str:
@@ -161,11 +160,11 @@ def render_reason_text(code: ReasonCode | str, features: Mapping[str, object] | 
         except (TypeError, ValueError):
             return tpl.fallback_ru
         if times:
-            return f"Сумма {times} больше обычной"
+            return f"This amount is {times} your usual"
         return _AMOUNT_AT_P95 if float(value) >= 1.0 else _AMOUNT_WITHIN_USUAL  # type: ignore[arg-type]
     if tpl.code == ReasonCode.PAYEE_MANY_SENDERS and isinstance(value, (int, float)) and float(value) < 2:
         return tpl.fallback_ru  # «многие» — за 30 дней или 48 ч; не «за 7 дней платили 0 клиентов»
     try:
-        return tpl.text_ru.format(value=float(value)).replace(",", " ")  # type: ignore[arg-type]
+        return tpl.text_ru.format(value=float(value))  # type: ignore[arg-type]
     except (TypeError, ValueError):
         return tpl.fallback_ru

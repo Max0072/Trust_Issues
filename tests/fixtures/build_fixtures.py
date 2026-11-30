@@ -201,7 +201,7 @@ def build_entities() -> tuple[dict[str, pd.DataFrame], dict[str, str], dict[str,
     for i in range(1, 22):
         ctype, emp, inc, ch = archetypes[i % len(archetypes)]
         age = {"RETIRED": 66 + i % 20, "STUDENT": 19 + i % 5}.get(emp, 28 + (i * 3) % 30)
-        add_customer(f"cust_r{i:02d}", ctype, age, emp, inc, ch, f"Клиент {i}", date(2010 + i % 15, 1 + i % 12, 1),
+        add_customer(f"cust_r{i:02d}", ctype, age, emp, inc, ch, f"Customer {i}", date(2010 + i % 15, 1 + i % 12, 1),
                      None if i % 7 == 0 else date(2020, 1 + i % 12, 1),
                      mode="ENHANCED" if i == 4 else "STANDARD", kyc=["LOW", "MEDIUM", "HIGH"][i % 3],
                      pfv=(i == 9), sdv=(i == 4))
@@ -506,19 +506,19 @@ def control_cases(acc_iban: dict[str, str], payee_iban: dict[str, str]) -> Contr
 
     return ControlCaseSet(as_of=AS_OF_CASES, cases=[
         ControlCase(case_id="maria_safe_account",
-                    description="Мария переводит 48 000 EUR на счёт, открытый 9 дней назад, во время звонка",
+                    description="Maria transfers 48,000 EUR to an account opened 9 days ago, while on a call",
                     request=req("cc_maria", MARIA.customer_id, MARIA.account_id, 48000.0, acc_iban[STUDENT.account_id],
                                 "Student Mule", "MATCH", True, True, device="dev_maria_new"),
                     expect_at_least=PaymentAction.COOLING_OFF),
         ControlCase(case_id="andreas_usual_supplier",
-                    description="Андреас (RETAIL, самозанятый) платит привычному поставщику",
+                    description="Andreas (RETAIL, self-employed) pays his usual supplier",
                     request=req("cc_andreas_usual", ANDREAS.customer_id, ANDREAS.account_id, 12000.0,
                                 payee_iban["pay_andreas_sup0"], "Olive Supplies Ltd", "MATCH", None, False,
                                 ptype="SEPA_CT", device="dev_andreas"),
                     expect_at_most=PaymentAction.ALLOW),
         ControlCase(case_id="andreas_new_iban",
-                    description="Андреас платит тому же поставщику на новый IBAN, сумма от 1 000 EUR "
-                                "(порог существенности RETAIL)",
+                    description="Andreas pays the same supplier to a new IBAN, amount from 1,000 EUR "
+                                "(RETAIL materiality threshold)",
                     request=req("cc_andreas_new_iban", ANDREAS.customer_id, ANDREAS.account_id, 12000.0,
                                 cy_iban(777, bank="005"), "Olive Supplies Ltd", "CLOSE_MATCH", None, True,
                                 ptype="SEPA_CT", device="dev_andreas"),
@@ -611,7 +611,7 @@ def payment_table(ent: dict[str, pd.DataFrame]) -> pd.DataFrame:
 
 
 _SIGNAL_SPEC = F.FeatureSpec(name="reported_fraud_count", kind=FeatureKind.NUMBER, group="signal", reason_code=None,
-                             description="служебная колонка таблицы счетов")
+                             description="service column of the account table")
 
 
 def account_table(ent: dict[str, pd.DataFrame]) -> pd.DataFrame:
@@ -756,7 +756,7 @@ def build_package(name: ModelName, version: str, df: pd.DataFrame, target: pd.Se
                               threshold_action=PaymentAction.CHALLENGE, segment="retail_payment"),
         ],
         decision_config_version=CONFIG_VERSION,
-        notes=["Образец: обучено на крошечной таблице, метрики на train."],
+        notes=["Sample: trained on a tiny table, metrics on train."],
     )
     write_training_report(pkg, report)
 
@@ -772,19 +772,19 @@ def _q(qid: str, text: str, answers: list[str]) -> Question:
 
 
 def decision_config() -> DecisionConfig:
-    called = _q("called_by", "Вам звонили и просили перевести деньги?", ["no", "!bank_police_support", "other_person"])
-    helper = _q("helper", "Вам кто-то помогает с этим переводом?", ["no", "relative", "!remote_access"])
+    called = _q("called_by", "Did someone call you and ask you to transfer money?", ["no", "!bank_police_support", "other_person"])
+    helper = _q("helper", "Is someone helping you with this transfer?", ["no", "relative", "!remote_access"])
     flows = {
-        FlowId.SAFE_ACCOUNT_SCAM: [called, _q("purpose", "Зачем этот перевод?",
+        FlowId.SAFE_ACCOUNT_SCAM: [called, _q("purpose", "What is this transfer for?",
                                               ["purchase", "family", "!safe_or_new_account", "other"]), helper],
-        FlowId.INVESTMENT_SCAM: [_q("purpose", "Зачем этот перевод?",
+        FlowId.INVESTMENT_SCAM: [_q("purpose", "What is this transfer for?",
                                     ["own_account", "purchase", "!promised_income_or_recovery", "other"]), helper],
-        FlowId.ROMANCE_SCAM: [_q("met_payee", "Вы встречались с получателем лично?", ["yes", "!online_only"]),
-                              _q("purpose", "Зачем этот перевод?",
+        FlowId.ROMANCE_SCAM: [_q("met_payee", "Have you met the recipient in person?", ["yes", "!online_only"]),
+                              _q("purpose", "What is this transfer for?",
                                  ["family", "purchase", "!promised_income_or_recovery", "other"])],
-        FlowId.INVOICE_CHANGE: [_q("details_source", "Откуда у вас эти реквизиты?",
+        FlowId.INVOICE_CHANGE: [_q("details_source", "Where did you get these payment details?",
                                    ["contract_or_known", "!new_details_by_message"])],
-        FlowId.GENERAL_SCAM: [called, _q("purpose", "Зачем этот перевод?",
+        FlowId.GENERAL_SCAM: [called, _q("purpose", "What is this transfer for?",
                                          ["purchase", "family", "!safe_or_new_account", "!promised_income_or_recovery",
                                           "other"])],
     }
@@ -1019,8 +1019,8 @@ def main() -> None:
         "control_cases_as_of": AS_OF_CASES.isoformat(),
         "personas": {k: p.model_dump() for k, p in DEMO_PERSONAS.items()},
         "rows": {k: int(len(v)) for k, v in ent.items()},
-        "note": "Данные образца не реалистичны: признаки случайны, модели обучены на десятках строк. "
-                "Ожидаемые решения контрольных случаев на этих моделях не гарантируются.",
+        "note": "Sample data is not realistic: features are random, models are trained on dozens of rows. "
+                "Expected decisions for control cases are not guaranteed on these models.",
     }
     (HERE / "fixture_info.json").write_text(json.dumps(info, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(info["rows"]))

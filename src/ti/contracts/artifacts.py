@@ -363,11 +363,11 @@ def write_feature_table(table_dir: Path, data: pd.DataFrame, manifest: FeatureTa
     table_dir = Path(table_dir)
     if list(data.columns) != manifest.columns:
         raise ContractMismatch(
-            f"feature_table {manifest.feature_table_id}: колонки данных {list(data.columns)} "
-            f"не совпадают с manifest {manifest.columns}"
+            f"feature_table {manifest.feature_table_id}: data columns {list(data.columns)} "
+            f"do not match manifest {manifest.columns}"
         )
     if len(data) != manifest.rows:
-        raise ContractMismatch(f"feature_table {manifest.feature_table_id}: rows={manifest.rows}, в данных {len(data)}")
+        raise ContractMismatch(f"feature_table {manifest.feature_table_id}: rows={manifest.rows}, data has {len(data)}")
     table_dir.mkdir(parents=True, exist_ok=True)
     pq.write_table(pa.Table.from_pandas(data, preserve_index=False), table_dir / FEATURE_DATA_FILE)
     write_json(table_dir / MANIFEST_FILE, manifest)
@@ -387,7 +387,7 @@ def read_feature_table(
     m = read_feature_table_manifest(table_dir, expected_feature_set_version)
     df = pq.read_table(Path(table_dir) / FEATURE_DATA_FILE).to_pandas()
     if list(df.columns) != m.columns:
-        raise ContractMismatch(f"feature_table {m.feature_table_id}: колонки data.parquet не совпадают с manifest")
+        raise ContractMismatch(f"feature_table {m.feature_table_id}: data.parquet columns do not match manifest")
     return m, df
 
 
@@ -521,7 +521,7 @@ def read_model_manifest(package_dir: Path, expected_feature_set_version: str | N
     m = read_json(package_dir / MANIFEST_FILE, ModelPackageManifest, MODEL_PACKAGE_SCHEMA_VERSION, "model_package")
     for f in (MODEL_FILE, REPORT_FILE):
         if not (package_dir / f).exists():
-            raise ContractMismatch(f"model_package {m.version}: нет файла {f}")
+            raise ContractMismatch(f"model_package {m.version}: missing file {f}")
     if expected_feature_set_version is not None:
         check_feature_set_version(m.feature_set_version, expected_feature_set_version, f"model_package {m.version}")
     return m
@@ -627,7 +627,7 @@ class SegmentPolicy(_Artifact):
     def _ordered(self) -> "SegmentPolicy":
         mins = [t.min for t in self.thresholds]
         if mins != sorted(mins, reverse=True) or not mins or mins[-1] != 0.0:
-            raise ValueError(f"{self.name}: thresholds должны идти по убыванию min и заканчиваться min=0")
+            raise ValueError(f"{self.name}: thresholds must be in descending order of min and end with min=0")
         return self
 
 
@@ -742,7 +742,7 @@ class ThresholdFitPolicy(_Artifact):
     @model_validator(mode="after")
     def _floors_ordered(self) -> "ThresholdFitPolicy":
         if not self.min_challenge_score < self.min_cooling_off_score < self.min_hold_score:
-            raise ValueError("threshold_fit: нужно min_challenge_score < min_cooling_off_score < min_hold_score")
+            raise ValueError("threshold_fit: requires min_challenge_score < min_cooling_off_score < min_hold_score")
         return self
 
 
@@ -879,8 +879,8 @@ def check_config_models(config: DecisionConfig, loaded: ModelVersions) -> None:
     """Конфигурация решений называет версии моделей. Несовпадение → ContractMismatch."""
     if config.models != loaded:
         raise ContractMismatch(
-            f"decision_config {config.version}: рассчитана на {config.models.as_dict()}, "
-            f"загружены {loaded.as_dict()}"
+            f"decision_config {config.version}: built for {config.models.as_dict()}, "
+            f"loaded {loaded.as_dict()}"
         )
 
 
@@ -1030,9 +1030,9 @@ class LabelRow(_Artifact):
 
         allowed = PaymentLabel if self.subject_type == SubjectType.PAYMENT else AccountLabel
         if self.label not in {e.value for e in allowed}:
-            raise ValueError(f"label {self.label!r} недопустима для {self.subject_type}")
+            raise ValueError(f"label {self.label!r} is not allowed for {self.subject_type}")
         if self.known_at < self.event_time:
-            raise ValueError("known_at раньше event_time")
+            raise ValueError("known_at is earlier than event_time")
         return self
 
 

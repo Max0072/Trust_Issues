@@ -86,7 +86,7 @@ def test_every_event_lands_in_audit(c: TestClient, fx: Settings, monkeypatch: py
     def fake_training(dataset_id: str, s: Settings, *, params: Any = None, run_id: str | None = None) -> Any:
         run = pipeline.read_training_run(run_id or "", s)
         run.status = TrainingRunStatus.FAILED
-        run.error = "тест: обучение не запускается"
+        run.error = "test: training does not start"
         pipeline.storage(s).training_runs.save(run)
         return run
 
@@ -112,7 +112,7 @@ def test_every_event_lands_in_audit(c: TestClient, fx: Settings, monkeypatch: py
     # одобрение, выпуск, откат
     versions = register_release(fx, 2)
     for v in versions:
-        r = c.post(f"/v1/training/models/{v}/approve", json={"force": True, "reason": "тест", "actor": "alice"}, headers=ADMIN)
+        r = c.post(f"/v1/training/models/{v}/approve", json={"force": True, "reason": "test", "actor": "alice"}, headers=ADMIN)
         assert r.status_code == 200, r.text
     assert c.post("/v1/training/models/mule-0002/promote", headers=ADMIN).status_code == 200
     assert c.post("/v1/training/models/fraud/rollback", headers=ADMIN).status_code == 200
@@ -121,10 +121,10 @@ def test_every_event_lands_in_audit(c: TestClient, fx: Settings, monkeypatch: py
     r = c.put("/v1/settings/decision-config", json=cfg, headers=ADMIN)
     assert r.status_code == 200, r.text
     new_dc = r.json()["config"]["version"]
-    r = c.post("/v1/settings/decision-config/versions/dc-0001/activate", json={"comment": "откат"}, headers=ADMIN)
+    r = c.post("/v1/settings/decision-config/versions/dc-0001/activate", json={"comment": "rollback"}, headers=ADMIN)
     assert r.status_code == 200, r.text
     # режим, watchlist, политика переобучения
-    r = c.put("/v1/settings/mode", json={"mode": "SHADOW", "reason": "проверка"}, headers={**ADMIN, "X-Actor": "bob"})
+    r = c.put("/v1/settings/mode", json={"mode": "SHADOW", "reason": "check"}, headers={**ADMIN, "X-Actor": "bob"})
     assert r.status_code == 200, r.text
     r = c.post("/v1/serving/watchlist", json={"account_id": "acc_watch_test", "source": "GUARD_OPERATOR"}, headers=DATA)
     assert r.status_code == 201, r.text
@@ -142,7 +142,7 @@ def test_every_event_lands_in_audit(c: TestClient, fx: Settings, monkeypatch: py
         by.setdefault(e["action"], []).append(e)
     for action in ("decision", "upload", "commit", "labels", "training_run", "approve", "promote", "rollback",
                    "config", "config_rollback", "mode", "watchlist", "retraining_policy", "erase"):
-        assert action in by, f"{action} нет в аудите: {sorted(by)}"
+        assert action in by, f"{action} missing from audit: {sorted(by)}"
 
     dec = next(e for e in by["decision"] if e["subject"] == decision_id)
     assert dec["actor"] == "data" and dec["detail"]["decision"] and "payment_id" not in dec["detail"]
@@ -213,7 +213,7 @@ def test_audit_failure_rejects_admin_action_not_decision(c: TestClient, fx: Sett
     mode_before = c.get("/v1/settings/mode", headers=DATA).json()["mode"]
 
     def boom(*_: Any, **__: Any) -> None:
-        raise OSError("аудит недоступен")
+        raise OSError("audit unavailable")
 
     monkeypatch.setattr(svc.audit.store, "append", boom)
 

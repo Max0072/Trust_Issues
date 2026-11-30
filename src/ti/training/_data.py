@@ -42,21 +42,21 @@ def check_table(manifest: FeatureTableManifest, name: ModelName) -> None:
     subject = SUBJECT_BY_MODEL[name]
     if manifest.subject != subject:
         raise ContractMismatch(
-            f"feature_table {manifest.feature_table_id}: subject {manifest.subject}, для модели {name} нужен {subject}"
+            f"feature_table {manifest.feature_table_id}: subject {manifest.subject}, model {name} requires {subject}"
         )
     if manifest.point_in_time_violations > 0:
         raise ContractMismatch(
             f"feature_table {manifest.feature_table_id}: point_in_time_violations="
-            f"{manifest.point_in_time_violations} (признак из будущего) — обучение остановлено"
+            f"{manifest.point_in_time_violations} (feature from the future) — training stopped"
         )
     if "label" not in manifest.label_columns:
-        raise ContractMismatch(f"feature_table {manifest.feature_table_id}: нет колонки label — таблица без меток")
+        raise ContractMismatch(f"feature_table {manifest.feature_table_id}: no label column — table without labels")
     if name == ModelName.SCAM_TYPE and "scam_type" not in manifest.label_columns:
-        raise ContractMismatch(f"feature_table {manifest.feature_table_id}: нет колонки scam_type")
+        raise ContractMismatch(f"feature_table {manifest.feature_table_id}: no scam_type column")
     if name == ModelName.FRAUD and manifest.mule_scores_from is None:
         raise ContractMismatch(
-            f"feature_table {manifest.feature_table_id}: нет mule_scores_from — "
-            "модель 1 учится только на таблице после attach_mule_scores"
+            f"feature_table {manifest.feature_table_id}: no mule_scores_from — "
+            "model 1 trains only on a table after attach_mule_scores"
         )
 
 
@@ -84,7 +84,7 @@ def select_rows(
         known = pd.to_datetime(df["label_known_at"], utc=True)
         late = keep & known.notna() & (known > pd.Timestamp(manifest.labels_cutoff))
         if late.any():
-            notes.append(f"исключено {int(late.sum())} меток с label_known_at позже labels_cutoff")
+            notes.append(f"excluded {int(late.sum())} labels with label_known_at after labels_cutoff")
             keep &= ~late
 
     if name == ModelName.MULE:
@@ -94,13 +94,13 @@ def select_rows(
         target = (label[keep] == AccountLabel.MULE.value).astype(int)
     else:
         if manifest.labels_cutoff is None:
-            raise TrainingDataError(f"feature_table {manifest.feature_table_id}: labels_cutoff не задан")
+            raise TrainingDataError(f"feature_table {manifest.feature_table_id}: labels_cutoff not set")
         mature_until = pd.Timestamp(manifest.labels_cutoff) - timedelta(days=params.maturation_days)
         as_of = pd.to_datetime(df[AS_OF_COLUMN], utc=True)
         young = keep & (as_of > mature_until)
         if young.any():
             notes.append(
-                f"исключено {int(young.sum())} строк моложе окна созревания ({params.maturation_days} дн.)"
+                f"excluded {int(young.sum())} rows younger than the maturity window ({params.maturation_days} days)"
             )
         keep &= ~young
         if name == ModelName.FRAUD:
@@ -134,9 +134,9 @@ def _mule_time_target(df: pd.DataFrame, label: pd.Series, keep: pd.Series) -> tu
         if early.any():
             lost = set(accounts[early]) - set(accounts[is_mule & ~early])
             notes.append(
-                f"модель 3: исключено {int(early.sum())} снимков {accounts[early].nunique()} счетов-дропов "
-                f"раньше label_event_time (начала активности)"
-                + (f"; у {len(lost)} счетов не осталось ни одного снимка" if lost else "")
+                f"model 3: excluded {int(early.sum())} snapshots of {accounts[early].nunique()} mule accounts "
+                f"before label_event_time (start of activity)"
+                + (f"; {len(lost)} accounts have no snapshots left" if lost else "")
             )
             keep = keep & ~early
         no_event = is_mule & event.isna()
@@ -144,8 +144,8 @@ def _mule_time_target(df: pd.DataFrame, label: pd.Series, keep: pd.Series) -> tu
         no_event = is_mule
     if no_event.any():
         notes.append(
-            f"модель 3: у {accounts[no_event].nunique()} счетов-дропов нет label_event_time — "
-            "цель 1 на всех их снимках"
+            f"model 3: {accounts[no_event].nunique()} mule accounts have no label_event_time — "
+            "target 1 on all their snapshots"
         )
     return keep, notes
 
@@ -261,7 +261,7 @@ def split_by_time(times: pd.Series, fractions: list[float], names: list[str] | N
             hi = edges[i + 1] - (1 if fractions[i] > 0 else 0)
             edges[i] = min(edges[i], hi)
         parts = build(edges[1:-1])
-        notes.append("мало разных моментов as_of: границы сплитов проведены по позиции строки")
+        notes.append("too few distinct as_of moments: split boundaries drawn by row position")
     return TimeSplit(parts=parts, notes=notes)
 
 
@@ -326,7 +326,7 @@ def group_time_split(
             rest = n_groups - new_train
             rest_total = sum(rest_fr)
             inner = np.cumsum(rest_fr)[:-1] / rest_total if rest_total > 0 else np.zeros(len(rest_fr) - 1)
-            notes.append(f"в train по долям был один класс: граница train сдвинута с {cuts[0]} до {new_train} счетов")
+            notes.append(f"train had a single class by proportions: train boundary moved from {cuts[0]} to {new_train} accounts")
             cuts = [new_train, *[new_train + int(round(c * rest)) for c in inner]]
     order = {g: i for i, g in enumerate(info["g"])}
     rank = np.array([order[g] for g in groups], dtype=int)
@@ -334,5 +334,5 @@ def group_time_split(
     parts = {
         nm: np.flatnonzero((rank >= edges[i]) & (rank < edges[i + 1])) for i, nm in enumerate(names)
     }
-    notes.append(f"разбиение по счетам ({group_col}) по времени метки: {n_groups} счетов")
+    notes.append(f"split by account ({group_col}) on label time: {n_groups} accounts")
     return TimeSplit(parts=parts, notes=notes)

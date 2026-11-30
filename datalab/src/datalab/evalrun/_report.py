@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Callable
 
-NO_DATA = "нет данных"
+NO_DATA = "no data"
 
 
 def _get(d: Any, *path: str) -> Any:
@@ -47,27 +47,27 @@ def _fit_share(release: dict[str, Any], key: str) -> Any:
 
 # (раздел, метрика, train-значение, путь в test)
 _ROWS: list[tuple[str, str, Callable[[dict[str, Any]], Any], tuple[str, ...]]] = [
-    ("модель 1", "PR-AUC", lambda r: _train_metric(r, "fraud", "pr_auc"), ("fraud_model", "labels", "pr_auc")),
-    ("модель 1", "ROC-AUC", lambda r: _train_metric(r, "fraud", "roc_auc"), ("fraud_model", "labels", "roc_auc")),
-    ("модель 1", "log loss", lambda r: _train_metric(r, "fraud", "log_loss"), ("fraud_model", "labels", "log_loss")),
-    ("модель 1", "Brier", lambda r: _train_metric(r, "fraud", "brier"), ("fraud_model", "labels", "brier")),
-    ("модель 1", "ECE", lambda r: None, ("fraud_model", "labels", "ece")),
-    ("модель 1", "базовая доля", lambda r: _train_metric(r, "fraud", "base_rate"), ("fraud_model", "labels", "base_rate")),
-    ("модель 1", "PR-AUC, mule на момент платежа", lambda r: None, ("fraud_model_pit_mule", "labels", "pr_auc")),
-    ("модель 2", "точность", lambda r: _train_metric(r, "scam_type", "accuracy"), ("scam_type_model", "labels", "accuracy")),
-    ("модель 3", "PR-AUC (снимки)", lambda r: _train_metric(r, "mule", "pr_auc"), ("mule_model", "snapshot_level", "pr_auc")),
-    ("модель 3", "log loss (снимки)", lambda r: _train_metric(r, "mule", "log_loss"), ("mule_model", "snapshot_level", "log_loss")),
-    ("модель 3", "Brier (снимки)", lambda r: _train_metric(r, "mule", "brier"), ("mule_model", "snapshot_level", "brier")),
-    ("модель 3", "базовая доля (снимки)", lambda r: _train_metric(r, "mule", "base_rate"), ("mule_model", "snapshot_level", "base_rate")),
-    ("модель 3", "PR-AUC (счета)", lambda r: None, ("mule_model", "account_level", "pr_auc")),
-    ("модель 3", "ROC-AUC (счета)", lambda r: None, ("mule_model", "account_level", "roc_auc")),
-    ("решения", "recall по сумме (≥COOLING_OFF)", lambda r: None, ("decision_layer", "labels", "fraud", "recall_amount")),
-    ("решения", "recall по случаям", lambda r: None, ("decision_layer", "labels", "fraud", "recall_cases")),
-    ("решения", "честные: вмешательство (≥CHALLENGE)", lambda r: _fit_share(r, "challenge_or_above_share"),
+    ("model 1", "PR-AUC", lambda r: _train_metric(r, "fraud", "pr_auc"), ("fraud_model", "labels", "pr_auc")),
+    ("model 1", "ROC-AUC", lambda r: _train_metric(r, "fraud", "roc_auc"), ("fraud_model", "labels", "roc_auc")),
+    ("model 1", "log loss", lambda r: _train_metric(r, "fraud", "log_loss"), ("fraud_model", "labels", "log_loss")),
+    ("model 1", "Brier", lambda r: _train_metric(r, "fraud", "brier"), ("fraud_model", "labels", "brier")),
+    ("model 1", "ECE", lambda r: None, ("fraud_model", "labels", "ece")),
+    ("model 1", "base rate", lambda r: _train_metric(r, "fraud", "base_rate"), ("fraud_model", "labels", "base_rate")),
+    ("model 1", "PR-AUC, mule at payment time", lambda r: None, ("fraud_model_pit_mule", "labels", "pr_auc")),
+    ("model 2", "accuracy", lambda r: _train_metric(r, "scam_type", "accuracy"), ("scam_type_model", "labels", "accuracy")),
+    ("model 3", "PR-AUC (snapshots)", lambda r: _train_metric(r, "mule", "pr_auc"), ("mule_model", "snapshot_level", "pr_auc")),
+    ("model 3", "log loss (snapshots)", lambda r: _train_metric(r, "mule", "log_loss"), ("mule_model", "snapshot_level", "log_loss")),
+    ("model 3", "Brier (snapshots)", lambda r: _train_metric(r, "mule", "brier"), ("mule_model", "snapshot_level", "brier")),
+    ("model 3", "base rate (snapshots)", lambda r: _train_metric(r, "mule", "base_rate"), ("mule_model", "snapshot_level", "base_rate")),
+    ("model 3", "PR-AUC (accounts)", lambda r: None, ("mule_model", "account_level", "pr_auc")),
+    ("model 3", "ROC-AUC (accounts)", lambda r: None, ("mule_model", "account_level", "roc_auc")),
+    ("decisions", "amount recall (≥COOLING_OFF)", lambda r: None, ("decision_layer", "labels", "fraud", "recall_amount")),
+    ("decisions", "case recall", lambda r: None, ("decision_layer", "labels", "fraud", "recall_cases")),
+    ("decisions", "honest: intervention (≥CHALLENGE)", lambda r: _fit_share(r, "challenge_or_above_share"),
      ("decision_layer", "labels", "honest", "intervention_share")),
-    ("решения", "честные: пауза (≥COOLING_OFF)", lambda r: _fit_share(r, "cooling_off_or_above_share"),
+    ("decisions", "honest: pause (≥COOLING_OFF)", lambda r: _fit_share(r, "cooling_off_or_above_share"),
      ("decision_layer", "labels", "honest", "pause_share")),
-    ("решения", "честные клиенты с вмешательством", lambda r: None,
+    ("decisions", "honest customers with intervention", lambda r: None,
      ("decision_layer", "labels", "honest", "customers_intervention_share")),
 ]
 
@@ -96,7 +96,7 @@ def _fmt(v: Any) -> str:
     if v is None:
         return "—"
     if isinstance(v, bool):
-        return "да" if v else "нет"
+        return "yes" if v else "no"
     if isinstance(v, int):
         return str(v)
     if isinstance(v, float):
@@ -123,11 +123,11 @@ def _binary(title: str, b: Any) -> list[str]:
     nd = _nd(b)
     if nd:
         return out + [nd, ""]
-    out.append(_table(["n", "положительных", "базовая доля", "PR-AUC", "ROC-AUC", "log loss", "Brier", "ECE"],
+    out.append(_table(["n", "positives", "base rate", "PR-AUC", "ROC-AUC", "log loss", "Brier", "ECE"],
                       [[b["n"], b["positives"], b["base_rate"], b["pr_auc"], b["roc_auc"], b["log_loss"], b["brier"], b["ece"]]]))
     if b.get("calibration"):
-        out += ["", "Калибровка (корзины по оценке):", "",
-                _table(["корзина", "n", "положительных", "средняя оценка", "доля положительных"],
+        out += ["", "Calibration (bins by score):", "",
+                _table(["bin", "n", "positives", "mean score", "positive share"],
                        [[f"{c['bin_lo']:.1f}–{c['bin_hi']:.1f}", c["count"], c["positives"], c["mean_predicted"],
                          c["fraction_positive"]] for c in b["calibration"]])]
     return out + [""]
@@ -159,25 +159,25 @@ def _decisions(title: str, d: Any) -> list[str]:
     out = [f"**{title}**", ""]
     if isinstance(d, dict) and "all_payments" in d:
         a = d["all_payments"]
-        out += ["Доля действий по всем решениям:", "",
+        out += ["Action shares across all decisions:", "",
                 _table(["n", *a["counts"].keys()], [[a["n"], *[a["shares"][k] for k in a["counts"]]]]), ""]
     nd = _nd(d)
     if nd:
         return out + [nd, ""]
-    out += ["Действия по классам меток:", "",
-            _table(["класс", "ALLOW", "WARN", "CHALLENGE", "COOLING_OFF", "HOLD"],
+    out += ["Actions by label class:", "",
+            _table(["class", "ALLOW", "WARN", "CHALLENGE", "COOLING_OFF", "HOLD"],
                    [[c, *[v.get(k, 0) for k in ("ALLOW", "WARN", "CHALLENGE", "COOLING_OFF", "HOLD")]] for c, v in d["by_class"].items()]),
-            "", "Мошенничество (защищён = COOLING_OFF и выше; CHALLENGE — отдельно, не засчитывается):", "",
-            _table(["срез", "платежей", "сумма EUR", "recall по сумме", "CHALLENGE по сумме", "recall по платежам",
-                    "случаев", "recall по случаям", "CHALLENGE по случаям"],
-                   _fraud_rows({"всего": d["fraud"], "уязвимые (70+/ENHANCED)": d["fraud_vulnerable"],
-                                **{f"схема {k}": v for k, v in d["fraud_by_scheme"].items()}})),
-            "", "Честные (вмешательство = CHALLENGE и выше, пауза = COOLING_OFF и выше):", "",
-            _table(["срез", "платежей", "вмешательство", "пауза", "WARN", "клиентов", "клиентов с вмешательством"],
-                   _honest_rows({"всего": d["honest"], "уязвимые (70+/ENHANCED)": d["honest_vulnerable"],
-                                 **{f"тип {k}": v for k, v in d["honest_by_customer_type"].items()}})),
-            "", f"Holdout: {d['holdout']['payments']} платежей (мошеннических {d['holdout']['fraud_payments']}) — "
-                "по ним действуют только жёсткие правила, они входят в метрики как ответил сервис.", ""]
+            "", "Fraud (protected = COOLING_OFF and above; CHALLENGE shown separately, not counted):", "",
+            _table(["slice", "payments", "amount EUR", "amount recall", "CHALLENGE by amount", "payment recall",
+                    "cases", "case recall", "CHALLENGE by cases"],
+                   _fraud_rows({"total": d["fraud"], "vulnerable (70+/ENHANCED)": d["fraud_vulnerable"],
+                                **{f"scheme {k}": v for k, v in d["fraud_by_scheme"].items()}})),
+            "", "Honest (intervention = CHALLENGE and above, pause = COOLING_OFF and above):", "",
+            _table(["slice", "payments", "intervention", "pause", "WARN", "customers", "customers with intervention"],
+                   _honest_rows({"total": d["honest"], "vulnerable (70+/ENHANCED)": d["honest_vulnerable"],
+                                 **{f"type {k}": v for k, v in d["honest_by_customer_type"].items()}})),
+            "", f"Holdout: {d['holdout']['payments']} payments ({d['holdout']['fraud_payments']} fraud) — "
+                "only hard rules act on them; they enter the metrics as the service answered.", ""]
     return out
 
 
@@ -187,113 +187,113 @@ def _scam(title: str, s: Any) -> list[str]:
     if nd:
         return out + [nd, ""]
     cols = s["classes"]
-    out += [f"Точность: {_fmt(s['accuracy'])} (n = {s['n']}). Матрица ошибок (строки — правда, столбцы — модель):", "",
-            _table(["правда \\ модель", *cols], [[r, *[s["confusion"][r].get(c, 0) for c in cols]] for r in s["confusion"]]), ""]
+    out += [f"Accuracy: {_fmt(s['accuracy'])} (n = {s['n']}). Confusion matrix (rows: truth, columns: model):", "",
+            _table(["truth \\ model", *cols], [[r, *[s["confusion"][r].get(c, 0) for c in cols]] for r in s["confusion"]]), ""]
     return out
 
 
 def _mule(m: Any) -> list[str]:
-    out = ["### Модель 3 (дропы)", ""]
+    out = ["### Model 3 (mules)", ""]
     nd = _nd(m)
     if nd:
         return out + [nd, ""]
     lab = m["labels"]
-    out += [f"Счетов {m['accounts']}, снимков {m['snapshots']} (таблица {m['feature_table_id']}). Метки: MULE {lab['MULE']} "
-            f"(из них выведенных {lab['MULE_derived']}), NOT_MULE {lab['NOT_MULE']}, без метки {lab['unlabelled_accounts']}.", ""]
-    out += _binary("По снимкам (как в отчёте обучения)", m["snapshot_level"])
+    out += [f"Accounts {m['accounts']}, snapshots {m['snapshots']} (table {m['feature_table_id']}). Labels: MULE {lab['MULE']} "
+            f"(derived {lab['MULE_derived']}), NOT_MULE {lab['NOT_MULE']}, unlabelled {lab['unlabelled_accounts']}.", ""]
+    out += _binary("By snapshots (as in the training report)", m["snapshot_level"])
     acc = m["account_level"]
-    out += _binary("По счетам (max оценки до того, как стала известна метка)", acc)
+    out += _binary("By accounts (max score before the label became known)", acc)
     if not _nd(acc):
-        out += ["Алерты на бюджет честных счетов:", "",
-                _table(["бюджет", "порог", "recall дропов", "поймано", "дропов", "доля честных с алертом", "честных"],
+        out += ["Alerts at an honest-account budget:", "",
+                _table(["budget", "threshold", "mule recall", "caught", "mules", "honest share alerted", "honest"],
                        [[a["budget"], a["threshold"], a["recall"], a["alerted_pos"], a["n_pos"], a["alerted_neg_share"], a["n_neg"]]
                         for a in acc["alerts"]]), ""]
     ra = m["recommended_actions"]
     acts = ["NONE", *[p["action"] for p in reversed(ra["policy"])]]
-    out += [f"Рекомендованные действия на конец периода ({ra['as_of']}; лестница выпуска: "
+    out += [f"Recommended actions at end of period ({ra['as_of']}; release ladder: "
             + ", ".join(f"{p['action']} ≥ {p['min']}" for p in ra["policy"]) + "):", "",
-            _table(["метка", *acts], [[g, *[v.get(a, 0) for a in acts]] for g, v in ra["by_label"].items()]), ""]
+            _table(["label", *acts], [[g, *[v.get(a, 0) for a in acts]] for g, v in ra["by_label"].items()]), ""]
     return out
 
 
 def render_markdown(r: dict[str, Any]) -> str:
     t = r["train"]
-    L: list[str] = ["# Оценка Trust Issues на отложенных наборах", "", f"Создан: {r['created_at']}", ""]
-    L += ["## Обучение", "", f"Набор: `{t['upload_dir']}` → датасет {t['dataset_id']}, модели "
-          + ", ".join(f"{k} = {v}" for k, v in t["models"].items()) + f", конфигурация решений {t['decision_config_version']}.", ""]
+    L: list[str] = ["# Trust Issues evaluation on held-out datasets", "", f"Created: {r['created_at']}", ""]
+    L += ["## Training", "", f"Dataset: `{t['upload_dir']}` → dataset {t['dataset_id']}, models "
+          + ", ".join(f"{k} = {v}" for k, v in t["models"].items()) + f", decision config {t['decision_config_version']}.", ""]
     if t["forced"]:
-        L += ["**ВНИМАНИЕ: approve был остановлен блокирующими проверками; модели выпущены принудительно "
-              "(`ti models approve --force`), чтобы провести оценку.**", ""]
+        L += ["**WARNING: approve was stopped by blocking checks; the models were released forcibly "
+              "(`ti models approve --force`) to run the evaluation.**", ""]
         L += [f"- {v}: {', '.join(f)}" for v, f in t["blocking_failures"].items()] + [""]
     if t.get("control_cases"):
-        L += ["Контрольные случаи: " + ", ".join(f"{c['case_id']} → {c['decision']} ({'ок' if c['passed'] else 'провал'})"
+        L += ["Control cases: " + ", ".join(f"{c['case_id']} → {c['decision']} ({'ok' if c['passed'] else 'failed'})"
                                                   for c in t["control_cases"]), ""]
-    L += ["## Что измеряется", "", "```", r["method"], "```", ""]
+    L += ["## What is measured", "", "```", r["method"], "```", ""]
 
     names = list(r["tests"])
-    L += ["## Сводка: train vs test", "",
-          "train — метрики отчёта обучения на последней по времени части (test, иначе valid); трение честных — "
-          "отчёт подбора порогов (in-sample). Разрыв = test − train.", ""]
-    head = ["раздел", "метрика", "train", *[x for n in names for x in (n, f"{n} − train")]]
+    L += ["## Summary: train vs test", "",
+          "train: training report metrics on the latest time split (test, otherwise valid); honest friction: "
+          "threshold-fit report (in-sample). Gap = test − train.", ""]
+    head = ["section", "metric", "train", *[x for n in names for x in (n, f"{n} − train")]]
     rows = [[s["section"], s["metric"], s["train"], *[x for n in names for x in (s["tests"][n]["value"], s["tests"][n]["gap"])]]
             for s in r["summary"]]
     L += [_table(head, rows), ""]
 
     for name, x in r["tests"].items():
-        L += [f"## Тест: {name}", "", f"Набор: `{x.get('upload_dir')}`" + (" (**тот же, что train: in-sample**)" if x.get("same_as_train") else ""), ""]
+        L += [f"## Test: {name}", "", f"Dataset: `{x.get('upload_dir')}`" + (" (**same as train: in-sample**)" if x.get("same_as_train") else ""), ""]
         if x.get("error"):
-            L += [f"**Ошибка:** {x['error']}", ""]
+            L += [f"**Error:** {x['error']}", ""]
             continue
-        L += [f"Датасет {x['dataset_id']}, строк: " + ", ".join(f"{k} {v}" for k, v in (x.get("entities") or {}).items())
-              + f"; предупреждений проверки: {x.get('dataset_warnings')}. Время: {_fmt(x.get('seconds'))} с.", ""]
+        L += [f"Dataset {x['dataset_id']}, rows: " + ", ".join(f"{k} {v}" for k, v in (x.get("entities") or {}).items())
+              + f"; check warnings: {x.get('dataset_warnings')}. Time: {_fmt(x.get('seconds'))} s.", ""]
         rp = x.get("replay") or {}
         if rp.get("requests"):
-            L += [f"Поток /v1/serving/decisions: запросов {rp['requests']}, ответов {rp.get('answered')}, ошибок {rp.get('errors')}, "
-                  f"пропущено при сборке {rp.get('skipped')}; {_fmt(rp.get('seconds'))} с ({_fmt(rp.get('per_second'))}/с), "
-                  f"latency p50/p99 {rp.get('latency_ms_p50')}/{rp.get('latency_ms_p99')} мс, старт сервиса "
-                  f"{_fmt(rp.get('startup_seconds'))} с; решений с degraded {rp.get('degraded_decisions')}; "
-                  f"расхождений ответ/журнал {rp.get('response_vs_journal_mismatch')}.", ""]
+            L += [f"Stream /v1/serving/decisions: requests {rp['requests']}, answered {rp.get('answered')}, errors {rp.get('errors')}, "
+                  f"skipped while building {rp.get('skipped')}; {_fmt(rp.get('seconds'))} s ({_fmt(rp.get('per_second'))}/s), "
+                  f"latency p50/p99 {rp.get('latency_ms_p50')}/{rp.get('latency_ms_p99')} ms, service startup "
+                  f"{_fmt(rp.get('startup_seconds'))} s; degraded decisions {rp.get('degraded_decisions')}; "
+                  f"response/journal mismatches {rp.get('response_vs_journal_mismatch')}.", ""]
         if isinstance(x.get("labels"), dict):
-            L += [f"Метки платежей: {x['labels']['classes']} (источники: {x['labels']['label_sources']}).", ""]
+            L += [f"Payment labels: {x['labels']['classes']} (sources: {x['labels']['label_sources']}).", ""]
         tr = x.get("truth")
-        L += [(f"Синтетическая правда: {tr['classes']}, связано платежей {tr['linked_payments']}, расходится с метками "
-               f"{tr['disagree_with_labels']}." if not _nd(tr) else f"Синтетическая правда: {_nd(tr)}"), ""]
+        L += [(f"Synthetic truth: {tr['classes']}, linked payments {tr['linked_payments']}, disagrees with labels "
+               f"{tr['disagree_with_labels']}." if not _nd(tr) else f"Synthetic truth: {_nd(tr)}"), ""]
         sc = x.get("scorer_check")
         if isinstance(sc, dict) and "max_abs_diff" in sc:
-            L += [f"Сверка скорера стенда с сервисом (risk_score по признакам журнала): max |Δ| = {sc['max_abs_diff']:.2e} "
-                  f"на {sc['rows']} платежах.", ""]
-        L += ["### Модель 1 (фрод)", ""]
+            L += [f"Bench scorer vs service check (risk_score from journal features): max |Δ| = {sc['max_abs_diff']:.2e} "
+                  f"over {sc['rows']} payments.", ""]
+        L += ["### Model 1 (fraud)", ""]
         fm = x.get("fraud_model")
         if _nd(fm):
             L += [_nd(fm), ""]
         else:
-            L += _binary("По меткам", fm.get("labels"))
+            L += _binary("By labels", fm.get("labels"))
             if "truth" in fm:
-                L += _binary("По синтетической правде", fm["truth"])
+                L += _binary("By synthetic truth", fm["truth"])
         pit = x.get("fraud_model_pit_mule")
-        L += ["Модель 1 с mule_score на момент платежа (пересчёт пакетом; слой решений не перезапускался):", ""]
+        L += ["Model 1 with mule_score at payment time (batch rescoring; the decision layer was not re-run):", ""]
         if _nd(pit):
             L += [_nd(pit), ""]
         else:
-            L += [f"mule_score получателя отличается от журнала у {pit['payee_mule_score_differs']} платежей, "
-                  f"отправителя — у {pit['sender_mule_score_differs']}.", ""]
-            L += _binary("По меткам", pit["labels"])
-        L += ["### Слой решений", ""]
+            L += [f"Recipient mule_score differs from the journal for {pit['payee_mule_score_differs']} payments, "
+                  f"sender's for {pit['sender_mule_score_differs']}.", ""]
+            L += _binary("By labels", pit["labels"])
+        L += ["### Decision layer", ""]
         dl = x.get("decision_layer")
         if _nd(dl):
             L += [_nd(dl), ""]
         else:
-            L += _decisions("По меткам", dl.get("labels"))
+            L += _decisions("By labels", dl.get("labels"))
             if "truth" in dl:
-                L += _decisions("По синтетической правде", dl["truth"])
-        L += ["### Модель 2 (тип схемы)", ""]
+                L += _decisions("By synthetic truth", dl["truth"])
+        L += ["### Model 2 (scheme type)", ""]
         sm = x.get("scam_type_model")
         if _nd(sm):
             L += [_nd(sm), ""]
         else:
-            L += _scam("По меткам", sm.get("labels"))
+            L += _scam("By labels", sm.get("labels"))
             if "truth" in sm:
-                L += _scam("По синтетической правде", sm["truth"])
+                L += _scam("By synthetic truth", sm["truth"])
         L += _mule(x.get("mule_model"))
-    L += [f"Всего: {_fmt(r.get('seconds_total'))} с.", ""]
+    L += [f"Total: {_fmt(r.get('seconds_total'))} s.", ""]
     return "\n".join(L)

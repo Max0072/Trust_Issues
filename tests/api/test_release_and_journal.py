@@ -86,7 +86,7 @@ def alarming(c: TestClient, decision: dict) -> dict:
             if a["alarming"]:
                 return {"answers": [{"question_id": q["question_id"], "value": a["code"],
                                      "answered_at": "2026-11-27T14:10:00Z"}]}
-    raise AssertionError(f"в сценарии {flow} нет тревожных ответов")
+    raise AssertionError(f"scenario {flow} has no alarming answers")
 
 
 def health(c: TestClient) -> dict:
@@ -118,7 +118,7 @@ def test_not_loadable_release_is_refused_with_409(client: TestClient, fx: Settin
     add_release(fx, 3, config_models=ModelVersions(fraud="fraud-0001", scam_type="scam_type-0001", mule="mule-0001"))
     before_registry = fx.registry.read_text()
     r = client.post("/v1/training/models/fraud-0003/promote", headers=ADMIN)
-    assert r.status_code == 409 and "не загружается" in r.json()["message"]
+    assert r.status_code == 409 and "does not load" in r.json()["message"]
     assert "ContractMismatch" in r.json()["message"]
     assert fx.registry.read_text() == before_registry  # реестр не изменён
     after = health(client)
@@ -132,7 +132,7 @@ def test_cli_promote_refuses_like_http(fx: Settings, monkeypatch: pytest.MonkeyP
     monkeypatch.setenv("TI_IBAN_HASH_KEY", IBAN_KEY.decode())
     before = fx.registry.read_text()
     res = CliRunner().invoke(cli_app, ["models", "promote", "fraud-0003", "--actor", "t"])
-    assert res.exit_code == 1 and "не загружается" in res.output
+    assert res.exit_code == 1 and "does not load" in res.output
     assert fx.registry.read_text() == before
     add_release(fx, 4)
     res = CliRunner().invoke(cli_app, ["models", "promote", "scam_type-0004", "--actor", "t"])
@@ -350,7 +350,7 @@ def test_entrypoint_refuses_unwritable_data_dir(tmp_path: Path, caplog: pytest.L
     from ti.api import entrypoint
 
     if os.geteuid() == 0:
-        pytest.skip("от root каталог всегда доступен для записи")
+        pytest.skip("as root the directory is always writable")
     ro = tmp_path / "ro"
     ro.mkdir()
     ro.chmod(0o555)
@@ -358,7 +358,7 @@ def test_entrypoint_refuses_unwritable_data_dir(tmp_path: Path, caplog: pytest.L
         with pytest.raises(SystemExit) as exc:
             entrypoint.prepare(ro / "data")
         assert exc.value.code == entrypoint.EXIT_NOT_WRITABLE != 0
-        assert "недоступен для записи" in caplog.text and "chown" in caplog.text
+        assert "is not writable" in caplog.text and "chown" in caplog.text
     finally:
         ro.chmod(0o755)
     ok = tmp_path / "ok"

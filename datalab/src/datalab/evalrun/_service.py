@@ -54,7 +54,7 @@ class Ti:
         except json.JSONDecodeError:
             out = p.stdout
         if p.returncode not in ok:
-            raise ServiceError(f"ti {' '.join(args)} → код {p.returncode}: {p.stderr.strip()[-2000:]}")
+            raise ServiceError(f"ti {' '.join(args)} → exit code {p.returncode}: {p.stderr.strip()[-2000:]}")
         return p.returncode, out, p.stderr
 
     # --- шаги ---------------------------------------------------------------
@@ -132,7 +132,7 @@ def serve(ti: Ti, *, start_timeout: float = 1800.0) -> Iterator[tuple[Client, di
             health: dict[str, Any] | None = None
             while time.perf_counter() - t0 < start_timeout:
                 if proc.poll() is not None:
-                    raise ServiceError(f"ti serve завершился с кодом {proc.returncode}; журнал: {log_path}")
+                    raise ServiceError(f"ti serve exited with code {proc.returncode}; log: {log_path}")
                 try:
                     code, h = client.request("GET", "/healthz")
                     if code == 200 and isinstance(h, dict) and h.get("status") == "ok":
@@ -142,7 +142,7 @@ def serve(ti: Ti, *, start_timeout: float = 1800.0) -> Iterator[tuple[Client, di
                     pass
                 time.sleep(0.5)
             if health is None:
-                raise ServiceError(f"ti serve не поднялся за {start_timeout} с; журнал: {log_path}")
+                raise ServiceError(f"ti serve did not start within {start_timeout} s; log: {log_path}")
             health["startup_seconds"] = round(time.perf_counter() - t0, 3)
             ti.log.append({"cmd": f"ti serve --port {port}", "rc": None, "seconds": health["startup_seconds"]})
             yield client, health

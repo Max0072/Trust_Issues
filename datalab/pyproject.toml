@@ -1,7 +1,7 @@
 [project]
 name = "ti-datalab"
 version = "0.1.0"
-description = "Trust Issues: внешние датасеты, адаптация под Кипр, тестовые наборы. Отдельно от сервиса."
+description = "Trust Issues: external datasets, adaptation to Cyprus, test sets. Separate from the service."
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "ti",

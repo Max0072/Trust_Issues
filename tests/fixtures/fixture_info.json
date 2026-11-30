@@ -21,19 +21,19 @@
       "key": "maria",
       "customer_id": "cust_maria",
       "account_id": "acc_maria_cur",
-      "display_name": "Деспина, 78"
+      "display_name": "Despina, 78"
     },
     "andreas": {
       "key": "andreas",
       "customer_id": "cust_andreas",
       "account_id": "acc_andreas_biz",
-      "display_name": "Андреас, 41"
+      "display_name": "Andreas, 41"
     },
     "mule_student": {
       "key": "mule_student",
       "customer_id": "cust_student_mule",
       "account_id": "acc_student_mule",
-      "display_name": "Студент, 20"
+      "display_name": "Student, 20"
     }
   },
   "rows": {
@@ -47,5 +47,5 @@
     "decisions": 6,
     "labels": 31
   },
-  "note": "Данные образца не реалистичны: признаки случайны, модели обучены на десятках строк. Ожидаемые решения контрольных случаев на этих моделях не гарантируются."
+  "note": "Sample data is not realistic: features are random, models are trained on dozens of rows. Expected decisions for control cases are not guaranteed on these models."
 }

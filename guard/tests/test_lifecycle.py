@@ -45,7 +45,7 @@ def test_stored_record_has_no_iban() -> None:
 def test_core_timing_and_questions_win() -> None:
     from guard.contracts import ChallengeInfo, ClientQuestion
 
-    q = ClientQuestion(question_id="purpose", text="Зачем?", options=["own_account", "other"])
+    q = ClientQuestion(question_id="purpose", text="What is this transfer for?", options=["own_account", "other"])
     info = ChallengeInfo(flow_id="safe_account_scam", expires_after_minutes=5,
                          questions=[ClientQuestion(question_id="called_by", text="?", options=["nobody"])])
     d = make_decision(REQ.payment_id, PA.CHALLENGE)
@@ -120,7 +120,7 @@ def test_alarming_answer_raises_to_hold() -> None:
 def test_cooling_off_too_early_then_ok_then_deadline() -> None:
     p = opened(PA.COOLING_OFF, hours=24)
     assert lc.status(p, T0) == S.COOLING_OFF and lc.can_request_review(p, T0)
-    with pytest.raises(Conflict, match="не раньше"):
+    with pytest.raises(Conflict, match="no earlier than"):
         lc.confirm(p, T0 + timedelta(hours=23, minutes=59))
     t = T0 + timedelta(hours=24)
     assert lc.status(p, t) == S.READY_TO_CONFIRM and not lc.can_request_review(p, t)
@@ -190,6 +190,6 @@ def test_operator_event_carries_case_id() -> None:
 
 def test_outcome_rejected_is_not_reported_and_not_retried() -> None:
     q = lc.cancel(opened(PA.WARN), T0)
-    r = lc.mark_outcome_rejected(q, 409, "уже записан другой исход", T0)
+    r = lc.mark_outcome_rejected(q, 409, "a different outcome is already recorded", T0)
     assert not r.outcome_reported and r.outcome_rejected.core_status == 409
     assert not lc.needs_outcome(r)

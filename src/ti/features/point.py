@@ -160,7 +160,7 @@ def _check_finite(values: Iterable[Any]) -> None:
     """NaN в суммах: DuckDB сортирует NaN как наибольшее значение, sorted/max в Python — нет."""
     for x in values:
         if isinstance(x, float) and math.isnan(x):
-            raise Unsupported("NaN в суммах истории")
+            raise Unsupported("NaN in history amounts")
 
 
 def _asof(rows: Iterable[Row], t: datetime, key: str = "known_at") -> list[Row]:
@@ -193,7 +193,7 @@ def _lower_like_duckdb(s: str) -> str:
             continue
         o = ord(ch)
         if ch == "Σ" or not any(a <= o <= b for a, b in _LOWER_SAFE_BLOCKS) or len(ch.lower()) != 1:
-            raise Unsupported("назначение платежа: lower вне ASCII, греческого и кириллицы")
+            raise Unsupported("remittance info: lower() outside ASCII, Greek and Cyrillic")
     return s.lower()
 
 
@@ -271,9 +271,9 @@ def payment_record(
     qiban = q["iban"]
     amount = q["amount_eur"]
     if t is None or pid is None or cid is None:
-        raise Unsupported("запрос без момента, payment_id или клиента")
+        raise Unsupported("request without a timestamp, payment_id or customer")
     if amount is None or math.isnan(amount) or 1 + amount <= 0:
-        raise Unsupported("сумма вне области ln(1 + amount_eur)")
+        raise Unsupported("amount outside the domain of ln(1 + amount_eur)")
     accounts = tables["accounts"]
     payees = tables["payees"]
     transactions = tables["transactions"]
@@ -311,7 +311,7 @@ def payment_record(
     cust_rows = [c for c in tables["customers"]
                  if c["customer_id"] == cid and c["known_at"] is not None and c["known_at"] <= t]
     if len(cust_rows) > 1:
-        raise Unsupported("несколько строк клиента на момент")
+        raise Unsupported("multiple customer rows at the moment")
     c = cust_rows[0] if cust_rows else None
     res = c["residency_country"] if c is not None else None
 
@@ -319,7 +319,7 @@ def payment_record(
     da_rows = [a for a in accounts if a["account_id"] == q["debtor_account_id"]
                and a["event_time"] is not None and a["event_time"] <= t]
     if len(da_rows) > 1:
-        raise Unsupported("несколько строк счёта списания")
+        raise Unsupported("multiple debtor account rows")
     da = da_rows[0] if da_rows else None
 
     # pacc
@@ -328,12 +328,12 @@ def payment_record(
         cands = [a for a in accounts if a["iban_hash"] == qiban
                  and a["event_time"] is not None and a["event_time"] <= t]
         if any(a["account_id"] is None for a in cands):
-            raise Unsupported("счёт получателя без account_id")
+            raise Unsupported("recipient account without account_id")
         if cands:
             first = min(a["account_id"] for a in cands)
             tied = {a["customer_id"] for a in cands if a["account_id"] == first}
             if len(tied) > 1:
-                raise Unsupported("неоднозначный счёт получателя")
+                raise Unsupported("ambiguous recipient account")
             pacc = {"payee_account_id": first, "payee_customer_id": next(iter(tied))}
 
     # tx_bal / bal
@@ -416,7 +416,7 @@ def payment_record(
     dev_rows = [d for d in tables["devices"] if d["device_id"] == q["device_id"] and d["customer_id"] == cid
                 and q["device_id"] is not None and d["known_at"] is not None and d["known_at"] <= t]
     if len(dev_rows) > 1:
-        raise Unsupported("несколько строк устройства")
+        raise Unsupported("multiple device rows")
     dev = dev_rows[0] if dev_rows else None
     # dev_run / dhist: первая операция клиента с устройства, известная на t, если она раньше t
     dev_first: datetime | None = None
@@ -430,7 +430,7 @@ def payment_record(
     ses_rows = [s for s in tables["sessions"] if s["session_id"] == q["session_id"] and q["session_id"] is not None
                 and s["known_at"] is not None and s["known_at"] <= t]
     if len(ses_rows) > 1:
-        raise Unsupported("несколько строк сессии")
+        raise Unsupported("multiple session rows")
     s = ses_rows[0] if ses_rows else None
 
     # H

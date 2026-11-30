@@ -79,7 +79,7 @@ def test_core_4xx_is_not_passed(client: TestClient, core: FakeCore, store: FileS
     """Ошибка запроса банка или ключа (4xx ядра) — ошибка настройки: ответ ошибкой, без пропуска."""
     for status in (400, 401, 403, 422):
         def rejected(req: PaymentRequest, status: int = status) -> None:
-            raise CoreRejected(f"ядро отклонило POST /v1/serving/decisions: HTTP {status}", status)
+            raise CoreRejected(f"core rejected POST /v1/serving/decisions: HTTP {status}", status)
         monkeypatch.setattr(core, "decide", rejected)
         r = client.post("/v1/payments", json=request_body(f"pay_{status}"), headers=BANK)
         assert r.status_code == 422 and r.json()["error"] == "core_rejected", r.text
@@ -125,7 +125,7 @@ def test_http_client_reasons() -> None:
         raise httpx.ConnectError("refused", request=r)
 
     cases = [
-        (lambda r: httpx.Response(503, json={"error": "not_ready", "message": "нет CHAMPION"}), "core_not_ready"),
+        (lambda r: httpx.Response(503, json={"error": "not_ready", "message": "no CHAMPION"}), "core_not_ready"),
         (lambda r: httpx.Response(503, text="busy"), "core_unavailable"),
         (lambda r: httpx.Response(500, json={}), "core_unavailable"),
         (timeout, "core_timeout"),

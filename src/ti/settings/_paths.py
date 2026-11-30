@@ -24,7 +24,7 @@ class PathError(ValueError):
 
 def parse_path(path: str) -> list[Token]:
     if not isinstance(path, str) or not _PATH.match(path):
-        raise PathError(f"некорректный путь {path!r}: ожидается вида segments[retail_payment].budgets.challenge_or_above")
+        raise PathError(f"invalid path {path!r}: expected a form like segments[retail_payment].budgets.challenge_or_above")
     return [("field", m.group(1)) if m.group(1) else ("key", m.group(2)) for m in _PART.finditer(path)]
 
 
@@ -76,7 +76,7 @@ def set_path(data: Any, tokens: list[Token], value: Any) -> None:
     if kind == "key" and isinstance(parent, list) and key.isdigit() and int(key) < len(parent):
         parent[int(key)] = value
         return
-    raise PathError(f"нет такого места: {format_path(tokens)}")
+    raise PathError(f"no such location: {format_path(tokens)}")
 
 
 def loc_to_path(loc: tuple[Any, ...], data: Any) -> str:

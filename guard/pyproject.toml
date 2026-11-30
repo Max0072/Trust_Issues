@@ -1,7 +1,7 @@
 [project]
 name = "guard"
 version = "0.1.0"
-description = "Trust Issues guard: применение решений ядра (остановленные платежи, кейсы, оператор)"
+description = "Trust Issues guard: enforces core decisions (held payments, cases, operator)"
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
 dependencies = [

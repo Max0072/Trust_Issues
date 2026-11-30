@@ -58,7 +58,7 @@ def _all_fields(cat: dict) -> set[str]:
 def test_every_field_has_english_description(model: type[BaseModel]) -> None:
     for name, fi in model.model_fields.items():
         parsed = settings.split_description(fi.description)
-        assert parsed is not None, f"{model.__name__}.{name}: нет описания «Title — text»"
+        assert parsed is not None, f"{model.__name__}.{name}: no «Title — text» description"
         title, desc = parsed
         assert title and desc, f"{model.__name__}.{name}"
         assert not CYRILLIC.search(fi.description or "") and "[en]" not in (fi.description or ""), (
@@ -133,7 +133,7 @@ def test_patch_wildcard_and_budget_flags(cfg: DecisionConfig) -> None:
 @pytest.mark.parametrize(("path", "value", "where"), [
     ("holdout_share", 1.5, {"min": 0, "max": 1}),
     ("segments[retail_payment].cooling_off_hours", 10_000, {"min": 1, "max": 720}),
-    ("segments[retail_payment].cooling_off_hours", "много", {"min": 1, "max": 720}),
+    ("segments[retail_payment].cooling_off_hours", "a lot", {"min": 1, "max": 720}),
     ("watchlist.action", "BLOCK", None),
 ])
 def test_bad_value_reports_path_and_allowed(cfg: DecisionConfig, path: str, value: object, where: dict | None) -> None:

@@ -73,12 +73,12 @@ def _assert_strict_ladder(cfg: DecisionConfig) -> None:
     floors = F.floors(cfg)
     for seg in cfg.segments:
         mins = [t.min for t in seg.thresholds]
-        assert mins == sorted(set(mins), reverse=True), f"{seg.name}: пороги совпадают: {seg.thresholds}"
+        assert mins == sorted(set(mins), reverse=True), f"{seg.name}: thresholds coincide: {seg.thresholds}"
         ranks = [t.action.rank for t in seg.thresholds]
         assert ranks == sorted(ranks, reverse=True)
         for t in seg.thresholds:
             if t.action in floors:
-                assert t.min >= floors[t.action], f"{seg.name}: {t.action} ниже нижней границы"
+                assert t.min >= floors[t.action], f"{seg.name}: {t.action} below the lower bound"
 
 
 def test_old_fit_was_degenerate_on_near_zero_tail(config: DecisionConfig) -> None:
@@ -119,7 +119,7 @@ def test_small_segment_takes_customer_type_pool(config: DecisionConfig) -> None:
     fit = _fit(cfg, "retail_enhanced")
     assert fit.threshold_source == "customer_type" and fit.payments == 80 and fit.fraud_payments == 1
     assert fit.fitted_on == ["retail_enhanced", "retail_payment"]
-    assert any(w.startswith("сегмент retail_enhanced: мало данных") and "retail_payment" in w
+    assert any(w.startswith("segment retail_enhanced: too little data") and "retail_payment" in w
                for w in cfg.fit_report.warnings)
     mins = _mins(cfg, "retail_enhanced")
     assert all(mins[a] >= 0.02 for a in STOPPING)  # не 4e-06 / 7e-06, как было
@@ -172,7 +172,7 @@ def test_not_separable_action_is_not_assigned(config: DecisionConfig) -> None:
     fit = _fit(cfg, "retail_payment")
     co = next(lv for lv in fit.levels if lv.action == PA.COOLING_OFF)
     assert co.min is None and co.basis == "not_separable" and co.budget_min == pytest.approx(0.300001)
-    assert any("COOLING_OFF не назначается" in w and "CHALLENGE" in w for w in cfg.fit_report.warnings)
+    assert any("COOLING_OFF is not assigned by threshold" in w and "CHALLENGE" in w for w in cfg.fit_report.warnings)
     assert fit.cooling_off_or_above_share <= 0.01  # не назначенный уровень не ломает бюджет
 
 
@@ -208,7 +208,7 @@ def test_hold_raised_above_cooling_off_instead_of_dropped(config: DecisionConfig
     assert by[PA.COOLING_OFF].min == pytest.approx(0.700001)
     assert by[PA.HOLD].basis == "above_cooling_off" and by[PA.HOLD].min == pytest.approx(0.700002)
     assert by[PA.HOLD].budget_min is None or by[PA.HOLD].budget_min <= by[PA.COOLING_OFF].min
-    assert any("порог HOLD поднят до порога паузы" in w for w in cfg.fit_report.warnings)
+    assert any("HOLD threshold raised to the pause threshold" in w for w in cfg.fit_report.warnings)
     seg = next(x for x in cfg.segments if x.name == "retail_payment")
     top = next(t for t in seg.thresholds if 0.99 >= t.min)
     assert top.action == PA.HOLD
@@ -250,9 +250,9 @@ def test_simulate_shows_origin_and_flags_degenerate_config(config: DecisionConfi
     assert by["retail_enhanced"].threshold_source == "config" and by["retail_payment"].threshold_source == "config"
     assert by["sme_payment"].threshold_source == fitted.fit_report.segments[1].threshold_source
     w = rep.warnings
-    assert any("retail_payment" in x and "HOLD, COOLING_OFF совпадают" in x for x in w)
-    assert any("retail_enhanced" in x and "COOLING_OFF 7e-06 ниже нижней границы" in x for x in w)
-    assert any("retail_enhanced" in x and "80 платежей и 0 FRAUD" in x for x in w)
+    assert any("retail_payment" in x and "HOLD, COOLING_OFF coincide" in x for x in w)
+    assert any("retail_enhanced" in x and "COOLING_OFF threshold 7e-06 is below the lower bound" in x for x in w)
+    assert any("retail_enhanced" in x and "80 payments and 0 FRAUD" in x for x in w)
 
 
 # --- поправка на незаявленное мошенничество: класс HONEST = «без жалобы» ------------------------------
@@ -284,7 +284,7 @@ def test_zero_unreported_share_keeps_thresholds(config: DecisionConfig) -> None:
     rows, _ = _no_complaint_mix(rng, 8000, 0.01)
     hist = _history(rows)
     base = F.fit_history(hist, config, models=MODELS, version="dc-0002")
-    zero = F.fit_history(hist, _with_unreported(config, "retail_payment", 0.0, "нет данных"), models=MODELS,
+    zero = F.fit_history(hist, _with_unreported(config, "retail_payment", 0.0, "no data"), models=MODELS,
                          version="dc-0002")
     assert [s.thresholds for s in base.segments] == [s.thresholds for s in zero.segments]
     b = _fit(zero, "retail_payment").budget
@@ -306,7 +306,7 @@ def test_unreported_share_lowers_pause_by_budget_increase(config: DecisionConfig
     b0 = seg.budgets.cooling_off_or_above
 
     base = F.fit_history(hist, config, models=MODELS, version="dc-0002")
-    adj = F.fit_history(hist, _with_unreported(config, "retail_payment", p, "оценка по holdout"),
+    adj = F.fit_history(hist, _with_unreported(config, "retail_payment", p, "holdout estimate"),
                         models=MODELS, version="dc-0003")
     co0 = _mins(base, "retail_payment")[PA.COOLING_OFF]
     co1 = _mins(adj, "retail_payment")[PA.COOLING_OFF]
@@ -324,7 +324,7 @@ def test_unreported_share_lowers_pause_by_budget_increase(config: DecisionConfig
     fit = _fit(adj, "retail_payment")
     assert fit.budget.cooling_off_or_above == b0 and fit.budget.expected_unreported_fraud_share == p
     assert fit.budget.effective_cooling_off_or_above == pytest.approx(b0 + p)
-    assert fit.budget.expected_unreported_fraud_source == "оценка по holdout"
+    assert fit.budget.expected_unreported_fraud_source == "holdout estimate"
     # «бюджет выполнен» — против эффективного бюджета: доля выше исходного, но не выше эффективного
     assert b0 < fit.cooling_off_or_above_share <= b0 + p
     assert "cooling_off_or_above" not in fit.unreachable_budgets
@@ -332,7 +332,7 @@ def test_unreported_share_lowers_pause_by_budget_increase(config: DecisionConfig
     sim = F.simulate_report(hist, _with_unreported(adj, "retail_payment", 0.0))
     s0 = next(s for s in sim.segments if s.segment == "retail_payment")
     assert "cooling_off_or_above" in s0.unreachable_budgets
-    assert any("retail_payment" in w and "cooling_off_or_above превышен" in w for w in sim.warnings)
+    assert any("retail_payment" in w and "cooling_off_or_above exceeded" in w for w in sim.warnings)
     # simulate показывает исходный бюджет, поправку и эффективный
     s1 = next(s for s in F.simulate_report(hist, adj).segments if s.segment == "retail_payment")
     assert s1.budget == fit.budget and not s1.unreachable_budgets

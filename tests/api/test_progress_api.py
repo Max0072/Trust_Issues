@@ -153,7 +153,7 @@ def test_commit_interrupted_by_restart_is_failed(settings: Settings, owner: str)
     pipeline.storage(settings).state.set(progress.commit_key(up), st.model_dump(mode="json"))
     with _app(settings) as c:  # новый старт сервиса
         view = c.get(f"/v1/training/datasets/{up}", headers=READ).json()
-        assert view["status"] == "FAILED" and "прерван" in view["error"] and view["dataset_id"] is None
+        assert view["status"] == "FAILED" and "interrupted" in view["error"] and view["dataset_id"] is None
         raw = pipeline.storage(settings).state.get(progress.commit_key(up))
         assert raw["status"] == "FAILED"  # переписано при старте, а не только при показе
         # можно повторить
@@ -267,7 +267,7 @@ def test_training_run_records_steps_and_iterations(committed: Settings, monkeypa
 
 def test_failed_training_names_step_and_short_error(committed: Settings, monkeypatch: pytest.MonkeyPatch) -> None:
     def boom(*a: Any, **kw: Any) -> None:
-        raise ValueError("сломано на CY17002001280000001200527600")
+        raise ValueError("broken at CY17002001280000001200527600")
 
     monkeypatch.setattr(training, "train_fraud", boom)
     with pytest.raises(ValueError):
@@ -356,7 +356,7 @@ def test_training_interrupted_by_restart_is_failed(committed: Settings, owner: s
         assert b["running"]["training"] == []
         last = b["last_training_run"]
         assert last["run_id"] == "tr_0001" and last["status"] == "FAILED" and last["failed_step"] == "MULE"
-        assert "перезапущен" in last["error"]
+        assert "restarted" in last["error"]
 
 
 def test_live_training_of_other_host_is_not_failed(committed: Settings) -> None:

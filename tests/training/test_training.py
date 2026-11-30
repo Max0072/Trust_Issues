@@ -80,7 +80,7 @@ def test_train_fraud_on_fixture(tmp_path: Path) -> None:
     # 15 HONEST + 5 зрелых FRAUD: 5 FRAUD моложе окна созревания и 6 без метки исключены
     assert sum(s.rows for s in report.splits.values()) == 20
     assert sum(s.positives for s in report.splits.values()) == 5
-    assert any("созревания" in n for n in report.notes)
+    assert any("maturity window" in n for n in report.notes)
     ids = {c.check_id for c in report.checks}
     assert ids == {"future_feature", "dominant_feature", "log_loss_not_worse", "pr_auc_not_worse",
                    "leakage_without_feature"}
@@ -100,11 +100,11 @@ def test_train_scam_type_on_fixture(tmp_path: Path) -> None:
     model.load_model(str(model_file_path(pkg)))
     assert [str(c) for c in model.classes_] == m.classes
     report = read_training_report(pkg)
-    assert any("классов нет в train" in n for n in report.notes)
+    assert any("no classes in train" in n for n in report.notes)
     assert sum(s.rows for s in report.splits.values()) == 5  # зрелые FRAUD со scam_type
     absent = [c for c in m.classes if c not in report.splits["train"].class_counts]
     assert absent
-    assert any("вероятность 0" in n for n in report.notes)
+    assert any("probability 0" in n for n in report.notes)
     assert sorted(f.name for f in pkg.iterdir()) == sorted([MANIFEST_FILE, MODEL_FILE, REPORT_FILE])
 
 
@@ -115,7 +115,7 @@ def test_fraud_requires_mule_scores(tmp_path: Path) -> None:
 
 def test_point_in_time_violation_stops(tmp_path: Path) -> None:
     bad = _edit_manifest(FT_PAYMENTS, tmp_path / "ft_bad", point_in_time_violations=3)
-    with pytest.raises(ContractMismatch, match="будущего"):
+    with pytest.raises(ContractMismatch, match="from the future"):
         training.train_fraud(bad, tmp_path / "fraud-0002", version="fraud-0002")
 
 
@@ -348,7 +348,7 @@ def test_train_boundary_moves_when_one_class(tmp_path: Path) -> None:
     training.train_fraud(dst, tmp_path / "fraud-0002", version="fraud-0002", params=FAST)
     rep = read_training_report(tmp_path / "fraud-0002")
     assert rep.splits["train"].positives >= 1
-    assert any("граница train сдвинута" in n for n in rep.notes)
+    assert any("train boundary moved" in n for n in rep.notes)
 
     df.loc[df["label"] == "FRAUD", ["label", "scam_type"]] = ["HONEST", None]
     write_feature_table(dst, df, manifest)

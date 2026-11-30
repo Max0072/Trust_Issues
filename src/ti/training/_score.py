@@ -28,23 +28,23 @@ def evaluate_scores(
     manifest, df = read_feature_table(Path(table_dir))
     if manifest.subject != SUBJECT_BY_MODEL[name]:
         raise ContractMismatch(
-            f"feature_table {manifest.feature_table_id}: subject {manifest.subject}, модель {name} — "
+            f"feature_table {manifest.feature_table_id}: subject {manifest.subject}, model {name} requires "
             f"{SUBJECT_BY_MODEL[name]}"
         )
     if len(scored) != len(df):
-        raise ValueError(f"оценок {len(scored)}, строк в таблице {len(df)}")
+        raise ValueError(f"scores {len(scored)}, table rows {len(df)}")
     df = df.reset_index(drop=True)
     scored = scored.reset_index(drop=True)
     if "label" not in df.columns or df["label"].notna().sum() == 0:
-        return None, 0, ["в таблице нет меток — метрики не считаются"]
+        return None, 0, ["table has no labels — metrics not computed"]
     if name == ModelName.SCAM_TYPE and "scam_type" not in df.columns:
-        return None, 0, ["в таблице нет scam_type — метрики модели 2 не считаются"]
+        return None, 0, ["table has no scam_type — model 2 metrics not computed"]
     try:
         rows, target, notes = select_rows(df, manifest, name, params)
     except TrainingDataError as exc:
         return None, 0, [str(exc)]
     if len(rows) == 0:
-        return None, 0, [*notes, "нет строк с целью — метрики не считаются"]
+        return None, 0, [*notes, "no rows with a target — metrics not computed"]
     if name == ModelName.SCAM_TYPE:
         classes = [c for c in SCAM_CLASSES if f"proba_{c}" in scored.columns]
         proba = scored.loc[rows.index, [f"proba_{c}" for c in classes]].to_numpy(dtype=float)

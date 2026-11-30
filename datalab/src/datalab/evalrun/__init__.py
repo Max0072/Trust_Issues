@@ -81,7 +81,7 @@ def default_work_dir(out: Path) -> Path:
     """Рабочая папка по умолчанию: новая временная (``$TMPDIR/ti-evalrun-<имя out>-*``). Прогоны — это
     полные TI_DATA_DIR сервиса (сотни МБ); в репозитории им не место."""
     return Path(tempfile.mkdtemp(prefix=f"ti-evalrun-{Path(out).name}-"))
-NO_DATA = "нет данных"
+NO_DATA = "no data"
 ALERT_BUDGETS = (0.001, 0.01)
 
 
@@ -122,13 +122,13 @@ def train_release(train_dir: Path, ti: Ti) -> dict[str, Any]:
     """bootstrap → (при остановке) approve --force + promote. Итог: версии, провалы, метрики обучения."""
     rc, res, err = ti.run("bootstrap", str(train_dir), ok=(0, 2))
     if not isinstance(res, dict) or not res.get("run"):
-        raise ServiceError(f"ti bootstrap не вернул результат: {err.strip()[-1000:]}")
+        raise ServiceError(f"ti bootstrap returned no result: {err.strip()[-1000:]}")
     models: dict[str, str] = dict(res["run"]["models"])
     blocking = {a["version"]: a["blocking_failures"] for a in res.get("approvals", []) if a.get("blocking_failures")}
     forced = rc == 2
     if forced:
         for name in ("mule", "fraud", "scam_type"):
-            ti.run("models", "approve", models[name], "--force", "--reason", "datalab.evalrun: оценка вопреки провалам")
+            ti.run("models", "approve", models[name], "--force", "--reason", "datalab.evalrun: evaluation despite failures")
         for name in ("mule", "fraud", "scam_type"):
             ti.run("models", "promote", models[name])
     reg = json.loads((ti.data_dir / "registry" / "registry.json").read_text(encoding="utf-8"))
@@ -211,7 +211,7 @@ def _pit_mule(df: pd.DataFrame, snaps: pd.DataFrame, col: str) -> pd.Series:
 def _fraud_eval(sub: pd.DataFrame, cls_col: str, risk_col: str) -> dict[str, Any]:
     ev = sub[sub[cls_col].isin(["fraud", "honest"]) & sub[risk_col].notna()]
     if ev.empty:
-        return _nodata("нет платежей с меткой FRAUD/HONEST и оценкой модели 1")
+        return _nodata("no payments with a FRAUD/HONEST label and a model 1 score")
     res = M.binary_metrics((ev[cls_col] == "fraud").astype(int).to_numpy(), ev[risk_col].astype(float).to_numpy())
     res["excluded_without_score"] = int((sub[cls_col].isin(["fraud", "honest"]) & sub[risk_col].isna()).sum())
     return res
@@ -221,13 +221,13 @@ def _scam_eval(sub: pd.DataFrame, cls_col: str, scheme_col: str) -> dict[str, An
     classes = [s.value for s in ScamType]
     ev = sub[(sub[cls_col] == "fraud") & sub[scheme_col].isin(classes) & sub["scam_pred"].notna()]
     if ev.empty:
-        return _nodata("нет мошеннических платежей с известным типом схемы и оценкой модели 2")
+        return _nodata("no fraud payments with a known scheme type and a model 2 score")
     return M.multiclass_metrics(ev[scheme_col].tolist(), ev["scam_pred"].tolist(), classes)
 
 
 def _decision_eval(sub: pd.DataFrame, cls_col: str, scheme_col: str, case_col: str) -> dict[str, Any]:
     if not sub[cls_col].isin(["fraud", "honest"]).any():
-        return {**_nodata("нет платежей с меткой FRAUD/HONEST"), "all_payments": M.action_shares(sub["decision"])}
+        return {**_nodata("no payments with a FRAUD/HONEST label"), "all_payments": M.action_shares(sub["decision"])}
     frame = sub.rename(columns={cls_col: "cls_", scheme_col: "scheme_", case_col: "case_"})[
         ["payment_id", "customer_id", "requested_at", "decision", "amount_eur", "cls_", "scheme_", "case_",
          "vulnerable", "customer_type"]
@@ -243,14 +243,14 @@ def eval_payments(test_dir: Path, ti: Ti, dataset_dir: Path, snaps: pd.DataFrame
     """Поток /v1/serving/decisions по платежам набора → модель 1, модель 2, слой решений."""
     requests, skipped = D.build_requests(test_dir, eval_from)
     if not requests:
-        reason = "в наборе нет платежей" if not skipped else f"нет платежей, из которых собирается запрос: {skipped}"
+        reason = "no payments in the dataset" if not skipped else f"no payments to build a request from: {skipped}"
         nd = _nodata(reason)
         return {"replay": {"requests": 0, "skipped": skipped}, "fraud_model": nd, "decision_layer": nd,
                 "scam_type_model": nd, "fraud_model_pit_mule": nd, "truth": nd}
 
     with serve(ti) as (client, health):
         if not (health.get("ready") is True or health.get("mode") == "full"):  # c33c13b: ready вместо mode
-            nd = _nodata(f"сервис не готов: {health.get('reason') or health.get('degraded_reason')}")
+            nd = _nodata(f"service not ready: {health.get('reason') or health.get('degraded_reason')}")
             return {"replay": {"requests": len(requests), "health": health}, "fraud_model": nd,
                     "decision_layer": nd, "scam_type_model": nd, "fraud_model_pit_mule": nd}
         rep = replay(client, requests)
@@ -267,7 +267,7 @@ def eval_payments(test_dir: Path, ti: Ti, dataset_dir: Path, snaps: pd.DataFrame
         "degraded_decisions": int(df["degraded"].sum()) if not df.empty else 0,
     }
     if df.empty:
-        nd = _nodata("журнал решений пуст")
+        nd = _nodata("decision journal is empty")
         return {"replay": replay_info, "fraud_model": nd, "decision_layer": nd, "scam_type_model": nd,
                 "fraud_model_pit_mule": nd}
     # Сверка: ответ HTTP и журнал — одно и то же решение.
@@ -286,7 +286,7 @@ def eval_payments(test_dir: Path, ti: Ti, dataset_dir: Path, snaps: pd.DataFrame
     sources = {str(k): int(v) for k, v in df["label_source"].value_counts().items()}
 
     out: dict[str, Any] = {"replay": replay_info,
-                           "labels": {"source": "labels версии датасета (действующая строка, с созреванием)",
+                           "labels": {"source": "dataset version labels (current row, with maturity)",
                                       "classes": label_counts, "label_sources": sources}}
     out["fraud_model"] = {"labels": _fraud_eval(df, "cls", "risk")}
     out["scam_type_model"] = {"labels": _scam_eval(df, "cls", "scheme")}
@@ -299,7 +299,7 @@ def eval_payments(test_dir: Path, ti: Ti, dataset_dir: Path, snaps: pd.DataFrame
         df["truth_case"] = df["case_id"].where(df["case_id"].notna(),
                                                df["customer_id"].astype(str) + ":" + df["truth_scheme"].fillna(""))
         both = df[df["cls"].isin(["fraud", "honest"]) & df["truth_cls"].isin(["fraud", "honest"])]
-        out["truth"] = {"source": "transactions.fraud_label через payments.transaction_id",
+        out["truth"] = {"source": "transactions.fraud_label via payments.transaction_id",
                         "classes": {str(k): int(v) for k, v in df["truth_cls"].value_counts().items()},
                         "disagree_with_labels": int((both["cls"] != both["truth_cls"]).sum()),
                         "linked_payments": int(df["truth_label"].notna().sum())}
@@ -307,7 +307,7 @@ def eval_payments(test_dir: Path, ti: Ti, dataset_dir: Path, snaps: pd.DataFrame
         out["scam_type_model"]["truth"] = _scam_eval(df, "truth_cls", "truth_scheme")
         out["decision_layer"]["truth"] = _decision_eval(df, "truth_cls", "truth_scheme", "truth_case")
     else:
-        out["truth"] = _nodata("нет transactions.fraud_label, связанного с платежами (payments.transaction_id)")
+        out["truth"] = _nodata("no transactions.fraud_label linked to payments (payments.transaction_id)")
 
     # Сверка скорера с сервисом и модель 1 с mule_score на момент платежа
     scorer = PackageScorer(fraud_pkg)
@@ -338,10 +338,10 @@ def eval_payments(test_dir: Path, ti: Ti, dataset_dir: Path, snaps: pd.DataFrame
             if truth is not None:
                 out["fraud_model_pit_mule"]["truth"] = _fraud_eval(df, "truth_cls", "risk_pit")
         else:
-            out["fraud_model_pit_mule"] = _nodata("нет снимков счетов для mule_score на момент платежа")
+            out["fraud_model_pit_mule"] = _nodata("no account snapshots for mule_score at payment time")
     else:
-        out["scorer_check"] = _nodata("ни один платёж не оценён моделью 1")
-        out["fraud_model_pit_mule"] = _nodata("ни один платёж не оценён моделью 1")
+        out["scorer_check"] = _nodata("no payment was scored by model 1")
+        out["fraud_model_pit_mule"] = _nodata("no payment was scored by model 1")
     keep = ["payment_id", "customer_id", "requested_at", "decision", "model_action", "holdout", "override",
             "segment", "risk", "risk_pit", "scam_pred", "amount_eur", "label", "cls", "scheme", "case_id",
             "truth_label", "truth_cls", "vulnerable", "customer_type"]
@@ -354,7 +354,7 @@ def eval_accounts(ti: Ti, dataset_id: str, mule_pkg: Path, policy: AccountPolicy
     t0 = time.perf_counter()
     man = ti.features(dataset_id, "accounts")
     if not man or not man.get("rows"):
-        return _nodata("в наборе нет счетов"), None
+        return _nodata("no accounts in the dataset"), None
     table_dir = paths.feature_table_dir(man["feature_table_id"], ti.data_dir)
     scorer = PackageScorer(mule_pkg)
     snaps = score_account_table(table_dir, scorer, ["account_id", "as_of", "label", "label_derived", "label_known_at"])
@@ -366,13 +366,13 @@ def eval_accounts(ti: Ti, dataset_id: str, mule_pkg: Path, policy: AccountPolicy
     labelled = snaps[lab.isin(["MULE", "NOT_MULE"])]
     acc_lab = labelled.drop_duplicates("account_id")
     out["labels"] = {
-        "source": "label таблицы признаков сервиса (действующая метка счёта на конец данных, плюс выведенные из FRAUD)",
+        "source": "label from the service feature table (current account label at end of data, plus those derived from FRAUD)",
         "MULE": int((acc_lab["label"] == "MULE").sum()), "NOT_MULE": int((acc_lab["label"] == "NOT_MULE").sum()),
         "MULE_derived": int(((acc_lab["label"] == "MULE") & acc_lab["label_derived"].astype(bool)).sum()),
         "unlabelled_accounts": int(out["accounts"] - len(acc_lab)),
     }
     if labelled.empty:
-        out["snapshot_level"] = out["account_level"] = _nodata("нет меток MULE/NOT_MULE у счетов")
+        out["snapshot_level"] = out["account_level"] = _nodata("no MULE/NOT_MULE account labels")
     else:
         out["snapshot_level"] = M.binary_metrics((labelled["label"] == "MULE").astype(int).to_numpy(),
                                                  labelled["mule_score"].to_numpy(float))
@@ -380,7 +380,7 @@ def eval_accounts(ti: Ti, dataset_id: str, mule_pkg: Path, policy: AccountPolicy
         known = pd.to_datetime(labelled["label_known_at"], utc=True)
         before = labelled[known.isna() | (labelled["as_of"] < known)]
         acc = before.groupby("account_id").agg(score=("mule_score", "max"), label=("label", "first"))
-        out["account_level"] = {"score": "max mule_score по снимкам с as_of < label_known_at",
+        out["account_level"] = {"score": "max mule_score over snapshots with as_of < label_known_at",
                                 "excluded_no_snapshot_before_label": int(len(acc_lab) - len(acc)),
                                 **M.binary_metrics((acc["label"] == "MULE").astype(int).to_numpy(), acc["score"].to_numpy(float))}
         pos = acc.loc[acc["label"] == "MULE", "score"].to_numpy(float)
@@ -397,7 +397,7 @@ def eval_accounts(ti: Ti, dataset_id: str, mule_pkg: Path, policy: AccountPolicy
         return "NONE"
 
     acts = last["mule_score"].map(action)
-    grp = last["label"].astype(object).where(last["label"].isin(["MULE", "NOT_MULE"]), "без метки")
+    grp = last["label"].astype(object).where(last["label"].isin(["MULE", "NOT_MULE"]), "unlabelled")
     out["recommended_actions"] = {
         "as_of": last["as_of"].max().isoformat() if len(last) else None,
         "policy": [{"min": t.min, "action": t.action.value} for t in ladder],
@@ -416,7 +416,7 @@ def evaluate_test(name: str, test_dir: Path, train_data_dir: Path, work: Path, r
     try:
         rep = ti.commit(test_dir)
     except ServiceError as exc:
-        out["error"] = f"commit не прошёл: {exc}"
+        out["error"] = f"commit failed: {exc}"
         return out
     ds = rep["dataset_id"]
     out["dataset_id"] = ds
@@ -429,7 +429,7 @@ def evaluate_test(name: str, test_dir: Path, train_data_dir: Path, work: Path, r
     try:
         out["mule_model"], snaps = eval_accounts(ti, ds, paths.model_package_dir(models["mule"], eval_dir), cfg.account_policy)
     except ServiceError as exc:
-        out["mule_model"] = _nodata(f"таблица признаков счетов не построена: {exc}")
+        out["mule_model"] = _nodata(f"account feature table not built: {exc}")
     pay = eval_payments(test_dir, ti, dataset_dir, snaps, paths.model_package_dir(models["fraud"], eval_dir), eval_from)
     out["_payments"] = pay.pop("_payments", None)
     out.update(pay)
@@ -460,7 +460,7 @@ def run_eval(
     train, out = Path(train).resolve(), Path(out).resolve()
     work = Path(work_dir).resolve() if work_dir else default_work_dir(out)
     work.mkdir(parents=True, exist_ok=True)
-    log.info("evalrun: рабочие TI_DATA_DIR в %s", work)
+    log.info("evalrun: working TI_DATA_DIRs in %s", work)
     out.mkdir(parents=True, exist_ok=True)
     t0 = time.perf_counter()
     train_ti = Ti(work / "train")

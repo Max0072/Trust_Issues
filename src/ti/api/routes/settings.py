@@ -49,7 +49,7 @@ def build_catalog(svc: Service) -> dict[str, Any]:
     try:
         current = pipeline.active_decision_config(svc.settings)
     except Exception as exc:  # noqa: BLE001 - каталог отвечает и без конфигурации
-        log.warning("активная конфигурация не читается: %s", exc)
+        log.warning("active config is unreadable: %s", exc)
     return settings.catalog(current, default_config(), service_mode=svc.mode.mode.value, retrain=_retrain(svc))
 
 
@@ -69,5 +69,5 @@ def get_help(_: ReadSvc) -> dict[str, Any]:
 def get_section(section_id: str, svc: ReadSvc) -> dict[str, Any]:
     out = settings.section(build_catalog(svc), section_id)
     if out is None:
-        raise ApiError(404, "not_found", f"нет раздела {section_id!r}", sections=settings.SECTION_IDS)
+        raise ApiError(404, "not_found", f"no section {section_id!r}", sections=settings.SECTION_IDS)
     return out
