@@ -44,3 +44,11 @@ def test_start_warns_in_shadow(settings: Settings, caplog: pytest.LogCaptureFixt
         with TestClient(create_app(settings, AuthConfig(data_key=DATA_KEY, admin_key=ADMIN_KEY))):
             pass
     assert any("SHADOW" in r.getMessage() and r.levelno == logging.WARNING for r in caplog.records)
+
+
+def test_minimal_request_is_accepted(ready_client: TestClient) -> None:
+    req = dict(control_requests()["andreas_usual_supplier"], payment_id="pay_minimal_1")
+    for k in ("vop_result", "vop_overridden", "device_id", "remittance_info", "creditor_bic"):
+        req.pop(k, None)
+    r = ready_client.post("/v1/serving/decisions", json=req, headers=DATA)
+    assert r.status_code == 200, r.text

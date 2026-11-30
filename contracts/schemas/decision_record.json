@@ -353,9 +353,13 @@
           "$ref": "#/$defs/PaymentType"
         },
         "vop_result": {
-          "$ref": "#/$defs/VopResult"
+          "$ref": "#/$defs/VopResult",
+          "default": "NOT_AVAILABLE",
+          "description": "Итог проверки получателя (Verification of Payee). Не проводилась (INTERNAL, SWIFT, нет сервиса) — NOT_AVAILABLE, это и значение по умолчанию."
         },
         "vop_overridden": {
+          "default": false,
+          "description": "Клиент продолжил платёж вопреки предупреждению VoP. По умолчанию false (предупреждения не было).",
           "title": "Vop Overridden",
           "type": "boolean"
         },
@@ -363,8 +367,17 @@
           "$ref": "#/$defs/Channel"
         },
         "device_id": {
-          "title": "Device Id",
-          "type": "string"
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Устройство клиента (хеш fingerprint). Нет (B2B, отделение) — признаки устройства пропущены, как в payments.device_id загрузки.",
+          "title": "Device Id"
         },
         "session": {
           "$ref": "#/$defs/SessionInfo"
@@ -504,10 +517,7 @@
         "currency",
         "creditor_name",
         "payment_type",
-        "vop_result",
-        "vop_overridden",
         "channel",
-        "device_id",
         "session",
         "requested_at"
       ],

@@ -79,10 +79,15 @@ class PaymentRequest(BaseModel):
     creditor_bic: str | None = None
     remittance_info: str | None = None
     payment_type: PaymentType
-    vop_result: VopResult
-    vop_overridden: bool
+    vop_result: VopResult = Field(default=VopResult.NOT_AVAILABLE, description=(
+        "Итог проверки получателя (Verification of Payee). Не проводилась (INTERNAL, SWIFT, нет сервиса) — "
+        "NOT_AVAILABLE, это и значение по умолчанию."))
+    vop_overridden: bool = Field(default=False, description=(
+        "Клиент продолжил платёж вопреки предупреждению VoP. По умолчанию false (предупреждения не было)."))
     channel: Channel
-    device_id: str
+    device_id: str | None = Field(default=None, description=(
+        "Устройство клиента (хеш fingerprint). Нет (B2B, отделение) — признаки устройства пропущены, "
+        "как в payments.device_id загрузки."))
     session: SessionInfo
     requested_at: AwareDatetime
     mode: DecisionMode | None = None
