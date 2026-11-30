@@ -89,6 +89,19 @@ class LabelSource(StrEnum):
     ANALYST = "ANALYST"
     AML = "AML"
     MATURATION = "MATURATION"
+    SERVING_EXPORT = "SERVING_EXPORT"
+    """Set by the feedback rules of ``ti datasets export-serving``: UNKNOWN for a payment the rules keep out
+    of training (it blocks maturation at commit), or PROBABLE_FRAUD for a cancellation after a warning
+    when the policy asks for it."""
+
+
+class CancelledAfterWarning(StrEnum):
+    """What a customer's cancellation after a warning or pause becomes in training data (export-serving)."""
+
+    EXCLUDE = "EXCLUDE"
+    """Default: out of training unless an operator or the customer confirms fraud later."""
+    PROBABLE_FRAUD = "PROBABLE_FRAUD"
+    """PROBABLE_FRAUD: evidence, not ground truth; model 1 uses it only with include_probable_fraud."""
 
 
 class ScamType(StrEnum):

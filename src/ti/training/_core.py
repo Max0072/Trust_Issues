@@ -46,6 +46,7 @@ from ti.training._data import (
     check_table,
     group_overlap,
     group_time_split,
+    holdout_weights,
     model_input,
     select_rows,
     split_by_time,
@@ -199,9 +200,17 @@ def train_package(
         if missing:
             notes.append(f"классов нет в train: {', '.join(missing)} — их softmax-вероятность мала, но не 0")
 
+    weights: dict[str, np.ndarray | None] = {sp: None for sp in SPLITS}
+    if name == ModelName.FRAUD:
+        w_all, w_notes = holdout_weights(rows, params)
+        notes += w_notes
+        if w_all is not None:
+            weights = {sp: w_all[split.parts[sp]] for sp in SPLITS}
+
     fitted = fit(
         part_x["train"], part_y["train"], part_x["valid"], part_y["valid"], categorical, params,
         multiclass=multiclass, classes=classes, on_iteration=_phase(progress, "fit"),
+        w_train=weights["train"], w_valid=weights["valid"],
     )
     proba = {s: raw_proba(fitted, part_x[s], multiclass=multiclass) for s in SPLITS}
 
@@ -262,13 +271,17 @@ def train_package(
             checks += _comparison_checks(test, champ, multiclass)
 
     if name == ModelName.FRAUD:
-        checks += _leakage_checks(fitted, part_x, part_y, categorical, params, importance, progress)
+        checks += _leakage_checks(fitted, part_x, part_y, categorical, params, importance, progress,
+                                  w_train=weights["train"])
 
     params_out = dict(fitted.params)
     params_out.update(
         split_fractions=list(params.split_fractions), maturation_days=params.maturation_days,
         include_probable_fraud=params.include_probable_fraud,
     )
+    if name == ModelName.FRAUD:
+        params_out["holdout_weight_cap"] = params.holdout_weight_cap
+        params_out["weighted_rows"] = (int(np.sum(weights["train"] != 1.0)) if weights["train"] is not None else 0)
     period = Period(**{"from": _ts(rows[AS_OF_COLUMN].min())}, to=_ts(rows[AS_OF_COLUMN].max()))
     head_metrics = {
         k: float(v) for k, v in
@@ -380,6 +393,8 @@ def _leakage_checks(
     params: TrainingParams,
     importance: list[FeatureImportance],
     progress: FitProgressCallback | None = None,
+    *,
+    w_train: np.ndarray | None = None,
 ) -> list[CheckResult]:
     """Повтор без подозрительного признака (models-and-features.md). Сравнение по сырому выходу на test."""
     out: list[CheckResult] = []
@@ -407,7 +422,7 @@ def _leakage_checks(
         cols = [c for c in fitted.features if c != f]
         refit = fit(part_x["train"][cols], part_y["train"], None, None, categorical, params,
                     multiclass=False, iterations=fitted.best_iteration + 1,
-                    on_iteration=_phase(progress, f"without:{f}"))
+                    on_iteration=_phase(progress, f"without:{f}"), w_train=w_train)
         m = binary_metrics(y_test, raw_proba(refit, x_test[cols], multiclass=False))
         if base.pr_auc is not None and m.pr_auc is not None:
             delta, what = base.pr_auc - m.pr_auc, f"PR-AUC {base.pr_auc:.4f} → {m.pr_auc:.4f}"

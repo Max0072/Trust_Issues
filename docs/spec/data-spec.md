@@ -402,7 +402,7 @@ Actions are ordered `ALLOW` < `WARN` < `CHALLENGE` < `COOLING_OFF` < `HOLD`.
 
 An upload and a dataset version have a `purpose`. It is set by the address: `POST /v1/training/datasets` — TRAINING, `POST /v1/serving/datasets` — SERVING; there is no request parameter. In the CLI: `ti datasets commit <dir> --purpose training|serving` (required). The purpose is written to `manifest.json` and is visible in the responses of `GET /v1/{training|serving}/datasets` (versions of that contour only), `GET /v1/{training|serving}/datasets/{upload_id}` (an upload of the other contour gives 404) and `GET /v1/status`. There are two purposes; there is no third ("both"):
 
-- **TRAINING** (`/v1/training/datasets`; a manifest without the field, schema ≤ 1.1, is read as TRAINING) — only training, threshold fitting (and recomputation on a settings PATCH), monitoring and automatic retraining. The "current dataset" for training is the union of TRAINING versions only (their labels and the deltas between them); the label store (`POST /v1/serving/labels`, operator verdicts) and the event store (`data/events/`: outcomes and payments from serving) are not part of it, and serving labels are not added to a new version at commit either. TRAINING data does not go into the decision engine's history. Retraining is a human decision on checked data: nothing goes from serving into training automatically. Moving serving data into training is done only by a person: `ti datasets export-serving <dir>` exports the current serving history (SERVING versions + labels from `POST /v1/serving/labels` and operator verdicts + outcomes and payments from `data/events/`) in the upload format (stored form, IBANs already hashed; maturation labels are not exported); a person checks the directory and commits it to the training contour: `ti datasets commit <dir> --purpose training`.
+- **TRAINING** (`/v1/training/datasets`; a manifest without the field, schema ≤ 1.1, is read as TRAINING) — only training, threshold fitting (and recomputation on a settings PATCH), monitoring and automatic retraining. The "current dataset" for training is the union of TRAINING versions only (their labels and the deltas between them); the label store (`POST /v1/serving/labels`, operator verdicts) and the event store (`data/events/`: outcomes and payments from serving) are not part of it, and serving labels are not added to a new version at commit either. TRAINING data does not go into the decision engine's history. Retraining is a human decision on checked data: nothing goes from serving into training automatically. Moving serving data into training is done only by a person: `ti datasets export-serving <dir>` (or `POST /v1/training/harvests`) exports the current serving history (SERVING versions + labels from `POST /v1/serving/labels` and operator verdicts + outcomes and payments from `data/events/` + the holdout mark from the decision log) in the upload format (stored form, IBANs already hashed), labelled by the feedback rules ("Feedback from serving" below); a person checks it and commits it to the training contour: `ti datasets commit <dir> --purpose training`.
 - **SERVING** (`/v1/serving/datasets`) — only the decision engine's history: online features, known payees and devices, the account graph (`GET /v1/serving/accounts/{account_id}/graph`), mule model scores for these accounts and mule alerts. It does not go into training, thresholds or monitoring.
 
 The contours do not see each other. The engine's history is the union of SERVING versions with the label and event stores (an assembled `merge:` version with purpose=SERVING; training on it, as on a SERVING version itself, is refused with 400). With no SERVING version the service is ready (if models are released), the history is empty, and decisions are made as for customers without history; `GET /v1/status` → `history: {empty, dataset_id, customers, accounts}`. After a SERVING commit through the API the engine is rebuilt before the status becomes COMMITTED; a commit outside the service (CLI) is picked up by the engine at the release reconciliation (at least every 15 s, on the next request) — no retraining or restart needed.
@@ -510,7 +510,7 @@ A `POST /v1/serving/labels` row:
 | case\_id | string | no | The case that links payments of one scheme |
 | event\_time | datetime | yes | Payment time or start of the account's activity |
 | known\_at | datetime | yes | When the bank learned: complaint, analyst or AML decision |
-| source | CUSTOMER\_COMPLAINT, ANALYST, AML, MATURATION | yes | Who set the label |
+| source | CUSTOMER\_COMPLAINT, ANALYST, AML, MATURATION, SERVING\_EXPORT | yes | Who set the label (SERVING\_EXPORT: the feedback rules of `ti datasets export-serving`, see below) |
 
 ```json
 {"subject_type": "PAYMENT", "subject_id": "pay_8812", "label": "FRAUD", "scam_type": "SAFE_ACCOUNT",
@@ -520,6 +520,35 @@ A `POST /v1/serving/labels` row:
 **Maturation.** A payment without a label stays UNKNOWN until the maturation window passes (default 30 days; the exact value is an open question). If there was no complaint in that time, the service sets HONEST with source MATURATION and `known_at` at the end of the window when the dataset is built. Payments with outcome `CANCELLED_BY_CUSTOMER` or `REJECTED` stay UNKNOWN.
 
 **Replacing a label.** A new row for the same subject replaces the previous one: the row with the latest `known_at` wins. Old rows are not deleted, so training as of a past date sees the label that was known then. Example: HONEST after maturation, then a complaint after 45 days and FRAUD.
+
+### Feedback from serving
+
+Serving data reaches training only through one deliberate step: `ti datasets export-serving <dir>` (or
+`POST /v1/training/harvests`, which puts the same files into a new TRAINING upload), a person's review, and
+a commit as TRAINING. The export copies the serving history (SERVING versions merged with the label and
+event stores) and adds what a training set needs:
+
+- **One label per payment**, as known at `as_of` (default now), by these rules (`ti.api.feedback`):
+  FRAUD or PROBABLE\_FRAUD from an operator, AML or a customer complaint is kept (an operator rejection as
+  fraud is `REJECTED` + FRAUD). HONEST only when the payment executed and `maturation_days` (default 30)
+  passed with no complaint (source MATURATION), or when an operator released it as genuine and it then
+  executed and matured (the verdict's source, `known_at` not before maturity). Everything else is
+  UNKNOWN with source SERVING\_EXPORT and `known_at = event_time`, so commit does not mature it into
+  HONEST later: immature, stopped with no outcome, released but not executed, `REJECTED` without a fraud
+  label, cancelled by the customer. A cancellation after a warning or pause is evidence of a scam the
+  warning stopped, not proof, and honest customers also cancel under friction: by default it is excluded;
+  the retraining policy's `cancelled_after_warning: PROBABLE_FRAUD` exports it as PROBABLE\_FRAUD, which
+  model 1 uses only with `include_probable_fraud`. A later confirmed fraud label replaces the exclusion.
+  Maturation rows of the serving history are not exported; account labels pass through.
+- **Holdout mark**: `payments.holdout` and `payments.holdout_share` (optional service columns, only written
+  by the export, not listed as missing in other uploads) from the decision log. Holdout payments were
+  let through regardless of the score; training weights them (see models-and-features.md).
+- **Decided payments without a row** (the bank reported no outcome) are added from the decision log if
+  their customer and account are in the history.
+- `harvest_report.json`: payments per rule, settings and `as_of`, for the reviewer; commit ignores it.
+
+Once committed, the harvested labels are labels of a TRAINING version: they count toward the retraining
+policy's `min_new_labels`, and the new model still needs checks, control cases and human approval.
 
 ## What each source provides
 

@@ -306,6 +306,11 @@ PAYMENTS = EntitySpec(
         _c("bank_fraud_score", F, required=False),
         _c("outcome", S, required=False, enum=E.PaymentOutcome),
         _c("transaction_id", S, required=False, description="Проводка, если платёж исполнен"),
+        _c("holdout", B, required=False,
+           description="Service column (export-serving): the payment was in the holdout — let through regardless "
+                       "of the score. Not a feature; training may weight these rows."),
+        _c("holdout_share", F, required=False,
+           description="Service column (export-serving): holdout_share of the decision config that decided it."),
         *_SUPPLIER_IDS,
         *_SERVICE,
     ),

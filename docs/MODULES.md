@@ -184,9 +184,10 @@ produced by [`datalab/`](../datalab/README.md); the mechanics are tested on the 
   - class `DatasetRejected(Exception)` with the field `report`
 - **Serving data and training.** Retraining is a human decision on reviewed data: nothing flows
   from serving to training automatically. The transfer path is `ti datasets export-serving <dir>`
-  (`ti.api.serving_export`) → review → `ti datasets commit <dir>`. Automatic training counts "new
-  labels" only in TRAINING versions committed after the release was trained
-  (`routes/monitoring.new_training_labels`).
+  or `POST /v1/training/harvests` (`ti.api.serving_export`: history + holdout mark; labels by the
+  feedback rules of `ti.api.feedback`) → review → `ti datasets commit <dir>`. Automatic training
+  counts "new labels" only in TRAINING versions committed after the release was trained
+  (`routes/monitoring.new_training_labels`); harvested labels count once committed.
 - **Reads:** upload files (upload form), `data/labels/*.parquet`.
 - **Writes:** `data/uploads/<up>/` (after a successful commit only `report.json`), `data/datasets/<ds>/`
   (stored form, `labels.parquet` via `write_labels`, `control_cases.json` without clear IBAN via
@@ -538,7 +539,8 @@ initialisation runs in the background (the `STARTUP` hook of the route module); 
   200/503. `/docs` and `/openapi.json` are disabled when keys are set.
 - `src/ti/api/entrypoint.py`: container start. Checks that `TI_DATA_DIR` is writable (if not, exit
   code 78); when started as root, `chown` and drop privileges to `TI_RUN_AS`.
-- `src/ti/api/serving_export.py`: `ti datasets export-serving`.
+- `src/ti/api/serving_export.py`: `ti datasets export-serving` and `POST /v1/training/harvests`.
+- `src/ti/api/feedback.py`: feedback rules (pure): served payment + outcome + labels → one training label.
 - **Environment variables** read by the assembly layer: `TI_BANK_URL`, `TI_BANK_KEY`,
   `TI_BANK_TIMEOUT_S` (bank base), `TI_READ_KEY`, `TI_DATABASE_URL`, `TI_DATA_DIR` (data root),
   `TI_IBAN_HASH_KEY` (HMAC key for IBANs; empty → the service does not start),

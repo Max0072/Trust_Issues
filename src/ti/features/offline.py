@@ -26,7 +26,7 @@ from ti.contracts import (
     read_feature_table,
     write_feature_table,
 )
-from ti.contracts import ACCOUNT_KEY_COLUMNS, ACCOUNT_SIGNAL_COLUMNS, PAYMENT_KEY_COLUMNS
+from ti.contracts import ACCOUNT_KEY_COLUMNS, ACCOUNT_SIGNAL_COLUMNS, PAYMENT_KEY_COLUMNS, PAYMENT_WEIGHT_COLUMNS
 from ti.features import sql as S
 from ti.features.engine import (
     Flags,
@@ -86,6 +86,21 @@ def _account_labels(con, cutoff: datetime) -> pd.DataFrame:
     return con.execute(S.account_labels_sql(), {"cutoff": cutoff}).df()
 
 
+def _with_holdout(df: pd.DataFrame, payments: pa.Table | None) -> pd.DataFrame:
+    """payments.holdout / holdout_share (written by ``ti datasets export-serving``) → service columns of the
+    payment table (PAYMENT_WEIGHT_COLUMNS, extra_columns). No column or no value set — the table is unchanged."""
+    if payments is None or "holdout" not in payments.column_names:
+        return df
+    if payments.column("holdout").null_count == payments.num_rows:
+        return df
+    cols = ["payment_id", *[c for c in PAYMENT_WEIGHT_COLUMNS if c in payments.column_names]]
+    h = payments.select(cols).to_pandas().drop_duplicates("payment_id", keep="last")
+    out = df.merge(h, on="payment_id", how="left")
+    out["holdout"] = out["holdout"].astype("boolean").fillna(False).astype(bool)
+    out["holdout_share"] = pd.to_numeric(out.get("holdout_share"), errors="coerce").astype("float64")
+    return out
+
+
 def _obj(s: pd.Series) -> pd.Series:
     return s.astype(object).where(s.notna(), None)
 
@@ -128,6 +143,7 @@ def compute_table(
                 df["label"] = _obj(df["label"])
                 df["scam_type"] = _obj(df["scam_type"])
                 df["label_known_at"] = _utc_series(df["label_known_at"])
+                df = _with_holdout(df, tables.get("payments"))
         elif subject == SubjectType.ACCOUNT:
             if as_of is not None:
                 qa = (
@@ -280,7 +296,8 @@ def build_feature_table(
         feature_columns=feature_names(subject),
         categorical_features=categorical_feature_names(subject),
         label_columns=label_cols,
-        extra_columns=[] if is_payment else list(ACCOUNT_SIGNAL_COLUMNS),
+        extra_columns=([c for c in PAYMENT_WEIGHT_COLUMNS if c in df.columns] if is_payment
+                       else list(ACCOUNT_SIGNAL_COLUMNS)),
         rows=len(df),
         as_of_from=df["as_of"].min().to_pydatetime() if len(df) else None,
         as_of_to=df["as_of"].max().to_pydatetime() if len(df) else None,

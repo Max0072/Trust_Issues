@@ -23,7 +23,7 @@ from ti.api.service import AuthConfig
 from .conftest import ADMIN_KEY, DATA, DATA_KEY, IBAN_KEY
 
 CONTOUR_GROUPS = {
-    "training": {"datasets", "runs", "models"},
+    "training": {"datasets", "runs", "models", "harvests"},
     "serving": {"datasets", "sources", "decisions", "payments", "labels", "watchlist", "mule-alerts",
                 "accounts", "subjects"},
 }

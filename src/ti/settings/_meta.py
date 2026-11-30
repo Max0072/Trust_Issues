@@ -228,10 +228,14 @@ RETRAIN_TEXTS: dict[str, dict[str, str]] = {
     "window_days": {"title": "Drift window", "description": (
         "Days (1–365) of recent decisions used for the drift checks. Longer is more stable; shorter reacts "
         "faster.")},
+    "cancelled_after_warning": {"title": "Cancelled after a warning", "description": (
+        "How the serving export labels a payment the customer cancelled after a warning or pause, with no "
+        "confirmed fraud: EXCLUDE (default) leaves it out of training; PROBABLE_FRAUD exports it as probable "
+        "fraud, which model 1 uses only with include_probable_fraud. A cancellation is evidence, not proof.")},
 }
 RETRAIN_UNITS = {
     "min_new_labels": "labels", "max_feature_psi": "psi", "max_score_psi": "psi",
     "min_drift_decisions": "decisions", "check_interval_minutes": "minutes", "window_days": "days",
 }
-RETRAIN_APPLIES = "At the next monitoring check."
+RETRAIN_APPLIES = "At the next monitoring check (cancelled_after_warning: at the next serving export)."
 RETRAIN_COMING = "Will appear with the retraining policy route (ti.monitoring)."

@@ -150,6 +150,30 @@ def _mule_time_target(df: pd.DataFrame, label: pd.Series, keep: pd.Series) -> tu
     return keep, notes
 
 
+def holdout_weights(rows: pd.DataFrame, params: TrainingParams) -> tuple[np.ndarray | None, list[str]]:
+    """Sample weights of model 1 from the holdout mark (payments.holdout, written by export-serving).
+
+    A holdout payment was let through regardless of the score, so its label is not shaped by the service's
+    own decisions: it gets weight min(1 / holdout_share, holdout_weight_cap); every other row 1. None —
+    no ``holdout`` column, no holdout row or weighting off (cap 0): training is unchanged.
+    """
+    if params.holdout_weight_cap <= 0 or "holdout" not in rows.columns:
+        return None, []
+    hold = rows["holdout"].astype("boolean").fillna(False).to_numpy(dtype=bool)
+    if not hold.any():
+        return None, []
+    share = pd.to_numeric(rows.get("holdout_share", pd.Series(np.nan, index=rows.index)), errors="coerce")
+    share = share.to_numpy(dtype=float)
+    ok = hold & np.isfinite(share) & (share > 0)
+    w = np.ones(len(rows), dtype=float)
+    w[ok] = np.minimum(1.0 / share[ok], params.holdout_weight_cap)
+    notes = [f"holdout rows weighted: {int(ok.sum())} rows, weight {w[ok].min():.1f}–{w[ok].max():.1f} "
+             f"(1 / holdout_share, cap {params.holdout_weight_cap:g}); metrics are unweighted"]
+    if (hold & ~ok).any():
+        notes.append(f"{int((hold & ~ok).sum())} holdout rows without holdout_share keep weight 1")
+    return w, notes
+
+
 def group_overlap(rows: pd.DataFrame, parts: dict[str, np.ndarray], group_col: str) -> int:
     """Число групп (значений ``group_col``), чьи строки попали больше чем в одну часть разбиения."""
     if group_col not in rows.columns:

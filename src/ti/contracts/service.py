@@ -54,6 +54,10 @@ class TrainingParams(_M):
     """Платежи моложе labels_cutoff - maturation_days исключаются как UNKNOWN."""
     include_probable_fraud: bool = False
     """PROBABLE_FRAUD как класс 1 модели 1."""
+    holdout_weight_cap: float = Field(20.0, ge=0)
+    """Model 1 only, and only when the payment table carries ``holdout`` (data harvested by
+    ``ti datasets export-serving``): a holdout row gets sample weight min(1 / holdout_share, cap), every
+    other row 1. 0 turns weighting off. Without the column training is unchanged."""
     oof_folds: int = 3
     """Число временных фолдов для out-of-fold mule_score."""
     dominant_feature_share: float = 0.5

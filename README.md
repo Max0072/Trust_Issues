@@ -20,8 +20,14 @@ reasons for every payment.
 - **Retraining with human approval.** A retraining policy can start training on new labelled
   training data or detected drift. New models stay candidates until checks and control cases pass
   and a person approves; a release (three models and thresholds) is promoted or rolled back whole.
-  Operator outcomes become labels and watchlist entries but do not feed training by themselves:
-  you export them (`ti datasets export-serving`) and commit them as training data deliberately.
+  Operator outcomes become labels and watchlist entries but do not feed training by themselves.
+- **A feedback loop that does not poison the model.** One deliberate step (`ti datasets export-serving`
+  or `POST /v1/training/harvests`) turns serving history into a training upload with explicit label
+  rules: fraud from operator verdicts and complaints, honest only after a maturity period (or an
+  operator release that executed and matured), and everything else (immature, stopped, rejected
+  without a fraud label, cancelled after a warning) kept out of training. Holdout payments, the
+  unbiased sample, are marked and weighted in training. A person reviews and commits it as
+  `TRAINING`; the new model still goes through checks, control cases and approval.
 - **Settings API with dry run.** Budgets, segments, questions, pause length and mode (`LIVE`/`SHADOW`)
   change via the API; `PATCH /v1/settings/decision-config?dry_run=true` previews the effect.
 - **Hash-chained audit log.** Decisions, settings, releases and watchlist changes; `GET /v1/audit/verify`.

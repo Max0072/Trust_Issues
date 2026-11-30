@@ -11,6 +11,7 @@ import getpass
 import json
 import logging
 import os
+from datetime import datetime
 from enum import StrEnum
 from pathlib import Path
 from typing import Callable, TypeVar
@@ -137,12 +138,22 @@ def datasets_list() -> None:
 
 @datasets_app.command("export-serving")
 @_errors
-def datasets_export_serving(out_dir: Path = typer.Argument(..., file_okay=False)) -> None:
-    """История работы (SERVING + метки и события работы) → каталог в форме загрузки. Из работы в
-    обучение автоматически ничего не идёт: проверьте каталог и зафиксируйте его `ti datasets commit <каталог> --purpose training`."""
+def datasets_export_serving(
+    out_dir: Path = typer.Argument(..., file_okay=False),
+    as_of: datetime | None = typer.Option(None, "--as-of", help="Moment the labels are taken at (default: now)."),
+    maturation_days: int | None = typer.Option(None, "--maturation-days", min=1,
+                                               help="Maturation period in days (default: 30, as in training)."),
+    cancelled_after_warning: str | None = typer.Option(
+        None, "--cancelled-after-warning",
+        help="EXCLUDE | PROBABLE_FRAUD (default: the retraining policy's cancelled_after_warning)."),
+) -> None:
+    """Serving history (SERVING + serving labels, outcomes, decisions) → upload directory labelled by the
+    feedback rules, with the holdout mark. Nothing reaches training automatically: review the directory
+    (harvest_report.json) and commit it: `ti datasets commit <dir> --purpose training`."""
     from ti.api.serving_export import export_serving
 
-    _print(export_serving(_settings(), out_dir))
+    _print(export_serving(_settings(), out_dir, as_of=as_of, maturation_days=maturation_days,
+                          cancelled_after_warning=cancelled_after_warning))
 
 
 @features_app.command("build")

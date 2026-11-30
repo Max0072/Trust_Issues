@@ -68,7 +68,8 @@
         "CUSTOMER_COMPLAINT",
         "ANALYST",
         "AML",
-        "MATURATION"
+        "MATURATION",
+        "SERVING_EXPORT"
       ],
       "title": "LabelSource",
       "type": "string"

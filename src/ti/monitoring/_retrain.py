@@ -11,6 +11,7 @@ import pandas as pd
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from ti.contracts import (
+    CancelledAfterWarning,
     DecisionConfig,
     DecisionRecord,
     LabelRow,
@@ -41,7 +42,8 @@ class RetrainPolicy(BaseModel):
     min_new_labels: int = Field(200, ge=1)
     """Новых меток контура обучения — не меньше → запуск. Новые — метки TRAINING-версий, загруженных
     после обучения выпуска (или прошлого автозапуска), которых не было в датасете его обучения.
-    Метки из работы (POST /v1/serving/labels, решения оператора) сюда не входят."""
+    Метки из работы (POST /v1/serving/labels, решения оператора) сюда не входят, пока человек не перенёс их
+    (``ti datasets export-serving`` → commit TRAINING): после этого они — метки TRAINING-версии и считаются."""
     max_feature_psi: float = Field(0.25, gt=0)
     """PSI хотя бы одного признака выше → запуск."""
     max_score_psi: float = Field(0.25, gt=0)
@@ -52,6 +54,10 @@ class RetrainPolicy(BaseModel):
     """Проверка не чаще (GET /v1/monitoring); POST /v1/monitoring/check — принудительно."""
     window_days: int = Field(7, ge=1, le=365)
     """Окно недавних решений для дрейфа."""
+    cancelled_after_warning: CancelledAfterWarning = CancelledAfterWarning.EXCLUDE
+    """Feedback rule of ``ti datasets export-serving``: a payment the customer cancelled after a warning or
+    pause, with no confirmed fraud label, is left out of training (EXCLUDE) or exported as PROBABLE_FRAUD.
+    Harvested labels count as new labels once a person commits the export as TRAINING."""
 
     @model_validator(mode="before")
     @classmethod

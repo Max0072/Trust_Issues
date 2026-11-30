@@ -61,6 +61,9 @@ OPTIONAL_FEATURE_FIELDS: dict[str, dict[str, str]] = {
 }
 """Необязательные поля (B2B-выгрузки часто без них): нет колонки → warning missing_optional_field,
 а не ошибка; пропуски в колонке → обычный null_share."""
+SERVICE_ONLY_FIELDS: dict[str, tuple[str, ...]] = {"payments": ("holdout", "holdout_share")}
+"""Columns written only by ``ti datasets export-serving``: a bank upload without them is the normal case, so
+they are not listed in missing_optional_fields."""
 ACTIVITY_ENTITIES: tuple[str, ...] = ("transactions", "payments", "sessions")
 """Потоки событий: по ним считаются начало периода и дни без данных."""
 NOT_MATURING_OUTCOMES = {PaymentOutcome.CANCELLED_BY_CUSTOMER.value, PaymentOutcome.REJECTED.value}
@@ -190,7 +193,7 @@ def check_entity(entity: str, table: pa.Table, *, now: datetime) -> EntityCheck:
                 continue
             if col.required:
                 errors.append(CheckIssue(check="schema", field=col.name, expected=f"обязательная колонка {_type_name(col.type)}"))
-            else:
+            elif col.name not in SERVICE_ONLY_FIELDS.get(entity, ()):
                 missing_optional.append(f"{entity}.{col.name}")
             continue
         c = coerce(table.column(col.name), col.type)

@@ -1130,6 +1130,22 @@
           "description": "Проводка, если платёж исполнен"
         },
         {
+          "name": "holdout",
+          "type": "bool",
+          "required": false,
+          "nullable": true,
+          "enum": null,
+          "description": "Service column (export-serving): the payment was in the holdout — let through regardless of the score. Not a feature; training may weight these rows."
+        },
+        {
+          "name": "holdout_share",
+          "type": "float",
+          "required": false,
+          "nullable": true,
+          "enum": null,
+          "description": "Service column (export-serving): holdout_share of the decision config that decided it."
+        },
+        {
           "name": "supplier_id_hash",
           "type": "string",
           "required": false,
@@ -1395,7 +1411,8 @@
             "CUSTOMER_COMPLAINT",
             "ANALYST",
             "AML",
-            "MATURATION"
+            "MATURATION",
+            "SERVING_EXPORT"
           ],
           "description": ""
         },

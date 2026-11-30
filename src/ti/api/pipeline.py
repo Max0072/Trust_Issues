@@ -1514,6 +1514,24 @@ def write_outcome_events(
     """Строка поручения с исходом и строка его сессии → хранилище событий (stored-форма, без
     открытого IBAN). Сессия нужна для ссылки payments.session_id в актуальном датасете; её
     known_at = requested_at, как у сессии запроса онлайн."""
+    session_row, payment_row = payment_event_rows(request, outcome, known_at=known_at, amount_eur=amount_eur,
+                                                  iban_hash_key=iban_hash_key)
+    for entity, row in (("sessions", session_row), ("payments", payment_row)):
+        schema = arrow_schema(entity, stored=True)
+        table = pa.Table.from_pylist([{f.name: row.get(f.name) for f in schema}], schema=schema)
+        datasets.append_events(events_dir, entity, _parquet_bytes(table), iban_hash_key=iban_hash_key,
+                               fmt="parquet", now=max(_now(), to_aware(known_at)))
+
+
+def payment_event_rows(
+    request: PaymentRequest,
+    outcome: PaymentOutcome | None,
+    *,
+    known_at: datetime,
+    amount_eur: float | None,
+    iban_hash_key: bytes,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """(строка сессии, строка поручения) запроса в stored-форме; ``outcome`` None — исход не сообщён."""
     req = redact_payment_request(request, iban_hash_key)
     t = to_aware(req.requested_at)
     if amount_eur is None:
@@ -1540,17 +1558,14 @@ def write_outcome_events(
         "payment_type": req.payment_type.value, "vop_result": req.vop_result.value,
         "vop_overridden": req.vop_overridden, "channel": req.channel.value, "device_id": req.device_id,
         "session_id": sess.session_id, "requested_at": t, "mode": req.mode.value if req.mode else None,
-        "bank_fraud_score": req.bank_fraud_score, "outcome": outcome.value, "transaction_id": None,
+        "bank_fraud_score": req.bank_fraud_score, "outcome": outcome.value if outcome is not None else None,
+        "transaction_id": None,
         # реквизиты поставщика — только хеши (как в журнале решений): офлайн-признаки supplier_* видят
         # того же поставщика, что онлайн
         "supplier_id_hash": req.supplier_id_hash, "supplier_name_hash": req.supplier_name_hash,
         "event_time": t, "known_at": max(to_aware(known_at), t),
     }
-    for entity, row in (("sessions", session_row), ("payments", payment_row)):
-        schema = arrow_schema(entity, stored=True)
-        table = pa.Table.from_pylist([{f.name: row.get(f.name) for f in schema}], schema=schema)
-        datasets.append_events(events_dir, entity, _parquet_bytes(table), iban_hash_key=iban_hash_key,
-                               fmt="parquet", now=max(_now(), to_aware(known_at)))
+    return session_row, payment_row
 
 
 # ---------------------------------------------------------------------------

@@ -13,12 +13,13 @@ from typing import Annotated, Any, Literal
 from fastapi import APIRouter, Query, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 from ti import datasets
 from ti.api import commits, pipeline
-from ti.api.deps import ENTITY, UPLOAD_ID, ApiError, DataSvc, ReadSvc, check_id
+from ti.api.deps import ENTITY, UPLOAD_ID, AdminSvc, ApiError, DataSvc, ReadSvc, check_id
 from ti.api.pipeline import dump
-from ti.contracts import DatasetPurpose, DatasetUploadStatus, LabelBatch, paths
+from ti.contracts import CancelledAfterWarning, DatasetPurpose, DatasetUploadStatus, LabelBatch, paths
 
 CONTOURS: dict[DatasetPurpose, str] = {
     DatasetPurpose.TRAINING: "/v1/training",
@@ -139,6 +140,38 @@ async def _put_file(upload_id: str, entity: str, request: Request, svc: Any, for
 
 for _p in CONTOURS:
     _contour_routes(_p)
+
+
+class FromServingBody(BaseModel):
+    """Body of POST /v1/training/harvests (every field optional)."""
+
+    model_config = ConfigDict(extra="forbid")
+    as_of: AwareDatetime | None = None
+    """Labels and outcomes known after this moment are not used (default: now)."""
+    maturation_days: int | None = Field(None, ge=1)
+    """Maturation period (default: 30, as in training)."""
+    cancelled_after_warning: CancelledAfterWarning | None = None
+    """Default: the retraining policy's ``cancelled_after_warning``."""
+
+
+@router.post("/v1/training/harvests", status_code=201, tags=["training-harvests"], name="training_harvest")
+def upload_from_serving(svc: AdminSvc, body: FromServingBody | None = None) -> dict[str, Any]:
+    """Serving history → a new TRAINING upload labelled by the feedback rules (the same step as
+    ``ti datasets export-serving``): one label per payment, holdout mark, ``harvest_report.json``. Nothing is
+    committed: review the upload (``GET /v1/training/datasets/{upload_id}``), then commit it with
+    ``POST /v1/training/datasets/{upload_id}/commit``. No serving history — 404."""
+    from ti.api.serving_export import export_to_upload
+
+    b = body or FromServingBody()
+    try:
+        upload_id, exp = export_to_upload(svc.settings, as_of=b.as_of, maturation_days=b.maturation_days,
+                                          cancelled_after_warning=b.cancelled_after_warning)
+    except FileNotFoundError as exc:
+        raise ApiError(404, "not_found", str(exc)) from exc
+    return {"upload_id": upload_id, "status": "OPEN", "purpose": DatasetPurpose.TRAINING.value,
+            "status_url": datasets_url(DatasetPurpose.TRAINING, upload_id),
+            "commit_url": datasets_url(DatasetPurpose.TRAINING, upload_id) + "/commit",
+            "export": dump(exp)}
 
 
 @router.post("/v1/serving/labels", status_code=201, tags=["serving-labels"])

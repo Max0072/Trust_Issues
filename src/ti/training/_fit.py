@@ -62,10 +62,12 @@ class _Iterations:
         return True
 
 
-def pool(x: pd.DataFrame, categorical: list[str], y: pd.Series | np.ndarray | None = None) -> Pool:
+def pool(x: pd.DataFrame, categorical: list[str], y: pd.Series | np.ndarray | None = None,
+         weight: np.ndarray | None = None) -> Pool:
     cats = set(categorical)
     idx = [i for i, c in enumerate(x.columns) if c in cats]
-    return Pool(x, label=None if y is None else np.asarray(y), cat_features=idx)
+    return Pool(x, label=None if y is None else np.asarray(y), cat_features=idx,
+                weight=None if weight is None else np.asarray(weight, dtype=float))
 
 
 def fit(
@@ -80,20 +82,23 @@ def fit(
     classes: list[str] | None = None,
     iterations: int | None = None,
     on_iteration: IterationCallback | None = None,
+    w_train: np.ndarray | None = None,
+    w_valid: np.ndarray | None = None,
 ) -> Fitted:
     """Обучить CatBoost. Есть valid — early stopping по valid и лучшая итерация.
-    ``on_iteration(i, n)`` — после каждой итерации (ход обучения)."""
+    ``on_iteration(i, n)`` — после каждой итерации (ход обучения). ``w_train`` / ``w_valid`` — веса строк
+    (None — все 1, как раньше)."""
     cb = catboost_params(params, multiclass=multiclass, classes=classes)
     if iterations is not None:
         cb["iterations"] = int(max(1, iterations))
     cats = [c for c in categorical if c in x_train.columns]
-    train_pool = pool(x_train, cats, y_train)
+    train_pool = pool(x_train, cats, y_train, w_train)
     use_eval = x_valid is not None and y_valid is not None and len(x_valid) > 0 and iterations is None
     fit_kwargs: dict[str, Any] = {}
     if use_eval:
         assert x_valid is not None and y_valid is not None
         fit_kwargs = {
-            "eval_set": pool(x_valid, cats, y_valid),
+            "eval_set": pool(x_valid, cats, y_valid, w_valid),
             "early_stopping_rounds": EARLY_STOPPING_ROUNDS,
             "use_best_model": True,
         }

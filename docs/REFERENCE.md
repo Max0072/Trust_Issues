@@ -126,13 +126,45 @@ Addressing an upload of one contour under the other contour's path returns 404.
 Labels (`POST /v1/serving/labels`, operator decisions) and payment outcomes go only into the engine's
 history and into quality monitoring. Training, thresholds and the "new labels" count of automatic
 retraining use only TRAINING versions.
-To move serving data into training:
+To move serving data into training (the feedback loop):
 
 ```bash
-ti datasets export-serving ./reviewed   # serving history with labels and outcomes → directory in the upload format
-# review the directory (delete or fix rows and labels)
+ti datasets export-serving ./reviewed   # serving history → upload directory labelled by the feedback rules
+# review the directory: harvest_report.json (payments per rule), labels.parquet, payments.holdout
 ti datasets commit ./reviewed --purpose training   # commit to the training contour
 ```
+
+Through the API: `POST /v1/training/harvests` (admin key; body optional:
+`{"as_of", "maturation_days", "cancelled_after_warning"}`) does the same export into a new TRAINING
+upload and returns its `upload_id`, the rule counts and `commit_url`; nothing is committed until a
+person calls `POST /v1/training/datasets/{upload_id}/commit`. No serving history → 404.
+
+The export writes exactly one label per payment, as known at `as_of` (default now; labels and
+outcomes reported later do not exist yet):
+
+| Rule | Label | When |
+| --- | --- | --- |
+| `fraud` | FRAUD / PROBABLE_FRAUD (as sent) | operator or AML verdict, or customer complaint; an operator who rejects as fraud sends `REJECTED` + FRAUD |
+| `released_matured` | HONEST (source of the verdict) | operator released the payment as genuine, it `EXECUTED` and the maturity period passed with no complaint |
+| `matured` | HONEST (MATURATION) | the payment executed (`EXECUTED`, or no outcome after `ALLOW`/`WARN` or without a decision) and the maturity period (default 30 days, `--maturation-days`) passed with no label |
+| `immature` | UNKNOWN | executed but the maturity period is not over: excluded, not honest |
+| `stopped_pending` | UNKNOWN | stopped (`CHALLENGE`/`COOLING_OFF`/`HOLD`) and no outcome yet |
+| `released_not_executed` | UNKNOWN | HONEST verdict, but the payment was not executed |
+| `rejected_unconfirmed` | UNKNOWN | `REJECTED` without a fraud label (the bank may reject for other reasons) |
+| `cancelled` | UNKNOWN | cancelled by the customer without any warning |
+| `cancelled_after_warning` | UNKNOWN, or PROBABLE_FRAUD | cancelled after `WARN`/`CHALLENGE`/`COOLING_OFF`/`HOLD` with no confirmed fraud. Evidence, not proof: excluded by default; the retraining policy's `cancelled_after_warning: PROBABLE_FRAUD` (or `--cancelled-after-warning`) exports PROBABLE_FRAUD, which model 1 uses only with `include_probable_fraud` |
+| `other_label` | as sent | ATO, DISPUTE, FALSE_CLAIM, FRAUD_OTHER or UNKNOWN from an operator (model 1 does not train on them) |
+
+UNKNOWN rows carry source `SERVING_EXPORT` and `known_at = requested_at`: they stop commit from
+maturing the payment into HONEST later, also when versions are merged. A later fraud label (an
+operator confirms a cancelled payment) replaces them. Account labels pass through. Decided payments
+with no row in the history (no outcome reported) are added from the decision log when their customer
+and account are known. Each payment also gets `payments.holdout` and `payments.holdout_share` from
+its decision: holdout payments were let through regardless of the score, so they are the sample the
+service's own decisions did not shape. Model 1 weights them `min(1 / holdout_share, 20)`
+(`TrainingParams.holdout_weight_cap`; 0 turns weighting off); without the column training is
+unchanged. Once committed, harvested labels are labels of a TRAINING version and count toward the
+retraining policy's `min_new_labels`.
 
 `ti bootstrap <dir>` does exactly this: two commits (TRAINING and SERVING), so right after it the
 service decides for the directory's customers using their history. Without SERVING versions the
@@ -197,7 +229,7 @@ curl -s -X POST $URL/v1/serving/payments/cc_maria/outcome -H "X-API-Key: $DK" \
 `CANCELLED` and `REJECTED` clear the pending state (and remove an `ALLOW`/`WARN` payment that has
 already entered the history). The outcome is appended to `data/events/` as a payment-order row and
 enters the decision engine's history (it reaches training only after a person moves it,
-`ti datasets export-serving`). Repeating the same outcome changes nothing (`"repeated": true`). A
+`ti datasets export-serving`, where it decides the payment's label: see the feedback rules above). Repeating the same outcome changes nothing (`"repeated": true`). A
 different outcome for the same payment returns 409. If there is no decision for the payment, 404.
 
 ## Service mode: SHADOW and LIVE
@@ -305,7 +337,8 @@ A core without models makes no decisions, but this does not stop the bank's paym
 ```
 ti datasets commit <dir> --purpose training|serving  # checks → dataset version of the contour (required), prints the id and report
 ti datasets list
-ti datasets export-serving <dir>            # serving history (+ labels and outcomes) → upload directory for review and a TRAINING commit
+ti datasets export-serving <dir> [--as-of T] [--maturation-days N] [--cancelled-after-warning EXCLUDE|PROBABLE_FRAUD]
+                                            # serving history → upload directory labelled by the feedback rules, for review and a TRAINING commit
 ti features build --dataset <id> --for payments|accounts
 ti train --dataset <id>                     # 3 → 1 → 2, report, draft thresholds, control cases
 ti models list | approve <version> [--force] [--reason ...] | promote <version> | rollback <name>
@@ -336,6 +369,7 @@ ti storage migrate                          # Postgres schema + move TI_DATA_DIR
 | `GET /v1/serving/sources/bank` | read | whether the "bank base" source is configured and the result of the last initialisation |
 | `PUT /v1/{training\|serving}/datasets/{upload_id}/files/{entity}` | data | an entity file (Parquet/CSV) or `control_cases` |
 | `POST /v1/{training\|serving}/datasets/{upload_id}/commit` | data | 202: checks → dataset version in the background, result at `GET /v1/{training\|serving}/datasets/{upload_id}`; `?wait=true` is synchronous: 200 and the report (422 with the report on refusal); a commit of this upload already running → 409 `commit_busy` |
+| `POST /v1/training/harvests` | admin | feedback loop: serving history → a new TRAINING upload labelled by the feedback rules, with the holdout mark and `harvest_report.json`; returns `upload_id`, rule counts, `commit_url`; nothing is committed; no serving history → 404 |
 | `GET /v1/{training\|serving}/datasets/{upload_id}` | read | upload state `UPLOADING` / `COMMITTING` / `COMMITTED` / `FAILED`; `files` per entity (`bytes`, `rows`); in COMMITTING, `progress` (`phase`, `entity`, `entities_done` of `entities_total`, `rows_done`); the result is `dataset_id` and `report`, or `error`. If the process died during the checks, the upload becomes `FAILED` with a reason after the next start; `purpose` of the upload |
 | `POST /v1/serving/labels` | data | labels in a batch (`{"labels": [...]}`) |
 | `POST /v1/serving/decisions` | data | decision on a payment (`decision` and `applied_action`) |
@@ -357,7 +391,7 @@ ti storage migrate                          # Postgres schema + move TI_DATA_DIR
 | `GET /v1/monitoring/timeseries` | read | decision log metrics over time |
 | `POST /v1/monitoring/check` | admin | run the drift and retraining check now |
 | `GET /v1/settings/retraining-policy` | read | retraining policy |
-| `PUT /v1/settings/retraining-policy` | admin | change the retraining policy |
+| `PUT /v1/settings/retraining-policy` | admin | change the retraining policy (also `cancelled_after_warning`: `EXCLUDE` or `PROBABLE_FRAUD`, the feedback rule for cancellations after a warning) |
 | `POST /v1/training/runs` | admin | start training in the background (one at a time) |
 | `POST /v1/training/models/{version}/approve` | admin | CANDIDATE → CHALLENGER; `{"force": true}` approves despite failures |
 | `POST /v1/training/models/{version}/promote` | admin | the whole release (the three models of run `version` + their config) → CHAMPION, reload; does not load → 409, registry unchanged |

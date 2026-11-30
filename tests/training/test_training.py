@@ -199,7 +199,7 @@ def test_training_params_fields() -> None:
     """Параметров пост-обработки оценок нет; лишний параметр — ошибка, а не тихий пропуск."""
     assert set(TrainingParams.model_fields) == {
         "iterations", "depth", "learning_rate", "seed", "split_fractions", "maturation_days",
-        "include_probable_fraud", "oof_folds", "dominant_feature_share",
+        "include_probable_fraud", "oof_folds", "dominant_feature_share", "holdout_weight_cap",
     }
     with pytest.raises(ValidationError):
         TrainingParams(unknown_param=1)

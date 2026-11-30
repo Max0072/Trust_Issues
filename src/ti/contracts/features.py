@@ -252,6 +252,13 @@ ACCOUNT_LABEL_COLUMNS: tuple[str, ...] = (
     "label_known_at",  # datetime | null
 )
 
+PAYMENT_WEIGHT_COLUMNS: tuple[str, ...] = (
+    "holdout",  # bool | null — payments.holdout (export-serving): let through regardless of the score
+    "holdout_share",  # float | null — holdout_share that applied to that decision
+)
+"""Service columns of the payment table (in extra_columns) when the dataset carries payments.holdout: not
+features; training turns them into sample weights (TrainingParams.holdout_weight_cap)."""
+
 ACCOUNT_SIGNAL_COLUMNS: tuple[str, ...] = (
     "reported_fraud_count",  # float: кейсов FRAUD на платежи на этот счёт, известных на as_of (known_at <= as_of)
 )
