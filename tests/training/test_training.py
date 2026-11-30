@@ -104,7 +104,7 @@ def test_train_scam_type_on_fixture(tmp_path: Path) -> None:
     assert sum(s.rows for s in report.splits.values()) == 5  # зрелые FRAUD со scam_type
     absent = [c for c in m.classes if c not in report.splits["train"].class_counts]
     assert absent
-    assert any("softmax" in n for n in report.notes)
+    assert any("вероятность 0" in n for n in report.notes)
     assert sorted(f.name for f in pkg.iterdir()) == sorted([MANIFEST_FILE, MODEL_FILE, REPORT_FILE])
 
 
