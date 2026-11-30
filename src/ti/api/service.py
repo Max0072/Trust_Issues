@@ -45,6 +45,12 @@ READ_KEY_ENV = "TI_READ_KEY"
 DATA_KEY_ENV = "TI_DATA_KEY"
 ADMIN_KEY_ENV = "TI_ADMIN_KEY"
 ALLOW_NO_AUTH_ENV = "TI_ALLOW_NO_AUTH"
+API_DOCS_ENV = "TI_API_DOCS"
+
+
+def api_docs_enabled() -> bool:
+    """Интерактивная документация API (/docs, /redoc, /openapi.json): по умолчанию есть; ``TI_API_DOCS=0`` — нет."""
+    return os.environ.get(API_DOCS_ENV, "1").strip().lower() not in ("0", "false", "no", "off")
 
 Scope = Literal["read", "data", "admin"]
 SCOPE_RANK: dict[str, int] = {"read": 0, "data": 1, "admin": 2}
@@ -306,6 +312,8 @@ class Service:
         self.reload("startup")
         log.info("режим сервиса: %s; решения %s", self.mode.mode.value,
                  "принимаются" if self._engine is not None else f"не принимаются ({self._not_ready})")
+        if (notice := pipeline.mode_notice(self.mode)) is not None:
+            log.warning("%s", notice)
         self._record_readiness()
 
     def stop(self) -> None:

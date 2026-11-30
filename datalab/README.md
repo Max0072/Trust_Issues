@@ -26,16 +26,17 @@ cd datalab && uv run python -m datalab.evalrun --train /tmp/ti-world \
     --eval-from 2026-11-13T00:00:00+00:00
 ```
 
-Step 3 is self-contained: it bootstraps its own service in `--work` (default:
-`datalab/data/runs/evalrun-<out>`), copies only the release into a fresh data directory per test
+Step 3 is self-contained: it bootstraps its own service in `--work` (default: a new temporary
+directory `$TMPDIR/ti-evalrun-<out>-*`, printed at start and recorded as `work_dir` in the report), copies only the release into a fresh data directory per test
 set, replays every payment of the test set in time order and writes `report.json` and `report.md`
 to `--out`. If approval fails on the training set, the bench approves with `--force` and marks the
 report as a forced release. The run above took 106 s: 1,798 payments replayed, 0 errors, decision
 latency p50 14 ms / p99 23 ms.
 
-Two practical limits. Replaying a whole test set is slow: on the 500-customer set (26,206 payments)
-throughput fell from about 13 to about 2 requests per second after 10,000 requests while measured
-decision latency stayed at about 15 ms, so use `--eval-from` or a smaller set. And honest labels are
+Replaying a whole test set takes a few minutes: on the 500-customer set (26,206 payments) the
+service holds about 40 requests per second from start to end (it used to fall from about 13 to
+about 2 after 10,000 requests, when every request re-read the whole decision log). One practical
+limit remains: honest labels are
 assigned only after a maturity period, so a window at the very end of the data contains only fraud
 labels: in the run above the fraud-model metrics are empty, while the decision-layer, scam-type and
 mule sections are filled.

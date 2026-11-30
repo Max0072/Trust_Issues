@@ -196,5 +196,11 @@
     "text_ru": "Тревожный ответ клиента на вопросы",
     "value_feature": null,
     "fallback_ru": "Тревожный ответ клиента на вопросы"
+  },
+  "UNUSUAL_COMBINATION": {
+    "code": "UNUSUAL_COMBINATION",
+    "text_ru": "Сочетание деталей этого платежа необычно для клиента",
+    "value_feature": null,
+    "fallback_ru": "Сочетание деталей этого платежа необычно для клиента"
   }
 }

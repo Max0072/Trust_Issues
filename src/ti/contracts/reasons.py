@@ -51,6 +51,9 @@ class ReasonCode(StrEnum):
     # --- правила слоя решений (не из модели; weight = 1.0) ---
     PAYEE_ON_WATCHLIST = "PAYEE_ON_WATCHLIST"
     CUSTOMER_ANSWER = "CUSTOMER_ANSWER"
+    UNUSUAL_COMBINATION = "UNUSUAL_COMBINATION"
+    """Общая причина: решение выше ALLOW, но ни одно условие конкретной причины не выполнено (риск
+    сложился из многих малых вкладов). Только тогда; weight = 0.0 — ни один признак не выделяется."""
 
 
 class ReasonTemplate(BaseModel):
@@ -112,6 +115,7 @@ REASON_CATALOG: dict[ReasonCode, ReasonTemplate] = {
         _t(R.ACCOUNT_TAKEOVER, "Недавно сменились контакты или устройство"),
         _t(R.PAYEE_ON_WATCHLIST, "Получатель в списке подтверждённых дропов"),
         _t(R.CUSTOMER_ANSWER, "Тревожный ответ клиента на вопросы"),
+        _t(R.UNUSUAL_COMBINATION, "Сочетание деталей этого платежа необычно для клиента"),
     )
 }
 

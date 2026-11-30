@@ -1033,7 +1033,7 @@ class DecisionMemory:
     после рестарта процесса. В памяти — последние ``limit`` записей.
     """
 
-    def __init__(self, journal: DecisionLogStore | None, *, limit: int = 10_000) -> None:
+    def __init__(self, journal: DecisionLogStore | None, *, limit: int = 1_000) -> None:
         self.journal = journal
         self.limit = limit
         self.lock = threading.RLock()
@@ -1080,7 +1080,9 @@ class DecisionEngine:
     Всегда с моделями выпуска: режима «решения без моделей» нет. Не собрался — :class:`NotReady`
     (сервис отвечает 503 на решения, остальное работает)."""
 
-    RECENT_LIMIT = 10_000
+    RECENT_LIMIT = 1_000
+    """Решений в памяти процесса (~26 КБ каждое: признаки и запрос). Старше — из журнала решений: поиск
+    там по индексу (файлы: смещение строки; Postgres: индекс по decision_id / payment_id), не сканом."""
     MULE_RETRY_SECONDS = 600
     """Пересчёт оценок модели 3 не удался — повторная попытка для той же полуночи не раньше чем через столько."""
 
@@ -1295,14 +1297,18 @@ class DecisionEngine:
     def decide_record(self, request: PaymentRequest) -> DecisionRecord:
         """Решение по запросу. Идемпотентно по payment_id: повтор (в том числе после перезагрузки
         движка или рестарта процесса) возвращает прежнюю запись и не пишет в журнал второй раз.
-        В журнал и в память запрос идёт без открытого IBAN (redact_decision_record)."""
+        В журнал и в память запрос идёт без открытого IBAN (redact_decision_record).
+
+        ``latency_ms`` ответа — всё время запроса в движке: ожидание очереди решений, проверка повтора,
+        признаки, модели, слой решений, запись в журнал и аудит, обновление истории. В журнале — то же
+        время на момент записи (без самой записи и обновления истории)."""
+        t0 = time.perf_counter()
         self._maybe_refresh_mule()
         with self.memory.lock, self._lock:
             prev = self.memory.by_payment(request.payment_id)
             if prev is not None:
                 log.info("повтор платежа %s: прежнее решение %s", request.payment_id, prev.decision_id)
                 return prev
-            t0 = time.perf_counter()
             snap = self.store.snapshot(request)
             snap = self._with_watchlist(snap, request)
             fraud = scam = None
@@ -1314,19 +1320,21 @@ class DecisionEngine:
                     log.exception("модель не ответила на платёж %s", request.payment_id)
                     raise NotReady(NotReady.MODEL_FAILED, f"{type(exc).__name__}: {exc}") from exc
             record = decision.decide(request, snap, fraud, scam, self.config)
-            record.decision.latency_ms = int((time.perf_counter() - t0) * 1000)
             final = record.decision.mode
             if self.service_mode is not None and self.service_mode() == DecisionMode.SHADOW:
                 final = DecisionMode.SHADOW  # SHADOW, если он в режиме сервиса, конфигурации или запросе
             record.decision = with_mode(record.decision, final)
             record = redact_decision_record(record, self.iban_hash_key)
+            record.decision.latency_ms = int((time.perf_counter() - t0) * 1000)
             if self.journal is not None:
                 self.journal.append([record])
             # история клиента и получателя следует тому, что банк применил: в SHADOW (applied_action =
             # ALLOW) платёж исполняется сразу и входит в историю как ALLOW; в журнале — оба поля
             self.store.record_decision(request, applied_decision(record.decision))
-            self.memory.remember(record)
-            return record
+            out = record.model_copy(update={"decision": record.decision.model_copy(
+                update={"latency_ms": int((time.perf_counter() - t0) * 1000)})})
+            self.memory.remember(out)  # повтор платежа отвечает тем же, что и первый ответ
+            return out
 
     def _with_watchlist(self, snap: OnlineSnapshot, request: PaymentRequest) -> OnlineSnapshot:
         if self.watchlist is None:
@@ -1593,6 +1601,17 @@ def _initial_mode(s: Settings, ready: bool) -> ServiceModeState:
                             reason="новая установка")
 
 
+SHADOW_MODE_NOTICE = ("Режим SHADOW: решения считаются и пишутся в журнал, но applied_action всегда ALLOW — "
+                      "сервис ничего не останавливает. Включить применение решений: PUT /v1/settings/mode "
+                      "{\"mode\": \"LIVE\"} (ключ администратора).")
+
+
+def mode_notice(mode: DecisionMode | ServiceModeState) -> str | None:
+    """Предупреждение для людей, когда режим SHADOW (None — LIVE)."""
+    m = mode.mode if isinstance(mode, ServiceModeState) else DecisionMode(mode)
+    return SHADOW_MODE_NOTICE if m == DecisionMode.SHADOW else None
+
+
 def current_service_mode(s: Settings, *, persist: bool = False, ready: bool = True) -> ServiceModeState:
     """Режим из хранилища состояния; нет — начальный (:func:`_initial_mode`; ``ready`` — загружены ли
     модели выпуска), с ``persist`` он записывается."""
@@ -1726,6 +1745,15 @@ class BootstrapResult(BaseModel):
     release: ActiveRelease | None = None
     stopped: str | None = None
     """Почему цепочка остановилась до promote (None — дошла до конца)."""
+    service_mode: DecisionMode | None = None
+    """Режим сервиса после bootstrap (новая установка — SHADOW: решения не применяются)."""
+    reused: list[str] = Field(default_factory=list)
+    """Версии, которые уже были загружены с тем же содержимым (повторный bootstrap того же каталога):
+    вторая копия истории не создаётся."""
+    already_bootstrapped: bool = False
+    """Каталог уже загружен и действующий выпуск обучен на нём: ничего не делалось."""
+    notes: list[str] = Field(default_factory=list)
+    """Пояснения для человека (печатает `ti bootstrap`)."""
     timings_s: dict[str, float] = Field(default_factory=dict)
 
 
@@ -1751,6 +1779,7 @@ def run_bootstrap(
     res = BootstrapResult()
     t = res.timings_s
     t_all = time.perf_counter()
+    before = {m.dataset_id for m in datasets.base_datasets(paths.datasets_root(s.data_root))}
     with _timed(t, "commit"):
         report = run_commit(src_dir, s, source=f"bootstrap:{Path(src_dir).name}", purpose=DatasetPurpose.TRAINING)
     res.dataset_id = report.dataset_id
@@ -1760,6 +1789,25 @@ def run_bootstrap(
         with _timed(t, "commit_serving"):
             sv = run_commit(src_dir, s, source=f"bootstrap:{Path(src_dir).name}", purpose=DatasetPurpose.SERVING)
         res.serving_dataset_id = sv.dataset_id
+    new_ids = [d for d in (res.dataset_id, res.serving_dataset_id) if d is not None]
+    res.reused = [d for d in new_ids if d in before]
+    others = sorted(before - set(new_ids))
+    if res.reused:
+        res.notes.append(f"Каталог уже загружен: {', '.join(res.reused)} — то же содержимое, новые версии не "
+                         "созданы (вторая копия истории не нужна).")
+    if others and len(res.reused) < len(new_ids):
+        res.notes.append(f"В TI_DATA_DIR уже были другие версии ({', '.join(others)}): новые объединяются с ними "
+                         "(обучение — на новой TRAINING-версии, история движка — на всех SERVING). Для отдельной "
+                         "установки используйте новый TI_DATA_DIR.")
+    if len(res.reused) == len(new_ids) and _release_trained_on(s, res.dataset_id):
+        res.already_bootstrapped = True
+        res.promoted = True
+        res.release = registry.active_release(_reg(s))
+        res.service_mode = current_service_mode(s).mode
+        res.notes.append("Действующий выпуск уже обучен на этих данных: bootstrap ничего не делал. "
+                         "Переобучить — POST /v1/training/runs или `ti train --dataset <id>`.")
+        t["total"] = round(time.perf_counter() - t_all, 3)
+        return res
 
     with _timed(t, "train"):
         run = run_training(report.dataset_id, s, params=params)
@@ -1789,6 +1837,7 @@ def run_bootstrap(
             run_promote(run.models[n], s, actor=actor)
     res.promoted = True
     res.release = registry.active_release(_reg(s))
+    res.service_mode = current_service_mode(s).mode
     t["total"] = round(time.perf_counter() - t_all, 3)
     return res
 
@@ -1816,6 +1865,23 @@ _COLLECT = {"account_id": "accounts", "debtor_account_id": "accounts", "payment_
             "session_id": "sessions", "payee_id": "payees", "transaction_id": "transactions"}
 _ERASE_LOCK = threading.RLock()
 """Удаление субъекта и запись данных (commit, метки) в одном процессе не идут одновременно."""
+
+
+def _release_trained_on(s: Settings, dataset_id: str | None) -> bool:
+    """Действующий выпуск есть и все три модели обучены на ``dataset_id``."""
+    rel = registry.active_release(_reg(s))
+    if rel.models is None or dataset_id is None:
+        return False
+    for v in rel.models.as_dict().values():
+        entry = next((e for e in _reg(s).load().entries if e.version == v), None)
+        if entry is None or entry.training_run_id is None:
+            return False
+        try:
+            if read_training_run(entry.training_run_id, s).dataset_id != dataset_id:
+                return False
+        except Exception:  # noqa: BLE001 - запуска нет или не читается: считаем, что не на этих данных
+            return False
+    return True
 
 
 def _files_under(root: Path, suffixes: tuple[str, ...]) -> list[Path]:
@@ -2120,8 +2186,8 @@ def _eraser_decisions(s: Settings) -> "audit_pkg.Eraser":
                     res.files += 1
                     if not ctx.dry_run:
                         _atomic_text(f, "".join(x + "\n" for x in out if x.strip()))
-            if not ctx.dry_run and res.files and hasattr(st, "_by_payment"):
-                st._by_payment = None  # индекс payment_id → decision_id строится заново
+            if not ctx.dry_run and res.files and hasattr(st, "reset_index"):
+                st.reset_index()  # индекс журнала строится заново
         return res
 
     return audit_pkg.Eraser(owner="decisions", erase=erase, discover=discover)

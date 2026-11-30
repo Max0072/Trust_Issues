@@ -290,8 +290,20 @@ def test_healthz_without_key_is_minimal(client: TestClient) -> None:
     assert client.get("/healthz", headers={"X-API-Key": "wrong"}).json() == h
     full = client.get("/healthz", headers=DATA).json()
     assert full["models"] and full["dataset_id"] and full["reason_detail"] is None
-    for path in ("/docs", "/openapi.json", "/redoc"):
-        assert client.get(path).status_code == 404
+
+
+def test_docs_on_with_keys_unless_switched_off(fx: Settings, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Документация API не отдаёт данных (вызовы из неё требуют ключа): с ключами она есть; TI_API_DOCS=0 — нет."""
+    monkeypatch.delenv("TI_API_DOCS", raising=False)
+    with _app(fx) as c:
+        for path in ("/docs", "/openapi.json", "/redoc"):
+            assert c.get(path).status_code == 200
+        assert c.get("/v1/serving/decisions").status_code in (401, 403, 405)
+        assert c.post("/v1/serving/decisions", json={}).status_code in (401, 403)
+    monkeypatch.setenv("TI_API_DOCS", "0")
+    with _app(fx) as c:
+        for path in ("/docs", "/openapi.json", "/redoc"):
+            assert c.get(path).status_code == 404
 
 
 def test_docs_available_without_auth(tmp_path: Path) -> None:
@@ -380,3 +392,22 @@ def test_entrypoint_as_root_chowns_and_drops(tmp_path: Path, monkeypatch: pytest
     assert chowned == {"data", "sub", "f"} and all(c[2:] == (10001, 10001) for c in calls if c[0] == "chown")
     order = [c[0] for c in calls if c[0] != "chown"]
     assert order == ["setgroups", "setgid", "setuid"]
+
+
+def test_latency_includes_journal_write(client: TestClient, fx: Settings, monkeypatch: pytest.MonkeyPatch) -> None:
+    """latency_ms считался от снимка признаков до слоя решений: проверка повтора по журналу, запись в
+    журнал и аудит и обновление истории в него не входили (там и пряталось время, растущее с журналом)."""
+    import time as _time
+
+    engine = client.app.state.service.engine
+    journal = engine.journal
+    slow_append = journal.append
+
+    def append(records):  # type: ignore[no-untyped-def]
+        _time.sleep(0.12)
+        return slow_append(records)
+
+    monkeypatch.setattr(journal, "append", append)
+    req = control_requests()["maria_safe_account"]
+    body = client.post("/v1/serving/decisions", json=req, headers=DATA).json()
+    assert body["latency_ms"] >= 120

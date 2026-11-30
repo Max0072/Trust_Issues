@@ -18,6 +18,7 @@ from ti.contracts import (
     AccountPolicy,
     AccountThreshold,
     Decision,
+    DecisionResponse,
     LabelRow,
     paths,
 )
@@ -69,7 +70,7 @@ def test_challenge_response_has_questions_and_deadline(c: TestClient) -> None:
     assert qs and all(q["text"] and q["options"] for q in qs)
     assert "alarming" not in str(qs) and "!" not in str(qs)
     assert all(r["code"] and r["text"] for r in d["reasons"])
-    Decision.model_validate(d)
+    DecisionResponse.model_validate(d)  # ответ — Decision + applied_action_note
 
     # ответ без тревоги — решение прежнее; тревожный — HOLD, вопросы и срок больше не действуют.
     # Сценарий вопросов выбирает тип схемы (модель образца), поэтому ответы берутся из настроек этого

@@ -47,6 +47,8 @@
 from __future__ import annotations
 
 import json
+import logging
+import tempfile
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -72,6 +74,13 @@ from datalab.evalrun._scoring import PackageScorer, score_account_table
 from datalab.evalrun._service import ServiceError, Ti, copy_release, replay, serve
 
 DATALAB_ROOT = Path(__file__).resolve().parents[3]
+log = logging.getLogger("datalab.evalrun")
+
+
+def default_work_dir(out: Path) -> Path:
+    """Рабочая папка по умолчанию: новая временная (``$TMPDIR/ti-evalrun-<имя out>-*``). Прогоны — это
+    полные TI_DATA_DIR сервиса (сотни МБ); в репозитории им не место."""
+    return Path(tempfile.mkdtemp(prefix=f"ti-evalrun-{Path(out).name}-"))
 NO_DATA = "нет данных"
 ALERT_BUDGETS = (0.001, 0.01)
 
@@ -444,12 +453,14 @@ def run_eval(
 ) -> dict[str, Any]:
     """Обучить сервис на ``train`` и оценить на каждом ``tests[name]``; отчёт в ``out``.
 
-    ``work_dir`` — где лежат TI_DATA_DIR прогонов (по умолчанию ``datalab/data/runs/evalrun-<имя out>``);
+    ``work_dir`` — где лежат TI_DATA_DIR прогонов (по умолчанию — новая временная папка
+    ``$TMPDIR/ti-evalrun-*``, не внутри репозитория; путь — в ``report["work_dir"]``);
     ``eval_from`` — оценивать только платежи с ``requested_at >= eval_from`` (окно оценки).
     """
     train, out = Path(train).resolve(), Path(out).resolve()
-    work = Path(work_dir).resolve() if work_dir else DATALAB_ROOT / "data" / "runs" / f"evalrun-{out.name}"
+    work = Path(work_dir).resolve() if work_dir else default_work_dir(out)
     work.mkdir(parents=True, exist_ok=True)
+    log.info("evalrun: рабочие TI_DATA_DIR в %s", work)
     out.mkdir(parents=True, exist_ok=True)
     t0 = time.perf_counter()
     train_ti = Ti(work / "train")
@@ -465,6 +476,7 @@ def run_eval(
         "created_at": datetime.now(timezone.utc).isoformat(),
         "method": (__doc__ or "").strip(),
         "eval_from": eval_from.isoformat() if eval_from else None,
+        "work_dir": str(work),
         "train": release,
         "tests": {},
     }

@@ -12,7 +12,7 @@ from typing import Any
 from fastapi import APIRouter, Request
 
 from ti import datasets, registry
-from ti.api import commits, progress
+from ti.api import commits, pipeline, progress
 from ti.api.deps import ReadSvc
 from ti.api.pipeline import dump
 from ti.contracts import DatasetPurpose, ModelName, TrainingRun, TrainingRunStatus, paths
@@ -87,7 +87,8 @@ def status(request: Request, svc: ReadSvc) -> dict[str, Any]:
                          "progress": c.progress} for c in commits.running_commits(s)],
             "training": [_run_view(r, with_progress=True) for r in active],
         },
-        "service_mode": {"mode": mode.mode.value, "changed_at": mode.changed_at, "changed_by": mode.changed_by},
+        "service_mode": {"mode": mode.mode.value, "changed_at": mode.changed_at, "changed_by": mode.changed_by,
+                         "notice": pipeline.mode_notice(mode)},
         "models": {
             "ready": bool(engine.get("ready")),
             "reason": None if engine.get("ready") else engine.get("reason"),

@@ -10,7 +10,7 @@ from pydantic import AwareDatetime, BaseModel, Field
 from ti.api.deps import DataSvc
 from ti.api.pipeline import dump
 from ti.api.routes.monitoring import schedule_check
-from ti.contracts import ChallengeAnswer, Decision, PaymentRequest
+from ti.contracts import ChallengeAnswer, DecisionResponse, PaymentRequest
 
 router = APIRouter(tags=["serving-decisions"])
 
@@ -26,20 +26,20 @@ class OutcomeRequest(BaseModel):
     occurred_at: AwareDatetime
 
 
-@router.post("/v1/serving/decisions", response_model=Decision)
-def decide(req: PaymentRequest, svc: DataSvc) -> Decision:
+@router.post("/v1/serving/decisions", response_model=DecisionResponse)
+def decide(req: PaymentRequest, svc: DataSvc) -> DecisionResponse:
     """``decision`` — что решил сервис; ``applied_action`` — что применить банку (SHADOW → ALLOW).
     Модели не загружены или модель упала → 503 ``not_ready`` с причиной, в журнал ничего не пишется.
     После решения — проверка политики переобучения, если пора (в фоне, ответ её не ждёт)."""
     out = svc.engine.decide(req)
     schedule_check(svc)
-    return out
+    return DecisionResponse.of(out)
 
 
-@router.post("/v1/serving/decisions/{decision_id}/answers", response_model=Decision)
-def answers(decision_id: str, body: AnswersRequest, svc: DataSvc) -> Decision:
+@router.post("/v1/serving/decisions/{decision_id}/answers", response_model=DecisionResponse)
+def answers(decision_id: str, body: AnswersRequest, svc: DataSvc) -> DecisionResponse:
     """Модели не загружены → 503 ``not_ready`` (ответы применяет движок выпуска)."""
-    return svc.engine.answer(decision_id, body.answers)
+    return DecisionResponse.of(svc.engine.answer(decision_id, body.answers))
 
 
 @router.post("/v1/serving/payments/{payment_id}/outcome")

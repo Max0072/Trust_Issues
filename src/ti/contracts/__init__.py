@@ -86,6 +86,8 @@ from ti.contracts.decision_api import (
     Action,
     ChallengeAnswer,
     Decision,
+    DecisionResponse,
+    SHADOW_NOTE,
     FeatureValue,
     FeatureVector,
     LoggedPaymentRequest,

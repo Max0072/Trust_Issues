@@ -1,10 +1,10 @@
 {
   "artifacts": {
-    "dataset": "1.4",
+    "dataset": "1.5",
     "feature_table": "1.0",
     "model_package": "2.1",
     "decision_config": "1.2",
-    "decision_log": "1.5",
+    "decision_log": "1.6",
     "labels": "1.0"
   },
   "feature_set_version": "fs-1.3"

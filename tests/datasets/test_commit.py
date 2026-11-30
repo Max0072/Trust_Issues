@@ -147,7 +147,8 @@ def test_versions_immutable_and_listed(roots: dict[str, Path]) -> None:
     assert datasets.latest_dataset(roots["datasets"]) is None
     r1 = _commit(UPLOAD, roots)
     before = {f.name: f.read_bytes() for f in (roots["datasets"] / r1.dataset_id).iterdir()}
-    r2 = _commit(UPLOAD, roots)
+    assert _commit(UPLOAD, roots).dataset_id == r1.dataset_id  # то же содержимое — та же версия
+    r2 = _commit(UPLOAD, roots, maturation_days=7)  # другие параметры commit — другое содержимое версии
     assert (r1.dataset_id, r2.dataset_id) == ("ds_0001", "ds_0002")
     after = {f.name: f.read_bytes() for f in (roots["datasets"] / r1.dataset_id).iterdir()}
     assert before == after

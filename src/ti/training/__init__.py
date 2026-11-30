@@ -113,7 +113,8 @@ def train_scam_type(
 ) -> ModelPackageManifest:
     """Модель 2 (scam_type, MULTICLASS): только строки с label=FRAUD и заданным scam_type;
     классы = все значения ScamType (classes манифеста в порядке ScamType). Класса нет
-    в train → у него малая (не нулевая) softmax-вероятность, в отчёте notes."""
+    в train → CatBoost даёт ему вероятность 0 (top_class его не бывает), в отчёте notes; ожидаемое
+    сообщение CatBoost об этом в stderr не печатается."""
     return _train_package(
         payment_table_dir, package_dir, name=ModelName.SCAM_TYPE, version=version,
         training_run_id=training_run_id, params=params, champion_package_dir=champion_package_dir, progress=progress,

@@ -20,7 +20,8 @@ class ContractMismatch(Exception):
 # 1.3: допустимо пусто: transactions.counterparty_iban(_hash)/counterparty_name/payment_type, accounts.iban(_hash);
 #      AccountType.CARD (выписки без реквизитов контрагента и карточные счета без IBAN, песочница BoC)
 # 1.4: допустимо пусто: transactions.balance_after (остаток не выводится корректно, песочница BoC)
-DATASET_SCHEMA_VERSION = "1.4"
+# 1.5: DatasetManifest.content_sha256 (повторный commit того же содержимого — та же версия)
+DATASET_SCHEMA_VERSION = "1.5"
 FEATURE_TABLE_SCHEMA_VERSION = "1.0"
 # 1.1: ControlCaseResult.threshold; 2.0: оценка — сырая вероятность CatBoost (в пакете нет отдельного
 #      файла пост-обработки и поля её метода в manifest), report.reliability_curve/reliability_error;
@@ -31,7 +32,8 @@ DECISION_CONFIG_SCHEMA_VERSION = "1.2"  # 1.1: ThresholdFitReport.warnings, Thre
 #      Budgets.expected_unreported_fraud_share/_source
 # 1.1: Decision.degraded; 1.2: request без открытого IBAN (LoggedPaymentRequest); 1.3: Decision.applied_action;
 # 1.5: Decision.degraded удалён; 1.4: request.supplier_tin/vat/reg_no (в журнале — None) и supplier_id_hash/supplier_name_hash
-DECISION_LOG_SCHEMA_VERSION = "1.5"
+# 1.6: ReasonCode.UNUSUAL_COMBINATION (общая причина, когда конкретной нет)
+DECISION_LOG_SCHEMA_VERSION = "1.6"
 LABELS_SCHEMA_VERSION = "1.0"
 # Служебные файлы (не артефакты границы, но тоже версионируются).
 # 1.1: ControlCase.request — LoggedPaymentRequest (хеш IBAN); 1.2: реквизиты поставщика в запросе

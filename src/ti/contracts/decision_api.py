@@ -79,10 +79,15 @@ class PaymentRequest(BaseModel):
     creditor_bic: str | None = None
     remittance_info: str | None = None
     payment_type: PaymentType
-    vop_result: VopResult
-    vop_overridden: bool
+    vop_result: VopResult = Field(default=VopResult.NOT_AVAILABLE, description=(
+        "Итог проверки получателя (Verification of Payee). Не проводилась (INTERNAL, SWIFT, нет сервиса) — "
+        "NOT_AVAILABLE, это и значение по умолчанию."))
+    vop_overridden: bool = Field(default=False, description=(
+        "Клиент продолжил платёж вопреки предупреждению VoP. По умолчанию false (предупреждения не было)."))
     channel: Channel
-    device_id: str
+    device_id: str | None = Field(default=None, description=(
+        "Устройство клиента (хеш fingerprint). Нет (B2B, отделение) — признаки устройства пропущены, "
+        "как в payments.device_id загрузки."))
     session: SessionInfo
     requested_at: AwareDatetime
     mode: DecisionMode | None = None
@@ -236,7 +241,8 @@ class Decision(_Strict):
 
     decision_id: str
     payment_id: str
-    decision: PaymentAction
+    decision: PaymentAction = Field(description=(
+        "Что решил сервис. В режиме SHADOW только пишется в журнал; применять банку — applied_action."))
     risk_score: Probability
     """Калиброванная вероятность от модели 1; 0.0, если модель не вызывалась (свой счёт)."""
     reasons: list[Reason] = Field(default_factory=list, max_length=3)
@@ -248,9 +254,14 @@ class Decision(_Strict):
     """LLM-текст; в первой версии не генерируется."""
     model_version: str
     """format_model_version(...): версии моделей и конфигурации решений."""
-    mode: DecisionMode
-    latency_ms: int = 0
-    applied_action: PaymentAction
+    mode: DecisionMode = Field(description=(
+        "SHADOW — решение считается и пишется в журнал, банку возвращается applied_action = ALLOW; "
+        "LIVE — applied_action = decision."))
+    latency_ms: int = Field(default=0, description=(
+        "Время запроса в движке, мс: ожидание очереди, проверка повтора, признаки, модели, слой решений, "
+        "запись в журнал и аудит, обновление истории (без разбора HTTP)."))
+    applied_action: PaymentAction = Field(description=(
+        "Что банк должен применить к платежу: в SHADOW — всегда ALLOW, в LIVE — decision."))
     """Что банк должен применить: в SHADOW — ALLOW, в LIVE — ``decision`` (журнал 1.3).
     Если не задано (старые записи журнала, конструктор без поля) — выводится из ``mode``;
     после смены ``decision``/``mode`` через model_copy пересчитать :func:`applied_action_for`."""
@@ -273,6 +284,25 @@ class Decision(_Strict):
         if isinstance(data, dict) and data.get("applied_action") is None and "decision" in data:
             data = {**data, "applied_action": applied_action_for(data["decision"], data.get("mode"))}
         return data
+
+
+SHADOW_NOTE = ("Режим SHADOW: решение {decision} только записано в журнал, применять — applied_action "
+               "{applied}. Включить применение решений: PUT /v1/settings/mode {{\"mode\": \"LIVE\"}}.")
+
+
+class DecisionResponse(Decision):
+    """Ответ POST /v1/serving/decisions и /answers: :class:`Decision` плюс пояснение, когда ``decision`` и
+    ``applied_action`` расходятся. Пояснение есть только в ответе (в журнал не пишется)."""
+
+    applied_action_note: str | None = Field(default=None, description=(
+        "Есть, только когда applied_action ≠ decision (режим SHADOW): почему банку возвращено не само решение."))
+
+    @classmethod
+    def of(cls, d: Decision) -> "DecisionResponse":
+        note = None
+        if d.applied_action != d.decision:
+            note = SHADOW_NOTE.format(decision=d.decision.value, applied=d.applied_action.value)
+        return cls.model_validate({**d.model_dump(), "applied_action_note": note})
 
 
 def applied_action_for(decision: PaymentAction | str, mode: DecisionMode | str | None) -> PaymentAction:

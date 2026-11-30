@@ -132,3 +132,30 @@ def test_commit_rejected_prints_report(tmp_path: Path) -> None:
     pd.concat([cust, cust.iloc[:1]]).to_parquet(src / "customers.parquet", index=False)  # дубликат ключа
     r = CliRunner().invoke(app, ["datasets", "commit", str(src), "--purpose", "training"], env=_env(tmp_path / "data"))
     assert r.exit_code == 1 and "REJECTED" in r.stdout and "отклонены" in r.stderr
+
+
+def test_bootstrap_rerun_is_idempotent(tmp_path: Path) -> None:
+    """Повтор в том же TI_DATA_DIR (как подсказывает остановка: «повторите с --force») давал вторую копию
+    истории (ds_0003, ds_0004 и объединение ds_0005). Теперь версии те же; выпуск на них — ничего не делается."""
+    root = tmp_path / "data"
+    runner = CliRunner()
+    first = runner.invoke(app, ["bootstrap", str(UPLOAD)], env=_env(root))
+    assert first.exit_code == 2, first.output
+    r1 = _json(first.stdout)
+    again = runner.invoke(app, ["bootstrap", str(UPLOAD), "--force"], env=_env(root))
+    assert again.exit_code == 0, again.output
+    r2 = _json(again.stdout)
+    assert (r2["dataset_id"], r2["serving_dataset_id"]) == (r1["dataset_id"], r1["serving_dataset_id"])
+    assert sorted(r2["reused"]) == sorted([r1["dataset_id"], r1["serving_dataset_id"]])
+    assert r2["promoted"] is True and r2["already_bootstrapped"] is False  # выпуска не было: обучение было
+    assert "уже загружен" in again.stderr
+    assert r2["service_mode"] == "SHADOW" and "SHADOW" in again.stderr
+    ids = [m.dataset_id for m in list_datasets(paths.datasets_root(root))]
+    assert ids == [r1["dataset_id"], r1["serving_dataset_id"]]
+
+    third = runner.invoke(app, ["bootstrap", str(UPLOAD)], env=_env(root))
+    assert third.exit_code == 0, third.output
+    r3 = _json(third.stdout)
+    assert r3["already_bootstrapped"] is True and r3["run"] is None and r3["release"]["models"] is not None
+    assert "ничего не делал" in third.stderr
+    assert [m.dataset_id for m in list_datasets(paths.datasets_root(root))] == ids

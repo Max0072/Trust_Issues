@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import shutil
 import tempfile
@@ -64,6 +65,7 @@ from ti.datasets import _checks as C
 from ti.datasets._io import HASH_RE, Fmt, atomic_write_new, detect_format, read_source
 
 UTC = timezone.utc
+log = logging.getLogger("ti.datasets")
 DS_PREFIX = ID_PREFIXES["dataset"]
 UP_PREFIX = ID_PREFIXES["upload"]
 LABELS_PREFIX = "labels_"
@@ -416,6 +418,7 @@ def _write_version(
     control_cases_src: Path | None,
     iban_hash_key: bytes | None = None,
     purpose: DatasetPurpose = DatasetPurpose.TRAINING,
+    content_sha256: str | None = None,
 ) -> ValidationReport:
     """Записать версию во временную папку и атомарно переименовать в ds_NNNN.
 
@@ -450,7 +453,7 @@ def _write_version(
             manifest = DatasetManifest(
                 dataset_id=dataset_id, version=version, created_at=created_at, source=source, entities=files,
                 period=final_report.period, report=final_report, iban_key_fingerprint=fingerprint,
-                control_cases_file=cc_file, purpose=purpose,
+                control_cases_file=cc_file, purpose=purpose, content_sha256=content_sha256,
             )
             write_dataset_manifest(tmp, manifest)
             target = datasets_root / dataset_id
@@ -488,6 +491,15 @@ def commit_upload(
     if done is not None:
         return done  # повторный commit той же загрузки — та же версия
     purpose_ = DatasetPurpose(purpose) if purpose is not None else upload_purpose(upload_dir)
+    digest = content_digest(upload_dir, purpose_, iban_hash_key, maturation_days=maturation_days,
+                            labels_store_dir=labels_store_dir)
+    same = identical_latest(Path(datasets_root), purpose_, digest, source)
+    if same is not None:  # то же содержимое, что у последней версии контура: вторая копия истории не нужна
+        log.warning("commit: содержимое совпадает с последней %s-версией %s — новая версия не создана",
+                    purpose_.value, same.dataset_id)
+        write_json(upload_dir / UPLOAD_REPORT_FILE, same.report)
+        _purge_upload_files(upload_dir)
+        return same.report
     now_ = _now(now)
     checked = _run_checks(upload_dir, store_labels=_store_labels(labels_store_dir), now=now_,
                           maturation_days=maturation_days, progress=progress)
@@ -506,11 +518,47 @@ def commit_upload(
         Path(datasets_root), tables=tables, labels=checked.labels, report=checked.report, created_at=now_,
         source=source, fingerprint=iban_key_fingerprint(iban_hash_key),
         control_cases_src=upload_dir / CONTROL_CASES_FILE if checked.has_control_cases else None,
-        iban_hash_key=iban_hash_key, purpose=purpose_,
+        iban_hash_key=iban_hash_key, purpose=purpose_, content_sha256=digest,
     )
     write_json(upload_dir / UPLOAD_REPORT_FILE, report)
     _purge_upload_files(upload_dir)
     return report
+
+
+def content_digest(upload_dir: Path, purpose: DatasetPurpose, iban_hash_key: bytes, *,
+                   maturation_days: int = 30, labels_store_dir: Path | None = None) -> str:
+    """SHA-256 всего, от чего зависит содержимое версии: файлы сущностей и контрольных случаев (байты, как
+    приняты), назначение, отпечаток ключа IBAN (то же содержимое под другим ключом — другие хеши),
+    окно созревания меток и файлы хранилища меток, которые подмешиваются при проверке."""
+    h = hashlib.sha256()
+    h.update(f"{DatasetPurpose(purpose).value}\0{iban_key_fingerprint(iban_hash_key)}\0{maturation_days}\0".encode())
+    if labels_store_dir is not None and Path(labels_store_dir).is_dir():
+        for f in sort_numbered(Path(labels_store_dir).glob(f"{LABELS_PREFIX}*.parquet")):
+            h.update(f"labels:{f.name}\0{f.stat().st_size}\0".encode())
+    names = [f"{e}.{ext}" for e in ENTITY_NAMES for ext in ("parquet", "csv")] + [CONTROL_CASES_FILE]
+    for name in names:
+        p = Path(upload_dir) / name
+        if not p.is_file():
+            continue
+        h.update(f"{name}\0{p.stat().st_size}\0".encode())
+        with p.open("rb") as fh:
+            for chunk in iter(lambda: fh.read(1 << 20), b""):
+                h.update(chunk)
+    return h.hexdigest()
+
+
+def identical_latest(datasets_root: Path, purpose: DatasetPurpose, digest: str,
+                     source: str | None) -> DatasetManifest | None:
+    """Последняя загруженная версия контура, если у неё то же содержимое и тот же ``source`` (иначе None).
+
+    Только последняя: у источников, где действует последняя версия (``bank:``), повтор более старой
+    выгрузки после другой должен снова стать действующим — это новая версия. И только того же источника:
+    те же файлы из другого источника — другая версия (выгрузку банка заменит следующая, а версию из
+    другого источника — нет)."""
+    bases = base_datasets(datasets_root, [purpose])
+    if bases and bases[-1].content_sha256 == digest and bases[-1].source == source:
+        return bases[-1]
+    return None
 
 
 def read_upload_report(upload_dir: Path) -> ValidationReport | None:

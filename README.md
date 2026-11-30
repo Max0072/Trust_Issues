@@ -48,8 +48,10 @@ uv run ti bootstrap tests/fixtures/upload    # about 8 s; exits with code 2, see
 
 Two control cases fail on this sample, so it stops before approval: `Остановлено: approve запрещён:
 блокирующие провалы — mule-0001: control_case:maria_safe_account, ...`. In a fresh directory
-`--force` approves anyway (recorded in the registry). Without keys (development only) the service
-also serves interactive API docs at http://127.0.0.1:8000/docs; they are off once any key is set:
+`--force` approves anyway (recorded in the registry); re-running `ti bootstrap` with `--force` in
+the same directory also works: an identical dataset is not committed twice. Interactive API docs
+are at http://127.0.0.1:8000/docs (calls from them still need a key; `TI_API_DOCS=0` turns them off).
+Without keys (development only):
 
 ```sh
 export TI_DATA_DIR=$(mktemp -d)
@@ -100,11 +102,17 @@ Same customer, EUR 9,500 by SEPA Instant to a payee added in this session (IBAN 
              {"code": "AMOUNT_X_P95", "weight": 1.36, "text": "Сумма в 27 раз больше обычной"},
              {"code": "ON_ACTIVE_CALL", "weight": 0.36, "text": "Перевод во время телефонного звонка"}],
  "action": {"type": "HOLD", "flow_id": "safe_account_scam", "cooling_off_hours": 24},
- "mode": "SHADOW", "applied_action": "ALLOW", "latency_ms": 11}
+ "mode": "SHADOW", "applied_action": "ALLOW", "applied_action_note": "Режим SHADOW: решение HOLD только
+ записано в журнал, применять — applied_action ALLOW. …", "latency_ms": 11}
 ```
 
 A new service starts in `SHADOW` mode: `decision` is computed and logged, `applied_action` is
-`ALLOW`; `PUT /v1/settings/mode` (admin key) switches to `LIVE`. Reason texts are in Russian.
+`ALLOW`, and while they differ the response says so in `applied_action_note`; `ti bootstrap` and
+`ti serve` print the same warning, `/healthz` (with a key) and `/v1/status` carry it as
+`mode_notice` / `service_mode.notice`. `PUT /v1/settings/mode` (admin key) switches to `LIVE`.
+`vop_result`, `vop_overridden` and `device_id` may be omitted from the request. Reason texts are in
+Russian; a stopped payment always has at least one reason (`UNUSUAL_COMBINATION` when no specific
+one applies).
 Evaluation on held-out data: [datalab/README.md](datalab/README.md). The core together with the
 reference integration (`guard/`) through their APIs: `e2e/run.sh` (about 20 s, [e2e/README.md](e2e/README.md)).
 
