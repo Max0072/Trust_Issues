@@ -1,9 +1,9 @@
 {
-  "schema_version": "2.0",
+  "schema_version": "2.1",
   "name": "mule",
   "version": "mule-0001",
   "task": "BINARY",
-  "feature_set_version": "fs-1.2",
+  "feature_set_version": "fs-1.3",
   "features": [
     "new_senders_48h",
     "passthrough_ratio_24h",

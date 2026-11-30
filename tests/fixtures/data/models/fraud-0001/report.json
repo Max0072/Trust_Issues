@@ -1,5 +1,5 @@
 {
-  "schema_version": "2.0",
+  "schema_version": "2.1",
   "model_version": "fraud-0001",
   "name": "fraud",
   "dataset_id": "ds_0001",
@@ -15,8 +15,8 @@
   },
   "metrics": {
     "train": {
-      "log_loss": 0.011028457386616052,
-      "brier": 0.0001420861153147613,
+      "log_loss": 0.012610837172541089,
+      "brier": 0.00018668878554692445,
       "pr_auc": 1.0,
       "accuracy": null,
       "extra": {}
@@ -26,14 +26,14 @@
     {
       "bin_lo": 0.0,
       "bin_hi": 0.5,
-      "mean_predicted": 0.008662780723650818,
+      "mean_predicted": 0.011081671622614557,
       "fraction_positive": 0.0,
       "count": 15
     },
     {
       "bin_lo": 0.5,
       "bin_hi": 1.0,
-      "mean_predicted": 0.9847422420618257,
+      "mean_predicted": 0.9847935767887472,
       "fraction_positive": 1.0,
       "count": 8
     }
@@ -41,44 +41,44 @@
   "reliability_error": null,
   "feature_importance": [
     {
-      "feature": "supplier_share",
-      "importance": 56.69706701323311
+      "feature": "out_count_30d",
+      "importance": 24.96577106655726
     },
     {
-      "feature": "payee_boc_senders_7d",
-      "importance": 15.194234845050023
+      "feature": "bank_fraud_score",
+      "importance": 22.09535701382439
     },
     {
       "feature": "p95_amount",
-      "importance": 5.809994667757407
+      "importance": 9.928307029633713
     },
     {
-      "feature": "payee_new_senders_48h",
-      "importance": 3.887919826629301
+      "feature": "amount_eur_log",
+      "importance": 9.141921302372348
     },
     {
-      "feature": "supplier_distinct_ibans_count",
-      "importance": 2.791229569417657
+      "feature": "vpn_or_proxy",
+      "importance": 7.703558815493749
     },
     {
-      "feature": "vop_result",
-      "importance": 1.8956950642474752
+      "feature": "history_days",
+      "importance": 4.555475477075144
     },
     {
-      "feature": "out_count_30d",
-      "importance": 1.7810841708517546
+      "feature": "supplier_share",
+      "importance": 3.3686570674376757
     },
     {
-      "feature": "n_payments_180d",
-      "importance": 1.6052865121996767
+      "feature": "digital_days",
+      "importance": 2.8646763015763286
     },
     {
-      "feature": "limit_raised_hours_ago",
-      "importance": 1.2974218568039426
+      "feature": "days_since_first_payment_to_payee",
+      "importance": 2.6055385719186965
     },
     {
-      "feature": "screen_sharing_active",
-      "importance": 1.250925662482894
+      "feature": "payee_prior_payments_180d",
+      "importance": 1.5272312748505799
     }
   ],
   "comparison": null,
@@ -95,7 +95,7 @@
       "check_id": "dominant_feature",
       "passed": true,
       "blocking": false,
-      "value": 0.566970670132331,
+      "value": 0.2496577106655726,
       "threshold": 0.5,
       "detail": ""
     }
@@ -112,6 +112,7 @@
       "override": null,
       "segment": "retail_payment",
       "threshold": null,
+      "decision_config_version": null,
       "detail": ""
     },
     {
@@ -125,6 +126,7 @@
       "override": null,
       "segment": "retail_payment",
       "threshold": null,
+      "decision_config_version": null,
       "detail": ""
     },
     {
@@ -138,6 +140,7 @@
       "override": null,
       "segment": "retail_payment",
       "threshold": null,
+      "decision_config_version": null,
       "detail": ""
     }
   ],

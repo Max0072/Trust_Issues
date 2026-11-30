@@ -96,15 +96,47 @@ def test_training_draft_inherits_active_settings_and_case_passes(client: TestCli
     assert f"control_case:{MARIA}" not in rep.blocking_failures
 
 
-def test_approve_rebuilds_stale_draft_from_active_settings(client: TestClient, released: Settings) -> None:
-    """Обучение на умолчаниях образца (Мария не проходит), потом человек правит действующие настройки:
-    approve строит черновик заново от них, и случай уже не требует force."""
+def _maria_score_after_training(released: Settings, tmp_path: Path) -> float:
+    """Оценка Марии моделью, которую даст обучение на образце, — на отдельной копии данных (обучение
+    детерминировано)."""
+    probe = Settings(data_root=tmp_path / "probe", iban_hash_key=IBAN_KEY)
+    shutil.copytree(released.data_root, probe.data_root)
+    run = pipeline.run_training("ds_0001", probe, params=FAST)
+    rep = read_training_report(paths.model_package_dir(run.models["fraud"], probe.data_root))
+    return next(c for c in rep.control_cases if c.case_id == MARIA).risk_score
+
+
+def test_approve_rebuilds_stale_draft_from_active_settings(client: TestClient, released: Settings,
+                                                           tmp_path: Path) -> None:
+    """Обучение на настройках, где Мария не проходит, потом человек правит действующие настройки:
+    approve строит черновик заново от них, и случай уже не требует force.
+
+    Настройки на момент обучения выбираются по фактической оценке Марии новой моделью (а не по
+    случайности крошечного образца): порог паузы действующих настроек строго выше её оценки. Сегменты
+    образца меньше минимумов подбора — черновик обучения берёт пороги действующих настроек как есть."""
+    score = _maria_score_after_training(released, tmp_path)
+    cool = round(score + 0.01, 6)
+    assert cool < 1.0, score
+    challenge = round(min(0.12, cool / 2), 6)
+    ladder = [{"min": round((cool + 1) / 2, 6), "action": "HOLD"}, {"min": cool, "action": "COOLING_OFF"},
+              {"min": challenge, "action": "CHALLENGE"}, {"min": round(challenge / 2, 6), "action": "WARN"},
+              {"min": 0, "action": "ALLOW"}]
+    # на действующей модели образца это может ломать другие случаи — не предмет теста
+    assert _patch(client, [{"path": "segments[*].thresholds", "value": ladder}], force=True,
+                  reason="настройки на момент обучения").status_code == 200
+
     run = pipeline.run_training("ds_0001", released, params=FAST)
     fraud = run.models["fraud"]
     pkg = paths.model_package_dir(fraud, released.data_root)
-    assert f"control_case:{MARIA}" in read_training_report(pkg).blocking_failures
+    rep0 = read_training_report(pkg)
+    maria0 = next(c for c in rep0.control_cases if c.case_id == MARIA)
+    assert maria0.risk_score == pytest.approx(score)
+    assert f"control_case:{MARIA}" in rep0.blocking_failures
 
-    assert _patch(client, FIT_SMALL).status_code == 200
+    assert maria0.decision != "COOLING_OFF" and maria0.threshold == pytest.approx(cool)
+
+    # человек разрешает подбор на малом образце и задаёт надбавку: пороги подбираются заново
+    assert _patch(client, FIT_SMALL, force=True, reason="прочие случаи образца").status_code == 200
     active = _active(released)
     entry = pipeline.run_approve(fraud, released, actor="t", force=True, reason="прочие проверки образца")
     rep = read_training_report(pkg)

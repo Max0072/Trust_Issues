@@ -19,7 +19,7 @@ from pydantic import BaseModel, ConfigDict, computed_field
 from ti.contracts.enums import SubjectType
 from ti.contracts.reasons import ReasonCode as R
 
-FEATURE_SET_VERSION = "fs-1.2"
+FEATURE_SET_VERSION = "fs-1.3"
 """Версия набора признаков. Меняется при любом изменении списка, смысла или типа признака.
 
 fs-1.1: признаки поставщика supplier_* и iban_new_for_known_supplier (модели 1 и 2); из признаков
@@ -27,7 +27,13 @@ fs-1.1: признаки поставщика supplier_* и iban_new_for_known_s
 
 fs-1.2: из признаков модели 3 убран reported_fraud_count — утечка разметки: метка MULE выводится
 из тех же жалоб FRAUD на счёт, а в жизни жалобы приходят после вывода денег. Счётчик остался
-служебной колонкой таблицы счетов (:data:`ACCOUNT_SIGNAL_COLUMNS`), в модель не идёт."""
+служебной колонкой таблицы счетов (:data:`ACCOUNT_SIGNAL_COLUMNS`), в модель не идёт.
+
+fs-1.3: знакомство с получателем — из истории платежей, а не из записи payees. Новые признаки
+payee_prior_payments_180d и days_since_first_payment_to_payee (только принятые платежи, известные на
+момент: отменённые и отклонённые не считаются). payee_is_new = нет ни прошлого принятого платежа
+этому IBAN, ни устоявшейся записи получателя (старше PAYEE_RECORD_ESTABLISHED_DAYS). device_age_hours —
+от самого раннего из Device.first_seen_at и прошлых операций клиента с этого устройства."""
 
 CAT_MISSING = "__NA__"
 """Значение категориального признака для CatBoost, когда признак неизвестен."""
@@ -83,9 +89,14 @@ PAYMENT_FEATURES: tuple[FeatureSpec, ...] = (
     _f("hour_vs_usual", N, "payment", R.UNUSUAL_BEHAVIOUR, "Доля исходящих клиента за 180 дней в этот час суток"),
     _f("minutes_since_login", N, "payment", R.UNUSUAL_BEHAVIOUR, "Минут от входа в сессию до платежа"),
     # Получатель
-    _f("payee_is_new", BO, "payee", R.NEW_PAYEE, "Клиент раньше не платил этому IBAN"),
-    _f("minutes_since_payee_added", N, "payee", R.NEW_PAYEE, "Минут с Payee.created_at"),
+    _f("payee_is_new", BO, "payee", R.NEW_PAYEE,
+       "Нет ни прошлого принятого платежа клиента этому IBAN, ни записи получателя старше 7 дней"),
+    _f("minutes_since_payee_added", N, "payee", R.NEW_PAYEE, "Минут с Payee.created_at; NaN — записи нет"),
     _f("payee_prior_payments_60d", N, "payee", R.REPEAT_GROWING_PAYEE, "Платежей клиента этому IBAN за 60 дней"),
+    _f("payee_prior_payments_180d", N, "payee", R.NEW_PAYEE,
+       "Принятых платежей клиента этому IBAN за 180 дней до момента (без отменённых и отклонённых)"),
+    _f("days_since_first_payment_to_payee", N, "payee", R.NEW_PAYEE,
+       "Дней с первого принятого платежа клиента этому IBAN; NaN, если не платил"),
     _f("payee_amount_growth", N, "payee", R.REPEAT_GROWING_PAYEE, "Сумма / медиана прошлых платежей этому IBAN за 180 дней; пусто, если их меньше 3"),
     _f("payee_institution_type", C, "payee", R.CRYPTO_OR_EMI_PAYEE, "BANK / NEOBANK / EMI / CRYPTO_VASP / UNKNOWN: запись получателя у клиента, иначе любая запись этого IBAN, "
        "иначе тип банка получателя (bank_code), если все его известные записи — CRYPTO_VASP или все — EMI"),
@@ -140,7 +151,8 @@ PAYMENT_FEATURES: tuple[FeatureSpec, ...] = (
     _f("amount_to_new_payees_24h", N, "money_movement", R.SPLIT_PAYMENTS, "EUR новым получателям за 24 ч, включая текущий"),
     _f("count_to_new_payees_24h", N, "money_movement", R.SPLIT_PAYMENTS, "Разных новых получателей (IBAN) за 24 ч, включая текущего"),
     # Сессия и устройство
-    _f("device_age_hours", N, "session", R.NEW_DEVICE_24H, "Часов с Device.first_seen_at"),
+    _f("device_age_hours", N, "session", R.NEW_DEVICE_24H,
+       "Часов с первого появления устройства у клиента: Device.first_seen_at или прошлая операция с него"),
     _f("device_platform", C, "session", R.NEW_DEVICE_24H, "IOS / ANDROID / WEB"),
     _f("device_is_trusted", BO, "session", R.NEW_DEVICE_24H, "Устройство привязано и подтверждено"),
     _f("on_active_call", BO, "session", R.ON_ACTIVE_CALL, "Активный звонок; NaN = неизвестно"),

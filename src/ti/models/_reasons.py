@@ -53,6 +53,7 @@ def _in(*values: str) -> Callable[[object], bool]:
 
 _CRYPTO_OR_EMI = ("CRYPTO_VASP", "EMI")  # ti.features.definitions.CRYPTO_INSTITUTIONS
 _ELDERLY_AGE = 65
+_NEW_DEVICE_HOURS = 24  # ti.features.definitions.NEW_DEVICE_HOURS
 
 R = ReasonCode
 FACTS: dict[ReasonCode, tuple[tuple[str, Callable[[object], bool]], ...]] = {
@@ -71,7 +72,10 @@ FACTS: dict[ReasonCode, tuple[tuple[str, Callable[[object], bool]], ...]] = {
     R.SAVINGS_DRAINED: (("savings_moved_7d", _gt(0)),),
     R.NEW_LOAN: (("loan_or_overdraft_7d", _gt(0)),),
     R.SPLIT_PAYMENTS: (("count_to_new_payees_24h", _ge(2)),),
-    R.NEW_DEVICE_24H: (("device_age_hours", _lt(24)), ("device_is_trusted", lambda v: v is False or v == 0.0)),
+    # «новое» — только по возрасту устройства у клиента (Device.first_seen_at или прошлая операция с него).
+    # Неподтверждённое устройство, с которого клиент давно платит, не новое: device_is_trusted = 0 здесь
+    # не довод (до fs-1.3 был — причина выдавалась на любое неподтверждённое устройство).
+    R.NEW_DEVICE_24H: (("device_age_hours", _lt(_NEW_DEVICE_HOURS)),),
     R.ON_ACTIVE_CALL: (("on_active_call", _is),),
     R.REMOTE_ACCESS: (("remote_access_active", _is), ("screen_sharing_active", _is)),
     R.LIMIT_RAISED: (("limit_raised_hours_ago", _lt(7 * 24)),),
@@ -88,11 +92,15 @@ FACTS: dict[ReasonCode, tuple[tuple[str, Callable[[object], bool]], ...]] = {
 
 INFORMATIVE_MISSING: dict[str, tuple[str, Callable[[object], bool]]] = {
     "minutes_since_payee_added": ("payee_is_new", _is),
+    "days_since_first_payment_to_payee": ("payee_is_new", _is),
 }
 """Пропуск, который сам по себе сигнал: {признак: (признак-факт, условие)}. Если значение признака
 неизвестно, а условие выполнено на известном значении признака-факта, вклад пропуска засчитывается
-в код признака. Записи о получателе нет, потому что он новый, — пропуск minutes_since_payee_added
-объясняет NEW_PAYEE. В остальных случаях вклад неизвестного значения отбрасывается."""
+в код признака. Пропуск minutes_since_payee_added (записи получателя нет) и
+days_since_first_payment_to_payee (не платил) объясняет NEW_PAYEE, только если получатель новый:
+payee_is_new = 1 — нет ни прошлого принятого платежа ему, ни устоявшейся записи (fs-1.3). Второй
+платёж на IBAN, набранный вручную (записи нет, но платили), — не новый: вклад пропуска отбрасывается.
+В остальных случаях вклад неизвестного значения отбрасывается."""
 
 MIN_PAYMENTS_FOR_USUAL_AMOUNT = 10
 """Меньше исходящих за 180 дней (n_payments_180d) — «обычной суммы» клиента нет, сравнивать

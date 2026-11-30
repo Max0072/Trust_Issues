@@ -33,6 +33,7 @@ from ti.features.definitions import (
     HISTORY_DAYS,
     NEW_SENDERS_HOURS,
     PAYEE_GROWTH_MIN_PAYMENTS,
+    PAYEE_RECORD_ESTABLISHED_DAYS,
     PAYEE_REPEAT_DAYS,
     RECENT_DAYS,
     REMITTANCE_KEYWORDS,
@@ -241,6 +242,7 @@ def payment_out_row(p: Row) -> list[dict[str, Any]]:
         "sup_id": p.get("supplier_id_hash"),
         "sup_name": p.get("supplier_name_hash"),
         "executed": bool(outcome == "EXECUTED" or p.get("transaction_id") is not None),
+        "device_id": p.get("device_id"),
     }]
 
 
@@ -416,6 +418,15 @@ def payment_record(
     if len(dev_rows) > 1:
         raise Unsupported("несколько строк устройства")
     dev = dev_rows[0] if dev_rows else None
+    # dev_run / dhist: первая операция клиента с устройства, известная на t, если она раньше t
+    dev_first: datetime | None = None
+    if q["device_id"] is not None:
+        ets = [o["event_time"] for o in out_all
+               if o["customer_id"] == cid and o.get("device_id") == q["device_id"]
+               and o["known_at"] is not None and o["known_at"] <= t and o["event_time"] is not None]
+        if ets and min(ets) < t:
+            dev_first = min(ets)
+    dev_seen = [x for x in (dev["first_seen_at"] if dev else None, dev_first) if x is not None]
     ses_rows = [s for s in tables["sessions"] if s["session_id"] == q["session_id"] and q["session_id"] is not None
                 and s["known_at"] is not None and s["known_at"] <= t]
     if len(ses_rows) > 1:
@@ -604,6 +615,8 @@ def payment_record(
 
     # ---------------------------------------------------------------- итоговая строка
     cpf = pf.get(qiban) if qiban is not None else None
+    record_established = (prow is not None and prow["created_at"] is not None
+                          and prow["created_at"] <= t - timedelta(days=PAYEE_RECORD_ESTABLISHED_DAYS))
     institution = _coalesce(prow["institution_type"] if prow else None, pany_it, pbank_it,
                             "BANK" if pacc is not None else None, "UNKNOWN")
     cv = c or {}
@@ -700,9 +713,11 @@ def payment_record(
         "hour_vs_usual": _div(hv.get("same_hour"), hv.get("n_pay")),
         "minutes_since_login": _minutes(t, sv.get("login_at")),
         # получатель
-        "payee_is_new": _b2f(not (cpf is not None and cpf < t)),
+        "payee_is_new": _b2f(not (cpf is not None and cpf < t) and not record_established),
         "minutes_since_payee_added": _minutes(t, prow["created_at"] if prow else None),
         "payee_prior_payments_60d": float(hv.get("payee_60") or 0),
+        "payee_prior_payments_180d": float(hv.get("payee_n") or 0),
+        "days_since_first_payment_to_payee": _days(t, cpf) if cpf is not None and cpf < t else NAN,
         "payee_amount_growth": (_div(amount, hv.get("payee_median"))
                                 if (hv.get("payee_n") or 0) >= PAYEE_GROWTH_MIN_PAYMENTS else None),
         "payee_institution_type": institution,
@@ -753,7 +768,7 @@ def payment_record(
         "count_to_new_payees_24h": float((hv.get("split_payees") or 0)
                                          + (1 if cur_new24 and not hv.get("split_has_q") else 0)),
         # сессия и устройство
-        "device_age_hours": _hours(t, dev["first_seen_at"] if dev else None),
+        "device_age_hours": _hours(t, min(dev_seen) if dev_seen else None),
         "device_platform": platform,
         "device_is_trusted": _b2f(dev["is_trusted"] if dev else None),
         "on_active_call": _b2f(sv.get("on_active_call")),

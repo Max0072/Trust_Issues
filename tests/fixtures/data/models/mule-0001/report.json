@@ -1,5 +1,5 @@
 {
-  "schema_version": "2.0",
+  "schema_version": "2.1",
   "model_version": "mule-0001",
   "name": "mule",
   "dataset_id": "ds_0001",
@@ -112,6 +112,7 @@
       "override": null,
       "segment": "retail_payment",
       "threshold": null,
+      "decision_config_version": null,
       "detail": ""
     },
     {
@@ -125,6 +126,7 @@
       "override": null,
       "segment": "retail_payment",
       "threshold": null,
+      "decision_config_version": null,
       "detail": ""
     },
     {
@@ -138,6 +140,7 @@
       "override": null,
       "segment": "retail_payment",
       "threshold": null,
+      "decision_config_version": null,
       "detail": ""
     }
   ],

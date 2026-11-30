@@ -23,8 +23,8 @@ from ti.contracts import PaymentRequest, paths
 
 from .conftest import ADMIN, ADMIN_KEY, DATA, DATA_KEY, FIX, IBAN_KEY, control_requests
 
-MARIA = "maria_safe_account"  # при порогах `stops` — CHALLENGE (остановлен)
-ANDREAS = "andreas_usual_supplier"  # при порогах `stops` — WARN (сразу в истории)
+MARIA = "maria_safe_account"  # при настройках `stops` — CHALLENGE (остановлен)
+ANDREAS = "andreas_usual_supplier"  # при настройках `stops` — WARN (сразу в истории)
 
 
 @pytest.fixture
@@ -157,18 +157,26 @@ def _score(s: Settings, case: str) -> float:
 
 @pytest.fixture
 def stops(fx: Settings, tmp_path: Path) -> Settings:
-    """Пороги по фактическим оценкам образца: платёж Марии останавливается (CHALLENGE), платёж Андреаса —
-    WARN (сразу в истории). Сырые оценки CatBoost (без калибровки) ниже порогов dc-0001 образца, а здесь
-    проверяется жизненный цикл исхода, не качество модели."""
+    """Настройки по фактическим оценкам и суммам образца: платёж Марии останавливается (CHALLENGE), платёж
+    Андреаса — WARN (сразу в истории). Порядок оценок крошечной модели образца случаен, поэтому оба
+    платежа разводит не порог оценки, а порог существенности: оба выше порога CHALLENGE, сумма Андреаса
+    ниже порога существенности (не выше WARN), сумма Марии — выше. Здесь проверяется жизненный цикл
+    исхода, не качество модели: смена настроек проводится вопреки контрольным случаям образца (force)."""
     probe = Settings(data_root=tmp_path / "probe", iban_hash_key=IBAN_KEY)
     shutil.copytree(fx.data_root, probe.data_root)
     maria, andreas = _score(probe, MARIA), _score(probe, ANDREAS)
-    assert andreas < maria
-    th = [{"min": (maria + andreas) / 2, "action": "CHALLENGE"}, {"min": andreas / 2, "action": "WARN"},
-          {"min": 0, "action": "ALLOW"}]
+    m_req, a_req = _req(MARIA), _req(ANDREAS)
+    assert m_req.currency == a_req.currency == "EUR"  # порог существенности — в EUR
+    m_amount, a_amount = m_req.amount, a_req.amount
+    assert a_amount < m_amount and min(maria, andreas) > 0
+    low = min(maria, andreas)
+    th = [{"min": low / 2, "action": "CHALLENGE"}, {"min": low / 4, "action": "WARN"}, {"min": 0, "action": "ALLOW"}]
     with _app(fx) as c:
-        r = c.patch("/v1/settings/decision-config", headers=ADMIN,
-                    json={"comment": "пороги под оценки образца", "changes": [{"path": "segments[*].thresholds", "value": th}]})
+        r = c.patch("/v1/settings/decision-config", headers=ADMIN, json={
+            "comment": "пороги и существенность под образец",
+            "changes": [{"path": "segments[*].thresholds", "value": th},
+                        {"path": "segments[*].materiality_min_amount_eur", "value": (a_amount + m_amount) / 2}],
+            "force": True, "reason": "тест жизненного цикла исхода, не качества модели образца"})
         assert r.status_code == 200, r.text
     return fx
 

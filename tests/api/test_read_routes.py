@@ -71,13 +71,19 @@ def test_challenge_response_has_questions_and_deadline(c: TestClient) -> None:
     assert all(r["code"] and r["text"] for r in d["reasons"])
     Decision.model_validate(d)
 
-    # ответ без тревоги — решение прежнее; тревожный — HOLD, вопросы и срок больше не действуют
-    calm = next(q for q in qs if "no" in q["options"])
+    # ответ без тревоги — решение прежнее; тревожный — HOLD, вопросы и срок больше не действуют.
+    # Сценарий вопросов выбирает тип схемы (модель образца), поэтому ответы берутся из настроек этого
+    # сценария: вопрос, у которого есть и спокойный, и тревожный ответ.
+    flow = c.get("/v1/settings/decision-config", headers=ADMIN).json()["challenge"]["flows"][d["action"]["flow_id"]]
+    assert [q["question_id"] for q in qs] == [q["question_id"] for q in flow]
+    q = next(q for q in flow if {a["alarming"] for a in q["answers"]} == {False, True})
+    calm = next(a["code"] for a in q["answers"] if not a["alarming"])
+    alarming = next(a["code"] for a in q["answers"] if a["alarming"])
     a1 = c.post(f"/v1/serving/decisions/{d['decision_id']}/answers", headers=DATA, json={"answers": [
-        {"question_id": calm["question_id"], "value": "no", "answered_at": "2026-11-28T10:00:00Z"}]}).json()
+        {"question_id": q["question_id"], "value": calm, "answered_at": "2026-11-28T10:00:00Z"}]}).json()
     assert a1["decision"] == "CHALLENGE" and a1["expires_at"] == d["expires_at"]
     a2 = c.post(f"/v1/serving/decisions/{d['decision_id']}/answers", headers=DATA, json={"answers": [
-        {"question_id": calm["question_id"], "value": "remote_access", "answered_at": "2026-11-28T10:01:00Z"}]}).json()
+        {"question_id": q["question_id"], "value": alarming, "answered_at": "2026-11-28T10:01:00Z"}]}).json()
     assert a2["decision"] == "HOLD" and a2["questions"] is None and a2["expires_at"] is None
     assert a2["can_confirm_from"] is None
 

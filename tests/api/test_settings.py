@@ -168,7 +168,9 @@ def _decide(c: TestClient, pid: str) -> str:
 
 def test_rollback_restores_previous_behaviour(client: TestClient) -> None:
     first = _decide_full(client, "pmt_settings_1")
-    assert first["decision"] == "WARN"
+    # решение на dc-0001 зависит от оценки крошечной модели образца; важно лишь, что оно не HOLD —
+    # иначе ужесточение ниже ничего не меняет и откат не виден
+    assert first["decision"] != "HOLD"
     # порог HOLD — ниже фактической оценки (сырая вероятность модели образца), а не зашитое число
     hold_min = round(first["risk_score"] / 2, 6)
     assert hold_min > 0
@@ -185,7 +187,7 @@ def test_rollback_restores_previous_behaviour(client: TestClient) -> None:
                     json={"comment": "откат", "force": True, "reason": "вернуть прежнее поведение"}, headers=ADMIN)
     assert r.status_code == 200, r.text
     assert r.json()["previous"] == "dc-0002" and r.json()["active"] == "dc-0001"
-    assert _decide(client, "pmt_settings_3") == "WARN"
+    assert _decide(client, "pmt_settings_3") == first["decision"]
     hist = client.get("/v1/settings/decision-config/versions", headers=READ).json()
     assert hist["active"] == "dc-0001" and hist["activations"][0]["comment"] == "откат"
     assert client.post("/v1/settings/decision-config/versions/dc-0099/activate", json={"comment": "x"},

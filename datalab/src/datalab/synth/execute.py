@@ -286,7 +286,16 @@ def execute(w: World, f: dict[str, np.ndarray], d: Devices, plan: MulePlan) -> E
               np.where(mode == PAYEE_NEW_EARLIER, earlier,
                        np.where(in_ses_honest & digital_first, in_session_t, earlier_h))))
     created = np.minimum(created, t_first)
-    payees = {"cust": pr_cust, "party": pr_party, "first": pr_first, "created": created}
+    # Часть пар платят без записи в справочнике получателей: IBAN набран или вставлен в форму
+    # «разовый перевод», получатель не сохранён. Тогда все платежи пары — и первый, и повторные —
+    # идут без записи payees (признак minutes_since_payee_added пуст). Отдельный поток случайности:
+    # остальной мир от этого не меняется.
+    fp = w.params.fraud
+    p_no_record = np.where(mode == PAYEE_ESTABLISHED, hp.no_payee_record_established,
+                  np.where(mode == PAYEE_NEW_HONEST, hp.no_payee_record_new, fp.no_payee_record_share))
+    has_record = stream(w.seed, "payee-record").random(len(pr_first)) >= p_no_record
+    payees = {"cust": pr_cust[has_record], "party": pr_party[has_record], "first": pr_first[has_record],
+              "created": created[has_record]}
     added_in_session = np.zeros(ns, bool)
     pasted_truth = np.where(f["pasted"] >= 0, f["pasted"], 0).astype(bool)
     new_pair = first_of_pair.copy()
@@ -294,8 +303,8 @@ def execute(w: World, f: dict[str, np.ndarray], d: Devices, plan: MulePlan) -> E
     honest_paste = (f["pasted"] < 0) & new_pair & (rng.random(n) < hp.iban_pasted_new_payee)
     pasted_truth |= honest_paste
     pasted_truth &= first_of_pair | (f["pasted"] == 1) & f["mule_out"]
-    for j, i in enumerate(pr_first):
-        if session_of[i] >= 0 and created[j] >= login[session_of[i]]:
+    for i, c_t in zip(payees["first"].tolist(), payees["created"].tolist()):  # без записи — ничего не добавлено
+        if session_of[i] >= 0 and c_t >= login[session_of[i]]:
             added_in_session[session_of[i]] = True
 
     # наблюдаемые сигналы сессии: SDK есть не везде, «неизвестно» = null

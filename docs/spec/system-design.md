@@ -1,106 +1,101 @@
-# Trust Issues — системный дизайн
+# Trust Issues — system design
 
 Nov 27, 2026 · @Max
 
-> Примечание: спецификация написана во время хакатона. Демо-банк (`apps/demo-bank`), адаптеры песочниц
-> Bank of Cyprus и Jinius (`ti.sources.boc`, `ti.sources.jinius`) и материалы хакатона из репозитория удалены
-> (сохранены в теге git `hackathon-final`); упоминания о них ниже — история замысла, а не описание кода.
+Trust Issues is one risk engine with two contours: protecting the sender before a payment and finding mule accounts among payees. Entity fields are described in [data-spec.md](data-spec.md); this document describes how the system is built.
 
-Trust Issues — один движок риска с двумя контурами: защита отправителя до платежа и поиск дропов среди получателей. Поля сущностей описаны в Doc; здесь — как устроена система.
+The document describes the target design. Each section notes what is built in the current version; components and mechanisms marked "not in the current version" exist only in the design. The current version is two services:
 
-Документ описывает целевую схему. Что построено в текущей версии, отмечено в разделах; компоненты и механизмы с пометкой «не в текущей версии» пока существуют только в проекте. Текущая версия — два сервиса и демо-приложение:
+- **the core `ti`** — one FastAPI process: data upload, features, training of three models, the registry, the payment decision, thresholds, the service mode SHADOW / LIVE, the watchlist, account scoring and mule alerts, monitoring, audit. The core decides and learns, but talks neither to the customer nor to the operator;
+- **`guard`** — the reference integration (the bank-side part): it applies the core's decision (`applied_action`). It keeps a stopped payment and its deadlines, passes the customer's answers to the questions, accepts a "speed up the pause" request, keeps the case queue and operator decisions, and returns the outcome to the core as a label, a payment outcome and a watchlist entry. It talks to the core only over the core's HTTP API and in one direction: guard calls the core, the core does not know about guard. An integrator copies guard or replaces it with their own payment system.
 
-- **ядро `ti`** — один процесс FastAPI: загрузка данных, признаки, обучение трёх моделей, реестр, решение по платежу, пороги, режим сервиса SHADOW / LIVE, watchlist, оценка счетов и алерты по дропам, мониторинг, аудит. Ядро решает и учится, но не общается ни с клиентом, ни с оператором;
-- **`guard`** — второй сервис: применяет решение ядра (`applied_action`) — ведёт остановленный платёж и его сроки, передаёт ответы клиента на вопросы, принимает запрос «ускорить паузу», ведёт очередь кейсов и решения оператора и возвращает итог в ядро меткой, исходом платежа и записью watchlist. Связь только по HTTP API ядра и в одну сторону: guard вызывает ядро, ядро о guard не знает;
-- **демо-банк `apps/demo-bank`** — экран клиента, экран оператора и бэкенд банка. Ходит только в guard и после того, как guard пропустил платёж, исполняет его в песочнице BoC.
+## Design principles
 
-## Принципы дизайна
+**The main split is between the fast decision path (tens of milliseconds, no heavy computation) and everything else, which runs asynchronously.** A bank payment never waits for anything except reading precomputed features and simple arithmetic.
 
-**Главное разделение — между быстрым путём решения (десятки миллисекунд, без тяжёлых вычислений) и всем остальным, что работает асинхронно.** Платёж банка никогда не ждёт ничего, кроме чтения готовых признаков и простой арифметики.
+1. **Two paths.** Synchronous: request → read features → models → decision layer → response. Asynchronous: account rescoring, mule detection, model training, monitoring, the log; in the target design also events, the graph, LLM explanations and notifications (not in the current version).
+2. **One engine, two contours.** Sender protection and mule detection use the same abstractions: Feature, Model, Decision Policy, Action, Case. Only the subject of scoring changes: a payment or an account.
+3. **A canonical model at the input.** Any source (a bank export, the synthetic data generator in `datalab/`, dataset adapters) is brought to one upload format and goes through `POST /v1/training/datasets` (or `POST /v1/serving/datasets`). The core does not know where the data came from. A common event format and an Ingest API for a stream, including ISO 20022, are not in the current version; the generator inside the core is deferred (a stub), synthetic data comes from `datalab/`.
+4. **A feature is defined once.** The online snapshot for a decision and the feature table for training are computed by the same SQL (DuckDB) over rows with `known_at` no later than the payment time, including the rule "maximum `mule_score` over 24 hours". Automatic reconciliation of online snapshots against recomputation from history at every training run is not in the current version.
+5. **The model scores, the rules decide.** Models give a probability from the data: the raw CatBoost output without a separate calibration step. Business decisions (friction budgets, the materiality floor, the watchlist) are applied after the model and are not learned.
+6. **Models learn on the bank's data through the API.** The bank uploads history and labels; the service computes features, trains, checks and prepares a report itself. A model goes into use only after human approval and promotion; the service can stay in SHADOW until decisions have been checked.
+7. **Configuration is data, not code.** Budgets, thresholds, question flows and segments are stored as versions; the fraud team changes them through the API (`/v1/settings/…`) without a code release, checks a change by simulation on history (`dry_run`) and can roll back to a previous version.
+8. **Explainability by default.** Every decision returns the top three reasons: feature contributions from TreeSHAP translated into reason codes from the catalogue. An LLM would only retell the reasons for an analyst and never stand in the decision path (the Explainer is not in the current version; `analyst_summary` is empty).
+9. **The core decides, the integration applies, the bank executes.** The core returns a decision; the stopped payment, questions, pause and operator cases are kept by guard (or the bank's own replacement for it); money is moved by the bank's payment system. Account restrictions (holding, freezing) are carried out by the bank on an analyst's decision.
+10. **Safe by default for the bank.** Fail-open, SHADOW mode by default for a new installation, idempotency by `payment_id`, deployment inside the bank's infrastructure, a single tenant.
+11. **Everything is verifiable.** Every decision is stored with its feature snapshot, model versions and configuration version, so it can be reproduced a year later for a regulator.
 
-1. **Два пути.** Синхронный: запрос → чтение признаков → модели → слой решений → ответ. Асинхронный: пересчёт оценок счетов, дропы, обучение моделей, мониторинг, журнал; в целевой схеме ещё события, граф, LLM-объяснения и уведомления (не в текущей версии).
-2. **Один движок — два контура.** Защита отправителя и поиск дропов используют одни и те же абстракции: Feature, Model, Decision Policy, Action, Case. Меняется только субъект оценки: платёж или счёт.
-3. **Каноническая модель на входе.** Любой источник (выгрузка банка, песочница BoC, Jinius, генератор синтетики) приводится к одному контракту загрузки и идёт через `POST /v1/training/datasets`. Ядро не знает, откуда пришли данные. Единый формат событий и Ingest API для потока, в том числе ISO 20022, — не в текущей версии; генератор синтетики в ядре отложен.
-4. **Признак определяется один раз.** Онлайн-снимок для решения и таблица признаков для обучения считаются одним и тем же SQL (DuckDB) по строкам с `known_at` не позже момента платежа, включая правило «максимум `mule_score` за 24 часа». Автоматическая сверка онлайн-снимков с пересчётом по истории при каждом обучении — не в текущей версии.
-5. **Модель оценивает, правила решают.** Модели дают вероятность по данным: сырой выход CatBoost без отдельной калибровки. Бизнес-решения (бюджеты трения, порог существенности, watchlist) применяются после модели и не обучаются.
-6. **Модели учатся на данных банка через API.** Банк загружает историю и метки, сервис сам считает признаки, обучает, проверяет и готовит отчёт. В работу модель выходит только после одобрения человеком и выпуска; сервис можно держать в SHADOW, пока решения не проверены.
-7. **Конфигурация — это данные, а не код.** Бюджеты, пороги, сценарии вопросов и сегменты хранятся версиями; фрод-команда меняет их через API (`/v1/settings/…`) без релиза, проверяет правку симуляцией на истории (`dry_run`) и может откатить на прежнюю версию.
-8. **Объяснимость по умолчанию.** Каждое решение возвращает три главные причины: вклады признаков по TreeSHAP, переведённые в коды каталога причин. LLM только пересказывает причины для аналитика и никогда не стоит в пути решения (Explainer — не в текущей версии, `analyst_summary` пуст).
-9. **Ядро решает, guard применяет, банк исполняет.** Ядро возвращает решение; остановленный платёж, вопросы, паузу и кейсы оператора ведёт guard; деньги двигает система банка (в демо — бэкенд демо-банка через песочницу BoC). Ограничение счетов (удержание, заморозка) выполняет банк по решению аналитика.
-10. **Безопасно по умолчанию для банка.** Fail-open, режим SHADOW по умолчанию для новой установки, идемпотентность по payment\_id, развёртывание внутри инфраструктуры банка, один арендатор.
-11. **Всё проверяемо.** Каждое решение сохраняется со снимком признаков, версиями моделей и конфигурации, так что его можно воспроизвести через год для регулятора.
+## Architecture
 
-## Архитектура
+[embedded content: architecture · components around the event bus]
 
-&#91;embedded content: архитектура · компоненты вокруг шины событий\]
+The highlighted path is the only thing a payment waits for: hub → Gateway → Decision Service, which reads precomputed features from the Feature Store. Above the bus are the online part and data preparation, below it investigation and governance; they all exchange events and may lag behind without delaying payments.
 
-Выделенный цветом путь — единственное, что ждёт платёж: хаб → Gateway → Decision Service, который читает готовые признаки из Feature Store. Выше шины — онлайн-часть и подготовка данных, ниже — расследование и управление; все они обмениваются событиями и могут отставать, не задерживая платежи.
+The diagram shows the target design. The current version has no event bus and no Gateway: the payment path is the bank's application → guard (`POST /v1/payments`) → the core (`POST /v1/serving/decisions`), which reads features from an online store in process memory. The core's background work (daily account rescoring, training, monitoring checks) runs in threads of the same process and does not delay decisions.
 
-Схема целевая. В текущей версии шины событий и Gateway нет: путь платежа — приложение банка → guard (`POST /v1/payments`) → ядро (`POST /v1/serving/decisions`), которое читает признаки из онлайн-хранилища в памяти процесса. Фоновая работа ядра (пересчёт оценок счетов раз в сутки, обучение, проверка мониторинга) идёт в потоках того же процесса и решений не задерживает.
+## Components
 
-## Компоненты
+**The system is divided into six planes; each component has one responsibility and its own storage.** Components communicate only through an API or events on the bus, without shared tables. The "Current version" column says what represents the component now.
 
-**Система делится на шесть плоскостей; у каждого компонента одна ответственность и своё хранилище.** Компоненты общаются только через API или события в шине, без общих таблиц. Колонка «Текущая версия» говорит, чем компонент представлен сейчас.
-
-| Плоскость | Компонент | Отвечает за | Синхр. путь | Текущая версия |
+| Plane | Component | Responsible for | Sync path | Current version |
 | --- | --- | --- | --- | --- |
-| Вход | **Gateway** | mTLS, аутентификация систем банка, rate limit, таймауты | да | не в текущей версии; доступ по ключам `X-API-Key` |
-| Вход | **Ingestion Adapters** | Приведение ISO 20022, AIS песочницы BoC, Jinius, событий KYC и устройств к каноническим событиям | нет | адаптеры BoC и Jinius в ядре (`ti.sources`): выгрузка в новую загрузку датасета, проверка строк файла Jinius; ISO 20022, KYC и устройства — не в текущей версии |
-| Решение | **Decision Service** | Оркестрация: собрать признаки, вызвать модели, применить слой решений, вернуть ответ, опубликовать событие. Stateless | да | ядро `ti`, `POST /v1/serving/decisions`; вместо события — запись в журнал решений |
-| Решение | **Model Runtime** | Модели 1 и 2 из реестра в памяти процесса: вероятность мошенничества, тип схемы, три главные причины по TreeSHAP. Библиотека, не сервис | да | `ti.models` |
-| Решение | **Decision Layer** | Из вероятности в действие: настройки порогов (бюджеты → пороги, сегменты, сценарии вопросов, пауза) и правила на фактах (свой счёт, watchlist, потолок существенности), ответы клиента. Не обучается. Библиотека | да | `ti.decision` |
-| Решение | **Online Feature Store** | Готовые признаки по ключу (`customer_id`, `iban_hash`, `device_id`), чтение за 1–2 мс | да (чтение) | в памяти процесса ядра, строится из истории движка (только SERVING-версии; нет их — пустая история) при старте, после promote и после commit SERVING-версии, обновляется решениями и исходами; Redis — не в текущей версии |
-| Данные | **Event Bus** | Канонические события, порядок по ключу, переигрывание | нет | не в текущей версии |
-| Данные | **Feature Pipeline** | Считает CustomerProfile, PayeeStats, признаки устройств из потока; пишет в online и offline store | нет | потока нет: таблицы признаков на момент события считает `ti.features` (DuckDB по Parquet) |
-| Данные | **Graph Service** | Граф переводов и связей (общие устройства), цепочки и кластеры | нет | не в текущей версии; окрестность счёта (отправители, получатели, общие устройства) — `GET /v1/serving/accounts/{id}/graph` по истории движка (SERVING) |
-| Данные | Dataset Service | Приём батчей и потока, проверка качества, сырое хранилище с event\_time и known\_at, неизменяемые версии датасетов, метки | нет | `ti.datasets`: загрузки, проверки, версии, метки; потока событий нет |
-| Расследование | **Mule Detector** | Считает признаки счетов BoC, вызывает модель 3, пишет `mule_score` и создаёт MuleAlert | нет | `ti.mule`: оценка счетов раз в сутки, алерты — `GET /v1/serving/mule-alerts` |
-| Расследование | Watchlist | Подтверждённые дропы (хеши IBAN). Пишет Case Service, читают Decision Service и банк для проверки при fail-open | да (чтение) | `ti.watchlist`, `/v1/serving/watchlist`; пишет guard по итогу кейса или администратор |
-| Расследование | **Case Service** | Единая очередь кейсов (платёж или счёт), статусы, назначение, итоговая разметка | нет | `guard.cases` |
-| Расследование | **Analyst Console** | UI: очередь, карточка кейса, граф, метрики, датасеты, модели с отчётами, редактор конфигурации решений | нет | не в текущей версии; в демо-банке есть экран оператора (очередь и карточка кейса) |
-| Расследование | **Explainer** | LLM-описание кейса из кодов причин и обезличенных доказательств, без имён и IBAN; модель внутри контура банка или одобренный провайдер | нет | не в текущей версии |
-| Вмешательство | **Intervention Service** | Сценарии вопросов (Challenge), cooling-off таймеры, приём ответов клиента | нет | `guard.lifecycle` и `guard.support`: сроки без таймеров, ответы уходят в ядро |
-| Вмешательство | **Notification Service** | Доверенные лица (SMS, push, Telegram), вебхуки в системы банка | нет | не в текущей версии: ядро только рекомендует `notify_trusted_contact`, guard никого не уведомляет |
-| Вмешательство | **Client SDK** | Готовые экраны для приложения банка: предупреждение, вопросы, пауза, доверенное лицо | нет | не в текущей версии; экран клиента в демо-банке |
-| Управление | **Config Service** | Версии конфигурации решений (бюджеты, пороги, правила, сценарии); симуляция на истории; публикация в Decision Service; режимы LIVE/SHADOW | нет (кэш в памяти) | `/v1/settings/…` ядра: каталог настроек, `decision-config` с версиями, симуляцией и откатом, `mode` |
-| Управление | **Model Registry** | Версии моделей с отчётами; статусы CANDIDATE → CHALLENGER → CHAMPION; одобрение человеком, откат | нет | `ti.registry` |
-| Управление | Training Service | Автообучение: признаки на момент события, обучение моделей 3 → 1 → 2, автоматические проверки, отчёт, черновик порогов | нет | `ti.training`, фоновый поток ядра |
-| Управление | **Audit Log** | Append-only журнал с цепочкой хешей, выгрузка для регулятора | нет | `ti.audit`: `GET /v1/audit`, `GET /v1/audit/verify` |
-| Управление | **Evaluation** | Бэктест и оценка теневого режима: спасённые евро при равном трении, влияние новой модели или конфигурации до включения | нет | отчёт обучения и симуляция конфигурации; бэктест и оценка теневого режима — не в текущей версии |
-| Управление | Monitoring | Дрейф признаков и скоров, задержка меток; сигнал к переобучению | нет | `ti.monitoring`, `GET /v1/monitoring` |
+| Input | **Gateway** | mTLS, authentication of bank systems, rate limit, timeouts | yes | not in the current version; access by `X-API-Key` keys |
+| Input | **Ingestion Adapters** | Converting ISO 20022, KYC and device events and bank exports to canonical events | no | the bank export source in the core (`ti.sources.bank`: `POST /v1/serving/sources/bank/datasets`, a new upload in the serving contour); dataset adapters (`amlworld`) live outside the core in `datalab/`; ISO 20022, KYC and devices are not in the current version |
+| Decision | **Decision Service** | Orchestration: gather features, call models, apply the decision layer, return a response, publish an event. Stateless | yes | the core `ti`, `POST /v1/serving/decisions`; instead of an event, a record in the decision log |
+| Decision | **Model Runtime** | Models 1 and 2 from the registry in process memory: fraud probability, scam type, top three reasons by TreeSHAP. A library, not a service | yes | `ti.models` |
+| Decision | **Decision Layer** | From probability to action: threshold settings (budgets → thresholds, segments, question flows, pause) and fact-based rules (own account, watchlist, materiality cap), customer answers. Not learned. A library | yes | `ti.decision` |
+| Decision | **Online Feature Store** | Precomputed features by key (`customer_id`, `iban_hash`, `device_id`), read in 1–2 ms | yes (read) | in the core's process memory, built from the engine history (SERVING versions only; none means an empty history) at startup, after promote and after a commit of a SERVING version, updated by decisions and outcomes (ALLOW and WARN enter the history at once; a payment stopped with CHALLENGE or stronger only after its execution is confirmed, so it makes neither the payee nor the device familiar before that); Redis is not in the current version |
+| Data | **Event Bus** | Canonical events, ordering by key, replay | no | not in the current version |
+| Data | **Feature Pipeline** | Computes CustomerProfile, PayeeStats, device features from the stream; writes to the online and offline store | no | no stream: point-in-time feature tables are computed by `ti.features` (DuckDB over Parquet) |
+| Data | **Graph Service** | Graph of transfers and links (shared devices), chains and clusters | no | not in the current version; an account's neighbourhood (senders, payees, shared devices) is `GET /v1/serving/accounts/{account_id}/graph` over the engine history (SERVING) |
+| Data | Dataset Service | Accepting batches and a stream, quality checks, a raw store with event\_time and known\_at, immutable dataset versions, labels | no | `ti.datasets`: uploads, checks, versions, labels; no event stream |
+| Investigation | **Mule Detector** | Computes features of the bank's own accounts, calls model 3, writes `mule_score` and creates a MuleAlert | no | `ti.mule`: daily account scoring, alerts at `GET /v1/serving/mule-alerts` |
+| Investigation | Watchlist | Confirmed mules (IBAN hashes). Written by the Case Service, read by the Decision Service and by the bank for checks during fail-open | yes (read) | `ti.watchlist`, `/v1/serving/watchlist`; written by guard on a case outcome or by an administrator |
+| Investigation | **Case Service** | One queue of cases (payment or account), statuses, assignment, final labelling | no | `guard.cases` |
+| Investigation | **Analyst Console** | UI: queue, case card, graph, metrics, datasets, models with reports, decision configuration editor | no | not in the current version; guard exposes the operator API (queue and case card) without a UI |
+| Investigation | **Explainer** | LLM description of a case from reason codes and anonymised evidence, without names and IBANs; a model inside the bank's perimeter or an approved provider | no | not in the current version |
+| Intervention | **Intervention Service** | Question flows (Challenge), cooling-off timers, accepting customer answers | no | `guard.lifecycle` and `guard.support`: deadlines without timers, answers go to the core |
+| Intervention | **Notification Service** | Trusted contacts (SMS, push, Telegram), webhooks to bank systems | no | not in the current version: the core only recommends `notify_trusted_contact`, guard notifies nobody |
+| Intervention | **Client SDK** | Ready-made screens for the bank's application: warning, questions, pause, trusted contact | no | not in the current version; guard returns what to show the customer through its API |
+| Governance | **Config Service** | Versions of the decision configuration (budgets, thresholds, rules, flows); simulation on history; publishing to the Decision Service; LIVE/SHADOW modes | no (in-memory cache) | the core's `/v1/settings/…`: settings catalogue, `decision-config` with versions, simulation and rollback, `mode` |
+| Governance | **Model Registry** | Model versions with reports; statuses CANDIDATE → CHALLENGER → CHAMPION; human approval, rollback | no | `ti.registry` |
+| Governance | Training Service | Automatic training: point-in-time features, training models 3 → 1 → 2, automatic checks, report, draft thresholds | no | `ti.training`, a background thread of the core |
+| Governance | **Audit Log** | Append-only log with a hash chain, export for a regulator | no | `ti.audit`: `GET /v1/audit`, `GET /v1/audit/verify` |
+| Governance | **Evaluation** | Backtest and shadow-mode evaluation: euros saved at equal friction, effect of a new model or configuration before it is switched on | no | the training report and configuration simulation; the evaluation bench in `datalab/` (`datalab.evalrun`) replays held-out data through the decision API; backtest on the bank's history and shadow-mode evaluation inside the service are not in the current version |
+| Governance | Monitoring | Drift of features and scores; label delay; a signal to retrain | no | `ti.monitoring`, `GET /v1/monitoring` |
 
-## Унификация
+## Unification
 
-**Вся система стоит на шести общих абстракциях: `Event`, `Feature`, `Model`, `Decision Policy`, `Action`, `Case`.** Новый тип мошенничества — это новые признаки, размеченные примеры и переобучение, а не новый сервис. Новый источник данных — новый адаптер, ядро не меняется.
+**The whole system stands on six shared abstractions: `Event`, `Feature`, `Model`, `Decision Policy`, `Action`, `Case`.** A new fraud type means new features, labelled examples and retraining, not a new service. A new data source means a new adapter; the core does not change.
 
-### 1. Event — канонический конверт
+### 1. Event — the canonical envelope
 
-Не в текущей версии: шины и конверта событий нет. Данные приходят загрузками по контракту загрузки, метки — `POST /v1/serving/labels`, исходы поручений — `POST /v1/serving/payments/{id}/outcome`; исходы ядро дописывает строками поручений в `data/events/`, и они входят в историю движка решений (не в обучение). Ниже — целевой формат.
+Not in the current version: there is no bus and no event envelope. Data arrives in uploads in the upload format, labels through `POST /v1/serving/labels`, payment outcomes through `POST /v1/serving/payments/{payment_id}/outcome`; the core appends outcomes as payment rows to `data/events/`, and they become part of the decision engine history (not of training). The target format is below.
 
-Один конверт для всех событий (по мотивам CloudEvents). Ключ партиции — `subject_key`, чтобы события одного клиента или счёта обрабатывались по порядку.
+One envelope for all events (modelled on CloudEvents). The partition key is `subject_key`, so that events of one customer or account are processed in order.
 
 ```json
 {
   "event_id": "uuid",
   "type": "transaction.booked",
   "schema_version": 1,
-  "source": "adapter.boc-ais",
+  "source": "adapter.bank-ais",
   "subject_key": "customer:C-1042",
   "occurred_at": "2026-11-27T10:15:00Z",
   "known_at": "2026-11-27T10:15:02Z",
-  "data": { "...": "поля из спецификации данных" }
+  "data": { "...": "fields from the data specification" }
 }
 ```
 
-`occurred_at` — когда событие случилось, `known_at` — когда банк о нём узнал. Признаки на любой момент считаются только из событий с `known_at` не позже этого момента, поэтому обучение на истории видит то же, что видело бы решение в тот день. Так же устроены строки загрузки в текущей версии: в каждой есть `event_time` и `known_at`.
+`occurred_at` is when the event happened, `known_at` is when the bank learned about it. Features at any moment are computed only from events with `known_at` no later than that moment, so training on history sees the same as a decision would have seen on that day. Upload rows in the current version work the same way: each has `event_time` and `known_at`.
 
-Типы: `customer.updated`, `account.event`, `device.seen`, `transaction.booked`, `payment.requested`, `decision.made`, `challenge.answered`, `case.resolved`, `mule_alert.raised`.
+Types: `customer.updated`, `account.event`, `device.seen`, `transaction.booked`, `payment.requested`, `decision.made`, `challenge.answered`, `case.resolved`, `mule_alert.raised`.
 
-### 2. Feature — определение один раз
+### 2. Feature — defined once
 
-Каждый признак описан в реестре признаков (`ti.contracts.features`): имя, тип (число, да / нет, категория), группа, код причины и описание. У набора одна версия `feature_set_version` (сейчас `fs-1.2`); пакет модели и таблица признаков называют её, и при несовпадении модель не загружается. Расчёт — один SQL (DuckDB) для таблицы признаков на истории и для онлайн-снимка решения.
+Each feature is described in the feature registry (`ti.contracts.features`): name, type (number, yes / no, category), group, reason code and description. The set has one version, `feature_set_version` (currently `fs-1.3`); the model package and the feature table name it, and on a mismatch the model is not loaded. The computation is one SQL (DuckDB) for the feature table on history and for the online snapshot of a decision.
 
-Целевая форма определения признака с ключом и окном, которую исполнял бы поток (не в текущей версии):
+The target form of a feature definition with a key and a window, which a stream would execute (not in the current version):
 
 ```python
 @feature(key="customer_id", window="180d", version=2)
@@ -108,98 +103,102 @@ def out_amount_p95_eur(txs: Stream[Transaction]) -> float:
     return percentile(txs.debits().amount_eur, 95)
 ```
 
-### 3. Model — три модели над признаками
+### 3. Model — three models over features
 
-Риск оценивают три модели CatBoost. Каждая получает вектор признаков из снимка на момент решения и возвращает вероятность — сырой выход CatBoost (Logloss → P(1), MultiClass → softmax), без отдельного шага калибровки: пороги подбираются из бюджетов и зависят только от порядка оценок. Полный список признаков, правила работы с ними и разметка — в Doc.
+Risk is scored by three CatBoost models. Each receives a feature vector from the snapshot at decision time and returns a probability: the raw CatBoost output (Logloss → P(1), MultiClass → softmax), without a separate calibration step; thresholds are fitted from budgets and depend only on the order of scores. The full feature list, the rules for features and the labelling are in [models-and-features.md](models-and-features.md).
 
-| Модель | Субъект | Что предсказывает | Куда идёт результат |
+| Model | Subject | What it predicts | Where the result goes |
 | --- | --- | --- | --- |
-| 1 | Платёж | Вероятность, что платёж сделан под влиянием мошенника | В слой решений; в `risk_score` ответа |
-| 2 | Платёж | Тип схемы при условии мошенничества: SAFE\_ACCOUNT, INVESTMENT, ROMANCE, INVOICE, PURCHASE, OTHER | Выбор сценария вопросов; `scam_type_guess` |
-| 3 | Счёт BoC | Вероятность, что счёт — дроп | `mule_score`; признаки `payee_mule_score` и `sender_mule_score` модели 1; пороги действий по счёту |
+| 1 (fraud) | Payment | Probability that the payment is made under a fraudster's influence | Into the decision layer; `risk_score` of the response |
+| 2 (scam type) | Payment | Scheme type given fraud: SAFE\_ACCOUNT, INVESTMENT, ROMANCE, INVOICE, PURCHASE, OTHER | Choice of the question flow; `scam_type_guess` (UNKNOWN when model 2 was not called) |
+| 3 (mule) | Account at the bank | Probability that the account is a mule | `mule_score`; features `payee_mule_score` and `sender_mule_score` of model 1; account action thresholds |
 
 ```python
 class ModelRunner(Protocol):          # ti.contracts.protocols
     name: ModelName                    # fraud, scam_type, mule
-    version: str                       # версия из реестра моделей: fraud-0003
-    task: ModelTask                    # бинарная или многоклассовая
-    feature_set_version: str           # fs-1.2
-    features: list[str]                # какие признаки читает
+    version: str                       # version from the model registry: fraud-0003
+    task: ModelTask                    # BINARY or MULTICLASS
+    feature_set_version: str           # fs-1.3
+    features: list[str]                # which features it reads
     classes: list[str]
     def predict(self, x: FeatureVector) -> Prediction: ...
+    def predict_frame(self, df: pd.DataFrame) -> pd.DataFrame: ...   # batch scoring without reasons
 
 class Prediction(BaseModel):           # ti.contracts.decision_api
-    probability: float                         # P(1) или вероятность самого вероятного класса
-    class_probabilities: dict[str, float] | None   # распределение по классам (модель 2)
+    model_name: ModelName
+    model_version: str
+    probability: float                         # P(1) or the probability of the most likely class
+    class_probabilities: dict[str, float] | None   # distribution over classes (model 2)
     top_class: str | None
-    reasons: list[Reason]                      # три главных вклада по TreeSHAP
+    reasons: list[Reason]                      # top three contributions by TreeSHAP
 ```
 
-Модель не ходит в сеть и в базу: это чистая функция от вектора признаков, поэтому её легко тестировать и переигрывать на истории. Пакет модели (схема 2.0) — `model.cbm`, `manifest.json` и `report.json`. Пропущенное значение приходит как NaN, а не 0. В модель не идут watchlist, ответы клиента на вопросы, наши прошлые решения и идентификаторы.
+A model does not go to the network or a database: it is a pure function of the feature vector, so it is easy to test and replay on history. A model package (schema 2.1) is `model.cbm`, `manifest.json` and `report.json`. A missing value arrives as NaN, not 0. The watchlist, the customer's answers to questions, our past decisions and identifiers do not go into the model.
 
-**Объяснение.** TreeSHAP даёт вклад каждого признака в конкретное решение. Три самых больших вклада переводятся в коды причин каталога: признак `amount_x_p95` → код `AMOUNT_X_P95`. Коды и их связь с признаками заданы в документе о моделях.
+**Explanation.** TreeSHAP gives the contribution of each feature to a specific decision. Contributions are summed per reason code, and the three largest positive ones are returned as reason codes from the catalogue: feature `amount_x_p95` → code `AMOUNT_X_P95`. The codes and their link to features are defined in the models document and in the feature registry (`FeatureSpec.reason_code`). A code is returned only if its fact holds (`FACTS` in `ti.models._reasons`), so a decision above ALLOW can have an empty reasons list.
 
-### 4. Decision Policy — из вероятности в действие
+### 4. Decision Policy — from probability to action
 
-Слой решений превращает вероятность в действие. Он не обучается: это бизнес-правила банка, которые хранятся версиями конфигурации решений и меняются через API. Он состоит из двух частей:
+The decision layer turns a probability into an action. It is not learned: these are the bank's business rules, stored as versions of the decision configuration and changed through the API. It has two parts:
 
-- **настройки порогов** — бюджеты трения, из которых подбираются пороги, сегменты, сценарии вопросов и пауза; работают на оценке модели 1;
-- **правила на фактах** — три правила на фактах платежа (`PaymentFacts`), которые модель не видит: свой счёт, watchlist, потолок существенности.
+- **threshold settings** — friction budgets from which thresholds are fitted, segments, question flows and the pause; they work on the model 1 score;
+- **fact-based rules** — three rules on payment facts (`PaymentFacts`) that the model does not see: own account, watchlist, materiality cap.
 
-Порядок применения:
+Order of application:
 
-1. Свой счёт: перевод на собственный счёт сразу получает ALLOW, модели не вызываются.
-2. Пороги сегмента делят вероятность на ALLOW, WARN, CHALLENGE, COOLING\_OFF и HOLD.
-3. Потолок существенности: при сумме ниже 1 000 EUR (RETAIL) или 5 000 EUR (SME) решение не выше WARN, кроме исключений — получатель на криптобирже или в EMI, зарубежный получатель, `payee_mule_score` получателя не ниже порога (0,5).
-4. Watchlist: получатель из watchlist даёт HOLD при любой сумме. Давний внутренний получатель (счёт BoC, клиент платил ему до первой метки или алерта) при сумме ниже порога существенности — COOLING\_OFF. Итог — строжайшее из решения по п. 2–3 и правила.
-5. Ответы клиента на вопросы могут только повысить решение.
+1. Own account: a transfer to the customer's own account gets ALLOW immediately; models are not called.
+2. The segment thresholds split the probability into ALLOW, WARN, CHALLENGE, COOLING\_OFF and HOLD.
+3. Materiality cap: for an amount below 1,000 EUR (RETAIL) or 5,000 EUR (SME) the decision is at most WARN, with exceptions: the payee is at a crypto exchange or an EMI, the payee is foreign, or the payee's `payee_mule_score` is at or above the threshold (0.5).
+4. Watchlist: a payee on the watchlist gives HOLD at any amount. An established internal payee (an account at the bank that the customer paid before the first label or alert) with an amount below the materiality floor gives COOLING\_OFF. The result is the stricter of the decision from steps 2–3 and the rule.
+5. Customer answers to questions can only raise the decision.
 
-**Пороги получаются из бюджетов.** Банк задаёт, какой доле честных платежей сегмента можно задать вопросы, какую долю можно поставить на паузу и сколько кейсов в день разбирают аналитики. Сервис сортирует скоры модели на истории и находит пороги, которые укладываются в бюджеты; порог WARN — половина порога CHALLENGE. Доля вмешательств считается по итоговым решениям, после правил на фактах: свой счёт, потолок существенности, watchlist. Недостижимый бюджет попадает в отчёт подбора предупреждением. У каждой версии модели своя шкала скоров, поэтому пороги привязаны к версии модели и пересчитываются при её смене.
+**Thresholds come from budgets.** The bank sets what share of a segment's honest payments may be questioned, what share may be paused and how many cases per day analysts review. The service sorts the model's scores on history and finds thresholds that fit the budgets; the WARN threshold is half of the lowest assigned stopping threshold (normally CHALLENGE). Each fitted threshold has a lower floor (`threshold_fit`: CHALLENGE 0.02, COOLING\_OFF 0.05, HOLD 0.5 by default), so that near-zero scores do not pick random payments; a segment with fewer than 500 payments or fewer than 5 FRAUD-labelled payments in the history window uses thresholds fitted on all segments of the same customer type. The intervention share is counted on final decisions, after the fact-based rules: own account, materiality cap, watchlist. An unreachable budget appears in the fit report as a warning. Each model version has its own score scale, so thresholds are tied to the model version and refitted when it changes.
 
-Без выпущенных моделей (CHAMPION) решений нет: `POST /v1/serving/decisions` и `/answers` отвечают 503 `not_ready` и ничего не пишут в журнал. Режима «только правила на фактах» нет.
+Without released models (CHAMPION) there are no decisions: `POST /v1/serving/decisions` and `/answers` return 503 `not_ready` and write nothing to the log. There is no "fact-based rules only" mode.
 
-Конфигурация решений — один документ с сегментами (`ti.contracts.DecisionConfig`, хранится JSON); ниже то же в YAML, один сегмент показан полностью:
+The decision configuration is one document with segments (`ti.contracts.DecisionConfig`, stored as JSON); below is the same in YAML, with one segment shown in full. Question texts are the strings the service returns to the customer; service messages are currently in Russian, so they are quoted as they are:
 
 ```yaml
 version: dc-0014
-status: PUBLISHED                # DRAFT — черновик порогов под новую модель
-mode: LIVE                       # SHADOW здесь, в режиме сервиса или в запросе → решение не применяется
-models: { fraud: fraud-0007, scam_type: scam_type-0007, mule: mule-0007 }   # пороги действуют только с этими версиями
-holdout_share: 0.01              # доля платежей, где действуют только свой счёт и watchlist, а решение модели только пишется в журнал
-segments:
+status: PUBLISHED                # DRAFT — draft thresholds for a new model
+mode: LIVE                       # SHADOW here, in the service mode or in the request → the decision is not applied
+models: { fraud: fraud-0007, scam_type: scam_type-0007, mule: mule-0007 }   # thresholds apply only with these versions
+holdout_share: 0.01              # share of payments where only own account and watchlist apply; the model decision is only logged
+segments:                        # the first matching segment wins
   - name: retail_payment
     match: { customer_types: [RETAIL], protection_modes: [STANDARD] }
-    budgets:                     # задаёт банк; числа здесь — пример
-      challenge_or_above: 0.020  # доля честных платежей сегмента с вопросами и выше
-      cooling_off_or_above: 0.010   # доля честных платежей на паузе и выше
-      hold_cases_per_day: 40     # мощность аналитиков
-    thresholds:                  # считает сервис из бюджетов; ручная правка помечается
+    budgets:                     # set by the bank; numbers here are an example
+      challenge_or_above: 0.020  # share of the segment's honest payments with questions or stricter
+      cooling_off_or_above: 0.010   # share of honest payments paused or stricter
+      hold_cases_per_day: 40     # analyst capacity
+      expected_unreported_fraud_share: 0.0   # added to both budgets when thresholds are fitted
+    thresholds:                  # computed by the service from budgets; a manual edit is flagged
       - { min: 0.62, action: HOLD }
       - { min: 0.31, action: COOLING_OFF }
       - { min: 0.12, action: CHALLENGE }
       - { min: 0.04, action: WARN }
       - { min: 0.00, action: ALLOW }
-    materiality_min_amount_eur: 1000   # ниже: решение не выше WARN
+    materiality_min_amount_eur: 1000   # below: decision at most WARN
     cooling_off_hours: 24
     notify_trusted_contact_from: COOLING_OFF
   - name: retail_enhanced        # …
   - name: sme_payment            # …
 own_account_action: ALLOW
-materiality_exceptions:          # потолок существенности не действует
+materiality_exceptions:          # the materiality cap does not apply
   institution_types: [CRYPTO_VASP, EMI]
   foreign_payee: true
   payee_mule_score_min: 0.5
 watchlist:
-  action: HOLD                   # при любой сумме; risk_score не меняется
-  established_payee_action: COOLING_OFF   # давний внутренний получатель, сумма ниже порога существенности
+  action: HOLD                   # at any amount; risk_score does not change
+  established_payee_action: COOLING_OFF   # established internal payee, amount below the materiality floor
 challenge:
-  answers_can_lower: false       # ответы только повышают решение
-  expires_after_minutes: 30      # только для CHALLENGE: нет ответа → платёж отменяется
+  answers_can_lower: false       # answers only raise the decision
+  expires_after_minutes: 30      # CHALLENGE only: no answer → the payment is cancelled
   alarming_answer_action: HOLD
   scam_type_flows: { SAFE_ACCOUNT: safe_account_scam, INVESTMENT: investment_scam, ROMANCE: romance_scam,
                      INVOICE: invoice_change, PURCHASE: general_scam, OTHER: general_scam }
   default_flow: general_scam
-  flows:                         # закрытый список; ответ с ! — тревожный: решение HOLD
+  flows:                         # closed list; an answer with ! is alarming: decision HOLD
     safe_account_scam:
       - { id: called_by, text: "Вам звонили и просили перевести деньги?", answers: ["no", "!bank_police_support", "other_person"] }
       - { id: purpose, text: "Зачем этот перевод?", answers: ["purchase", "family", "!safe_or_new_account", "other"] }
@@ -215,473 +214,483 @@ challenge:
     general_scam:
       - { id: called_by, text: "Вам звонили и просили перевести деньги?", answers: ["no", "!bank_police_support", "other_person"] }
       - { id: purpose, text: "Зачем этот перевод?", answers: [purchase, family, "!safe_or_new_account", "!promised_income_or_recovery", other] }
-account_policy:                  # счета BoC, модель 3
+account_policy:                  # accounts at the bank, model 3
   thresholds:
     - { min: 0.90, action: FREEZE_AND_REPORT }
     - { min: 0.75, action: RESTRICT_OUTBOUND }
     - { min: 0.50, action: HOLD_INBOUND }
     - { min: 0.30, action: MONITOR }
-  alerts_per_day: 20             # мощность аналитиков по счетам
-  dismissed_suppress_days: 30    # после NOT_MULE не выше MONITOR
+  alerts_per_day: 20             # analyst capacity for accounts
+  dismissed_suppress_days: 30    # after NOT_MULE at most MONITOR
+threshold_fit:                   # floors and minimum segment size for the threshold fit
+  min_challenge_score: 0.02
+  min_cooling_off_score: 0.05
+  min_hold_score: 0.5
+  min_segment_payments: 500
+  min_segment_fraud: 5
 ```
 
-Каждое поле конфигурации описано в каталоге настроек `GET /v1/settings` (название и объяснение на русском и английском, тип, единицы, допустимые значения, умолчание, текущее значение). Правка — `PATCH /v1/settings/decision-config` по путям каталога (`segments[retail_payment].budgets.challenge_or_above`): изменённые бюджеты сами пересчитывают пороги, `dry_run=true` показывает разницу и симуляцию без записи; каждая правка — новая версия, откат — `POST /v1/settings/decision-config/versions/{version}/activate`.
+The question texts in English: "Did someone call you and ask you to transfer money?", "What is this transfer for?", "Is someone helping you with this transfer?", "Have you met the payee in person?", "Where did you get these payment details?".
 
-Сегменты отличаются только конфигурацией, модель у всех одна:
+Every configuration field is described in the settings catalogue `GET /v1/settings` (title and explanation in English, type, units, allowed values, default, current value). A change is `PATCH /v1/settings/decision-config` by catalogue paths (`segments[retail_payment].budgets.challenge_or_above`): changed budgets refit the thresholds by themselves, `dry_run=true` shows the difference and a simulation without writing; each change is a new version, rollback is `POST /v1/settings/decision-config/versions/{version}/activate`.
 
-| Сегмент | Кому | Отличия от retail\_payment |
+Segments differ only in configuration; all of them use the same model. Defaults from `ti.decision` (`_defaults.py`):
+
+| Segment | For whom | Differences from retail\_payment |
 | --- | --- | --- |
-| retail\_enhanced | RETAIL, protection\_mode = ENHANCED | Бюджеты выше, пауза 48 часов |
-| sme\_payment | SME, CORPORATE | Свои бюджеты, порог существенности 5 000 EUR |
+| retail\_enhanced | RETAIL, protection\_mode = ENHANCED | Higher budgets (challenge 0.04, pause 0.02), 10 HOLD cases per day, pause 48 hours |
+| sme\_payment | SME, CORPORATE (any protection mode) | Its own budgets (challenge 0.02, pause 0.01, 10 HOLD cases per day), materiality floor 5,000 EUR |
 
-**Holdout.** Остановленный платёж не показывает, был ли он мошенническим, поэтому метки по решениям модели смещены. Для доли `holdout_share` (выбор детерминированный по `payment_id`) действуют только свой счёт и watchlist, а решение модели пишется в журнал (`model_action`) и не исполняется. Эти платежи дают несмещённые метки для обучения и оценки.
+**Holdout.** A stopped payment does not show whether it was fraudulent, so labels on model decisions are biased. For a share `holdout_share` (chosen deterministically by `payment_id`) only own account and watchlist apply, and the model decision is written to the log (`model_action`) and not executed. These payments give unbiased labels for training and evaluation.
 
-**Контрольные случаи.** Банк присылает список платежей с ожидаемым решением (`control_cases.json` в загрузке). Новая модель проверяется на них вместе с черновиком порогов, то есть после расчёта порогов. Черновик наследует действующие настройки (сегменты, бюджеты, надбавку `expected_unreported_fraud_share`, полы `threshold_fit`, существенность, паузы, потоки вопросов); заново подбираются только пороги, без действующих настроек (первое обучение) — умолчания. Если действующие настройки сменились после обучения, approve строит черновик заново от них и пересчитывает случаи. Для демо-данных случаев три: Деспина получает не ниже COOLING\_OFF; Андреас (RETAIL, самозанятый) платит привычному поставщику и получает ALLOW; подмена IBAN у Андреаса от 1 000 EUR получает не ниже CHALLENGE. Пока хотя бы один случай не проходит, одобрить модель можно только с `force` — это записывается в реестр (`forced_approval`). Отчёт показывает решение, оценку модели, порог нужного уровня, сегмент и версию настроек, чтобы было видно, чья вина: модели или настроек. Смена настроек (`PUT`/`PATCH /v1/settings/decision-config`, `activate` версии) тоже прогоняет случаи — на новых настройках с действующими моделями: если случай, который проходил, перестаёт проходить, смена отклоняется (409 `control_cases_failed`); провести её можно только с `force` и `reason`, это пишется в аудит. Случаи, которые не проходят и сейчас, смену не блокируют. Нет моделей или случаев — проверка пропускается с предупреждением.
+**Control cases.** The bank sends a list of payments with an expected decision (`control_cases.json` in the upload). A new model is checked on them together with the draft thresholds, that is, after the thresholds are fitted. The draft inherits the active settings (segments, budgets, the `expected_unreported_fraud_share` adjustment, the `threshold_fit` floors, materiality, pauses, question flows); only thresholds are fitted anew; without active settings (first training) the defaults are used. If the active settings changed after training, approve rebuilds the draft from them and re-evaluates the cases. In the generated data (`datalab`) and the bundled sample there are three cases: Despina (persona `maria`, customer `cust_maria`; `maria_safe_account`) gets at least COOLING\_OFF; Andreas (RETAIL, self-employed) pays a usual supplier and gets ALLOW (`andreas_usual_supplier`); a changed IBAN for Andreas from 1,000 EUR gets at least CHALLENGE (`andreas_new_iban`). While at least one case fails, a model can be approved only with `force`; this is recorded in the registry (`forced_approval`). The report shows the decision, the model score, the threshold of the required level, the segment and the settings version, so it is visible whose fault it is: the model's or the settings'. A settings change (`PUT`/`PATCH /v1/settings/decision-config`, `activate` of a version) also runs the cases, on the new settings with the active models: if a case that passed stops passing, the change is refused (409 `control_cases_failed`); it can go through only with `force` and `reason`, which is written to the audit log. Cases that fail already do not block a change. With no models or no cases the check is skipped with a warning.
 
-Политика для счетов (`account_policy`) устроена так же: пороги `mule_score` задают действие из каталога ниже, `alerts_per_day` ограничивает число алертов в день. В текущей версии пороги счетов задаются конфигурацией и из мощности аналитиков не подбираются.
+The account policy (`account_policy`) works the same way: `mule_score` thresholds set an action from the catalogue below, `alerts_per_day` limits the number of alerts per day. In the current version account thresholds are set by configuration and are not fitted from analyst capacity.
 
-### 5. Action — единый каталог действий
+### 5. Action — one action catalogue
 
-| Действие | Субъект | Кто исполняет | Создаёт Case |
+| Action | Subject | Who executes | Creates a Case |
 | --- | --- | --- | --- |
-| `ALLOW` | платёж | банк | нет |
-| `WARN` | платёж | guard (предупреждение, подтверждение клиента) + приложение банка | нет |
-| `CHALLENGE` | платёж | guard (вопросы, ответы в ядро) + приложение банка | если ответ тревожный (`ALARMING_ANSWER`) |
-| `COOLING_OFF` | платёж | guard (пауза, вопросы, запрос «ускорить паузу») + банк (отложенная отправка); доверенное лицо — не в текущей версии | если клиент просит проверку (`REVIEW_REQUEST`) или ответ тревожный |
-| `HOLD` | платёж | guard (кейс `PAYMENT_HOLD`) + оператор | да |
-| `NOTIFY_TRUSTED_CONTACT` | платёж (дополнительно) | Notification Service — не в текущей версии; ядро возвращает флаг `action.notify_trusted_contact` | нет |
-| `MONITOR` | счёт | Mule Detector: наблюдение, на платежи не влияет | нет |
-| `HOLD_INBOUND` | счёт | банк | да |
-| `RESTRICT_OUTBOUND` | счёт | банк по решению аналитика | да |
-| `FREEZE_AND_REPORT` | счёт | банк по решению аналитика | да |
+| `ALLOW` | payment | bank | no |
+| `WARN` | payment | guard (warning, customer confirmation) + the bank's application | no |
+| `CHALLENGE` | payment | guard (questions, answers to the core) + the bank's application | if an answer is alarming (`ALARMING_ANSWER`) |
+| `COOLING_OFF` | payment | guard (pause, questions, "speed up the pause" request) + bank (deferred sending); trusted contact is not in the current version | if the customer asks for a review (`REVIEW_REQUEST`) or an answer is alarming |
+| `HOLD` | payment | guard (case `PAYMENT_HOLD`) + operator | yes |
+| `NOTIFY_TRUSTED_CONTACT` | payment (additional) | Notification Service — not in the current version; the core returns the flag `action.notify_trusted_contact` | no |
+| `MONITOR` | account | Mule Detector: observation, no effect on payments | no |
+| `HOLD_INBOUND` | account | bank | yes |
+| `RESTRICT_OUTBOUND` | account | bank on an analyst's decision | yes |
+| `FREEZE_AND_REPORT` | account | bank on an analyst's decision | yes |
 
-Уровни накопительные: COOLING\_OFF включает вопросы CHALLENGE и уведомление доверенного лица, HOLD — всё это плюс решение аналитика. Вопросы сами по себе не защищают: мошенник подсказывает жертве ответы. Поэтому ответы только повышают решение, а реальная защита при высоком риске — время и второй человек. В текущей версии действие по счёту — рекомендация в алерте (`GET /v1/serving/mule-alerts`); кейс по нему guard заводит, когда алерт передан ему (`POST /v1/cases`, `kind: MULE_ALERT`).
+Levels are cumulative: COOLING\_OFF includes the CHALLENGE questions and notifying the trusted contact, HOLD includes all of that plus an analyst's decision. Questions by themselves do not protect: a fraudster coaches the victim on the answers. So answers only raise the decision, and the real protection at high risk is time and a second person. In the current version an account action is a recommendation in an alert (`GET /v1/serving/mule-alerts`); guard opens a case for it when the alert is passed to guard (`POST /v1/cases`, `kind: MULE_ALERT`).
 
-### 6. Case — одна очередь для людей
+### 6. Case — one queue for people
 
-Всё, что требует человека, становится `Case`. В текущей версии кейсы ведёт guard: виды `PAYMENT_HOLD` (платёж в HOLD), `ALARMING_ANSWER` (ядро повысило решение после ответов), `REVIEW_REQUEST` (клиент на паузе просит проверку), `MULE_ALERT` (алерт ядра по дропу); субъект — PAYMENT или ACCOUNT, у кейса есть исполнитель (`assignee`), статус и решение оператора. Решение оператора уходит в ядро меткой (`POST /v1/serving/labels`) и, если нужно, записью watchlist: `fraud_confirmed` → FRAUD и получатель в watchlist, `honest_confirmed` → HONEST, `mule_confirmed` → MULE и счёт в watchlist, `not_mule` → NOT\_MULE; `release`, `keep`, `hold` меток не ставят. Метки — единственный источник разметки для обучения и метрик. Связь кейса жертвы с кейсом счёта-дропа (`linked_cases`) — не в текущей версии.
+Everything that needs a person becomes a `Case`. In the current version cases are kept by guard: kinds `PAYMENT_HOLD` (payment in HOLD), `ALARMING_ANSWER` (the core raised the decision after answers), `REVIEW_REQUEST` (a paused customer asks for a review), `MULE_ALERT` (a mule alert from the core); the subject is PAYMENT or ACCOUNT, and a case has an assignee (`assignee`), a status (OPEN, IN\_PROGRESS, RESOLVED) and an operator decision. The operator decision goes to the core as a label (`POST /v1/serving/labels`) and, if needed, a watchlist entry: `fraud_confirmed` → FRAUD and the payee on the watchlist, `honest_confirmed` → HONEST, `mule_confirmed` → MULE and the account on the watchlist, `not_mule` → NOT\_MULE; `release`, `keep`, `hold` set no labels. Labels are the only source of labelling for training and metrics. Linking a victim's case with the mule account's case (`linked_cases`) is not in the current version.
 
-**Справочник причин.** Код причины (`AMOUNT_X_P95`) связан с шаблоном текста на русском (`ti.contracts.reasons`); текст ядра идёт в ответ решения, журнал и карточку кейса guard, интерфейс может выбрать свой текст по коду. Шаблоны на английском и греческом и общий справочник для SDK, консоли и Explainer — не в текущей версии.
+**Reason catalogue.** A reason code (`AMOUNT_X_P95`) is linked to a text template (`ti.contracts.reasons`); service messages are currently in Russian, so templates are in Russian (for example `NEW_PAYEE` → "Новый получатель", "new payee"). The core's text goes into the decision response, the log and guard's case card; an interface can choose its own text by code. Templates in English and Greek and a shared catalogue for the SDK, the console and the Explainer are not in the current version.
 
-**Тип схемы выбирает сценарий вопросов.** Тип предсказывает модель 2; берётся самый вероятный класс:
+**The scam type chooses the question flow.** The type is predicted by model 2; the most likely class is taken:
 
-| Класс модели 2 | flow\_id |
+| Model 2 class | flow\_id |
 | --- | --- |
 | SAFE\_ACCOUNT | safe\_account\_scam |
 | INVESTMENT | investment\_scam |
 | ROMANCE | romance\_scam |
 | INVOICE | invoice\_change |
-| PURCHASE, OTHER | general\_scam: общие вопросы о цели перевода |
+| PURCHASE, OTHER | general\_scam: general questions about the purpose of the transfer |
 
-## Поток решения по платежу
+When model 2 gives no class, `default_flow` (`general_scam`) is used.
 
-&#91;embedded content: поток решения · 6 участников, случай CHALLENGE → HOLD\]
+## Payment decision flow
 
-Платёж Деспины получает `COOLING_OFF`: перевод отложен, приложение задаёт вопросы. Она отвечает, что ей звонили «из банка», и решение повышается до `HOLD`. В текущей версии приложение банка шлёт ответы в guard (`POST /v1/payments/{id}/answers`), guard передаёт их в ядро (`POST /v1/serving/decisions/{id}/answers`), ядро возвращает повышенное решение, и guard открывает кейс `ALARMING_ANSWER`; вебхуков в банк нет, приложение читает состояние платежа у guard. Пунктир — асинхронные шаги, не влияющие на время ответа.
+[embedded content: decision flow · 6 participants, case CHALLENGE → HOLD]
 
-Бюджет задержки `/v1/serving/decisions` (цели целевой схемы, p99):
+Despina's payment gets `COOLING_OFF`: the transfer is deferred and the application asks questions. She answers that she was called "from the bank", and the decision is raised to `HOLD`. In the current version the bank's application sends the answers to guard (`POST /v1/payments/{payment_id}/answers`), guard passes them to the core (`POST /v1/serving/decisions/{decision_id}/answers`), the core returns the raised decision, and guard opens an `ALARMING_ANSWER` case; there are no webhooks to the bank, and the application reads the payment state from guard. Dashed lines are asynchronous steps that do not affect response time.
 
-| Шаг | Бюджет |
+Latency budget of `/v1/serving/decisions` (targets of the target design, p99):
+
+| Step | Budget |
 | --- | --- |
-| Gateway: mTLS, валидация | 5 мс |
-| Чтение признаков (один пакетный запрос к Redis) | 5 мс |
-| Модели 1 и 2 в памяти и TreeSHAP | 15 мс |
-| Слой решений и сборка ответа | 2 мс |
-| Публикация события (без ожидания подтверждения) | 1 мс |
-| Запас на сеть и хвосты | 72 мс |
-| **Итого** | **100 мс** |
+| Gateway: mTLS, validation | 5 ms |
+| Reading features (one batch query to Redis) | 5 ms |
+| Models 1 and 2 in memory and TreeSHAP | 15 ms |
+| Decision layer and response assembly | 2 ms |
+| Publishing an event (without waiting for acknowledgement) | 1 ms |
+| Margin for network and tails | 72 ms |
+| **Total** | **100 ms** |
 
-В текущей версии Gateway, Redis и публикации события нет: признаки читаются из памяти процесса, вместо события решение пишется в журнал решений (сбой записи аудита решения решение не роняет). Буфер событий (outbox) — не в текущей версии.
+In the current version there is no Gateway, no Redis and no event publishing: features are read from process memory, and instead of an event the decision is written to the decision log (a failure to write the decision's audit record does not fail the decision). An event buffer (outbox) is not in the current version.
 
-## Жизненный цикл платежа
+## Payment lifecycle
 
-Каждый остановленный платёж заканчивается одним итоговым состоянием, у каждого ожидания есть срок (кроме HOLD), и банк никогда не гадает, отправлять ли платёж. В текущей версии жизненный цикл ведёт guard по `applied_action` ответа ядра. Таймеров нет: guard записывает «подтвердить можно с» (`confirm_from`) и «действует до» (`expires_at`) и вычисляет состояние при обращении; истёкшие сроки фиксирует следующее обращение к платежу или `POST /v1/payments/expire-due`, который вызывают по расписанию снаружи. Финальных вебхуков `payment.release` / `payment.cancel` нет (не в текущей версии): приложение банка читает `GET /v1/payments/{id}` у guard, а исход guard сам сообщает в ядро (`POST /v1/serving/payments/{id}/outcome`).
+Every stopped payment ends in one final state, every wait has a deadline (except HOLD), and the bank never has to guess whether to send a payment. In the current version the lifecycle is kept by guard according to the `applied_action` of the core's response. There are no timers: guard records "can confirm from" (`confirm_from`) and "valid until" (`expires_at`) and computes the state on access; expired deadlines are fixed by the next access to the payment or by `POST /v1/payments/expire-due`, which an external scheduler calls. Final webhooks `payment.release` / `payment.cancel` do not exist (not in the current version): the bank's application reads `GET /v1/payments/{payment_id}` from guard, and guard reports the outcome to the core itself (`POST /v1/serving/payments/{payment_id}/outcome`).
 
-| applied\_action | Состояние в guard | Чем заканчивается | Срок |
+| applied\_action | State in guard | How it ends | Deadline |
 | --- | --- | --- | --- |
-| ALLOW | `ALLOWED` (не хранится) | Платёж проходит | — |
-| WARN | `WARNED` | Клиент видит предупреждение и подтверждает — платёж уходит | без подтверждения за `GUARD_CONFIRM_WINDOW_H` (48 ч) → `EXPIRED` |
-| CHALLENGE | `AWAITING_ANSWERS` → `READY_TO_CONFIRM` | Спокойные ответы — клиент подтверждает; тревожные — HOLD; клиент может отменить | `expires_after_minutes` (30 мин) без ответа → `EXPIRED` (отмена) |
-| COOLING\_OFF | `COOLING_OFF` → `READY_TO_CONFIRM` | Вопросы; подтвердить можно не раньше `can_confirm_from` (момент решения + `cooling_off_hours`); клиент может отменить или попросить проверку | после конца паузы ещё `GUARD_CONFIRM_WINDOW_H` на подтверждение, затем `EXPIRED` |
-| HOLD | `HOLD` | Кейс оператору: `release`, `keep`, `hold`, `fraud_confirmed` (платёж отклонён), `honest_confirmed` | срока нет |
+| ALLOW | `ALLOWED` (not stored) | The payment goes through | — |
+| WARN | `WARNED` | The customer sees a warning and confirms; the payment is sent | no confirmation within `GUARD_CONFIRM_WINDOW_H` (48 h) → `EXPIRED` |
+| CHALLENGE | `AWAITING_ANSWERS` → `READY_TO_CONFIRM` | Calm answers: the customer confirms; alarming answers: HOLD; the customer can cancel | `expires_after_minutes` (30 min; if the core sends none, `GUARD_CHALLENGE_TTL_MIN`, 30) without an answer → `EXPIRED` (cancellation) |
+| COOLING\_OFF | `COOLING_OFF` → `READY_TO_CONFIRM` | Questions; confirmation not earlier than `can_confirm_from` (decision time + `cooling_off_hours`; if the core sends none, `GUARD_COOLING_OFF_DEFAULT_H`, 24); the customer can cancel or ask for a review | after the pause ends, another `GUARD_CONFIRM_WINDOW_H` to confirm, then `EXPIRED` |
+| HOLD | `HOLD` | A case for the operator: `release`, `keep`, `hold`, `fraud_confirmed` (payment rejected), `honest_confirmed` | no deadline |
 
-Итоговые состояния guard: `CONFIRMED` (исход EXECUTED), `CANCELLED`, `EXPIRED` (исход CANCELLED), `REJECTED` (исход REJECTED). Остановленный платёж входит в историю клиента и получателя в ядре только после исхода EXECUTED.
+Final states in guard: `CONFIRMED` (outcome EXECUTED), `CANCELLED` (outcome CANCELLED), `EXPIRED` (outcome CANCELLED), `REJECTED` (outcome REJECTED). A stopped payment enters the history of the customer and the payee in the core only after an EXECUTED outcome. A payment that guard let through without a core decision has the state `PASSED_UNSCREENED` (see fail-open in Non-functional requirements).
 
-- Итоговый режим — SHADOW, если SHADOW указан в режиме сервиса, в конфигурации решений или в запросе. Ответ всегда содержит `decision` (что решил сервис) и `applied_action` (что применить): в SHADOW `applied_action = ALLOW`, решение пишется в журнал с `mode: SHADOW`, guard состояния не создаёт и платёж проходит. В LIVE `applied_action = decision`. Режим сервиса — `GET/PUT /v1/settings/mode`; новая установка стартует в SHADOW, перейти в LIVE без выпущенных и загруженных моделей нельзя (409).
-- HOLD по watchlist приходит с вычисленным risk\_score и полем `override: PAYEE_ON_WATCHLIST`. Графики строятся по решению, а не по скору. Исключение — давний внутренний получатель: счёт BoC, отправитель платил на него хотя бы раз до первой метки MULE или алерта по этому счёту, сумма ниже порога существенности сегмента. Тогда решение COOLING\_OFF (`override: WATCHLIST_ESTABLISHED_PAYEE`), а не HOLD: друзья и родные студента-дропа продолжают переводить ему мелочь, а его счёт к этому времени заморожен банком, и деньги дальше не уйдут. Для записи, внесённой в watchlist через `POST /v1/serving/watchlist`, давность получателя неизвестна, и она всегда даёт HOLD. На четвёртом прогоне без исключения таких честных HOLD было от 4 до 26 в зависимости от seed; на пятом правило «3 платежа, первый за 90 дней до watchlist» не срабатывало на новых счетах-дропах и оставило 10–24 честных HOLD. Правило watchlist только повышает: итог = max(решение по порогам и потолку, действие watchlist). Исключение смягчает лишь само правило, и вычисленный HOLD остаётся HOLD.
-- Доверенное лицо с правом APPROVE\_ABOVE\_THRESHOLD может ответить до конца cooling-off; нет ответа — платёж идёт как при NOTIFY\_ONLY (не в текущей версии).
-- Вопросы и ответы — закрытый список в конфигурации решений для каждого типа схемы. Ответ тревожный, если клиент выбирает: «звонили из банка, полиции или поддержки»; «просят перевести на безопасный или новый счёт»; «обещали доход или вернуть потерянные деньги»; «получатель — знакомый из интернета, лично не встречались»; «поставщик прислал новые реквизиты письмом или в мессенджере»; «мне помогают через удалённый доступ». Тревожный ответ переводит платёж в HOLD (`override: CUSTOMER_ANSWER`). Вопросы и коды ответов лежат в блоке challenge.flows, тревожные помечены «!»; в ответе решения (`questions`) пометки «тревожный» нет — её знает только ядро.
-- **Ускорить паузу.** Честный клиент на паузе может попросить проверку (`POST /v1/payments/{id}/review-request` в guard). Запрос ничего не снимает сам, а создаёт кейс `REVIEW_REQUEST`; оператор связывается с клиентом и решает `release` (подтвердить можно сразу), `keep` (пауза до срока) или `hold`. Мошенники учат жертв звонить в поддержку и настаивать, поэтому автоматического снятия паузы нет; `release` меткой HONEST не считается.
+- The final mode is SHADOW if SHADOW is set in the service mode, in the decision configuration or in the request. The response always contains `decision` (what the service decided) and `applied_action` (what to apply): in SHADOW `applied_action = ALLOW`, the decision is logged with `mode: SHADOW`, guard creates no state and the payment goes through. In LIVE `applied_action = decision`. The service mode is `GET/PUT /v1/settings/mode`; a new installation starts in SHADOW, and switching to LIVE without released and loaded models is not possible (409).
+- A watchlist HOLD comes with the computed risk\_score and the field `override: PAYEE_ON_WATCHLIST`. Charts are built on the decision, not the score. The exception is an established internal payee: an account at the bank that the sender paid at least once before the first MULE label or alert on that account, with an amount below the segment's materiality floor. Then the decision is COOLING\_OFF (`override: WATCHLIST_ESTABLISHED_PAYEE`), not HOLD: friends and family of a student mule keep sending him small amounts, while his account is frozen by the bank by then and the money goes no further. For an entry added to the watchlist through `POST /v1/serving/watchlist` the payee's history is unknown, and it always gives HOLD. In one evaluation run without this exception there were 4 to 26 such honest HOLDs depending on the seed; in the next run the rule "3 payments, the first within 90 days before the watchlist entry" did not fire on new mule accounts and left 10–24 honest HOLDs. The watchlist rule only raises: result = max(decision from thresholds and the cap, watchlist action). The exception softens only the rule itself, and a computed HOLD stays HOLD.
+- A trusted contact with the APPROVE\_ABOVE\_THRESHOLD right can answer before the end of cooling-off; with no answer the payment goes as with NOTIFY\_ONLY (not in the current version).
+- Questions and answers are a closed list in the decision configuration for each scam type. An answer is alarming if the customer chooses: "called from the bank, police or support"; "asked to transfer to a safe or new account"; "promised income or recovery of lost money"; "the payee is an acquaintance from the internet, we never met in person"; "the supplier sent new details by email or messenger"; "someone is helping me through remote access". An alarming answer moves the payment to HOLD (`override: CUSTOMER_ANSWER`). Questions and answer codes are in the challenge.flows block, alarming ones are marked "!"; the decision response (`questions`) carries no "alarming" mark: only the core knows it.
+- **Speed up the pause.** An honest customer on pause can ask for a review (`POST /v1/payments/{payment_id}/review-request` in guard). The request removes nothing by itself; it creates a `REVIEW_REQUEST` case; the operator contacts the customer and decides `release` (can confirm immediately), `keep` (pause until the deadline) or `hold`. Fraudsters teach victims to call support and insist, so there is no automatic lifting of the pause; `release` does not count as a HONEST label.
 
-* Повтор `POST /v1/serving/decisions` с тем же `payment_id` возвращает сохранённое решение и не пишет вторую запись журнала, в том числе после рестарта. guard на тот же `payment_id` с другим телом отвечает 409.
-* Нет данных о клиенте (профиля, устройства и т. п.): их признаки приходят в модель как NaN, модель обучена на данных с пропусками и даёт оценку по остальным; в журнале это видно по `DecisionRecord.degraded` и списку `missing` снимка. В ответе поля `degraded` нет. Без выпущенных моделей или при ошибке модели на запросе решения нет: 503 `not_ready`, в журнал ничего не пишется.
+* Repeating `POST /v1/serving/decisions` with the same `payment_id` returns the stored decision and does not write a second log record, including after a restart. guard answers 409 to the same `payment_id` with a different body.
+* No data about the customer (profile, device and so on): their features reach the model as NaN; the model was trained on data with gaps and gives a score from the rest; in the log this is visible in `DecisionRecord.degraded` and the snapshot's `missing` list. The response has no `degraded` field. Without released models or on a model error during a request there is no decision: 503 `not_ready`, nothing is written to the log.
 
-SEPA Instant: решение приходит до того, как банк примет поручение. После приёма у банка 10 секунд на исполнение, и удержать платёж уже нельзя. Поэтому при CHALLENGE и выше банк не принимает поручение как мгновенное: после подтверждения оно уходит заново или как обычный SEPA-перевод. Как именно BoC сейчас обрабатывает отложенные мгновенные платежи, нужно уточнить у менторов. В демо платёж исполняет бэкенд демо-банка в песочнице BoC (initiate, согласие клиента, execute), когда guard пропустил платёж.
+SEPA Instant: the decision arrives before the bank accepts the order. After acceptance the bank has 10 seconds to execute, and the payment can no longer be held. So at CHALLENGE and above the bank does not accept the order as instant: after confirmation it is sent again or as an ordinary SEPA transfer. How a given bank handles deferred instant payments today has to be clarified with that bank.
 
-## Поток поиска дропов и обратная связь
+## Mule detection flow and feedback
 
-**Поиск дропов работает целиком асинхронно и переиспользует тот же движок, что и решение по платежу; его результат сразу влияет на следующие платежи.**
+**Mule detection runs entirely asynchronously and reuses the same engine as the payment decision; its result affects the next payments immediately.**
 
-Счёт оценивает модель 3. На входе признаки счёта: возраст счёта, новые отправители, доля и скорость вывода, вывод на криптобиржи и наличными, жалобы, общие устройства, расстояние до известных дропов в графе. Полный список — в Doc. На выходе `mule_score`: вероятность, что счёт — дроп (сырой выход CatBoost). Оцениваются только счета BoC.
+An account is scored by model 3. The inputs are account features: account age, new senders, share and speed of outflow, outflow to crypto exchanges and cash, complaints, shared devices, distance to known mules in the graph. The full list is in [models-and-features.md](models-and-features.md). The output is `mule_score`: the probability that the account is a mule (raw CatBoost output). Only accounts at the bank itself are scored.
 
-Пороги `mule_score` задаёт `account_policy` конфигурации решений (подбор под мощность аналитиков, как у платежей, — не в текущей версии):
+`mule_score` thresholds are set by `account_policy` in the decision configuration (fitting to analyst capacity, as for payments, is not in the current version):
 
-| Действие | Что означает |
+| Action | Meaning |
 | --- | --- |
-| MONITOR | Только наблюдение: без алерта и без влияния на платежи |
-| HOLD\_INBOUND | Входящие переводы задерживаются, создаётся алерт |
-| RESTRICT\_OUTBOUND | Аналитик ограничивает исходящие |
-| FREEZE\_AND\_REPORT | Аналитик замораживает счёт и сообщает в AML |
+| MONITOR | Observation only: no alert and no effect on payments |
+| HOLD\_INBOUND | Incoming transfers are held, an alert is created |
+| RESTRICT\_OUTBOUND | The analyst restricts outgoing payments |
+| FREEZE\_AND\_REPORT | The analyst freezes the account and reports to AML |
 
-Правила вокруг модели 3:
+Rules around model 3:
 
-- **Выведенным считается поручение, а не проводка.** Исходящий платёж дропа сам проходит `/v1/serving/decisions` и обычно получает паузу. В целевой схеме Mule Detector видит его в момент решения (событие `decision.made`); в текущей версии поручение попадает в признаки счёта (pass-through, вывод новым получателям) при следующей оценке счетов, кроме отменённых клиентом, поэтому пауза первого контура не прячет транзит от второго.
-- **Честный бизнес должен быть в обучении.** У бизнеса тоже много новых отправителей и выплаты с небольшого остатка. Модель отличает его от дропа, только если такие счета есть в данных с меткой NOT\_MULE.
-- **Отказ аналитика подавляет алерты.** Если аналитик отклонил алерт (метка NOT\_MULE), счёт `dismissed_suppress_days` (30) дней не поднимается выше MONITOR, пока нет новой жалобы или общего устройства. Сброс сохранённого максимума `mule_score` за 24 часа при отказе — не в текущей версии. Сам отказ в признаки модели 3 не идёт: метка NOT\_MULE — класс 0 её цели.
-- **Несвязанные клиенты** для признака общего устройства — не совладельцы счёта и не доверенные лица друг для друга.
-- **MONITOR не влияет на платежи.** Низкий `mule_score` приходит в модель 1 как обычное значение признака и сам по себе решений не меняет.
+- **The order counts as outflow, not the booking.** An outgoing payment of a mule itself goes through `/v1/serving/decisions` and usually gets a pause. In the target design the Mule Detector sees it at decision time (event `decision.made`); in the current version the order enters the account features (pass-through, outflow to new payees) at the next account scoring, except orders cancelled by the customer, so a pause in the first contour does not hide the transit from the second.
+- **Honest businesses must be in training.** A business also has many new senders and payouts from a small balance. The model tells it apart from a mule only if such accounts are in the data with the NOT\_MULE label.
+- **An analyst's dismissal suppresses alerts.** If an analyst dismissed an alert (label NOT\_MULE), the account does not go above MONITOR for `dismissed_suppress_days` (30) days unless there is a new complaint or a shared device. Resetting the stored 24-hour maximum of `mule_score` on dismissal is not in the current version. The dismissal itself does not go into model 3's features: the NOT\_MULE label is class 0 of its target.
+- **Unrelated customers** for the shared-device feature are not co-owners of an account and not trusted contacts of each other.
+- **MONITOR does not affect payments.** A low `mule_score` reaches model 1 as an ordinary feature value and by itself does not change decisions.
 
-Целевой поток (шаги 1–2 и вебхуки шагов 6–7 — не в текущей версии):
+Target flow (steps 1–2 and the webhooks of steps 6–7 are not in the current version):
 
-1. Входящий перевод на счёт BoC приходит как `transaction.booked` (`direction: CREDIT`).
-2. Feature Pipeline обновляет PayeeStats получателя (отправители за 48 ч, pass-through), Graph Service добавляет ребро в граф переводов и связей по устройствам.
-3. На каждую проводку и каждое исходящее поручение по счёту (`decision.made`, даже если платёж на паузе или в HOLD) Mule Detector собирает признаки счёта, вызывает модель 3 и применяет пороги для счетов. Раз в час та же оценка проходит пакетно по всем активным счетам — для графовых признаков, которые дорого считать на каждое событие. **В текущей версии** счета оцениваются пакетно раз в сутки: снимок признаков счетов на полночь UTC, оценка действует сутки; первое решение новых суток запускает пересчёт в фоне, решения его не ждут (до конца пересчёта — прежние оценки, пока они действуют, иначе NaN).
-4. Результат пишется обратно в онлайн-хранилище как `mule_score` счёта. С этого момента все переводы на этот счёт получают его признаком `payee_mule_score` модели 1 — так связываются два контура. В снимок идёт максимум оценок счёта за последние 24 часа, и решение не зависит от минуты платежа.
-5. При действии выше `MONITOR` создаётся MuleAlert (не больше `alerts_per_day` в день, без дублей открытых алертов по счёту); алерты читаются через `GET /v1/serving/mule-alerts`. Кейс по алерту заводит guard (`POST /v1/cases`, `kind: MULE_ALERT`). Связи с кейсами жертв, описание Explainer и граф в консоли — не в текущей версии.
-6. Оператор подтверждает (`mule_confirmed`) или отклоняет (`not_mule`) алерт; guard отправляет в ядро метку MULE или NOT\_MULE и при подтверждении — счёт в watchlist. Ограничивает счёт система банка; вебхука `account.action_requested` нет.
-7. Метка по кейсу приходит в ядро через `POST /v1/serving/labels` и попадает в хранилище меток: она обновляет счётчик жалоб `reported_fraud_count` у получателя (служебная колонка для подавления алертов дропа, не признак модели), по ней идут история движка и мониторинг качества, а в будущем — обмен данными по PSR. В обучение она попадает, только если человек перенесёт её (`ti datasets export-serving` → проверка → commit TRAINING). Событие `case.resolved` — не в текущей версии.
+1. An incoming transfer to an account at the bank arrives as `transaction.booked` (`direction: CREDIT`).
+2. The Feature Pipeline updates the payee's PayeeStats (senders over 48 h, pass-through), the Graph Service adds an edge to the graph of transfers and device links.
+3. For every booking and every outgoing order on the account (`decision.made`, even if the payment is paused or in HOLD) the Mule Detector gathers account features, calls model 3 and applies the account thresholds. Once an hour the same scoring runs in batch over all active accounts, for graph features that are expensive to compute per event. **In the current version** accounts are scored in batch once a day: a snapshot of account features at midnight UTC, the score is valid for a day; the first decision of a new day starts a rescoring in the background, and decisions do not wait for it (until it finishes, the previous scores are used while they are valid, otherwise NaN).
+4. The result is written back to the online store as the account's `mule_score`. From this moment all transfers to this account get it as model 1's feature `payee_mule_score`: this is how the two contours are linked. The snapshot gets the maximum of the account's scores over the last 24 hours, so the decision does not depend on the minute of the payment.
+5. For an action above `MONITOR` a MuleAlert is created (no more than `alerts_per_day` per day, no duplicate open alerts per account); alerts are read through `GET /v1/serving/mule-alerts`. guard opens a case for an alert (`POST /v1/cases`, `kind: MULE_ALERT`). Links to victims' cases, the Explainer description and the graph in the console are not in the current version.
+6. The operator confirms (`mule_confirmed`) or dismisses (`not_mule`) the alert; guard sends the core a MULE or NOT\_MULE label and, on confirmation, the account to the watchlist. The account is restricted by the bank's system; there is no `account.action_requested` webhook.
+7. The case label reaches the core through `POST /v1/serving/labels` and goes to the label store: it updates the payee's complaint counter `reported_fraud_count` (a service column for suppressing mule alerts, not a model feature), the engine history and quality monitoring use it, and in the future PSR data sharing will too. It reaches training only if a person moves it (`ti datasets export-serving` → review → commit TRAINING). The `case.resolved` event is not in the current version.
 
-mule\_score счёта приходит в модель 1 дважды: признаком payee\_mule\_score в переводы на этот счёт и признаком sender\_mule\_score в его собственные исходящие платежи. Поэтому вывод денег дропом тоже проходит через лестницу решений. Watchlist ведёт ядро (`ti.watchlist`): запись вносит guard по итогу кейса (`fraud_confirmed` — получатель платежа, `mule_confirmed` — счёт) или администратор (`POST /v1/serving/watchlist`, снятие — `DELETE /v1/serving/watchlist/{id}`); правило watchlist срабатывает и на счёт BoC с действующей меткой MULE. Запись — счёт BoC, хеш IBAN или связка «IBAN + reference»; открытый IBAN при приёме хешируется и не хранится. Удаление данных субъекта watchlist не ломает: запись с обезличенным идентификатором продолжает срабатывать. IBAN из обмена данными по PSR загружаются туда же (не в текущей версии). Счета других банков модель 3 не оценивает: их истории у нас нет, и действия над ними невозможны. Для них payee\_mule\_score пуст, а защищает watchlist. Жалобы на внешний IBAN идут в Case Service, и после подтверждения аналитиком IBAN попадает в watchlist. Подтверждение — решение аналитика по кейсу жертвы: по платежу в HOLD или на паузе или по жалобе. Сборные счета криптобирж и EMI (institution\_type CRYPTO\_VASP или EMI) в watchlist по IBAN не вносятся: иначе HOLD получат все честные клиенты биржи. Для них запись в watchlist — связка «IBAN + reference» (идентификатор счёта мошенника внутри биржи). Watchlist в модели не идёт: он строится из меток, и модель выучила бы сами метки.
+An account's mule\_score reaches model 1 twice: as the feature payee\_mule\_score in transfers to this account and as the feature sender\_mule\_score in its own outgoing payments. So a mule's cash-out also goes through the decision ladder. The watchlist is kept by the core (`ti.watchlist`): an entry is added by guard on a case outcome (`fraud_confirmed` — the payment's payee, `mule_confirmed` — the account) or by an administrator (`POST /v1/serving/watchlist`, removal — `DELETE /v1/serving/watchlist/{entry_id}`); the watchlist rule also fires for an account at the bank with an active MULE label. An entry is an account at the bank, an IBAN hash or an "IBAN + reference" pair; a plain IBAN is hashed on intake and not stored. Erasing a data subject does not break the watchlist: an entry with a pseudonymised identifier keeps firing. IBANs from PSR data sharing are loaded there too (not in the current version). Model 3 does not score accounts at other banks: we have no history for them and no actions on them are possible. For them payee\_mule\_score is empty, and the watchlist protects. Complaints about an external IBAN go to the Case Service, and after an analyst confirms, the IBAN goes to the watchlist. Confirmation is an analyst's decision on a victim's case: on a payment in HOLD or on pause, or on a complaint. Pooled accounts of crypto exchanges and EMIs (institution\_type CRYPTO\_VASP or EMI) are not added to the watchlist by IBAN: otherwise every honest customer of the exchange would get HOLD. For them a watchlist entry is an "IBAN + reference" pair (the fraudster's account identifier inside the exchange). The watchlist does not go into the model: it is built from labels, and the model would learn the labels themselves.
 
-Обратная связь работает в обе стороны: подтверждённый платёжный кейс поднимает риск получателя, а подтверждённый дроп защищает всех следующих отправителей.
+Feedback works both ways: a confirmed payment case raises the payee's risk, and a confirmed mule protects all subsequent senders.
 
-Разметка приходит с опозданием и смещена. Жалоба клиента о мошенничестве приходит через дни или недели меткой через `POST /v1/serving/labels` (исход поручения — исполнен, отменён, отклонён — отдельно, через `/v1/serving/payments/{id}/outcome`), поэтому в проде Evaluation считает recall только по платежам старше 30 дней (Evaluation — не в текущей версии). В бэктесте на синтетике разметка известна сразу, и recall считается по всем решениям окна оценки. Удержанные платежи не доходят до получателя, и их итог знает только аналитик. Честную разметку для порогов даёт теневой режим: в нём проходят все платежи.
+Labels arrive late and are biased. A customer's fraud complaint arrives days or weeks later as a label through `POST /v1/serving/labels` (the payment outcome — executed, cancelled, rejected — separately, through `/v1/serving/payments/{payment_id}/outcome`), so in production Evaluation counts recall only on payments older than 30 days (Evaluation is not in the current version). In a backtest on synthetic data labels are known immediately, and recall is counted on all decisions in the evaluation window. Held payments do not reach the payee, and only the analyst knows their outcome. Honest labels for thresholds come from shadow mode: in it all payments go through.
 
-Несмещённые метки в рабочем режиме даёт holdout: небольшая доля платежей, для которых действуют только свой счёт и watchlist. Все метки, от жалоб, аналитиков и AML, приходят через `POST /v1/serving/labels` со временем `known_at`; входом обучения они становятся только после переноса человеком в TRAINING-версию.
+Unbiased labels in live mode come from the holdout: a small share of payments for which only own account and watchlist apply. All labels, from complaints, analysts and AML, arrive through `POST /v1/serving/labels` with a `known_at` time; they become training input only after a person moves them into a TRAINING version.
 
-## Данные и обучение
+## Data and training
 
-**Банк загружает данные через API, сервис сам обучает модели, человек одобряет выпуск.** Сервис ставится внутри контура банка на любой сервер и обслуживает одного арендатора. Все источники пишут через один вход — контракт загрузки: выгрузка банка, адаптеры песочницы BoC и Jinius, генератор синтетики (в ядре отложен). Поэтому демо на синтетике проходит тот же путь, что реальные данные.
+**The bank uploads data through the API, the service trains the models itself, a person approves the release.** The service is installed inside the bank's perimeter on any server and serves one tenant. All sources write through one entry, the upload format: a bank export, the `datalab` synthetic data generator and dataset adapters (the generator inside the core is deferred). So synthetic data goes the same way as real data.
 
 ```text
-выгрузка банка · адаптеры BoC и Jinius · генератор синтетики
-        │  файлы (Parquet/CSV) /v1/training/datasets и /v1/serving/datasets · метки /v1/serving/labels · исходы /v1/serving/payments/{id}/outcome
+bank export · datalab (synthetic generator, dataset adapters)
+        │  files (Parquet/CSV) /v1/training/datasets and /v1/serving/datasets · labels /v1/serving/labels · outcomes /v1/serving/payments/{payment_id}/outcome
         ▼
-Dataset Service: проверка → сырое хранилище (только дописывается, event_time + known_at)
+Dataset Service: checks → raw store (append-only, event_time + known_at)
         ▼
-Сборщик признаков на момент события (один код для решения и для обучения)
-        ├──► снимки признаков ──► /v1/serving/decisions ──► журнал решений ──┐
-        ▼                                                         │
-Training Service: модель 3 → 1 → 2 → проверки → отчёт
-        ▼                                                         │
-Model Registry: CANDIDATE → CHALLENGER → CHAMPION, откат         │
-        ▼                                                         │
-настройки /v1/settings: бюджеты → пороги, симуляция, версии    │
-        ▲                                                         │
-        └────── метки и watchlist от guard (итоги кейсов) ◄─────────┘
+Point-in-time feature builder (one code for decisions and for training)
+        ├──► feature snapshots ──► /v1/serving/decisions ──► decision log ──┐
+        ▼                                                                    │
+Training Service: model 3 → 1 → 2 → checks → report                          │
+        ▼                                                                    │
+Model Registry: CANDIDATE → CHALLENGER → CHAMPION, rollback                  │
+        ▼                                                                    │
+settings /v1/settings: budgets → thresholds, simulation, versions            │
+        ▲                                                                    │
+        └────── labels and watchlist from guard (case outcomes) ◄────────────┘
 ```
 
-### Загрузка данных
+### Data upload
 
-История загружается файлами по адресу своего контура (`/v1/training/datasets` — обучение, `/v1/serving/datasets` — работа; ниже `…/datasets`): создать загрузку (`POST …/datasets`), положить по файлу на сущность (`PUT …/datasets/{upload_id}/files/{entity}`, Parquet или CSV; там же `control_cases`), зафиксировать (`POST …/datasets/{upload_id}/commit`). При фиксации сервис проверяет данные, выпускает отчёт и создаёт неизменяемую версию датасета. Метки идут через `POST /v1/serving/labels`, исходы поручений — через `POST /v1/serving/payments/{id}/outcome`; HTTP-вход для потока событий — не в текущей версии. История движка для онлайн-хранилища — SERVING-версии плюс метки плюс исходы поручений; актуальный датасет обучения — только TRAINING-версии. Ошибка в схеме, ключах или времени отклоняет загрузку (422 с отчётом); пропуски, пробелы в периоде и нехватка меток попадают в отчёт предупреждениями. Необязательное поле можно не присылать: признак будет NaN. Контракт загрузки, проверки и формат меток описаны в Doc.
+History is uploaded in files to the address of its contour (`/v1/training/datasets` for training, `/v1/serving/datasets` for serving; below `…/datasets`): create an upload (`POST …/datasets`), put one file per entity (`PUT …/datasets/{upload_id}/files/{entity}`, Parquet or CSV; `control_cases` goes the same way), commit (`POST …/datasets/{upload_id}/commit`). On commit the service checks the data, issues a report and creates an immutable dataset version. Labels go through `POST /v1/serving/labels`, payment outcomes through `POST /v1/serving/payments/{payment_id}/outcome`; an HTTP entry for an event stream is not in the current version. The engine history for the online store is the SERVING versions plus labels plus payment outcomes; the current training dataset is TRAINING versions only. An error in the schema, keys or time rejects the upload (422 with a report); gaps, holes in the period and missing labels appear in the report as warnings. An optional field can be omitted: the feature will be NaN. The upload format, the checks and the label format are described in [data-spec.md](data-spec.md).
 
-**Два независимых контура данных.** У версии датасета есть назначение (`purpose`); его задаёт адрес загрузки, параметра в запросе нет (в ответах и манифесте поле есть): `TRAINING` (`/v1/training/datasets`; манифест без поля — тоже TRAINING) — только обучение, подбор порогов, мониторинг и автопереобучение; `SERVING` (`/v1/serving/datasets`) — только история движка решений: онлайн-признаки, известные получатели и устройства, граф счетов, оценки модели 3 для этих счетов (считаются выпущенной моделью при сборке движка). Контуры друг друга не видят: обучение и пороги берут объединение TRAINING-версий, движок — объединение SERVING-версий. Одинаковые `customer_id`/`account_id` в двух контурах допустимы; одни и те же данные для обоих загружают дважды (`ti bootstrap` делает две фиксации). Без SERVING-версий сервис готов, история пуста, решения — как для клиентов без истории. Commit SERVING-версии пересобирает движок без переобучения и перезапуска. Контрольные случаи берутся из всех версий и считаются на SERVING-истории; случай, чьего клиента в ней нет, пропускается с предупреждением.
+**Two independent data contours.** A dataset version has a purpose (`purpose`); it is set by the upload address, and the request has no such parameter (the field is present in responses and in the manifest): `TRAINING` (`/v1/training/datasets`; a manifest without the field is also TRAINING) is used only for training, threshold fitting, monitoring and automatic retraining; `SERVING` (`/v1/serving/datasets`) is used only as the decision engine history: online features, known payees and devices, the account graph, model 3 scores for these accounts (computed by the released model when the engine is built). The contours do not see each other: training and thresholds take the union of TRAINING versions, the engine takes the union of SERVING versions. The same `customer_id`/`account_id` in both contours are allowed; the same data for both is uploaded twice (`ti bootstrap` makes two commits). Without SERVING versions the service is ready, the history is empty, and decisions are as for customers without history. A commit of a SERVING version rebuilds the engine without retraining or restarting. Control cases are taken from all versions and evaluated on the SERVING history; a case whose customer is not in it is skipped with a warning.
 
-В работе данные для обучения приходят из внутренних систем банка. Песочница BoC для обучения не годится: в ней шесть счетов, в выписке нет контрагента, KYC не отдаётся. Из неё берём живой платёж для демо (его исполняет демо-банк), а `POST /v1/serving/sources/boc/datasets` выгружает счета и выписки песочницы в новую загрузку контура работы (SERVING: только для решений; источники пишут только в контур работы, см. [boc-sandbox.md](../boc-sandbox.md)); она проходит commit: контракт (схема датасета 1.3) допускает пустые контрагента, его IBAN и тип платежа у проводок и пустой IBAN у карточного счёта (`CARD`), значения не выдумываются. Jinius даёт файл оплаты поставщиков и историю IBAN поставщика: `POST /v1/serving/sources/jinius/remittances/screen` стоит перед отправкой файла и оценивает каждую строку решением ядра (итог по файлу — `SEND_ALL`, `SEND_WITHOUT_STOPPED` или `STOP_FILE`; сам ничего не отправляет), `POST /v1/serving/sources/jinius/datasets` выгружает историю отправленных платежей в новую загрузку.
+In production, training data comes from the bank's internal systems. The serving history can also be pulled from the bank: `POST /v1/serving/sources/bank/datasets` (or `ti sources bank init`) fetches the bank's export (`TI_BANK_URL`, `TI_BANK_KEY`, timeout `TI_BANK_TIMEOUT_S`) into a new upload in the serving contour and commits it; the same export again gives `UNCHANGED` without a new version. The bank exposes the export read-only: `GET <TI_BANK_URL>/bank/export/manifest` (a content fingerprint and a list of files in the upload format with their `sha256`) and `GET <TI_BANK_URL>/bank/export/files/<name>` (file bytes, checked against the manifest). At startup with an empty serving history and a configured source, the core runs this by itself in the background (`/readyz` returns 503 until it finishes).
 
-### Признаки на момент события
+### Point-in-time features
 
-У исторических данных банка нет наших снимков признаков, поэтому сервис восстанавливает их из сырой истории. Для каждого платежа берутся только строки с `known_at` не позже времени решения. Жалоба, пришедшая через неделю, не попадает в признаки платежей этой недели. Считает тот же код, что строит снимки для `/v1/serving/decisions`.
+The bank's historical data has no feature snapshots of ours, so the service reconstructs them from the raw history. For each payment only rows with `known_at` no later than the decision time are taken. A complaint that arrived a week later does not enter the features of that week's payments. The computation is the same code that builds snapshots for `/v1/serving/decisions`.
 
-### Пайплайн автообучения
+### Automatic training pipeline
 
-1. Запуск: вручную через `POST /v1/training/runs` (одно обучение за раз, в фоновом потоке) или автоматически по политике переобучения мониторинга: накопилось заданное число новых меток в TRAINING-версиях, загруженных после обучения выпуска, или дрейф признаков (оценок) выше допуска; обучение в любом случае идёт только на TRAINING-версиях.
-2. Фиксируется версия датасета.
-3. Признаки считаются на момент каждого события.
-4. Выборка делится по времени на train, valid и test (у модели 3 — по счетам, чтобы один счёт не попал в две части). Платежи моложе окна созревания меток исключаются.
-5. Модели обучаются в порядке 3 → 1 → 2. Скор модели 3 для обучения модели 1 считается моделью, обученной только на более раннем периоде.
-6. Обучается CatBoost (Logloss / MultiClass); оценка — сырая вероятность, отдельной калибровки нет.
-7. Автоматические проверки: log loss и PR-AUC не хуже текущей модели, нет признаков из будущего, подозрительно сильный признак, повтор без скоров `payee_mule_score`, `sender_mule_score`, `bank_fraud_score`. Сверка онлайн-снимков с пересчётом по истории — не в текущей версии.
-8. Под новую модель собирается черновик порогов из бюджетов действующих настроек (наследуются все настройки человека, подбираются только пороги). На модели с этим черновиком проверяются контрольные случаи.
-9. Собирается отчёт: метрики, справочная кривая «предсказано против фактического» и ECE на test (ни на что не влияют), важность признаков, сравнение с текущей моделью, спасённые евро при равном трении.
-10. Человек одобряет модель и черновик порогов.
+1. Start: manually through `POST /v1/training/runs` (one training run at a time, in a background thread) or automatically by the monitoring retraining policy: a set number of new labels has accumulated in TRAINING versions uploaded after the release was trained, or feature (score) drift is above tolerance; training in any case runs only on TRAINING versions.
+2. The dataset version is fixed.
+3. Features are computed as of each event.
+4. The sample is split by time into train, valid and test (for model 3, by account, so that one account does not land in two parts). Payments younger than the label maturation window are excluded.
+5. Models are trained in the order 3 → 1 → 2. The model 3 score used to train model 1 is computed out-of-fold by time: each period is scored by a model 3 trained only on earlier periods.
+6. CatBoost is trained (Logloss / MultiClass); the score is the raw probability, with no separate calibration.
+7. Automatic checks: log loss and PR-AUC not worse than the current model, no features from the future, no account overlap between parts (model 3), a suspiciously strong feature, a rerun without the scores `payee_mule_score`, `sender_mule_score`, `bank_fraud_score`. Reconciliation of online snapshots against recomputation from history is not in the current version.
+8. Draft thresholds for the new model are built from the budgets of the active settings (all human settings are inherited, only thresholds are fitted). Control cases are checked on the model with this draft.
+9. The report is assembled: metrics, a reference "predicted versus actual" curve and ECE on test (they affect nothing), feature importance, comparison with the current model, euros saved at equal friction.
+10. A person approves the model and the draft thresholds.
 
-Подробности проверок и порядка обучения — в Doc.
+Details of the checks and the training order are in [models-and-features.md](models-and-features.md).
 
-### Реестр моделей и выпуск
+### Model registry and release
 
-| Статус | Что означает | Как попадает |
+| Status | Meaning | How it gets there |
 | --- | --- | --- |
-| CANDIDATE | Обучена, ждёт одобрения | Итог обучения |
-| CHALLENGER | Одобрена, на решения не влияет; расчёт на живых платежах рядом с рабочей — не в текущей версии | `POST /v1/training/models/{version}/approve` |
-| CHAMPION | Принимает решения | `POST /v1/training/models/{version}/promote` |
-| RETIRED | Прошлая рабочая версия, хранится для отката и аудита | Смена рабочей версии |
+| CANDIDATE | Trained, waiting for approval | Result of training |
+| CHALLENGER | Approved, does not affect decisions; scoring live payments next to the working model is not in the current version | `POST /v1/training/models/{version}/approve` |
+| CHAMPION | Makes decisions | `POST /v1/training/models/{version}/promote` |
+| RETIRED | The previous working version, kept for rollback and audit | Change of the working version |
 
-Выпуск — целиком: три модели одного запуска обучения и их конфигурация решений, одной транзакцией реестра (promote любой версии выпуска выводит все три). Ядро подменяет модели и пороги в памяти одновременно, без перезапуска; если новый выпуск не загружается, реестр не меняется, работают прежние модели, а запрос получает 409. `POST /v1/training/models/{version}/rollback` (имя модели или любая её версия) возвращает прежний выпуск «модели + пороги». Каждое одобрение, выпуск и откат пишутся в аудит с именем того, кто это сделал; одобрение вопреки провалам (`force`) записывается в реестр.
+A release is whole: the three models of one training run and their decision configuration, in one registry transaction (promoting any version of the release promotes all three). The core swaps models and thresholds in memory at once, without a restart; if the new release fails to load, the registry does not change, the previous models keep working, and the request gets 409. `POST /v1/training/models/{version}/rollback` (a model name or any of its versions) restores the previous "models + thresholds" release. Every approval, promotion and rollback is written to the audit log with the name of who did it; an approval despite failures (`force`) is recorded in the registry.
 
-### Конфигурация решений и симуляция
+### Decision configuration and simulation
 
-Бюджеты, порог существенности, правила на фактах и сценарии вопросов меняются отдельно от обучения: `PATCH /v1/settings/decision-config` по путям каталога настроек или `PUT /v1/settings/decision-config` целиком. Новая версия для текущих моделей сразу активна; до записи `PATCH …?dry_run=true` и `POST /v1/settings/decision-config/simulate` прогоняют её на истории и показывают пороги, спасённые евро, долю вмешательств и нагрузку на аналитиков. Без выпуска правка недоступна: пороги привязаны к версиям моделей. Проверить версию без применения можно в режиме сервиса SHADOW; история версий — `GET /v1/settings/decision-config/versions`, откат — `POST /v1/settings/decision-config/versions/{version}/activate`.
+Budgets, the materiality floor, fact-based rules and question flows change separately from training: `PATCH /v1/settings/decision-config` by settings catalogue paths or `PUT /v1/settings/decision-config` as a whole. A new version for the current models is active immediately; before writing, `PATCH …?dry_run=true` and `POST /v1/settings/decision-config/simulate` run it on history and show thresholds, euros saved, intervention share and analyst load. Without a release a change is not available: thresholds are tied to model versions. A version can be checked without applying it in SHADOW service mode; version history is `GET /v1/settings/decision-config/versions`, rollback is `POST /v1/settings/decision-config/versions/{version}/activate`.
 
-### Мониторинг и переобучение
+### Monitoring and retraining
 
-`GET /v1/monitoring` отдаёт сводку по журналу решений, дрейф признаков (PSI: таблица обучения выпуска против признаков недавних решений), дрейф распределения оценок, долю каждого решения против бюджета, задержку меток и готовность сервиса; `GET /v1/monitoring/timeseries` — решения по действиям, спасённые евро и трение по дням или часам. Проверка идёт не чаще `check_interval_minutes` в фоне при решениях или по `POST /v1/monitoring/check`. Политика переобучения — `GET/PUT /v1/settings/retraining-policy`: при срабатывании (новые метки контура обучения или дрейф за допуском) ядро запускает обучение на TRAINING-версиях, новая модель остаётся кандидатом и ждёт одобрения человеком. Метки и исходы из работы автозапуск не считают. Переобучение — решение человека на проверенных данных: из работы в обучение автоматически ничего не идёт. Мониторинг качества действующей модели (`GET /v1/monitoring`, `monitoring.summarize`) сравнивает решения журнала с метками работы и обучающего датасета выпуска — это наблюдение, данные в обучение не передаются. Перенос данных работы в обучение — только человеком: `ti datasets export-serving <каталог>` выгружает текущую историю работы (SERVING-версии + метки `POST /v1/serving/labels` и решений оператора + исходы и платежи из `data/events/`) в форме загрузки (stored-форма, IBAN уже хешированы; метки созревания не выгружаются), человек проверяет каталог и фиксирует его в контуре обучения: `ti datasets commit <каталог> --purpose training`. Если доля вмешательств ушла от бюджета, пороги можно пересчитать без переобучения модели (правка бюджетов пересчитывает пороги).
+`GET /v1/monitoring` returns a summary of the decision log, feature drift (PSI: the release's training table against features of recent decisions), score distribution drift, the share of each decision against its budget, label delay and service readiness; `GET /v1/monitoring/timeseries` returns decisions by action, euros saved and friction by day or hour. A check runs no more often than `check_interval_minutes` (default 60) in the background on decisions, or through `POST /v1/monitoring/check`. The retraining policy is `GET/PUT /v1/settings/retraining-policy`: when it fires (new labels in the training contour or drift beyond tolerance) the core starts training on TRAINING versions; the new model stays a candidate and waits for human approval. Labels and outcomes from serving do not count for the automatic start. Retraining is a human decision on checked data: nothing goes from serving to training automatically. Quality monitoring of the active model (`GET /v1/monitoring`, `monitoring.summarize`) compares log decisions with serving labels and the release's training dataset; it is observation, and no data is passed to training. Moving serving data into training is done only by a person: `ti datasets export-serving <dir>` exports the current serving history (SERVING versions + labels from `POST /v1/serving/labels` and operator decisions + outcomes and payments from `data/events/`) in upload form (stored form, IBANs already hashed; maturation labels are not exported), the person reviews the directory and commits it to the training contour: `ti datasets commit <dir> --purpose training`. If the intervention share has drifted from the budget, thresholds can be refitted without retraining the model (changing budgets refits thresholds).
 
-### Удаление данных и доступ
+### Data erasure and access
 
-Удаление данных клиента по запросу субъекта (GDPR) — `POST /v1/serving/subjects/{customer_id}/erase` (`dry_run=true` — только план): строки клиента удаляются из сырого хранилища и версий датасета, запросы в журнале решений обезличиваются, онлайн-хранилище забывает клиента, затронутые версии датасета получают отметку в манифесте, а модели, обученные на них, — отметку «требует переобучения»; запись об удалении идёт в аудит с необратимым псевдонимом вместо идентификатора. Повтор идемпотентен. Доступ — три ключа `X-API-Key` по возрастанию прав: чтение (`TI_READ_KEY`, дашборды), данные (`TI_DATA_KEY`: загрузка, метки, решения; им ходит guard) и администратор (`TI_ADMIN_KEY`: обучение, одобрение и выпуск, настройки, аудит, удаление); старший ключ может всё, что младший. Ключ данных не может одобрить и выпустить модель. Доступ к меткам AML по роли — не в текущей версии.
+Erasure of a customer's data on a data subject request (GDPR) is `POST /v1/serving/subjects/{customer_id}/erase` (`dry_run=true` gives only the plan): the customer's rows are removed from the raw store and dataset versions, requests in the decision log are pseudonymised, the online store forgets the customer, the affected dataset versions get a mark in the manifest, and models trained on them get a "needs retraining" mark; the erasure record goes to the audit log with an irreversible pseudonym instead of the identifier. A repeat is idempotent. Access is three `X-API-Key` keys in ascending order of rights: read (`TI_READ_KEY`, dashboards), data (`TI_DATA_KEY`: upload, labels, decisions; guard uses it) and admin (`TI_ADMIN_KEY`: training, approval and promotion, settings, audit, erasure); a higher key can do everything a lower one can. The data key cannot approve or promote a model. Role-based access to AML labels is not in the current version.
 
-## API и события
+## API and events
 
-**Снаружи три класса интерфейсов: синхронный REST для решений, поток событий из банка и вебхуки обратно в банк.** Все контракты описаны в OpenAPI 3.1 и AsyncAPI, схемы событий — в реестре схем с версиями. В текущей версии есть только REST: контракты — pydantic-модели `ti.contracts` (JSON Schema — `ti contracts export` → `contracts/schemas/`); поток событий, AsyncAPI и вебхуки — не в текущей версии. Имена маршрутов единые: коллекции во множественном числе, все настройки под `/v1/settings/`, префикс `/v1` в обоих сервисах. В ядре адреса разделены по контурам данных: контур обучения — `/v1/training/…` (datasets, runs, models), контур работы — `/v1/serving/…` (datasets, sources, decisions, payments, labels, watchlist, mule-alerts, accounts, subjects); общие — `/v1/settings/…`, `/v1/monitoring/…`, `/v1/audit…`, `/v1/status`, `/healthz`, `/readyz`. Назначение данных задаёт адрес: параметра `purpose` в запросах нет. Прежние адреса убраны совсем (404), псевдонимов нет. Собственный API guard (`/v1/payments…`, `/v1/cases…`) не менялся.
+**Externally there are three classes of interfaces: synchronous REST for decisions, an event stream from the bank and webhooks back to the bank.** All contracts are described in OpenAPI 3.1 and AsyncAPI, event schemas in a versioned schema registry. In the current version there is only REST: the contracts are pydantic models in `ti.contracts` (JSON Schema: `ti contracts export` → `contracts/schemas/`); the event stream, AsyncAPI and webhooks are not in the current version. Route names are uniform: collections in the plural, all settings under `/v1/settings/`, the `/v1` prefix in both services. In the core, addresses are split by data contour: the training contour is `/v1/training/…` (datasets, runs, models), the serving contour is `/v1/serving/…` (datasets, sources, decisions, payments, labels, watchlist, mule-alerts, accounts, subjects); shared ones are `/v1/settings/…`, `/v1/monitoring/…`, `/v1/audit…`, `/v1/status`, `/healthz`, `/readyz`. The data purpose is set by the address: requests have no `purpose` parameter. Former addresses are removed entirely (404); there are no aliases. guard's own API (`/v1/payments…`, `/v1/cases…`) did not change.
 
-Ядро `ti` (ключ в скобках: чтение < данные < администратор):
+The core `ti` (key in brackets: read < data < admin):
 
-| Интерфейс | Кто вызывает | Назначение |
+| Interface | Who calls | Purpose |
 | --- | --- | --- |
-| `GET /healthz`, `GET /readyz` | Балансировщик, мониторинг | `/healthz` всегда 200: `status`, `ready`, `reason` (с ключом — версии, датасет, режим, хранилище); `/readyz` — 200, когда решения принимаются, иначе 503 |
-| `POST /v1/serving/decisions` (данные) | guard | Решение по платежу: `decision` и `applied_action`; идемпотентно по `payment_id`; без выпущенных моделей — 503 `not_ready` |
-| `POST /v1/serving/decisions/{id}/answers` (данные) | guard | Ответы клиента на вопросы; только повышают решение, тревожный ответ → `HOLD` |
-| `POST /v1/serving/payments/{id}/outcome` (данные) | guard | Исход поручения: `EXECUTED`, `CANCELLED`, `REJECTED` и время; идемпотентно, другой исход — 409 |
-| `GET /v1/serving/decisions`, `GET /v1/serving/decisions/{id}` (чтение) | Экран оператора, дашборд | Журнал решений с фильтрами и постраничной выдачей |
-| `GET /v1/serving/mule-alerts` (чтение) | Экран оператора, дашборд | Алерты по счетам-дропам |
-| `GET /v1/serving/accounts/{id}/graph` (чтение) | Экран оператора | Окрестность счёта: отправители, получатели, общие устройства |
-| `GET /v1/serving/watchlist` (чтение), `POST /v1/serving/watchlist` (данные), `DELETE /v1/serving/watchlist/{id}` (администратор) | guard, администратор | Watchlist: подтверждённые дропы и мошеннические IBAN |
-| `POST /v1/{training\|serving}/datasets`, `PUT …/datasets/{upload_id}/files/{entity}`, `POST …/datasets/{upload_id}/commit` (данные), `GET …/datasets`, `GET …/datasets/{upload_id}` (чтение) | Банк, генератор | Загрузка истории файлами в контур обучения или работы; commit проверяет данные и создаёт неизменяемую версию датасета контура с отчётом |
-| `POST /v1/serving/labels` (данные) | Банк, guard | Метки по платежам и счетам с временем known\_at |
-| `POST /v1/serving/sources/boc/datasets` (данные) | Фрод-команда | Счета и выписки песочницы BoC → новая загрузка контура работы (SERVING) |
-| `POST /v1/serving/sources/bank/datasets` (данные), `GET /v1/serving/sources/bank` (чтение) | Ядро при старте, фрод-команда | История клиентов из базы банка: ядро забирает выгрузку банка (`TI_BANK_URL`, `TI_BANK_KEY`) → загрузка SERVING → commit; та же выгрузка — `UNCHANGED`, без новой версии. При старте с пустой историей — само, в фоне (`/readyz` до конца — 503) |
-| `POST /v1/serving/sources/jinius/remittances/screen`, `POST /v1/serving/sources/jinius/datasets` (данные) | Приложение банка для SME | Проверка строк файла оплаты поставщиков до отправки; история платежей Jinius → новая загрузка контура работы (SERVING) |
-| `POST /v1/training/runs` (администратор), `GET /v1/training/runs`, `GET /v1/training/runs/{run_id}` (чтение) | Фрод-команда, мониторинг | Запуск обучения на версии датасета; статус, проверки и отчёт |
-| `GET /v1/training/models` (чтение), `GET /v1/training/models/{version}/report` (чтение), `POST /v1/training/models/{version}/approve` \| `promote`, `POST /v1/training/models/{version}/rollback` (администратор) | Старший фрод-аналитик | Реестр моделей: одобрение (модель становится CHALLENGER), выпуск целиком, откат |
-| `GET /v1/settings`, `GET /v1/settings/help`, `GET /v1/settings/{section}` (чтение) | Фрод-команда | Каталог всех настроек по разделам, справка по слою решений |
-| `GET/PUT /v1/settings/mode` (чтение / администратор) | Фрод-команда | Режим сервиса SHADOW / LIVE |
-| `GET/PUT/PATCH /v1/settings/decision-config`, `POST …/simulate`, `GET …/versions`, `POST …/versions/{version}/activate` | Фрод-команда | Бюджеты, пороги, правила на фактах и сценарии: чтение, правка с `dry_run`, прогон на истории, история версий и откат |
-| `GET/PUT /v1/settings/retraining-policy` (чтение / администратор) | Фрод-команда | Политика переобучения |
-| `GET /v1/monitoring`, `GET /v1/monitoring/timeseries` (чтение), `POST /v1/monitoring/check` (администратор) | Дашборд, фрод-команда | Сводка, дрейф признаков и оценок, задержка меток, ряды по времени |
-| `GET /v1/audit`, `GET /v1/audit/verify` (администратор) | Комплаенс | Журнал аудита с фильтрами; проверка цепочки хешей |
-| `POST /v1/serving/subjects/{customer_id}/erase` (администратор) | DPO | Удаление данных клиента по запросу субъекта |
+| `GET /healthz`, `GET /readyz` | Load balancer, monitoring | `/healthz` is always 200: `status`, `ready`, `reason` (with a key: versions, dataset, mode, storage); `/readyz` is 200 when decisions are accepted, otherwise 503 |
+| `GET /v1/status` (read) | Dashboard | What is running now (dataset commits, training with its step and progress), service mode, model readiness, the last finished training run, the last dataset, versions per contour, the engine history and bank history initialisation |
+| `POST /v1/serving/decisions` (data) | guard | Payment decision: `decision` and `applied_action`; idempotent by `payment_id`; without released models, 503 `not_ready` |
+| `POST /v1/serving/decisions/{decision_id}/answers` (data) | guard | Customer answers to questions; they only raise the decision, an alarming answer → `HOLD` |
+| `POST /v1/serving/payments/{payment_id}/outcome` (data) | guard | Payment outcome: `EXECUTED`, `CANCELLED`, `REJECTED` and time; idempotent, a different outcome gives 409 |
+| `GET /v1/serving/decisions`, `GET /v1/serving/decisions/{decision_id}` (read) | Operator tools, dashboard | Decision log with filters and pagination |
+| `GET /v1/serving/mule-alerts` (read) | Operator tools, dashboard | Mule account alerts |
+| `GET /v1/serving/accounts/{account_id}/graph` (read) | Operator tools | Account neighbourhood: senders, payees, shared devices |
+| `GET /v1/serving/watchlist` (read), `POST /v1/serving/watchlist` (data), `DELETE /v1/serving/watchlist/{entry_id}` (admin) | guard, administrator | Watchlist: confirmed mules and fraudulent IBANs |
+| `POST /v1/{training\|serving}/datasets`, `PUT …/datasets/{upload_id}/files/{entity}`, `POST …/datasets/{upload_id}/commit` (data), `GET …/datasets`, `GET …/datasets/{upload_id}` (read) | Bank, `datalab` | Uploading history in files to the training or serving contour; commit checks the data and creates an immutable dataset version of the contour with a report |
+| `POST /v1/serving/labels` (data) | Bank, guard | Labels on payments and accounts with a known\_at time |
+| `POST /v1/serving/sources/bank/datasets` (data), `GET /v1/serving/sources/bank` (read) | The core at startup, fraud team | Customer history from the bank's database: the core fetches the bank's export (`TI_BANK_URL`, `TI_BANK_KEY`) → SERVING upload → commit; the same export gives `UNCHANGED`, without a new version. At startup with an empty history it runs by itself in the background (`/readyz` returns 503 until it finishes) |
+| `POST /v1/training/runs` (admin), `GET /v1/training/runs`, `GET /v1/training/runs/{run_id}` (read) | Fraud team, monitoring | Start training on a dataset version; status, checks and report |
+| `GET /v1/training/models` (read), `GET /v1/training/models/{version}/report` (read), `POST /v1/training/models/{version}/approve` \| `promote`, `POST /v1/training/models/{version}/rollback` (admin) | Senior fraud analyst | Model registry: approval (the model becomes CHALLENGER), whole release, rollback |
+| `GET /v1/settings`, `GET /v1/settings/help`, `GET /v1/settings/{section_id}` (read) | Fraud team | Catalogue of all settings by section, help on the decision layer |
+| `GET/PUT /v1/settings/mode` (read / admin) | Fraud team | Service mode SHADOW / LIVE |
+| `GET/PUT/PATCH /v1/settings/decision-config`, `POST …/simulate`, `GET …/versions`, `POST …/versions/{version}/activate` (GET read; PUT, PATCH, simulate, activate admin) | Fraud team | Budgets, thresholds, fact-based rules and flows: read, change with `dry_run`, run on history, version history and rollback |
+| `GET/PUT /v1/settings/retraining-policy` (read / admin) | Fraud team | Retraining policy |
+| `GET /v1/monitoring`, `GET /v1/monitoring/timeseries` (read), `POST /v1/monitoring/check` (admin) | Dashboard, fraud team | Summary, drift of features and scores, label delay, time series |
+| `GET /v1/audit`, `GET /v1/audit/verify` (admin) | Compliance | Audit log with filters; hash chain verification |
+| `POST /v1/serving/subjects/{customer_id}/erase` (admin) | DPO | Erasure of a customer's data on a data subject request |
 
-guard (ключ банка или ключ оператора):
+guard (bank key or operator key):
 
-| Интерфейс | Кто вызывает | Назначение |
+| Interface | Who calls | Purpose |
 | --- | --- | --- |
-| `POST /v1/payments` | Приложение банка | Тело как у `POST /v1/serving/decisions`: решение ядра, состояние платежа, что показать клиенту |
-| `GET /v1/payments/{id}`, `POST /v1/payments/{id}/answers` \| `confirm` \| `cancel` \| `review-request` | Приложение банка | Состояние, ответы на вопросы, подтверждение, отмена, запрос «ускорить паузу» |
-| `POST /v1/payments/expire-due` | Расписание (cron) | Зафиксировать истёкшие сроки и дослать исходы в ядро |
-| `GET /v1/cases`, `GET /v1/cases/{id}`, `POST /v1/cases`, `POST /v1/cases/{id}/assign` \| `resolve` | Оператор | Очередь кейсов, карточка, алерт по дропу, назначение, решение |
-| `GET /v1/operator-log` | Оператор, комплаенс | Журнал действий оператора |
-| `GET /healthz` | Мониторинг | Состояние и режим ядра, который видел guard |
+| `POST /v1/payments` | The bank's application | Body as for `POST /v1/serving/decisions`: the core's decision, the payment state, what to show the customer |
+| `GET /v1/payments/{payment_id}`, `POST /v1/payments/{payment_id}/answers` \| `confirm` \| `cancel` \| `review-request` | The bank's application | State, answers to questions, confirmation, cancellation, "speed up the pause" request |
+| `POST /v1/payments/expire-due` | Scheduler (cron) | Fix expired deadlines and send the outcomes to the core |
+| `GET /v1/payments/unscreened` | Operator | Payments let through without a core decision (fail-open) |
+| `GET /v1/cases`, `GET /v1/cases/{case_id}`, `POST /v1/cases`, `POST /v1/cases/{case_id}/assign` \| `resolve` | Operator | Case queue, case card, mule alert, assignment, decision |
+| `GET /v1/operator-log` | Operator, compliance | Log of operator actions |
+| `GET /healthz` | Monitoring | State and mode of the core as guard saw it |
 
-Демо-банк (`apps/demo-bank`) — владелец данных клиентов: экраны строятся из его базы (`GET /demo/customers` постранично с поиском, `GET /demo/customers/{id}` — счёт, баланс, получатели, шаблоны сценариев из истории клиента), ядро забирает её копию (`GET /bank/export/manifest`, `GET /bank/export/files/{name}`, свой ключ только на чтение). Банк к ядру не ходит; guard в передаче данных не участвует.
+The bank owns the customer data. The core fetches a copy of it from the bank's export (`GET /bank/export/manifest`, `GET /bank/export/files/{name}`, with its own read-only key). The bank does not call the core for this; guard takes no part in the data transfer.
 
-Целевые интерфейсы (не в текущей версии): `PUT /v1/customers/{id}/trusted-contact` (назначить доверенное лицо, режим `ENHANCED`), `POST /v1/trusted-contacts/responses` (ответ доверенного лица из бота или SMS-шлюза), HTTP-вход в шину событий для адаптеров и банка без Kafka, выгрузка журнала для регулятора за период.
+Target interfaces (not in the current version): `PUT /v1/customers/{id}/trusted-contact` (assign a trusted contact, `ENHANCED` mode), `POST /v1/trusted-contacts/responses` (a trusted contact's response from a bot or SMS gateway), an HTTP entry to the event bus for adapters and banks without Kafka, export of the log for a regulator for a period.
 
-Топики шины (не в текущей версии; ключ партиции в скобках):
+Bus topics (not in the current version; partition key in brackets):
 
-| Топик | Пишет | Читает |
+| Topic | Writes | Reads |
 | --- | --- | --- |
-| `events.customer` (`customer_id`) | Адаптеры | Feature Pipeline |
-| `events.transaction` (`account_id`) | Адаптеры | Feature Pipeline, Graph Service |
-| `events.device` (`device_id`) | Адаптеры | Feature Pipeline, Graph Service |
+| `events.customer` (`customer_id`) | Adapters | Feature Pipeline |
+| `events.transaction` (`account_id`) | Adapters | Feature Pipeline, Graph Service |
+| `events.device` (`device_id`) | Adapters | Feature Pipeline, Graph Service |
 | `decisions` (`payment_id`) | Decision Service | Audit Log, Case Service, Explainer, Evaluation |
 | `interventions` (`decision_id`) | Intervention, Notification | Audit Log, Case Service |
 | `mule_alerts` (`account_id`) | Mule Detector | Case Service, Audit Log |
-| `cases` (`case_id`) | Case Service | Audit Log, Feature Pipeline (разметка), Evaluation |
-| platform (dataset\_id или версия модели): dataset.committed, training.finished, model.promoted, decision\_config.published | Dataset Service, Training Service, Model Registry, Config Service | Decision Service и Mule Detector (смена модели и порогов), Monitoring, Audit Log |
-| `*.dlq` | Все потребители | Дежурный; сообщения, которые не удалось обработать |
+| `cases` (`case_id`) | Case Service | Audit Log, Feature Pipeline (labelling), Evaluation |
+| platform (dataset\_id or model version): dataset.committed, training.finished, model.promoted, decision\_config.published | Dataset Service, Training Service, Model Registry, Config Service | Decision Service and Mule Detector (model and threshold change), Monitoring, Audit Log |
+| `*.dlq` | All consumers | On-call engineer; messages that could not be processed |
 
-Вебхуки в банк (не в текущей версии; подпись HMAC, повтор с экспоненциальной паузой): `decision.escalated` (человек или доверенное лицо повысили решение), `cooling_off.expired` (можно отправлять), `account.action_requested` (ограничить или заморозить счёт), `case.resolved`.
+Webhooks to the bank (not in the current version; HMAC signature, retry with exponential backoff): `decision.escalated` (a person or a trusted contact raised the decision), `cooling_off.expired` (can send), `account.action_requested` (restrict or freeze an account), `case.resolved`.
 
-Финальные вебхуки по платежу: `payment.release` (можно отправлять) и `payment.cancel` (отменить и сообщить клиенту). `cooling_off.expired` — частный случай `payment.release`. В текущей версии их заменяет состояние платежа в guard (`GET /v1/payments/{id}`).
+Final payment webhooks: `payment.release` (can send) and `payment.cancel` (cancel and inform the customer). `cooling_off.expired` is a special case of `payment.release`. In the current version they are replaced by the payment state in guard (`GET /v1/payments/{payment_id}`).
 
-Версионирование: в пути (`/v1`) для REST и `schema_version` в артефактах (в целевой схеме — и в событиях); в рамках MAJOR-версии поля только добавляются.
+Versioning: in the path (`/v1`) for REST and `schema_version` in artifacts (in the target design also in events); within a MAJOR version fields are only added.
 
-## Хранилища и владение данными
+## Stores and data ownership
 
-**У каждого набора данных один владелец-писатель; остальные читают через его API или события.**
+**Each data set has one owner-writer; the others read through its API or events.**
 
-| Хранилище | Технология (текущая версия → прод) | Владелец | Данные | Срок хранения |
+| Store | Technology (current version → production) | Owner | Data | Retention |
 | --- | --- | --- | --- | --- |
-| Online Feature Store | Память процесса ядра → Redis (не в текущей версии) | ядро (`ti.features`; оценки модели 3 загружает слой сборки) | Признаки клиента, получателя, устройства, `mule_score` счетов | текущее состояние |
-| Offline Store | Parquet-файлы в `TI_DATA_DIR` → ClickHouse или хранилище банка | `ti.features`, `ti.training` | Таблицы признаков на момент события для обучения и подбора порогов | по политике банка |
-| Raw Store | Parquet в `TI_DATA_DIR` → объектное хранилище банка | `ti.datasets` | Версии датасетов, хранилище меток, исходы поручений (`data/events/`), отчёты проверки; с event\_time и known\_at | по политике банка |
-| Event Bus | Redpanda → Kafka банка (не в текущей версии) | Адаптеры и сервисы-писатели топиков | Канонические события | 7–30 дней |
-| Graph Store | NetworkX в памяти → Neo4j или аналог (не в текущей версии) | Graph Service | Рёбра переводов, связи через устройства | 180 дней |
-| Хранилище ядра | файлы в `TI_DATA_DIR` или PostgreSQL (`TI_DATABASE_URL`, миграции при старте; перенос — `ti storage migrate`) | ядро | Реестр моделей, версии конфигурации решений, журнал решений, запуски обучения, состояние сервиса (режим, политика переобучения), watchlist, аудит | все версии; журнал — по политике банка |
-| Хранилище guard | файлы в `GUARD_DATA_DIR` (один процесс); PostgreSQL — не в текущей версии | guard | Остановленные платежи, кейсы, журнал действий оператора | по политике банка |
-| Model Store | Папки с версиями в `TI_DATA_DIR` → объектное хранилище банка | `ti.training`, `ti.registry` | Пакеты моделей (`model.cbm`, `manifest.json`, `report.json`): отчёт обучения, версия датасета и список признаков каждой версии | все версии |
-| Audit Store | хранилище ядра, только добавление, цепочка хешей → WORM-хранилище | `ti.audit` | События аудита: решения, загрузки, метки, обучение, одобрение, выпуск, откат, конфигурация, режим, watchlist, политика переобучения, удаление, готовность | срок из требований регулятора (уточнить) |
+| Online Feature Store | Core process memory → Redis (not in the current version) | the core (`ti.features`; model 3 scores are loaded by the assembly layer) | Customer, payee and device features, `mule_score` of accounts | current state |
+| Offline Store | Parquet files in `TI_DATA_DIR` → ClickHouse or the bank's warehouse | `ti.features`, `ti.training` | Point-in-time feature tables for training and threshold fitting | by bank policy |
+| Raw Store | Parquet in `TI_DATA_DIR` → the bank's object storage | `ti.datasets` | Dataset versions, the label store, payment outcomes (`data/events/`), check reports; with event\_time and known\_at | by bank policy |
+| Event Bus | Redpanda → the bank's Kafka (not in the current version) | Adapters and services that write topics | Canonical events | 7–30 days |
+| Graph Store | NetworkX in memory → Neo4j or similar (not in the current version) | Graph Service | Transfer edges, links through devices | 180 days |
+| Core store | files in `TI_DATA_DIR` or PostgreSQL (`TI_DATABASE_URL`, migrations at startup; transfer with `ti storage migrate`) | the core | Model registry, decision configuration versions, decision log, training runs, service state (mode, retraining policy), watchlist, audit | all versions; the log by bank policy |
+| guard store | files in `GUARD_DATA_DIR` (one process); PostgreSQL is not in the current version | guard | Stopped payments, cases, operator action log | by bank policy |
+| Model Store | Versioned folders in `TI_DATA_DIR` → the bank's object storage | `ti.training`, `ti.registry` | Model packages (`model.cbm`, `manifest.json`, `report.json`): training report, dataset version and feature list of each version | all versions |
+| Audit Store | the core store, append-only, hash chain → WORM storage | `ti.audit` | Audit events: decisions, uploads, labels, training, approval, promotion, rollback, configuration, mode, watchlist, retraining policy, erasure, readiness | as required by the regulator (to be clarified) |
 
-Датасеты, таблицы признаков и пакеты моделей всегда лежат файлами в `TI_DATA_DIR`, при любом выборе хранилища.
+Datasets, feature tables and model packages always live as files in `TI_DATA_DIR`, whatever store is chosen.
 
-Персональные данные: в признаках, журнале решений и графе — только `iban_hash` (HMAC с ключом банка) и производные (страна, код банка). Открытый IBAN есть только в файлах загрузки и после commit заменяется хешем; в журнале аудита нет персональных данных и открытых IBAN (решение — `decision_id` и действие, субъект удаления — псевдоним). guard хранит имя получателя для карточки оператора и последние 4 символа IBAN, если их вернуло ядро.
+Personal data: features, the decision log and the graph hold only `iban_hash` (HMAC with the bank's key) and derived values (country, bank code). A plain IBAN exists only in upload files and is replaced by a hash after commit; the audit log has no personal data and no plain IBANs (a decision is a `decision_id` and an action, an erasure subject is a pseudonym). guard stores the payee name for the operator's case card and the last 4 characters of the IBAN if the core returned them.
 
-## Нефункциональные требования
+## Non-functional requirements
 
-**Главное требование: сервис Trust Issues никогда не должен остановить или замедлить платежи банка.** Цифры ниже — цели для прода, не измерения.
+**The main requirement: the Trust Issues service must never stop or slow down the bank's payments.** The numbers below are production targets, not measurements.
 
-| Область | Требование | Как обеспечивается |
+| Area | Requirement | How it is achieved |
 | --- | --- | --- |
-| Задержка | p99 ≤ 100 мс на `/v1/serving/decisions`, цель p50 ≤ 20 мс | Только чтение готовых признаков; модели и конфигурация в памяти; никаких вызовов LLM и графа |
-| Отказоустойчивость | Fail-open со стороны банка | Банк ставит таймаут и при ошибке идёт по старым правилам. guard по умолчанию (`GUARD_FAIL_MODE=open`) сам пропускает новый платёж без проверки, если решения ядра нет (недоступно, таймаут `GUARD_CORE_TIMEOUT_S` — 5 с, меньше таймаута банка на вызов guard, 5xx, 503 `not_ready`): `PASSED_UNSCREENED` с `unscreened_reason`, запись и журнал guard, счётчик в `/healthz`, список оператора `GET /v1/payments/unscreened`; уже остановленные платежи остаются остановленными; 4xx ядра (ошибка запроса или ключа) не пропускаются; `closed` — прежний 503. Список подтверждённых дропов банк может получать заранее (`GET /v1/serving/watchlist`) и проверять у себя, поэтому даже при отказе сервиса перевод на известного дропа не уходит (проверка на стороне банка — не в текущей версии). Если части данных о клиенте нет, ядро отвечает по остальным признакам (NaN); без выпущенных моделей или при ошибке модели ядро решений не принимает — 503 `not_ready`, а guard в режиме open пропускает платёж без проверки и отмечает это |
-| Доступность | 99,95% для Decision Service | Минимум 3 реплики, две зоны, репликация Redis; асинхронные сервисы могут отставать без влияния на платежи. В текущей версии ядро — один процесс; на нескольких репликах над общим Postgres выпуск, режим и watchlist сверяются раз в 15 с, но память решений и блокировки — свои у каждого процесса |
-| Нагрузка | Пик несколько сотен решений в секунду (оценка для банка масштаба BoC, уточнить) | Горизонтальное масштабирование (целевая схема) |
-| Свежесть признаков | Задержка потока < 5 с, алерт при > 60 с | Метрика consumer lag; решения помечаются `features_stale` (не в текущей версии: потока нет, онлайн-хранилище обновляется решениями и исходами) |
-| Безопасность | Zero trust внутри контура | mTLS между сервисами, шифрование на диске, секреты в Vault банка, RBAC в консоли (не в текущей версии). Сейчас: три ключа ядра (чтение, данные, администратор), ключи банка и оператора в guard, без ключей сервис стартует только с `TI_ALLOW_NO_AUTH=1`; `/docs` закрыты при включённых ключах |
-| Приватность | GDPR, минимизация | Хеши вместо IBAN, без открытых IBAN в журналах и аудите, удаление данных субъекта, согласие на `ENHANCED` и доверенное лицо |
-| Развёртывание | On-prem или частное облако банка (DORA) | Образы контейнеров (ядро, guard, демо-банк — свои Dockerfile); Helm-чарт — не в текущей версии |
-| Внедрение | Без риска для клиентов | Новая установка стартует в SHADOW, переход в LIVE — `PUT /v1/settings/mode`; новая модель выходит только после одобрения и выпуска, конфигурацию проверяют `dry_run` и симуляцией; откат выпуска или версии конфигурации одной командой. SHADOW по сегментам и CHALLENGER на живых платежах — не в текущей версии |
-| Наблюдаемость | Метрики, трейсы, логи | OpenTelemetry (не в текущей версии); сейчас `GET /v1/monitoring` и `/v1/monitoring/timeseries`: доля каждого решения против бюджета, распределение скоров, дрейф признаков, задержка меток, готовность |
-| Воспроизводимость | Любое решение можно повторить | В журнале снимок признаков и фактов + версии моделей и конфигурации решений; у каждой модели записана версия датасета, на которой она обучена |
-| Обучение | Не мешает решениям | Фоновый поток ядра, одно обучение за раз (отдельный воркер — целевая схема); модель попадает в путь решения только после одобрения и выпуска и подменяется в памяти без перезапуска |
+| Latency | p99 ≤ 100 ms on `/v1/serving/decisions`, target p50 ≤ 20 ms | Only reading precomputed features; models and configuration in memory; no LLM or graph calls |
+| Fault tolerance | Fail-open on the bank's side | The bank sets a timeout and on an error follows its old rules. guard by default (`GUARD_FAIL_MODE=open`) lets a new payment through without screening if there is no core decision (unavailable, timeout `GUARD_CORE_TIMEOUT_S` — 5 s, shorter than the bank's timeout on the guard call, 5xx, 503 `not_ready`): `PASSED_UNSCREENED` with `unscreened_reason`, a record and guard's log, a counter in `/healthz`, the operator list `GET /v1/payments/unscreened`; payments already stopped stay stopped; core 4xx (request or key error) are not let through; `closed` gives the previous behaviour, 503. The bank can fetch the list of confirmed mules in advance (`GET /v1/serving/watchlist`) and check it locally, so even if the service fails a transfer to a known mule does not go out (the bank-side check is not in the current version). If part of the customer data is missing, the core answers from the other features (NaN); without released models or on a model error the core makes no decisions (503 `not_ready`), and guard in open mode lets the payment through without screening and marks it |
+| Availability | 99.95% for the Decision Service | At least 3 replicas, two zones, Redis replication; asynchronous services may lag without affecting payments. In the current version the core is one process; on several replicas over a shared Postgres the release, mode and watchlist are re-read every 15 s, but the decision memory and locks are per process |
+| Load | Peak of several hundred decisions per second (estimate for a mid-size bank, to be confirmed) | Horizontal scaling (target design) |
+| Feature freshness | Stream delay < 5 s, alert at > 60 s | Consumer lag metric; decisions are marked `features_stale` (not in the current version: there is no stream, the online store is updated by decisions and outcomes) |
+| Security | Zero trust inside the perimeter | mTLS between services, encryption at rest, secrets in the bank's Vault, RBAC in the console (not in the current version). Now: three core keys (read, data, admin), bank and operator keys in guard; without keys the service starts only with `TI_ALLOW_NO_AUTH=1`; `/docs` is closed when keys are set |
+| Privacy | GDPR, minimisation | Hashes instead of IBANs, no plain IBANs in logs and audit, data subject erasure, consent for `ENHANCED` and a trusted contact |
+| Deployment | On-prem or the bank's private cloud (DORA) | Container images (the core and guard each have a Dockerfile); a Helm chart is not in the current version |
+| Rollout | No risk to customers | A new installation starts in SHADOW, switching to LIVE is `PUT /v1/settings/mode`; a new model goes out only after approval and promotion, the configuration is checked with `dry_run` and simulation; rollback of a release or a configuration version with one command. SHADOW per segment and CHALLENGER on live payments are not in the current version |
+| Observability | Metrics, traces, logs | OpenTelemetry (not in the current version); now `GET /v1/monitoring` and `/v1/monitoring/timeseries`: the share of each decision against budget, score distribution, feature drift, label delay, readiness |
+| Reproducibility | Any decision can be repeated | The log holds the snapshot of features and facts + versions of the models and the decision configuration; each model records the dataset version it was trained on |
+| Training | Does not interfere with decisions | A background thread of the core, one training run at a time (a separate worker in the target design); a model enters the decision path only after approval and promotion and is swapped in memory without a restart |
 
-## Структура репозитория и стек
+## Repository structure and stack
 
-**Один монорепозиторий: общее ядро в `packages/` (чистая логика без сети и баз), тонкие сервисы в `services/`, интерфейсы в `apps/`.** Сервис только подключает ядро к вводу-выводу, поэтому та же логика работает в проде, в бэктесте и в тестах.
+**One monorepo: a shared core in `packages/` (pure logic without network or databases), thin services in `services/`, interfaces in `apps/`.** A service only connects the core to input and output, so the same logic works in production, in a backtest and in tests.
 
-Текущая раскладка проще:
+The current layout is simpler:
 
 ```text
 Trust_Issues/
-├─ contracts/schemas/         # JSON Schema артефактов (генерируются из ti.contracts: ti contracts export)
-├─ src/ti/                    # ядро: один пакет, модули изолированы
-│  ├─ contracts/              # pydantic-модели артефактов, API и протоколы хранилищ; общий импорт для всех
-│  ├─ sources/                # boc/, jinius/ (адаптеры); generator/ — заглушка
+├─ contracts/schemas/         # JSON Schema of artifacts (generated from ti.contracts: ti contracts export)
+├─ src/ti/                    # the core: one package, isolated modules
+│  ├─ contracts/              # pydantic models of artifacts, the API and store protocols; shared import for all
+│  ├─ sources/                # bank/ (bank export source); generator/ is a stub
 │  ├─ datasets/ features/ training/ models/ decision/ registry/ mule/
-│  ├─ watchlist/ monitoring/ audit/ settings/ storage/   # storage: файлы или Postgres
-│  ├─ api/                    # слой сборки: pipeline.py, service.py, routes/<область>.py
-│  └─ cli.py                  # команды ti …
-├─ guard/                     # второй сервис: свой проект uv, из ядра импортирует только ti.contracts
-├─ apps/demo-bank/            # демо-банк: экраны клиента и оператора, исполнение платежа в песочнице BoC
-├─ tests/                     # тесты модулей на образцах tests/fixtures/, сквозные через HTTP
-├─ e2e/                       # сквозной сценарий
+│  ├─ watchlist/ monitoring/ audit/ settings/ storage/   # storage: files or Postgres
+│  ├─ api/                    # assembly layer: pipeline.py, service.py, routes/<area>.py
+│  └─ cli.py                  # ti … commands
+├─ guard/                     # reference integration: its own uv project, imports only ti.contracts from the core
+├─ datalab/                   # its own uv project: synthetic data generator, calibration, dataset adapters, evaluation bench
+├─ tests/                     # module tests on samples in tests/fixtures/, end-to-end over HTTP
+├─ e2e/                       # end-to-end scenario: the core and guard through their APIs
+├─ docs/                      # detailed documentation and specifications
 └─ Dockerfile
 ```
 
-Правило изоляции: модуль ядра импортирует только `ti.contracts` и свой пакет; связывают модули только `ti.api` и `ti.cli`. Проверяет `tests/test_isolation.py`.
+Isolation rule: a core module imports only `ti.contracts` and its own package; only `ti.api` and `ti.cli` connect modules. `tests/test_isolation.py` checks this.
 
-Целевая раскладка (не в текущей версии):
+Target layout (not in the current version):
 
 ```text
 trust-issues/
-├─ contracts/                 # единственный источник контрактов
+├─ contracts/                 # the single source of contracts
 │  ├─ openapi.yaml
 │  ├─ asyncapi.yaml
-│  └─ schemas/                # JSON Schema событий, сущностей и файлов загрузки
-├─ packages/                  # ядро, без I/O
-│  ├─ domain/                 # модели из contracts (генерируются)
-│  ├─ features/               # реестр и определения признаков, расчёт на момент события
-│  ├─ models/                 # обёртка над бустингом, TreeSHAP → коды причин
-│  ├─ decision/               # слой решений: пороги, существенность, watchlist, подбор порогов
-│  ├─ actions/                # каталог действий
-│  └─ reasons/                # справочник причин и шаблоны текстов
-├─ services/                  # тонкие обёртки над ядром
+│  └─ schemas/                # JSON Schema of events, entities and upload files
+├─ packages/                  # the core, no I/O
+│  ├─ domain/                 # models from contracts (generated)
+│  ├─ features/               # feature registry and definitions, point-in-time computation
+│  ├─ models/                 # wrapper over boosting, TreeSHAP → reason codes
+│  ├─ decision/               # decision layer: thresholds, materiality, watchlist, threshold fitting
+│  ├─ actions/                # action catalogue
+│  └─ reasons/                # reason catalogue and text templates
+├─ services/                  # thin wrappers over the core
 │  ├─ gateway/
 │  ├─ decision/               # FastAPI: /v1/serving/decisions
-│  ├─ datasets/               # /v1/training/datasets, /v1/serving/datasets, /v1/serving/labels, вход потока событий, проверки, сырое хранилище
-│  ├─ ingestion/              # адаптеры: iso20022/, boc_sandbox/, jinius/ → пишут в datasets
-│  ├─ feature_pipeline/       # консьюмеры топиков → Redis + offline
-│  ├─ training/               # воркер обучения: выборка, 3 → 1 → 2, проверки, отчёт
-│  ├─ registry/               # /v1/training/models: статусы, одобрение, откат
-│  ├─ monitoring/             # дрейф, задержка меток
+│  ├─ datasets/               # /v1/training/datasets, /v1/serving/datasets, /v1/serving/labels, event stream entry, checks, raw store
+│  ├─ ingestion/              # adapters: iso20022/, bank exports → write to datasets
+│  ├─ feature_pipeline/       # topic consumers → Redis + offline
+│  ├─ training/               # training worker: sample, 3 → 1 → 2, checks, report
+│  ├─ registry/               # /v1/training/models: statuses, approval, rollback
+│  ├─ monitoring/             # drift, label delay
 │  ├─ graph/
 │  ├─ mule_detector/
 │  ├─ cases/
 │  ├─ intervention/
-│  ├─ notification/           # вебхуки, SMS, Telegram
+│  ├─ notification/           # webhooks, SMS, Telegram
 │  ├─ explainer/
-│  ├─ config/                 # /v1/settings/decision-config, симуляция
+│  ├─ config/                 # /v1/settings/decision-config, simulation
 │  ├─ audit/
-│  └─ evaluation/             # бэктест на offline store
+│  └─ evaluation/             # backtest on the offline store
 ├─ apps/
 │  ├─ console/                # Analyst Console (React)
-│  ├─ sdk-web/                # экраны для приложения банка
-│  └─ demo-bank-app/          # мок мобильного банка для демо
-├─ config/decision/           # стартовая конфигурация решений (YAML)
-├─ data/generator/            # генератор синтетики с фиксированным seed; пишет через /v1/training/datasets и /v1/serving/datasets
+│  └─ sdk-web/                # screens for the bank's application
+├─ config/decision/           # starting decision configuration (YAML)
+├─ data/generator/            # synthetic generator with a fixed seed; writes through /v1/training/datasets and /v1/serving/datasets
 ├─ deploy/
 │  ├─ docker-compose.yml
 │  └─ helm/
-└─ tests/                     # контрактные, сценарные («Деспина», «Андреас»), нагрузочные
+└─ tests/                     # contract, scenario ("Despina", "Andreas"), load tests
 ```
 
-Правила зависимостей: `services/*` зависят от `packages/*`, но не друг от друга; `packages/*` не импортируют ничего из сервисов и не делают I/O. Это можно проверять линтером импортов.
+Dependency rules: `services/*` depend on `packages/*` but not on each other; `packages/*` import nothing from services and do no I/O. This can be checked with an import linter.
 
-### Изолированные модули
+### Isolated modules
 
-Каждый модуль ниже работает и тестируется без остальных. Модули обмениваются только артефактами с версией схемы и не читают чужие хранилища и чужой код. Поэтому исправление внутри модуля не трогает соседей, пока его вход и выход не изменились.
+Each module below works and is tested without the others. Modules exchange only artifacts with a schema version and do not read other modules' stores or code. So a fix inside a module does not touch its neighbours as long as its input and output do not change.
 
-| Модуль | Вход | Выход | Запуск отдельно |
+| Module | Input | Output | Run separately |
 | --- | --- | --- | --- |
-| Источники: адаптеры BoC и Jinius (`sources`); генератор отложен | Внешние API | Файлы по контракту загрузки | `ti sources boc export`, `ti sources jinius export`, `ti sources jinius screen` |
-| Загрузка (`datasets`) | Файлы, метки, исходы поручений | Версия датасета и отчёт проверки | `ti datasets commit` |
-| Признаки (`features`) | Версия датасета, список «субъект + момент» | Таблица признаков с `feature_set_version` | `ti features build` |
-| Обучение (`training`) | Таблица признаков и метки | Пакет модели: `model.cbm`, `manifest.json` со списком признаков, `report.json` | `ti train` |
-| Исполнение модели (`models`) | Пакет модели и вектор признаков | Вероятность и три причины | `ti models score` |
-| Слой решений (`decision`) | Оценки моделей, факты платежа, конфигурация решений | Решение; при подборе — пороги из бюджетов | `ti decide`, `ti thresholds fit` |
-| Реестр (`registry`) | Пакеты моделей, команды одобрения | Текущий выпуск | `ti models list \| approve \| promote \| rollback` |
-| Дропы (`mule`) | Таблица признаков счёта, пакет модели 3 | Колонка `mule_score`, алерты | через API (`GET /v1/serving/mule-alerts`) |
-| Watchlist, аудит, настройки (`watchlist`, `audit`, `settings`) | Хранилища от слоя сборки | Записи watchlist, журнал аудита, каталог настроек и правки конфигурации | через API |
-| После решения: вмешательство, кейсы (`guard`) | Ответ решения ядра | Метки по контракту `/v1/serving/labels`, исходы, watchlist | отдельный сервис |
-| Мониторинг | Журнал решений и метки | Сводка, дрейф | `ti monitor` |
-| Интерфейсы: демо-банк (экраны клиента и оператора); консоль и Explainer — не в текущей версии | Только HTTP API guard | — | свой сервер |
+| Sources: bank export (`sources`); the in-core generator is deferred (synthetic data comes from `datalab/`) | The bank's export endpoint | Files in the upload format, committed as a SERVING version | `ti sources bank init` |
+| Upload (`datasets`) | Files, labels, payment outcomes | Dataset version and check report | `ti datasets commit` |
+| Features (`features`) | Dataset version, a list of "subject + moment" | Feature table with `feature_set_version` | `ti features build` |
+| Training (`training`) | Feature table and labels | Model package: `model.cbm`, `manifest.json` with the feature list, `report.json` | `ti train` |
+| Model execution (`models`) | Model package and feature vector | Probability and three reasons | `ti models score` |
+| Decision layer (`decision`) | Model scores, payment facts, decision configuration | Decision; when fitting, thresholds from budgets | `ti decide`, `ti thresholds fit` |
+| Registry (`registry`) | Model packages, approval commands | The current release | `ti models list \| approve \| promote \| rollback` |
+| Mules (`mule`) | Account feature table, model 3 package | `mule_score` column, alerts | through the API (`GET /v1/serving/mule-alerts`) |
+| Watchlist, audit, settings (`watchlist`, `audit`, `settings`) | Stores from the assembly layer | Watchlist entries, audit log, settings catalogue and configuration changes | through the API |
+| After the decision: intervention, cases (`guard`) | The core's decision response | Labels by the `/v1/serving/labels` contract, outcomes, watchlist | separate service |
+| Monitoring | Decision log and labels | Summary, drift | `ti monitor` |
+| Interfaces: console and Explainer are not in the current version | Only the HTTP API of guard | — | — |
 
-Правила, которые держат изоляцию:
+Rules that keep isolation:
 
-- **Шесть артефактов на границах.** Версия датасета, таблица признаков, пакет модели, конфигурация решений, журнал решений, метки. У каждого есть схема в `contracts/` (в текущей версии — pydantic-модель в `ti.contracts`) и номер версии; пакет модели сейчас — схема 2.0, журнал решений — 1.5.
-- **Совместимость проверяется при загрузке.** Пакет модели называет свой `feature_set_version`, конфигурация решений называет версии моделей. При несовпадении модуль отказывается стартовать, а не считает молча.
-- **Образцы артефактов лежат в `tests/fixtures/`.** Маленький датасет, таблица признаков, пакет модели и журнал решений. Тесты каждого модуля работают на образцах и не запускают соседей.
-- **Модель 1 не знает о модели 3.** Для неё `mule_score` — обычная колонка таблицы признаков. Так же слой решений не знает, каким алгоритмом получена оценка.
-- **Правка внутри модуля не меняет контракт.** Изменение схемы артефакта — отдельное действие: новая версия схемы, обновление образцов и обоих модулей на границе.
-- **Сборка — отдельный слой.** Сейчас модули ядра связаны в один процесс FastAPI (`ti.api`), в целевой схеме — в отдельные сервисы. Код модулей при этом один и тот же.
+- **Six artifacts at the boundaries.** Dataset version, feature table, model package, decision configuration, decision log, labels. Each has a schema in `contracts/` (in the current version a pydantic model in `ti.contracts`) and a version number; currently the model package is schema 2.1, the decision log 1.5, the decision configuration 1.2, the dataset 1.4.
+- **Compatibility is checked at load time.** A model package names its `feature_set_version`, the decision configuration names model versions. On a mismatch the module refuses to start rather than computing silently.
+- **Artifact samples live in `tests/fixtures/`.** A small dataset, a feature table, a model package and a decision log. Each module's tests work on samples and do not start neighbours.
+- **Model 1 does not know about model 3.** For it `mule_score` is an ordinary column of the feature table. Likewise the decision layer does not know which algorithm produced the score.
+- **A change inside a module does not change the contract.** Changing an artifact schema is a separate action: a new schema version, updated samples and both modules at the boundary.
+- **Assembly is a separate layer.** Now the core modules are connected in one FastAPI process (`ti.api`); in the target design, in separate services. The module code is the same either way.
 
-| Слой | Стек | Почему |
+| Layer | Stack | Why |
 | --- | --- | --- |
-| Ядро и сервисы | Python 3.12, FastAPI, Pydantic v2, uv | Быстро писать на хакатоне, есть ML-библиотеки; для десятков мс хватает |
-| Модели | CatBoost, TreeSHAP | Модели лёгкие, держатся в памяти |
-| Поток | Redpanda + aiokafka (не в текущей версии) | Kafka-совместимо, один контейнер |
-| Хранилища | Parquet, DuckDB, файлы или PostgreSQL (psycopg 3, без ORM); Redis — не в текущей версии | Стандартные для банковской инфраструктуры; DuckDB считает признаки на момент события прямо по Parquet |
-| Граф | NetworkX (не в текущей версии) | Проще всего для демо |
-| UI | Демо-банк: статика без сборки и FastAPI; React + Vite и Cytoscape.js для консоли — не в текущей версии | Наглядный граф дропов |
-| LLM | Claude API (демо) → модель, одобренная банком (не в текущей версии) | Только для Explainer, асинхронно |
+| Core and services | Python 3.12, FastAPI, Pydantic v2, uv | Fast to write, ML libraries available; enough for tens of ms |
+| Models | CatBoost, TreeSHAP | Models are light and stay in memory |
+| Stream | Redpanda + aiokafka (not in the current version) | Kafka-compatible, one container |
+| Stores | Parquet, DuckDB, files or PostgreSQL (psycopg 3, no ORM); Redis is not in the current version | Standard for bank infrastructure; DuckDB computes point-in-time features directly over Parquet |
+| Graph | NetworkX (not in the current version) | Simplest to start with |
+| UI | None in the current version; React + Vite and Cytoscape.js for the console (not in the current version) | A clear mule graph |
+| LLM | A model approved by the bank (not in the current version) | Only for the Explainer, asynchronously |
 
-## MVP на хакатоне и финальный продукт
+## Current version and target product
 
-**На хакатоне настоящими делаем ядро, путь решения и полный цикл обучения; остальное — упрощённые версии тех же компонентов с теми же контрактами.** Так демо честно показывает архитектуру продукта. Ядро собрано в один процесс (модульный монолит): модули подключаются роутерами одного FastAPI-приложения, обучение идёт в фоновом потоке, шины нет. Сырые данные лежат в Parquet на диске, признаки на момент события считает DuckDB, онлайн-признаки — в памяти процесса, реестр, конфигурация, журнал решений, watchlist и аудит — файлы или Postgres, пакеты моделей — папки с версиями. Применение решений — второй сервис guard со своим хранилищем; демо-банк ходит только в guard. Доступ по трём API-ключам ядра: чтение, данные, администратор. Разделение на сервисы — вопрос развёртывания, а не кода.
+**The current version builds the core, the decision path and the full training cycle for real; the rest are simplified versions of the same components with the same contracts.** The core is assembled into one process (a modular monolith): modules are connected as routers of one FastAPI application, training runs in a background thread, there is no bus. Raw data lives in Parquet on disk, point-in-time features are computed by DuckDB, online features are in process memory, the registry, configuration, decision log, watchlist and audit are files or Postgres, model packages are versioned folders. Applying decisions is the reference integration guard, a second service with its own store; the bank's application talks only to guard. Access is by three core API keys: read, data, admin. Splitting into services is a question of deployment, not code.
 
-Демо показывает цикл целиком: загрузить данные → обучить → посмотреть отчёт и проверки → одобрить и выпустить → увидеть, что решения изменились. Генератора синтетики в ядре нет (отложен): механика проверяется на маленьком образце `tests/fixtures/upload/`, качество моделей на нём не проверяется.
+The full cycle: upload data → train → review the report and checks → approve and promote → see that decisions changed. There is no synthetic data generator in the core (deferred): the mechanics can be checked on the small sample `tests/fixtures/upload/`, where model quality is not checked; for realistic volumes the generator in `datalab/` produces data in the upload format.
 
-| Компонент | В текущей версии | В финальном продукте |
+| Component | In the current version | In the target product |
 | --- | --- | --- |
-| Ядро (признаки, модели, слой решений) | Полностью | То же |
-| Decision Service | Полностью; `/docs` при включённых ключах закрыт | То же, HA |
-| Ingestion | Адаптеры песочницы BoC и Jinius (выгрузка в загрузку, проверка файла Jinius); генератор отложен | Выгрузки и поток из систем банка, ISO 20022, Kafka банка |
-| Event Bus | Нет; исходы поручений — `POST /v1/serving/payments/{id}/outcome` | Kafka банка |
-| Feature Pipeline | Онлайн-хранилище в памяти: строится при старте, обновляется решениями и исходами | Масштабируемый поток |
-| Graph + Mule Detector | Окрестность счёта по датасету (без NetworkX), оценка счетов раз в сутки, алерты | Графовая БД, поток + пакет |
-| Case Service + Console | guard: очередь, карточка, назначение, перехват; экран оператора в демо-банке | Консоль с графом и метриками, роли, SLA |
-| Intervention + SDK | guard: состояния, сроки, вопросы, запрос «ускорить паузу»; экран клиента в демо-банке | Web + iOS + Android SDK |
-| Notification | Нет | Telegram-бот для доверенного лица, SMS, push, вебхуки |
-| Explainer | Нет | Claude API в демо, затем модель, одобренная банком |
-| Config Service | `/v1/settings/…`: каталог, правка с `dry_run`, симуляция, версии и откат, режим SHADOW / LIVE | Редактор в консоли |
-| Audit Log | Журнал с цепочкой хешей, проверка цепочки | WORM, выгрузка для регулятора |
-| Evaluation | Отчёт обучения и симуляция конфигурации | Бэктест на истории банка, сравнение моделей и конфигураций |
-| Dataset Service | Загрузка Parquet/CSV, `/v1/serving/labels`, проверки с отчётом, версии на диске, удаление данных субъекта | Объектное хранилище банка, потоковый приём |
-| Training Service | Фоновый поток: DuckDB, CatBoost, проверки, отчёт; запуск вручную или мониторингом | Отдельный сервис |
-| Model Registry | Файлы или Postgres, одобрение, выпуск целиком и откат по ключу администратора, аудит выпусков | Роли, CHALLENGER на потоке банка |
-| Monitoring | Сводка, дрейф признаков и оценок, задержка меток, ряды по времени, автозапуск обучения | Алерты |
-| Gateway | Нет | Да |
+| Core (features, models, decision layer) | Complete | The same |
+| Decision Service | Complete; `/docs` is closed when keys are set | The same, HA |
+| Ingestion | Bank export source (`ti.sources.bank`); synthetic generator and dataset adapters in `datalab/`; in-core generator deferred | Exports and a stream from bank systems, ISO 20022, the bank's Kafka |
+| Event Bus | None; payment outcomes through `POST /v1/serving/payments/{payment_id}/outcome` | The bank's Kafka |
+| Feature Pipeline | Online store in memory: built at startup, updated by decisions and outcomes | Scalable stream |
+| Graph + Mule Detector | Account neighbourhood from the dataset (without NetworkX), daily account scoring, alerts | Graph database, stream + batch |
+| Case Service + Console | guard: queue, case card, assignment, takeover; operator API without a UI | Console with graph and metrics, roles, SLA |
+| Intervention + SDK | guard: states, deadlines, questions, "speed up the pause" request; the bank's application shows the screens | Web + iOS + Android SDK |
+| Notification | None | Telegram bot for the trusted contact, SMS, push, webhooks |
+| Explainer | None | A model approved by the bank |
+| Config Service | `/v1/settings/…`: catalogue, change with `dry_run`, simulation, versions and rollback, SHADOW / LIVE mode | Editor in the console |
+| Audit Log | Log with a hash chain, chain verification | WORM, export for a regulator |
+| Evaluation | Training report and configuration simulation; the `datalab` evaluation bench on synthetic data | Backtest on the bank's history, comparison of models and configurations |
+| Dataset Service | Parquet/CSV upload, `/v1/serving/labels`, checks with a report, versions on disk, data subject erasure | The bank's object storage, streaming intake |
+| Training Service | Background thread: DuckDB, CatBoost, checks, report; started manually or by monitoring | Separate service |
+| Model Registry | Files or Postgres, approval, whole release and rollback with the admin key, audit of releases | Roles, CHALLENGER on the bank's stream |
+| Monitoring | Summary, drift of features and scores, label delay, time series, automatic training start | Alerts |
+| Gateway | None | Yes |
 
-Открытые решения:
+Open decisions:
 
-- [ ] На данных банка решаем, сколько дней ждать жалобы до метки HONEST и как учитывать PROBABLE\_FRAUD.
-- [ ] Какие данные сессии (активный звонок, удалённый доступ) банк реально может отдать из своего приложения?
-- [ ] Python или Go/Java для Decision Service в проде — решить после нагрузочного теста; ядро при этом остаётся спецификацией.
-- [ ] Сроки хранения журнала и формат выгрузки для регулятора — уточнить у комплаенса BoC.
+- [ ] On the bank's data, decide how many days to wait for a complaint before a HONEST label and how to treat PROBABLE\_FRAUD.
+- [ ] Which session data (active call, remote access) can the bank actually provide from its application?
+- [ ] Python or Go/Java for the Decision Service in production: decide after a load test; the core stays the specification either way.
+- [ ] Retention of the log and the export format for a regulator: to be clarified with the bank's compliance.
 
-* [ ] Бюджеты трения, мощность аналитиков и размер holdout: значения задаёт банк.
-* [ ] Сколько новых меток запускает автообучение и какие допуски у автоматических проверок и дрейфа (стартовые значения — в политике переобучения).
-* [ ] Есть ли у банка внутренний датасет по мошенничеству и AML и в каком виде его можно загрузить.
+* [ ] Friction budgets, analyst capacity and holdout size: the values are set by the bank.
+* [ ] How many new labels start automatic training, and what tolerances apply to automatic checks and drift (starting values are in the retraining policy).
+* [ ] Whether the bank has an internal fraud and AML dataset and in what form it can be uploaded.
 
-Качество на синтетике показывает только, что цикл работает и модель согласуется с допущениями генератора. О качестве на реальном мошенничестве оно ничего не говорит. Модели, бюджеты и пороги выбираем по данным банка: сначала обучение на его истории, затем теневой режим.
+Quality on synthetic data shows only that the cycle works and that the model agrees with the generator's assumptions. It says nothing about quality on real fraud. Models, budgets and thresholds are chosen on the bank's data: first training on its history, then shadow mode.

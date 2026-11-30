@@ -1,460 +1,460 @@
-# Trust Issues — спецификация данных
+# Trust Issues — data specification
 
 Nov 27, 2026 · @Max
 
-> Примечание: спецификация написана во время хакатона. Демо-банк (`apps/demo-bank`), адаптеры песочниц
-> Bank of Cyprus и Jinius (`ti.sources.boc`, `ti.sources.jinius`) и материалы хакатона из репозитория удалены
-> (сохранены в теге git `hackathon-final`); упоминания о них ниже — история замысла, а не описание кода.
+## Idea
 
-## Идея
+**Trust Issues is a service that, a fraction of a second before a transfer is sent, detects that the customer is being deceived and gives the bank a signal with reasons and a recommended action.** It covers transfers the customer makes personally, from their own device and with a valid authentication, because a fraudster has persuaded them: a "call from the bank", a "safe account", an "AI investment", a romance scam, a changed IBAN on a supplier invoice.
 
-**Trust Issues — сервис, который за доли секунды до отправки перевода определяет, что клиента обманывают, и даёт банку сигнал с причинами и рекомендуемым действием.** Речь о переводах, которые клиент делает сам, со своего устройства и с корректным подтверждением, потому что его убедил мошенник: «звонок из банка», «безопасный счёт», «инвестиция с AI», романтическая схема, подмена IBAN в счёте поставщика.
+Example: a 78-year-old customer who normally pays only utility bills suddenly sends €48,000 to a new account. Authentication passed, the password is correct, technically everything is clean. In substance it is almost certainly fraud.
 
-Пример: 78-летняя клиентка, которая обычно платит только коммуналку, внезапно переводит €48 000 на новый счёт. Авторизация пройдена, пароль верный, технически всё чисто. По смыслу это почти наверняка мошенничество.
+How it works:
 
-Как работает:
+1. **It knows the customer.** From KYC and history it builds a personal baseline (usual amounts, payees, devices, times) and a vulnerability assessment.
+2. **It scores the transfer.** The bank calls `POST /v1/serving/decisions` before sending. The fraud model estimates the probability that the payment is made under a fraudster's influence, and the decision layer turns it into an action.
+3. **It answers within tens of milliseconds:** the decision (`ALLOW` → `WARN` → `CHALLENGE` → `COOLING_OFF` → `HOLD`), what to apply (`applied_action`), the risk score, reasons with weights and the question flow.
+4. **The decision is applied.** The reference integration (guard) shows the customer the questions ("Did someone call you and ask you to transfer money?"), applies the cooling-off pause or passes the case to an operator; notifying a trusted contact is not in the current version. Every decision is written to the decision log, every state-changing action to the hash-chained audit log.
 
-1. **Знает клиента.** Из KYC и истории строит личную базовую линию (обычные суммы, получатели, устройства, время) и оценку уязвимости.
-2. **Оценивает перевод.** Банк вызывает `POST /v1/serving/decisions` до отправки. Модель оценивает вероятность, что платёж сделан под влиянием мошенника, а слой решений переводит её в действие.
-3. **Отвечает за десятки миллисекунд:** решение (`ALLOW` → `WARN` → `CHALLENGE` → `COOLING_OFF` → `HOLD`), что применить (`applied_action`), риск-скор, причины с весами и сценарий действий.
-4. **Решение применяется.** Второй сервис guard показывает клиенту вопросы («Вам звонили и просили перевести деньги?»), ставит паузу или передаёт кейс оператору; уведомление доверенного лица — не в текущей версии. Каждое решение пишется в журнал решений, каждое изменяющее действие — в журнал аудита с цепочкой хешей.
+The choice of the measure stays with the bank: the core gives the decision and the reasons, guard handles the stopped payment, and the bank's own system moves the money. In SHADOW mode the decision is only logged and the payment goes through.
 
-Решение о самой мере остаётся за банком: ядро даёт решение и причины, guard ведёт остановленный платёж, а деньги двигает система банка. В режиме SHADOW решение только пишется в журнал, и платёж проходит.
+## Mule detection: finding and blocking mule accounts
 
-## Второй контур: поиск и блокировка дропов
+**The payment check protects the sender; mule detection catches the receiver: accounts at the bank through which fraudsters move victims' money.** One mule account receives money from dozens of victims, so freezing it stops many fraud cases at once. Under the PSR the receiving bank must freeze suspicious incoming payments, so this is also an upcoming requirement.
 
-**Первый контур защищает отправителя, второй ловит получателя: счета в BoC, через которые мошенники прогоняют деньги жертв.** Один счёт-дроп принимает деньги от десятков жертв, поэтому его заморозка останавливает сразу много случаев мошенничества. По PSR банк-получатель должен замораживать подозрительные входящие платежи, так что это тоже будущее требование.
+Where the limits are:
 
-Где граница возможностей:
+- **The bank's own accounts** are fully visible to the bank (incoming, outgoing, KYC, devices) and the bank can restrict them. For them: the full detector and a freeze recommendation.
+- **External IBANs** cannot be blocked. The bank can warn its own senders (the payment check) and pass the signal to other banks through the fraud data sharing that the PSR provides for.
+- **The service does not block anything itself.** It produces a case with evidence; an AML or fraud analyst decides. A mule is often a victim too (a student offered a "side job"), and wrongly blocking an honest customer is a legal risk for the bank.
 
-- **Счета в BoC** банк видит полностью (входящие, исходящие, KYC, устройства) и может их ограничивать. Для них — полный детектор и рекомендация заморозки.
-- **Внешние IBAN** заблокировать нельзя. Можно предупреждать своих отправителей (первый контур) и передавать сигнал другим банкам через обмен данными о мошенничестве, который предусматривает PSR.
-- **Сервис не блокирует сам.** Он даёт кейс с доказательствами, решает AML/фрод-аналитик. Дроп часто сам жертва (студенту предложили «подработку»), а ложная блокировка честного клиента — юридический риск для банка.
+Mule indicators:
 
-Признаки дропа:
-
-| Группа | Признак | Пример |
+| Group | Indicator | Example |
 | --- | --- | --- |
-| Денежный поток | Много разных отправителей за короткое время | 14 отправителей за 48 ч |
-| Денежный поток | Быстрый вывод (pass-through) | 85% входящих ушло дальше за 24 ч |
-| Денежный поток | Вывод на криптобиржу, EMI за рубежом или наличными | Снятие в банкоматах пачкой |
-| Профиль | Оборот не соответствует KYC | Студент с доходом < €1 000 получил €60 000 за неделю |
-| Профиль | Новый счёт или долго спавший счёт вдруг активирован | Открыт 9 дней назад |
-| Аккаунт | Недавно сменились телефон, e-mail или устройство | Счётом управляет уже не владелец |
-| Связи | Одно устройство или IP у нескольких несвязанных клиентов | Один телефон управляет 5 счетами |
-| Связи | Входящие от уже подтверждённых жертв | Получатель денег из кейса с `final_label` = мошенничество |
-| Связи | Цепочки счетов в графе переводов | Жертва → дроп 1 → дроп 2 → криптобиржа |
+| Money flow | Many different senders in a short time | 14 senders in 48 h |
+| Money flow | Fast pass-through | 85% of incoming money moved on within 24 h |
+| Money flow | Outflow to a crypto exchange, a foreign EMI or cash | A burst of ATM withdrawals |
+| Profile | Turnover does not match KYC | A student with income < €1,000 received €60,000 in a week |
+| Profile | New account, or a long-dormant account suddenly active | Opened 9 days ago |
+| Account | Phone, e-mail or device recently changed | The account is no longer controlled by its owner |
+| Links | One device or IP shared by several unrelated customers | One phone controls 5 accounts |
+| Links | Incoming payments from confirmed victims | Receiver of money from a case with `final_label` = fraud |
+| Links | Chains of accounts in the transfer graph | Victim → mule 1 → mule 2 → crypto exchange |
 
-Лестница рекомендаций по счёту-дропу:
+Recommendation ladder for a mule account:
 
-1. `MONITOR` — поставить на наблюдение, без алерта и без влияния на переводы на него: сигнал дропа включается с HOLD\_INBOUND.
-2. `HOLD_INBOUND` — задержать входящие до проверки.
-3. `RESTRICT_OUTBOUND` — ограничить вывод, чтобы деньги жертв остались на счёте и их можно было вернуть.
-4. `FREEZE_AND_REPORT` — заморозить счёт, запросить обновление KYC, подготовить сообщение о подозрительной операции в подразделение финразведки Кипра.
+1. `MONITOR` — put under observation, with no alert and no effect on transfers to it: the mule signal takes effect from HOLD\_INBOUND.
+2. `HOLD_INBOUND` — hold incoming payments until reviewed.
+3. `RESTRICT_OUTBOUND` — restrict outflows so that victims' money stays on the account and can be returned.
+4. `FREEZE_AND_REPORT` — freeze the account, request a KYC update, prepare a suspicious transaction report to the financial intelligence unit (FIU).
 
-Демо в три акта, числа совпадают с системным дизайном. **Акт 1.** Деспина переводит €48 000 на счёт в BoC, открытый 9 дней назад 20-летним студентом. До неё на него пришло только 2 перевода, и по счёту ещё нет сигнала. Решение строится на её собственном профиле: `COOLING_OFF`. Она отвечает, что ей звонили «из банка», платёж переходит в `HOLD`, создаётся кейс. **Акт 2.** За следующие сутки на счёт приходит ещё 12 переводов от новых отправителей из разных банков, и студент ставит поручения вывести 85% на криптобиржу. Первый контур ставит эти платежи на паузу, но поручения уже считаются транзитом, а приток далеко выше заявленного дохода. Mule Detector даёт `FREEZE_AND_REPORT`. Аналитик видит граф со счётом студента в центре и жертвами вокруг, подтверждает заморозку и сообщение в FIU; отложенные выводы отменяются, деньги жертв остаются на счёте, счёт попадает в watchlist. **Акт 3.** Следующий перевод на этот счёт от нового для него отправителя сразу получает `HOLD`. Одна история показывает оба контура и обратную связь между ними. Демо идёт в режиме LIVE (режим сервиса и конфигурации решений). В текущей версии: граф в консоли аналитика — не в текущей версии (кейс по алерту оператор видит на экране оператора демо-банка), оценка счетов идёт раз в сутки, а данные этой истории должен дать генератор синтетики, который в ядре отложен. В демо-мире у счёта студента нет смены телефона или устройства, два первых перевода мелкие (до €300), а €48 000 Деспины на него не зачислены (платёж в HOLD): иначе Акт 2 даёт другое число.
+The default account policy maps `mule_score` to these steps with thresholds 0.3 (`MONITOR`), 0.5 (`HOLD_INBOUND`), 0.75 (`RESTRICT_OUTBOUND`) and 0.9 (`FREEZE_AND_REPORT`); they are part of the decision config. A transfer analytics graph in an analyst console is not in the current version; the neighbourhood of one account is available through `GET /v1/serving/accounts/{account_id}/graph`.
 
-Данные, которые добавляет этот контур (к таблицам ниже):
+Data that mule detection adds (to the tables below):
 
-| Сущность / поле | Тип | Источник | Зачем |
+| Entity / field | Type | Source | Why |
 | --- | --- | --- | --- |
-| Transaction с `direction` = `CREDIT` для счетов BoC | — | BoC / SYN | Входящий поток на потенциальные дропы |
-| `DeviceLink`: `device_id`, `customer_id`, `ip_hash`, `first_seen_at` | таблица | SYN | Общие устройства у разных клиентов |
-| `AccountEvent`: `account_id`, `type` (`PHONE_CHANGED`, `EMAIL_CHANGED`, `DEVICE_ADDED`, `REACTIVATED`), `at` | таблица | SYN | Захват или передача счёта |
-| `MuleAlert`: `alert_id`, `account_id`, `mule_score`, `reasons[]`, `linked_victims[]`, `recommended_action`, `status`, `analyst_decision` | выход | CALC | Алерт для аналитика (`GET /v1/serving/mule-alerts`); кейс по нему ведёт guard, решение оператора приходит в ядро меткой MULE / NOT\_MULE |
-| `TransferGraph`: рёбра `from_account` → `to_iban_hash`, сумма, время | производное | CALC | Цепочки и кластеры для дашборда (не в текущей версии; окрестность счёта — `GET /v1/serving/accounts/{id}/graph`) |
+| Transaction with `direction` = `CREDIT` for the bank's own accounts | — | BANK / SYN | Inflow to potential mules |
+| `DeviceLink`: `device_id`, `customer_id`, `ip_hash`, `first_seen_at` | table | SYN | Devices shared by different customers |
+| `AccountEvent`: `account_id`, `type` (`PHONE_CHANGED`, `EMAIL_CHANGED`, `DEVICE_ADDED`, `REACTIVATED`), `at` | table | SYN | Account takeover or handover. Not part of the upload format; the feature `contact_change_days` is therefore always NaN |
+| `MuleAlert`: `alert_id`, `account_id`, `created_at`, `mule_score`, `reasons[]`, `linked_victims[]`, `recommended_action`, `status` (`OPEN`, `CONFIRMED`, `DISMISSED`), `analyst_decision`, `model_version` | output | CALC | Alert for the analyst (`GET /v1/serving/mule-alerts`); the case is handled by guard, and the operator's verdict comes back to the core as a MULE / NOT\_MULE label |
+| `TransferGraph`: edges `from_account` → `to_iban_hash`, amount, time | derived | CALC | Chains and clusters for a dashboard (not in the current version; one account's neighbourhood: `GET /v1/serving/accounts/{account_id}/graph`) |
 
-## Почему сейчас
+## Why now
 
-**Мошенничество с переводами растёт, потери пока несёт клиент, но новое регулирование ЕС перекладывает часть потерь на банки.** Защита от таких переводов из «заботы о клиенте» превращается в прямой финансовый и регуляторный риск банка.
+**Transfer fraud is growing; losses are still borne mostly by customers, but new EU regulation shifts part of them to banks.** Protection against such transfers turns from "customer care" into a direct financial and regulatory risk for the bank.
 
-| Факт | Цифра / статус | Что это значит для Trust Issues |
+| Fact | Figure / status | What it means for Trust Issues |
 | --- | --- | --- |
-| Мошенничество с платежами в ЕЭЗ, 2024 ([EBA/ECB](https://www.eba.europa.eu/publications-and-media/press-releases/joint-eba-ecb-report-payment-fraud-strong-authentication-remains-effective-fraudsters-are-adapting)) | €4,2 млрд (€3,5 млрд в 2023) | Рынок проблемы растёт |
-| Из них по кредитным переводам | €2,2 млрд, +16% за год | Именно наш сегмент |
-| Доля потерь по переводам, которую несут сами клиенты | ≈ 85% | В основном из-за обмана, когда клиент сам инициирует перевод; SCA тут не помогает |
-| Payment Services Regulation (PSR) ([Европарламент](https://www.europarl.europa.eu/news/en/press-room/20251121IPR31540/payment-services-deal-more-protection-from-online-fraud-and-hidden-fees)) | Политическая договорённость в ноябре 2025; в 2026 идёт формальное принятие | Банк возмещает полную сумму при мошенничестве от имени сотрудника банка и несёт потери, если не внедрил адекватные меры против мошенничества |
-| PSR: мониторинг и заморозка | Оценка риска, лимиты, заморозка подозрительных платежей банком-получателем | Trust Issues — готовый инструмент для этих требований, а журнал решений — доказательство для регулятора |
-| Instant Payments Regulation, Verification of Payee | Проверка имени получателя обязательна в еврозоне с октября 2025; мгновенный перевод доходит за 10 секунд | Результат VoP — наш сигнал; деньги уходят мгновенно, поэтому ловить нужно до отправки |
-| EU AI Act | Оценка кредитоспособности относится к high-risk, но системы для выявления финансового мошенничества из этой категории прямо исключены (Annex III) | Меньше регуляторной нагрузки, но объяснимость всё равно нужна |
-| DORA | Применяется с января 2025 | Поставка on-prem в Docker, fail-open, теневой режим |
+| Payment fraud in the EEA, 2024 ([EBA/ECB](https://www.eba.europa.eu/publications-and-media/press-releases/joint-eba-ecb-report-payment-fraud-strong-authentication-remains-effective-fraudsters-are-adapting)) | €4.2 bn (€3.5 bn in 2023) | The problem is growing |
+| Of which credit transfers | €2.2 bn, +16% year on year | Exactly this segment |
+| Share of credit transfer losses borne by customers themselves | ≈ 85% | Mostly deception where the customer initiates the transfer; SCA does not help here |
+| Payment Services Regulation (PSR) ([European Parliament](https://www.europarl.europa.eu/news/en/press-room/20251121IPR31540/payment-services-deal-more-protection-from-online-fraud-and-hidden-fees)) | Political agreement in November 2025; formal adoption in progress in 2026 | The bank refunds the full amount for bank-employee impersonation fraud and bears losses if it has not implemented adequate fraud-prevention measures |
+| PSR: monitoring and freezing | Risk assessment, limits, freezing of suspicious payments by the receiving bank | Trust Issues is a ready tool for these requirements, and the decision log is evidence for the regulator |
+| Instant Payments Regulation, Verification of Payee | Payee name check mandatory in the euro area since October 2025; an instant transfer arrives within 10 seconds | The VoP result is an input signal; money leaves instantly, so detection must happen before sending |
+| EU AI Act | Creditworthiness assessment is high-risk, but systems for detecting financial fraud are explicitly excluded from that category (Annex III) | Less regulatory load, but explainability is still needed |
+| DORA | Applies since January 2025 | On-prem delivery in Docker, fail-open, shadow mode |
 
-Точный статус и дату применения PSR перед питчем стоит проверить: источники называют 2028 год, но финальная публикация в Official Journal не подтверждена. Строки VoP, AI Act и DORA указаны по памяти, их тоже нужно сверить с первоисточниками.
+The exact status and application date of the PSR should be checked: sources mention 2028, but final publication in the Official Journal is not confirmed. The VoP, AI Act and DORA rows were written from memory and also need checking against primary sources.
 
-## Почему это нужно BoC
+## How it differs from typical fraud monitoring
 
-**Для BoC мошенничество с подделкой под банк — уже текущая проблема, а не гипотеза.** В 2026 году банк несколько раз публично предупреждал клиентов о телефонных звонках от имени банка и других организаций ([Sigmalive](https://en.sigmalive.com/bank-of-cyprus-scam-how-fraudsters-trap-victims/)). Он продвигает страховку Cyber Cover и отдельно говорит об эмоциональном ущербе от киберпреступлений ([Cyprus Mail](https://cyprus-mail.com/2026/09/07/bank-of-cyprus-highlights-the-lasting-emotional-toll-of-cybercrime)). Ассоциация банков Кипра шестой год ведёт кампанию ASPIS вместе с полицией ([Cyprus Mail](https://cyprus-mail.com/2026/10/22/cyprus-banks-warn-public-about-online-scams)). Всё это — просвещение и компенсация после факта. Trust Issues закрывает момент между ними: сам перевод.
+**Typical systems look for a stranger in the account or for money laundering. Trust Issues looks for the real customer behaving unlike themselves,** and weighs this by how vulnerable the customer is.
 
-Что получает банк:
-
-- **Меньше возмещений по PSR.** По PSR банк платит, когда мошенник выдавал себя за банк или когда меры защиты признаны неадекватными. Остановленный перевод в этих случаях — выплата, которой не будет; в остальных схемах выигрыш — сохранённые деньги клиента и меньше споров.
-- **Доказательство адекватных мер** для регулятора и в спорах с клиентами: журнал решений.
-- **Доверие и бренд.** Защита пожилых и уязвимых клиентов ложится в текущую коммуникацию BoC о мошенничестве.
-- **Продажа Cyber Cover.** После закрытия кейса клиенту можно предложить режим `ENHANCED` и страховку; во время вмешательства никаких продаж.
-- **Внедрение без риска:** один API-вызов, работа внутри инфраструктуры банка, старт в теневом режиме.
-
-Как ложится на хакатон ([bochackathon.net](https://bochackathon.net)):
-
-| Что в хакатоне | Как Trust Issues это закрывает |
-| --- | --- |
-| Тема Cybersecurity & Trust in Fintech | Ядро продукта |
-| Тема AI for Good (предотвращение мошенничества) | Защита уязвимых клиентов, LLM-объяснения |
-| Тема Inclusive Fintech & Financial Wellbeing | Доверенное лицо, режим `ENHANCED` |
-| Тема RegTech & Compliance Automation | Журнал решений для PSR |
-| Тема Open Banking | История через AIS и платёж через PIS песочницы BoC |
-| Приз €2 000 за Jinius API | Тот же движок для SME: подмена IBAN в инвойсе поставщика (возможности API уточнить у менторов) |
-| Приз Kyndryl (20 ч security consulting), JCC | Естественно подходят под дальнейшее развитие продукта |
-
-## Почему идея сильная
-
-**Обычные системы ищут чужого человека в аккаунте или отмывание денег. Trust Issues ищет настоящего клиента, который ведёт себя не как обычно,** и оценивает это с учётом того, насколько он уязвим.
-
-|  | Типичный фрод-мониторинг / AML | Trust Issues |
+|  | Typical fraud monitoring / AML | Trust Issues |
 | --- | --- | --- |
-| Что ищет | Взлом аккаунта, отмывание | Клиента, которым манипулируют |
-| Контекст клиента | Общие пороги для всех | Личная базовая линия + оценка уязвимости |
-| Реакция | Блокировать / пропустить | Лестница: предупреждение, вопросы, пауза, доверенное лицо, удержание |
-| Объяснимость | Код правила | Причины с весами + текст для аналитика |
-| Когда | Часто после отправки | До отправки, с учётом 10 секунд SEPA Instant |
+| What it looks for | Account takeover, laundering | A customer being manipulated |
+| Customer context | The same thresholds for everyone | Personal baseline + vulnerability assessment |
+| Response | Block / pass | A ladder: warning, questions, pause, trusted contact, hold |
+| Explainability | Rule code | Reasons with weights + text for the analyst |
+| When | Often after sending | Before sending, within the 10 seconds of SEPA Instant |
 
-Сильные стороны для жюри:
+Common questions and answers:
 
-- **Понятная история.** «Деспина, 78, €48 000 на новый счёт» и тот же перевод от владельца бизнеса, который проходит без трения.
-- **Реальная точка встраивания.** Один API-вызов перед платежом, Docker, теневой режим, fail-open.
-- **Связь с деньгами банка** через PSR, а не только через «социальную пользу».
-- **Расширяемость.** Тот же движок для SME (Jinius) и для входящих платежей на счета-дропы внутри BoC.
-
-Риски и ответы:
-
-| Вопрос жюри | Ответ |
+| Question | Answer |
 | --- | --- |
-| «Это дискриминация по возрасту?» | Возраст — один из факторов и только усиливает отклонение от привычек; режим `ENHANCED` включается по согласию. Ниже порога существенности суммы уязвимость не учитывается, поэтому мелкие и привычные платежи пожилых клиентов проходят без вопросов |
-| «Будет много ложных тревог» | Лестница реакций вместо блокировки, теневой режим для настройки, метрики FPR на дашборде |
-| «Мошенник подскажет жертве, что отвечать» | Ответы могут только повысить решение, поэтому паузу и задержку ответами не снять; вопросы сверяются с сигналами (цель перевода из списка, активный звонок), а доверенное лицо узнаёт о переводе независимо от ответов (уведомление — не в текущей версии) |
-| «У банка уже есть фрод-система» | Она ищет чужого в аккаунте, мы — обманутого владельца и ведём вмешательство. Её скор принимаем как сигнал BANK\_FRAUD\_SCORE, а не дублируем |
-| «Откуда вы знаете про чужой счёт?» | Входящие на счета BoC и кластеры исходящих на внешние IBAN; дальше — обмен данными по PSR |
-| «Данные клиентов уйдут наружу?» | On-prem, минимум персональных данных, хеши IBAN |
+| "Is this age discrimination?" | Age is one factor among many and only amplifies a deviation from usual behaviour; `ENHANCED` mode is opt-in. Below the segment's materiality threshold vulnerability is not taken into account, so small and habitual payments of older customers pass without questions |
+| "There will be many false alarms" | A ladder of responses instead of blocking, shadow mode for tuning, FPR metrics |
+| "The fraudster will tell the victim what to answer" | Answers can only raise the decision, so a pause or hold cannot be lifted by answering; questions are cross-checked against signals (transfer purpose from a list, active call), and the trusted contact learns about the transfer regardless of the answers (notification is not in the current version) |
+| "The bank already has a fraud system" | It looks for a stranger in the account; Trust Issues looks for a deceived owner and drives the intervention. Its score is taken as the BANK\_FRAUD\_SCORE signal, not duplicated |
+| "How do you know about someone else's account?" | Incoming payments to the bank's own accounts and clusters of outgoing payments to external IBANs; beyond that, data sharing under the PSR |
+| "Will customer data leave the bank?" | On-prem, minimal personal data, hashed IBANs |
 
-## Обзор
+## Overview
 
-Здесь перечислены все данные, которые нужны сервису Trust Issues, чтобы за десятки миллисекунд оценить риск исходящего перевода и вернуть банку решение. Данные делятся на три слоя:
+This document lists all the data the Trust Issues service needs to score an outgoing transfer within tens of milliseconds and return a decision to the bank. The data has three layers:
 
-1. **Входные**: KYC клиента, счета, устройства, получатели, история транзакций. В проде они приходят из систем банка, на хакатоне частично из песочницы BoC, остальное синтетика.
-2. **Производные**: поведенческий профиль клиента и статистика по получателям. В текущей версии это признаки на момент события, которые ядро считает из сырой истории (DuckDB) и держит в онлайн-хранилище в памяти процесса.
-3. **Выходные**: решение, сценарий вопросов, запись в журнале решений и в аудите для PSR; уведомление доверенному лицу — не в текущей версии.
+1. **Input**: customer KYC, accounts, devices, payees, transaction history. In production they come from the bank's systems in the upload format; for testing, `datalab/` generates them synthetically.
+2. **Derived**: the customer's behavioural profile and payee statistics. In the current version these are point-in-time features that the core computes from the raw history (DuckDB) and keeps in an in-process online store.
+3. **Output**: the decision, the question flow, the record in the decision log and in the audit log for the PSR; notifying a trusted contact is not in the current version.
 
-Принципы:
+Principles:
 
-- **Минимум персональных данных.** Храним возрастной диапазон, а не дату рождения, и хеш IBAN вместо самого номера там, где хватает хеша.
-- **Уязвимость — это набор факторов, а не возраст.** Один признак никогда не даёт высокий риск сам по себе, а уязвимость усиливает риск только для существенных сумм.
-- **Каждое поле решения объяснимо.** Для каждой причины фиксируются её код и вес.
-- **Поля совпадают с ISO 20022** (pain.001 / pacs.008), где это возможно, чтобы интеграция была без маппинга.
+- **Minimal personal data.** Where a hash is enough, store the IBAN hash instead of the IBAN. Store age, not date of birth.
+- **Vulnerability is a set of factors, not age.** No single indicator gives high risk on its own, and vulnerability amplifies risk only for material amounts.
+- **Every decision field is explainable.** Each reason carries its code and weight.
+- **Fields follow ISO 20022** (pain.001 / pacs.008) where possible, so that integration needs no mapping.
 
-В таблицах ниже: **Обяз.** означает, что поле нужно для MVP; **Источник**: `BoC` — песочница, `SYN` — синтетика, `CALC` — вычисляем сами, `REQ` — приходит в запросе.
+In the tables below, **Req.** means the column is required in the upload file (or the field is required in the request). **Source**: `BANK` — the bank's core systems (accounts, transactions, payments); `SYN` — comes from other bank systems (CRM/KYC, app logs, SDK) in production and is generated synthetically in test data; `CALC` — computed by the service; `REQ` — arrives in the request.
 
-## Схема данных
+## Data flow
 
-&#91;embedded content: сущности данных · вход → производные → выход\]
+The core turns input data into point-in-time features: the online store is built from the current dataset at startup and is updated by decisions and payment outcomes. At payment time, `/v1/serving/decisions` reads it together with the short request, and every decision goes to the decision log.
 
-Ядро превращает входные данные в признаки на момент события: онлайн-хранилище строится из актуального датасета при старте и обновляется решениями и исходами платежей. В момент платежа `/v1/serving/decisions` читает его вместе с коротким запросом, а каждое решение попадает в журнал.
+## Customer — customer and KYC
 
-## Customer — клиент и KYC
+One record per bank customer. `vulnerability_score` is computed from these fields (see CustomerProfile; not in the current version). The models read the fields themselves, not that score.
 
-Одна запись на клиента банка. Из этих полей считается `vulnerability_score` (см. CustomerProfile; не в текущей версии). Модели читают сами поля, а не этот показатель.
-
-| Поле | Тип | Обяз. | Источник | Зачем нужно |
+| Field | Type | Req. | Source | Why |
 | --- | --- | --- | --- | --- |
-| `customer_id` | string | да | BoC / SYN | Ключ для всех связей |
-| `customer_type` | enum: `RETAIL`, `SME`, `CORPORATE` | да | BoC / SYN | Разные базовые линии и сценарии мошенничества |
-| `age` | int, полных лет; если банк отдаёт только группу — середина 5-летней группы, а не `18-24`, `25-39`, `40-59`, `60-69`, `70-79`, `80+` | да | SYN | Признак ML-моделей: возраст числом, дерево само находит пороги; дата рождения не хранится |
-| `customer_since` | date | да | BoC / SYN | Новый клиент = мало истории, меньше доверия к базовой линии |
-| `residency_country` | ISO 3166 alpha-2 | да | BoC / SYN | Сравнение со страной получателя |
-| `kyc_risk_rating` | enum: `LOW`, `MEDIUM`, `HIGH` | да | BoC / SYN | Рейтинг AML-комплаенса банка, берём как есть |
-| `employment_status` | enum: `EMPLOYED`, `SELF_EMPLOYED`, `RETIRED`, `STUDENT`, `UNEMPLOYED` | да | SYN | Пенсионеры и студенты — частые цели мошенников и дроповодов |
-| `income_band_monthly_eur` | enum: `<1000`, `1000-2500`, `2500-5000`, `5000+` | да | SYN | Соотнесение суммы перевода с доходом |
-| `primary_channel` | enum: `BRANCH`, `MOBILE`, `WEB` | да | SYN | Клиент отделения, внезапно платящий в приложении, — будущий сигнал, в каталоге его пока нет |
-| `digital_since` | date \| null | нет | SYN | Дата первого входа в приложение; цифровая неопытность |
-| `self_declared_vulnerability` | bool | нет | SYN | Клиент сам попросил доп. защиту (опт-ин, GDPR-согласие) |
-| `protection_mode` | enum: `STANDARD`, `ENHANCED` | да | SYN | В режиме `ENHANCED` пороги ниже и длиннее cooling-off |
-| `trusted_contact_id` | string \| null | нет | SYN | Доверенное лицо (см. TrustedContact) |
-| `previous_fraud_victim` | bool | нет | SYN | Жертвы часто становятся целью повторного мошенничества («вернём ваши деньги») |
-| `display_name` | string | да | SYN | Только для демо и дашборда («Деспина, 78») |
+| `customer_id` | string | yes | BANK / SYN | Key for all links |
+| `customer_type` | enum: `RETAIL`, `SME`, `CORPORATE` | yes | BANK / SYN | Different baselines and fraud scenarios |
+| `age` | int, full years; if the bank has only an age group, the midpoint of a 5-year group, not buckets like `18-24`, `25-39`, `40-59`, `60-69`, `70-79`, `80+` | yes | SYN | ML feature: age as a number, the trees find the thresholds; date of birth is not stored |
+| `customer_since` | date | yes | BANK / SYN | A new customer has little history, so the baseline is less reliable |
+| `residency_country` | ISO 3166 alpha-2 | yes | BANK / SYN | Compared with the payee's country |
+| `kyc_risk_rating` | enum: `LOW`, `MEDIUM`, `HIGH` | yes | BANK / SYN | The bank's AML compliance rating, taken as is |
+| `employment_status` | enum: `EMPLOYED`, `SELF_EMPLOYED`, `RETIRED`, `STUDENT`, `UNEMPLOYED` | yes | SYN | Pensioners and students are frequent targets of fraudsters and mule recruiters |
+| `income_band_monthly_eur` | enum: `<1000`, `1000-2500`, `2500-5000`, `5000+` | yes | SYN | Relates the transfer amount to income |
+| `primary_channel` | enum: `BRANCH`, `MOBILE`, `WEB` | yes | SYN | A branch customer suddenly paying in the app; used by the feature `channel_unusual` (channel of the payment differs from `primary_channel`) |
+| `digital_since` | date \| null | no | SYN | Date of first app login; digital inexperience |
+| `self_declared_vulnerability` | bool | no | SYN | The customer asked for extra protection (opt-in, GDPR consent) |
+| `protection_mode` | enum: `STANDARD`, `ENHANCED` | yes | SYN | In `ENHANCED` mode thresholds are lower and cooling-off is longer |
+| `trusted_contact_id` | string \| null | no | SYN | Trusted contact (see TrustedContact) |
+| `previous_fraud_victim` | bool | no | SYN | Victims are often targeted again ("we'll get your money back") |
+| `display_name` | string | yes | SYN | For display only (operator screens), for example "Деспина, 78"; not a model input |
 
-Возраст сам по себе не блокирует ничего: он только усиливает сигналы отклонения от привычного поведения.
+Age alone blocks nothing: it only amplifies signals of deviation from usual behaviour.
 
-## Account и Device / Session
+## Account and Device / Session
 
-**Account** — счёт клиента в BoC; часть полей приходит из AIS песочницы.
+**Account** — the customer's account at the bank.
 
-| Поле | Тип | Обяз. | Источник | Зачем нужно |
+| Field | Type | Req. | Source | Why |
 | --- | --- | --- | --- | --- |
-| `account_id` | string | да | BoC | Ключ |
-| `customer_id` | string | да | BoC / SYN | Связь с Customer |
-| `iban` | string \| null | да (колонка; значение может быть пустым) | BoC | Сопоставление с переводами. Пусто — у счёта нет IBAN (карточный счёт `CARD` в песочнице BoC): счёт ни с какими контрагентами не сопоставляется |
-| `account_type` | enum: `CURRENT`, `SAVINGS`, `DEPOSIT`, `BUSINESS`, `LOAN`, `CARD` | да | BoC | Снятие со сберегательного или досрочное закрытие депозита — сигнал; `LOAN` — свежий кредит |
-| `currency` | ISO 4217 | да | BoC |  |
-| `balance` | decimal | да | BoC | Доля баланса в переводе («выводит 90% сбережений») |
-| `opened_at` | date | да | BoC | Свежий счёт без истории |
-| `daily_limit` | decimal | нет | SYN | Вместе с `limit_changed_at` |
-| `limit_changed_at` | datetime \| null | нет | SYN | Лимит поднят перед переводом — классический признак мошенничества |
+| `account_id` | string | yes | BANK | Key |
+| `customer_id` | string | yes | BANK / SYN | Link to Customer |
+| `iban` | string \| null | yes (column; the value may be empty) | BANK | Matching with transfers. Empty means the account has no IBAN (for example a `CARD` account): the account is not matched with any counterparty |
+| `account_type` | enum: `CURRENT`, `SAVINGS`, `DEPOSIT`, `BUSINESS`, `LOAN`, `CARD` | yes | BANK | A withdrawal from savings or early closing of a deposit is a signal; `LOAN` — a fresh loan; `CARD` is treated as a current account by the features |
+| `currency` | ISO 4217 | yes | BANK |  |
+| `balance` | decimal | yes | BANK | Balance at `known_at`; share of the balance in the transfer ("moves out 90% of savings") |
+| `opened_at` | date | yes | BANK | A fresh account without history |
+| `daily_limit` | decimal | no | SYN | Used together with `limit_changed_at` |
+| `limit_changed_at` | datetime \| null | no | SYN | Limit raised just before a transfer is a classic fraud indicator |
 
-**Device** — устройства, с которых клиент входит. В проде приходит из мобильного приложения банка, на хакатоне синтетика. Ключ — пара `device_id` + `customer_id` (DeviceLink): одно устройство может быть у нескольких клиентов; в том же файле необязательный `ip_hash`.
+**Device** — devices the customer logs in from. In production these come from the bank's mobile app; in test data they are synthetic. The key is the pair `device_id` + `customer_id` (DeviceLink): one device can belong to several customers; the same file has an optional `ip_hash`.
 
-| Поле | Тип | Обяз. | Источник | Зачем нужно |
+| Field | Type | Req. | Source | Why |
 | --- | --- | --- | --- | --- |
-| `device_id` | string (хеш fingerprint) | да | SYN | Ключ |
-| `customer_id` | string | да | SYN |  |
-| `first_seen_at` | datetime | да | SYN | Новое устройство < 24 ч — сигнал |
-| `platform` | enum: `IOS`, `ANDROID`, `WEB` | да | SYN |  |
-| `is_trusted` | bool | да | SYN | Устройство привязано и подтверждено |
-| `remote_access_detected` | bool | нет | SYN | Активное приложение удалённого доступа (AnyDesk и т.п.) |
+| `device_id` | string (fingerprint hash) | yes | SYN | Key |
+| `customer_id` | string | yes | SYN |  |
+| `first_seen_at` | datetime | yes | SYN | A device newer than 24 h is a signal |
+| `platform` | enum: `IOS`, `ANDROID`, `WEB` | yes | SYN |  |
+| `is_trusted` | bool | yes | SYN | The device is bound and confirmed |
+| `remote_access_detected` | bool | no | SYN | A remote access app is active (AnyDesk and similar) |
+| `ip_hash` | string | no | SYN | DeviceLink: shared IPs |
 
-**Session** — поведение в текущей сессии; приходит внутри `PaymentRequest.session`. В файле загрузки sessions к полям добавлены `customer_id` (обяз.) и `device_id`, а также необязательные поля для ML (см. «Поля для ML-моделей»).
+**Session** — behaviour in the current session; arrives inside `PaymentRequest.session`. In the `sessions` upload file the fields are extended with `customer_id` (required) and `device_id`, plus optional ML fields (see "Fields for ML models").
 
-| Поле | Тип | Обяз. | Источник | Зачем нужно |
+| Field | Type | Req. | Source | Why |
 | --- | --- | --- | --- | --- |
-| `session_id` | string | да | REQ |  |
-| `login_at` | datetime | да | REQ | Перевод через 1–2 минуты после входа или нетипично длинная сессия |
-| `payee_added_in_session` | bool | да | REQ | Получатель добавлен прямо сейчас |
-| `iban_pasted` | bool | нет | REQ | IBAN вставлен, а не набран (продиктовали или прислали) |
-| `limit_changed_in_session` | bool | нет | REQ |  |
-| `password_reset_last_7d` | bool | нет | REQ |  |
-| `on_active_call` | bool \| null | нет | REQ | Активный звонок во время перевода — сильнейший сигнал обмана; доступно только через приложение банка и не на всех ОС |
-| remote\_access\_active | bool \| null | нет | REQ | Приложение удалённого доступа запущено сейчас; источник сигнала REMOTE\_ACCESS. Device.remote\_access\_detected хранит историю, решение читает это поле |
+| `session_id` | string | yes | REQ |  |
+| `login_at` | datetime | yes | REQ | Transfer 1–2 minutes after login, or an unusually long session |
+| `payee_added_in_session` | bool | yes | REQ | The payee was added just now |
+| `iban_pasted` | bool | no | REQ | The IBAN was pasted, not typed (dictated or sent to the customer) |
+| `limit_changed_in_session` | bool | no | REQ |  |
+| `password_reset_last_7d` | bool | no | REQ |  |
+| `on_active_call` | bool \| null | no | REQ | An active call during the transfer is the strongest deception signal; available only through the bank's app and not on every OS |
+| `remote_access_active` | bool \| null | no | REQ | A remote access app is running now; source of the REMOTE\_ACCESS signal. `Device.remote_access_detected` keeps history; the decision reads this field |
 
-## Payee и Transaction
+## Payee and Transaction
 
-**Payee** — получатель с точки зрения конкретного клиента (пара клиент–IBAN).
+**Payee** — a payee from the point of view of one customer (a customer–IBAN pair).
 
-| Поле | Тип | Обяз. | Источник | Зачем нужно |
+| Field | Type | Req. | Source | Why |
 | --- | --- | --- | --- | --- |
-| `payee_id` | string | да | CALC | Ключ |
-| `customer_id` | string | да | CALC |  |
-| `iban_hash` | string | да | CALC | Связь со статистикой получателя без хранения IBAN. В файле загрузки приходит открытый `iban`, при commit он заменяется на `iban_hash` и `bank_code` |
-| `name` | string | да | BoC / SYN | Для VoP и дашборда |
-| `bank_bic` | string | нет | BoC / SYN | Тип банка получателя (B2B-выгрузки часто без BIC) |
-| `bank_country` | ISO 3166 | да | CALC (из IBAN) | Первый перевод за рубеж |
-| `institution_type` | enum: `BANK`, `NEOBANK`, `EMI`, `CRYPTO_VASP`, `UNKNOWN` | да | SYN (справочник по коду банка в IBAN; creditor\_bic необязателен и нужен только для сверки) | Криптобиржи и EMI — частое направление в мошенничестве с «инвестициями» |
-| `first_paid_at` | datetime \| null | да | CALC | `null` = новый получатель |
-| `payments_count` | int | да | CALC |  |
-| `total_paid_eur` | decimal | да | CALC |  |
-| `is_own_account` | bool | да | CALC | Перевод себе не рискованный |
-| `supplier_tin`, `supplier_vat`, `supplier_reg_no` | string | нет | BoC / SYN | Реквизиты поставщика (B2B): ключ поставщика для признаков supplier\_\*; при commit → `supplier_id_hash` |
+| `payee_id` | string | yes | CALC | Key |
+| `customer_id` | string | yes | CALC |  |
+| `iban_hash` | string | yes | CALC | Link to payee statistics without storing the IBAN. The upload file carries the plain `iban`; at commit it is replaced with `iban_hash` and `bank_code` |
+| `name` | string | yes | BANK / SYN | For VoP and display |
+| `bank_bic` | string | no | BANK / SYN | Payee bank (B2B exports often have no BIC). Not used by the features: the institution type comes from the bank code in the IBAN |
+| `bank_country` | ISO 3166 | yes | CALC (from IBAN) | First transfer abroad |
+| `institution_type` | enum: `BANK`, `NEOBANK`, `EMI`, `CRYPTO_VASP`, `UNKNOWN` | yes | SYN (reference table by the bank code in the IBAN; `creditor_bic` is optional and used only for cross-checking) | Crypto exchanges and EMIs are a frequent destination in investment fraud |
+| `first_paid_at` | datetime \| null | yes | CALC | `null` = new payee |
+| `payments_count` | int | yes | CALC |  |
+| `total_paid_eur` | decimal | yes | CALC |  |
+| `is_own_account` | bool | yes | CALC | A transfer to oneself is not risky |
+| `supplier_tin`, `supplier_vat`, `supplier_reg_no` | string | no | BANK / SYN | Supplier identifiers (B2B): the supplier key for the `supplier_*` features; at commit → `supplier_id_hash` |
 
-`first_paid_at`, `payments_count`, `total_paid_eur` в файле — снимок на `known_at`; признаки на момент события считаются из transactions и payments, а не из этих полей.
+In the file, `first_paid_at`, `payments_count` and `total_paid_eur` are a snapshot at `known_at`; point-in-time features are computed from transactions and payments, not from these fields.
 
-**Transaction** — история операций; из неё считается базовая линия. Имена полей близки к ответу AIS (Berlin Group / ISO 20022).
+**Transaction** — account history; the baseline is computed from it. Field names are close to an AIS response (Berlin Group / ISO 20022).
 
-| Поле | Тип | Обяз. | Источник | Зачем нужно |
+| Field | Type | Req. | Source | Why |
 | --- | --- | --- | --- | --- |
-| `transaction_id` | string | да | BoC / SYN |  |
-| `account_id` | string | да | BoC / SYN |  |
-| `booking_datetime` | datetime | да | BoC / SYN | Привычные часы и дни |
-| `direction` | enum: `DEBIT`, `CREDIT` | да | BoC / SYN | Исходящие — для профиля, входящие — для детектора дропов |
-| `amount` | decimal | да | BoC / SYN | В валюте проводки |
-| `currency` | ISO 4217 | да | BoC / SYN |  |
-| `amount_eur` | decimal | да | BoC / SYN | Сумма в EUR |
-| `counterparty_iban` | string \| null | да (колонка; значение может быть пустым) | BoC / SYN | При commit → `counterparty_iban_hash`, `counterparty_country`, `counterparty_bank_code`. Пусто — контрагент неизвестен (выписки песочницы BoC): проводка не связывается ни с каким получателем или отправителем, пустые между собой не склеиваются |
-| `counterparty_name` | string \| null | да (колонка; значение может быть пустым) | BoC / SYN | Пусто — имя неизвестно (хеш имени поставщика тоже пуст) |
-| `payment_type` | enum: `SEPA_CT`, `SEPA_INSTANT`, `INTERNAL`, `SWIFT`, `CARD` \| null | да (колонка; значение может быть пустым) | BoC / SYN | Пусто — тип неизвестен: не карта и не «зарубежный»; в историю переводов клиента (профиль сумм, получатели) такая проводка не входит |
-| `category` | enum: `UTILITIES`, `GROCERIES`, `SALARY`, `PENSION`, `RENT`, `TRANSFER`, `SUPPLIER`, `OTHER` | нет | CALC | Обычная структура расходов |
-| `channel` | enum: `MOBILE`, `WEB`, `BRANCH` | нет | SYN |  |
-| `remittance_info` | string | нет | BoC / SYN | Назначение платежа («инвестиция», «безопасный счёт») |
-| `fraud_label` | enum: `LEGIT`, `FRAUD_SAFE_ACCOUNT`, `FRAUD_INVESTMENT`, `FRAUD_ROMANCE`, `FRAUD_INVOICE`, `FRAUD_OTHER` | только в датасете | SYN | Разметка для метрик; сервис её не видит |
-| device\_id | string \| null | нет | SYN | Устройство операции; из него считаются known\_device\_ids и общие устройства |
-| balance\_after | decimal | да | SYN | Остаток счёта после проводки. Нужен для point-in-time доли баланса, транзита и правила «больше 50% баланса» |
+| `transaction_id` | string | yes | BANK / SYN |  |
+| `account_id` | string | yes | BANK / SYN |  |
+| `booking_datetime` | datetime | yes | BANK / SYN | Usual hours and days |
+| `direction` | enum: `DEBIT`, `CREDIT` | yes | BANK / SYN | Outgoing — for the profile, incoming — for mule detection |
+| `amount` | decimal | yes | BANK / SYN | In the booking currency |
+| `currency` | ISO 4217 | yes | BANK / SYN |  |
+| `amount_eur` | decimal | yes | BANK / SYN | Amount in EUR |
+| `counterparty_iban` | string \| null | yes (column; the value may be empty) | BANK / SYN | At commit → `counterparty_iban_hash`, `counterparty_country`, `counterparty_bank_code`. Empty means the counterparty is unknown (statements without counterparty details): the booking is not linked to any payee or sender, and empty values are not joined with each other |
+| `counterparty_name` | string \| null | yes (column; the value may be empty) | BANK / SYN | Empty means the name is unknown (the supplier name hash is empty too) |
+| `payment_type` | enum: `SEPA_CT`, `SEPA_INSTANT`, `INTERNAL`, `SWIFT`, `CARD` \| null | yes (column; the value may be empty) | BANK / SYN | Empty means the type is unknown: neither a card payment nor "foreign"; such a booking is not part of the customer's transfer history (amount profile, payees) |
+| `category` | enum: `UTILITIES`, `GROCERIES`, `SALARY`, `PENSION`, `RENT`, `TRANSFER`, `SUPPLIER`, `OTHER`, and for the ML features `OWN_TRANSFER`, `LOAN_DISBURSEMENT`, `CASH_WITHDRAWAL` | no | CALC | Usual spending structure |
+| `channel` | enum: `MOBILE`, `WEB`, `BRANCH` | no | SYN |  |
+| `remittance_info` | string | no | BANK / SYN | Payment reference ("investment", "safe account") |
+| `fraud_label` | enum: `LEGIT`, `FRAUD_SAFE_ACCOUNT`, `FRAUD_INVESTMENT`, `FRAUD_ROMANCE`, `FRAUD_INVOICE`, `FRAUD_OTHER` | no (synthetic data only) | SYN | Ground truth for metrics; the service does not read it |
+| `device_id` | string \| null | no | SYN | Device of the operation; `known_device_ids`, shared devices and `device_age_hours` (a device the customer already paid from is not new, even without a `devices` record) are computed from it |
+| `balance_after` | decimal \| null | yes (column; the value may be empty since dataset schema 1.4) | SYN | Account balance after the booking. Needed for the point-in-time balance share, pass-through and the "more than 50% of balance" rule; empty means the balance features of this booking are NaN |
 
-## PaymentRequest — вход Decision API
+## PaymentRequest — Decision API input
 
-Тело `POST /v1/serving/decisions`, которое банк шлёт до отправки платежа. Всё остальное сервис берёт из заранее посчитанных профилей, поэтому запрос короткий.
+The body of `POST /v1/serving/decisions`, which the bank sends before executing the payment. Everything else comes from precomputed history, so the request is short.
 
-| Поле | Тип | Обяз. | ISO 20022 (pain.001) | Зачем нужно |
+| Field | Type | Req. | ISO 20022 (pain.001) | Why |
 | --- | --- | --- | --- | --- |
-| `payment_id` | string | да | `EndToEndId` | Идемпотентность, связь с журналом |
-| `customer_id` | string | да | — | Подтянуть профиль |
-| `debtor_account_id` | string | да | `DbtrAcct` |  |
-| `amount` | decimal | да | `InstdAmt` |  |
-| `currency` | ISO 4217 | да | `InstdAmt@Ccy` |  |
-| `creditor_iban` | string | да | `CdtrAcct/IBAN` |  |
-| `creditor_name` | string | да | `Cdtr/Nm` |  |
-| `creditor_bic` | string | нет | `CdtrAgt/BIC` |  |
-| `remittance_info` | string | нет | `RmtInf/Ustrd` |  |
-| `payment_type` | enum | да | `PmtTpInf` | У Instant жёстче бюджет на ответ |
-| `vop_result` | enum: `MATCH`, `CLOSE_MATCH`, `NO_MATCH`, `NOT_AVAILABLE` | да | — (результат VoP) | `NO_MATCH` или `CLOSE_MATCH`, который клиент проигнорировал, — сильный сигнал |
-| `vop_overridden` | bool | да | — | Клиент подтвердил перевод, несмотря на несовпадение |
-| `channel` | enum | да | — |  |
-| `device_id` | string | да | — |  |
-| `session` | object (см. Session) | да | — |  |
-| `requested_at` | datetime | да | `CreDtTm` |  |
-| `mode` | enum: `LIVE`, `SHADOW` | нет | — | `SHADOW` — решение только пишется в журнал (`applied_action = ALLOW`); `LIVE` не отменяет SHADOW режима сервиса или конфигурации |
-| bank\_fraud\_score | float 0–1 \| null | нет | — | Скор существующей фрод-системы банка; входит признаком bank\_fraud\_score (код причины BANK\_FRAUD\_SCORE) |
-| `supplier_tin`, `supplier_vat`, `supplier_reg_no` | string \| null | нет | — | Реквизиты поставщика (B2B) для признаков supplier\_\*; без них ключ поставщика — нормализованное `creditor_name`. В журнал решений открытыми не пишутся (только хеши) |
+| `payment_id` | string | yes | `EndToEndId` | Idempotency, link to the log |
+| `customer_id` | string | yes | — | Load the customer's history |
+| `debtor_account_id` | string | yes | `DbtrAcct` |  |
+| `amount` | decimal, > 0 | yes | `InstdAmt` |  |
+| `currency` | ISO 4217 (3 characters) | yes | `InstdAmt@Ccy` |  |
+| `creditor_iban` | string | yes | `CdtrAcct/IBAN` |  |
+| `creditor_name` | string | yes | `Cdtr/Nm` |  |
+| `creditor_bic` | string | no | `CdtrAgt/BIC` |  |
+| `remittance_info` | string | no | `RmtInf/Ustrd` |  |
+| `payment_type` | enum: `SEPA_CT`, `SEPA_INSTANT`, `INTERNAL`, `SWIFT` (`CARD` is used only in transactions) | yes | `PmtTpInf` | Instant payments have a tighter response budget |
+| `vop_result` | enum: `MATCH`, `CLOSE_MATCH`, `NO_MATCH`, `NOT_AVAILABLE` | yes | — (VoP result) | `NO_MATCH`, or a `CLOSE_MATCH` the customer ignored, is a strong signal |
+| `vop_overridden` | bool | yes | — | The customer confirmed the transfer despite the mismatch |
+| `channel` | enum: `BRANCH`, `MOBILE`, `WEB` | yes | — |  |
+| `device_id` | string | yes | — |  |
+| `session` | object (see Session) | yes | — |  |
+| `requested_at` | datetime with time zone | yes | `CreDtTm` |  |
+| `mode` | enum: `LIVE`, `SHADOW` | no | — | `SHADOW` — the decision is only logged (`applied_action = ALLOW`); `LIVE` does not override SHADOW set in the service mode or the decision config |
+| `bank_fraud_score` | float 0–1 \| null | no | — | Score from the bank's existing fraud system; enters as the feature `bank_fraud_score` (reason code BANK\_FRAUD\_SCORE) |
+| `supplier_tin`, `supplier_vat`, `supplier_reg_no` | string \| null | no | — | Supplier identifiers (B2B) for the `supplier_*` features; the supplier key is the first non-empty of TIN, VAT, registration number, and without them the normalised `creditor_name`. They are not written to the decision log in plain form (hashes only) |
 
-Лишние поля запроса игнорируются. Бюджет на ответ: p99 ≤ 100 мс (цель, не измерение). Если ответа нет за таймаут, банк проводит платёж сам (fail-open). Без выпущенных моделей (CHAMPION) или при ошибке модели ответ — 503 `{"error": "not_ready", "reason": …}`, в журнал ничего не пишется. Повтор с тем же `payment_id` возвращает прежнее решение. В текущей версии банк шлёт этот запрос в guard (`POST /v1/payments`, то же тело), а guard — в ядро.
+Extra request fields are ignored. Response budget: p99 ≤ 100 ms (a target, not a measurement). If there is no response within the timeout, the bank executes the payment itself (fail-open). Without released models (no CHAMPION) or on a model error the response is 503 `{"error": "not_ready", "message": …, "reason": …}`, and nothing is written to the log. A repeat with the same `payment_id` returns the earlier decision. In the reference integration the bank sends this request to guard (`POST /v1/payments`, same body), and guard sends it to the core.
 
-## Производные данные
+## Derived data
 
-Логическое описание профиля клиента и статистики получателя. В текущей версии CustomerProfile и PayeeStats не хранятся отдельными сущностями: их поля считаются прямо как признаки на момент события (тот же SQL для таблицы обучения и для онлайн-снимка, только строки с `known_at` не позже момента платежа), а онлайн-хранилище в памяти ядра выбирает для снимка срез данных клиента и получателя по индексам. Имена признаков — в Doc и реестре признаков `ti.contracts.features`.
+A logical description of the customer profile and payee statistics. In the current version CustomerProfile and PayeeStats are not stored as separate entities: their fields are computed directly as point-in-time features (the same SQL for the training table and for the online snapshot, using only rows with `known_at` not later than the payment time), and the core's in-memory online store selects the customer's and payee's slice of data by index for the snapshot. The field names below are logical; the registry names of the features are in [models-and-features.md](models-and-features.md) and in the feature registry `ti.contracts.features` (its `FEATURE_SET_VERSION` names the current feature set).
 
-**CustomerProfile** — личная базовая линия, окно 180 дней.
+**CustomerProfile** — personal baseline, 180-day window.
 
-| Поле | Тип | Как считается | Сигнал |
+| Field | Type | How it is computed | Signal |
 | --- | --- | --- | --- |
 | `customer_id` | string | — | — |
-| `out_amount_median_eur` | decimal | Медиана исходящих за 180 дней | — |
-| `out_amount_p95_eur` | decimal | 95-й перцентиль | `amount_x_p95` = сумма / p95 |
-| `out_amount_max_eur` | decimal | Максимум | Сумма выше исторического максимума |
-| `out_count_30d` | int | Исходящие за 30 дней | Всплеск частоты |
-| `distinct_payees_180d` | int | Уникальные получатели | Новый получатель у клиента с 2–3 получателями весит больше |
-| `new_payees_30d` | int | Новые получатели за 30 дней |  |
-| `active_hours` | int\[24\] | Гистограмма по часам | Нетипичное время |
-| `foreign_out_share` | float 0–1 | Доля переводов за рубеж | Первый зарубежный перевод |
-| `max_balance_share_out` | float 0–1 | Макс. доля баланса в одном переводе | «Выводит почти всё» |
-| `known_device_ids` | string\[\] | Устройства за 180 дней | Новое устройство |
-| `history_days` | int | Дней истории | Признак модели: по нему модель сама учитывает короткую историю, без смешивания p95 с сегментом |
-| `vulnerability_score` | float 0–1 | Взвешенная сумма факторов из Customer (возраст, цифровая неопытность, самозаявление, прошлый мошеннический случай) | Сводный показатель для консоли и мониторинга; модели его не читают (не в текущей версии) |
-| `vulnerability_factors` | string\[\] | Коды факторов | Объяснимость (не в текущей версии) |
-| `updated_at` | datetime | — | Свежесть профиля |
+| `out_amount_median_eur` | decimal | Median of outgoing transfers over 180 days | — |
+| `out_amount_p95_eur` | decimal | 95th percentile | `amount_x_p95` = amount / p95 |
+| `out_amount_max_eur` | decimal | Maximum | Amount above the historical maximum |
+| `out_count_30d` | int | Outgoing transfers over 30 days | Frequency burst |
+| `distinct_payees_180d` | int | Distinct payees | A new payee weighs more for a customer with 2–3 payees |
+| `new_payees_30d` | int | New payees over 30 days |  |
+| `active_hours` | int\[24\] | Histogram by hour | Unusual time |
+| `foreign_out_share` | float 0–1 | Share of transfers abroad | First foreign transfer |
+| `max_balance_share_out` | float 0–1 | Max share of the balance in one transfer | "Moves out almost everything" |
+| `known_device_ids` | string\[\] | Devices over 180 days | New device |
+| `history_days` | int | Days of history | Model feature: through it the model accounts for a short history itself, without blending p95 with the segment |
+| `vulnerability_score` | float 0–1 | Weighted sum of Customer factors (age, digital inexperience, self-declaration, previous fraud case) | Summary for the console and monitoring; the models do not read it (not in the current version) |
+| `vulnerability_factors` | string\[\] | Factor codes | Explainability (not in the current version) |
+| `updated_at` | datetime | — | Profile freshness |
 
-Факторы vulnerability\_score (сумма, не больше 1,0; не в текущей версии). Значения стартовые; в теневом режиме следим, чтобы у уязвимых было не больше чем вдвое больше вмешательств, чем в среднем.
+vulnerability\_score factors (sum, capped at 1.0; not in the current version). The values are starting points; in shadow mode the check is that vulnerable customers get no more than twice the average rate of interventions.
 
-| Фактор | Условие | Вклад |
+| Factor | Condition | Contribution |
 | --- | --- | --- |
-| Возраст | age 60–69 / 70–79 / 80+ | 0,25 / 0,45 / 0,55 |
-| Цифровая неопытность | digital\_since = null или меньше 365 дней назад | 0,25 |
-| Самозаявление | self\_declared\_vulnerability | 0,30 |
-| Прошлый случай | previous\_fraud\_victim | 0,20 |
+| Age | age 60–69 / 70–79 / 80+ | 0.25 / 0.45 / 0.55 |
+| Digital inexperience | digital\_since = null or less than 365 days ago | 0.25 |
+| Self-declaration | self\_declared\_vulnerability | 0.30 |
+| Previous case | previous\_fraud\_victim | 0.20 |
 
-Деспина: 0,45 + 0,25 = 0,70. Смешивания p95 с сегментом при короткой истории нет: `amount_x_p95` считается по своей истории клиента, а длину истории модель видит признаком `history_days`. Суммы профиля считаются только по переводам, без карточных платежей.
+Example: a 78-year-old customer with less than a year of app use gets 0.45 + 0.25 = 0.70. There is no blending of p95 with the segment for a short history: `amount_x_p95` is computed from the customer's own history, and the model sees the history length through the feature `history_days`. Profile amounts are computed from transfers only, without card payments.
 
-**PayeeStats** — статистика по IBAN получателя по всем клиентам банка (детектор дропов). Окна 24 ч, 48 ч и 30 дней считаются по событиям, о которых узнали в окне (`known_at`). В целевой схеме они хранятся инкрементальными счётчиками по часовым корзинам и не пересчитываются по сырым проводкам при чтении: наивный пересчёт на пятом прогоне дал p99 9 мс уже на 300 клиентах. В текущей версии онлайн-снимок пересчитывает их по срезу данных получателя, выбранному по индексу.
+**PayeeStats** — statistics per payee IBAN across all the bank's customers (mule detection). The 24 h, 48 h and 30-day windows are computed over events that became known within the window (`known_at`). In the target design they are stored as incremental counters in hourly buckets and are not recomputed from raw bookings on read: in an early trial run a naive recomputation already gave p99 9 ms with 300 customers. In the current version the online snapshot recomputes them from the payee's slice of data selected by index.
 
-| Поле | Тип | Как считается | Сигнал |
+| Field | Type | How it is computed | Signal |
 | --- | --- | --- | --- |
 | `iban_hash` | string | — | — |
-| `is_internal` | bool | Счёт открыт в BoC | Для внутренних счетов видны и исходящие |
-| `distinct_senders_48h` | int | Уникальные отправители за 48 ч: для счёта BoC — из любых банков, для внешнего IBAN — только клиенты BoC | «14 отправителей за 2 дня» |
-| new\_senders\_48h | int | Отправители за 48 ч, впервые заплатившие этому IBAN за последние 30 дней | Отличает дропа от магазина или коммунальной службы с постоянными клиентами |
-| `distinct_senders_30d` | int | За 30 дней |  |
-| `inflow_eur_48h` | decimal | Приток за 48 ч |  |
-| `passthrough_ratio_24h` | float \| null | Выведено (исходящие поручения новым получателям с любым решением, кроме отмены клиентом) / получено за 24 ч, не больше 1; считается, только если получено не меньше max(€1 000, 50% баланса | Деньги сразу уходят дальше — признак дропа |
-| `account_age_days` | int \| null | Только для внутренних | Свежий счёт |
-| `reported_fraud_count` | int | Жалобы / подтверждённые кейсы | Служебная колонка таблицы счетов: снимает подавление алерта дропа после отказа аналитика; в модель не идёт (с fs-1.2 — утечка разметки MULE) |
-| `on_watchlist` | bool | Счёт BoC с действующей меткой MULE или запись watchlist ядра (`POST /v1/serving/watchlist`: пишет guard по итогу кейса — подтверждённый дроп или получатель подтверждённого мошенничества — или администратор); импорт обмена по PSR — не в текущей версии | Факт для правила watchlist; в модель не идёт |
-| `mule_score` | float 0–1 \| null | Выход модели 3 по счёту BoC, максимум оценок за 24 ч; у внешних IBAN — null | Признаки `payee_mule_score` и `sender_mule_score` модели 1; исключение из потолка существенности |
+| `is_internal` | bool | The account is held at the bank | For the bank's own accounts outgoing payments are visible too |
+| `distinct_senders_48h` | int | Distinct senders over 48 h: for an account at the bank, from any bank; for an external IBAN, only the bank's customers | "14 senders in 2 days" |
+| `new_senders_48h` | int | Senders over 48 h who paid this IBAN for the first time in the last 30 days | Distinguishes a mule from a shop or a utility with regular customers |
+| `distinct_senders_30d` | int | Over 30 days |  |
+| `inflow_eur_48h` | decimal | Inflow over 48 h |  |
+| `passthrough_ratio_24h` | float \| null | Moved out (outgoing payment orders to new payees with any decision except cancellation by the customer) / received over 24 h, capped at 1; computed only if at least max(€1,000, 50% of balance) was received | Money moves on immediately: a mule indicator |
+| `account_age_days` | int \| null | Only for the bank's own accounts | Fresh account |
+| `reported_fraud_count` | int | Complaints / confirmed cases | Service column of the account table: lifts the suppression of a mule alert after an analyst dismissed it; not a model input (since fs-1.2 — it leaked the MULE label) |
+| `on_watchlist` | bool | An account at the bank with an active MULE label, or an entry in the core's watchlist (`POST /v1/serving/watchlist`: written by guard when a case closes — a confirmed mule or the receiver of confirmed fraud — or by an administrator); import of PSR data sharing is not in the current version | Fact for the watchlist rule; not a model input |
+| `mule_score` | float 0–1 \| null | Mule model output for an account at the bank, maximum of the scores over 24 h; null for external IBANs | Features `payee_mule_score` and `sender_mule_score` of the fraud model; exception from the materiality cap |
 
-## Поля для ML-моделей
+## Fields for ML models
 
-Моделям опасности платежа, типа схемы и дропа нужны поля, которых выше нет; полный список признаков — в документе Doc. Остальные признаки считаются из уже описанных полей.
+The fraud, scam type and mule models need fields that are not listed above; the full feature list is in [models-and-features.md](models-and-features.md). The other features are computed from fields already described. The last column gives the feature name in the registry `ti.contracts.features`.
 
-| Сущность | Поле | Тип | Источник | Зачем нужно |
-| --- | --- | --- | --- | --- |
-| Payee | `created_at` | datetime | CALC | Получатель добавлен несколько минут назад |
-| Payee | `name_type` | enum: `PERSON`, `COMPANY`, `UNKNOWN` | CALC (разбор имени, VoP) | «Инвестиционная компания» на счёте частного лица |
-| Account | `account_type` + `LOAN` | enum | BoC | Свежий кредит перед переводом |
-| Transaction | `category` + `OWN_TRANSFER`, `LOAN_DISBURSEMENT`, `CASH_WITHDRAWAL` | enum | CALC | Перевод сбережений на текущий счёт, выдача кредита, вывод наличными |
-| Session | `screen_sharing_active` | bool \| null | REQ (SDK, Android) | Демонстрация экрана в мессенджере, отдельно от удалённого доступа |
-| Session | `ip_country`, `vpn_or_proxy` | ISO 3166, bool \| null | REQ | Сессия из другой страны или через VPN |
-| Session | `session_duration_s`, `amount_pasted` | int, bool | REQ (SDK), после MVP | Поведение «по диктовке» |
-| CustomerProfile | `savings_moved_7d_eur` | decimal | CALC | Сбережения или депозит переведены на текущий счёт за 7 дней — классика SAFE\_ACCOUNT |
-| CustomerProfile | `loan_or_overdraft_7d_eur` | decimal | CALC | Жертву уговаривают взять кредит |
-| CustomerProfile | `to_new_payees_24h_eur`, `to_new_payees_24h_count` | decimal, int | CALC | Дробление суммы, чтобы обойти лимиты; count — число разных новых получателей (уточнение fs-1.2 от 2026-11-29: раньше — число платежей; версия набора не менялась, модели переобучены) |
-| CustomerProfile | `supplier_share` | float 0–1 | CALC | Доля платежей поставщикам: крупные платежи бизнеса — норма |
-| PayeeStats | `distinct_boc_senders_7d` | int | CALC | Несколько клиентов BoC платят одному IBAN — видно раньше жалоб |
-| PayeeStats | `dwell_minutes_median_24h` | float \| null | CALC (только счета BoC) | Сколько минут деньги лежат между притоком и выводом |
-| PayeeStats | `outflow_new_payees_24h`, `outflow_crypto_share_24h`, `cash_withdrawal_share_24h` | int, float 0–1 | CALC (только счета BoC) | Куда и как дроп выводит деньги |
-| PayeeStats | `inflow_round_share_7d` | float 0–1 | CALC | Круглые суммы входящих |
-| PayeeStats | `dormant_days_before_activity` | int \| null | CALC (только счета BoC) | Счёт молчал, потом резко ожил — купленный или арендованный |
-| PayeeStats | `hops_to_known_mule` | int \| null | CALC (Graph Service, раз в час; не в текущей версии — всегда null) | Расстояние до известного дропа по переводам и устройствам |
-| Payee, PaymentRequest | `supplier_tin`, `supplier_vat`, `supplier_reg_no` | string \| null | BoC / SYN, REQ | Ключ поставщика для признаков подмены реквизитов (supplier\_\*) |
+| Entity | Field | Type | Source | Why | Feature |
+| --- | --- | --- | --- | --- | --- |
+| Payee | `created_at` | datetime | CALC | The payee was added a few minutes ago; a record older than 7 days makes the payee familiar even without payments (fs-1.3) | `minutes_since_payee_added`, `payee_is_new` |
+| Payee | `name_type` | enum: `PERSON`, `COMPANY`, `UNKNOWN` | CALC (name parsing, VoP) | An "investment company" on a private person's account | `payee_name_type` |
+| Account | `account_type` + `LOAN` | enum | BANK | A fresh loan before a transfer | — |
+| Transaction | `category` + `OWN_TRANSFER`, `LOAN_DISBURSEMENT`, `CASH_WITHDRAWAL` | enum | CALC | Savings moved to the current account, loan disbursement, cash withdrawal | `savings_moved_7d`, `loan_or_overdraft_7d`, `cash_withdrawal_share` |
+| Session | `screen_sharing_active` | bool \| null | REQ (SDK, Android) | Screen sharing in a messenger, separate from remote access | `screen_sharing_active` |
+| Session | `ip_country`, `vpn_or_proxy` | ISO 3166, bool \| null | REQ | Session from another country or through a VPN | `ip_country_differs`, `vpn_or_proxy` |
+| Session | `session_duration_s`, `amount_pasted` | int, bool | REQ (SDK), after MVP | "Dictated" behaviour | `session_duration_s`, `amount_pasted` |
+| CustomerProfile | `savings_moved_7d_eur` | decimal | CALC | Savings or a deposit moved to the current account within 7 days: classic SAFE\_ACCOUNT | `savings_moved_7d` |
+| CustomerProfile | `loan_or_overdraft_7d_eur` | decimal | CALC | The victim is persuaded to take a loan | `loan_or_overdraft_7d` |
+| CustomerProfile | `to_new_payees_24h_eur`, `to_new_payees_24h_count` | decimal, int | CALC | Splitting the amount to get around limits; count is the number of distinct new payees (fs-1.2 clarification of 2026-11-29: previously the number of payments; the feature set version was not changed, the models were retrained) | `amount_to_new_payees_24h`, `count_to_new_payees_24h` |
+| CustomerProfile | `supplier_share` | float 0–1 | CALC | Share of payments to suppliers: large business payments are normal | `supplier_share` |
+| PayeeStats | `distinct_boc_senders_7d` | int | CALC | Several of the bank's customers pay one IBAN: visible before complaints | `payee_boc_senders_7d` |
+| PayeeStats | `dwell_minutes_median_24h` | float \| null | CALC (only the bank's own accounts) | How many minutes the money stays between inflow and outflow | `dwell_minutes` |
+| PayeeStats | `outflow_new_payees_24h`, `outflow_crypto_share_24h`, `cash_withdrawal_share_24h` | int, float 0–1 | CALC (only the bank's own accounts) | Where and how the mule moves money out | `outflow_new_payees_count`, `outflow_crypto_share`, `cash_withdrawal_share` |
+| PayeeStats | `inflow_round_share_7d` | float 0–1 | CALC | Round amounts among incoming payments | `inflow_round_share` |
+| PayeeStats | `dormant_days_before_activity` | int \| null | CALC (only the bank's own accounts) | The account was silent, then suddenly came alive: bought or rented | `dormant_then_active` |
+| PayeeStats | `hops_to_known_mule` | int \| null | CALC (a graph service, hourly; not in the current version — always NaN) | Distance to a known mule through transfers and devices | `hops_to_known_mule` |
+| Payee, PaymentRequest | `supplier_tin`, `supplier_vat`, `supplier_reg_no` | string \| null | BANK / SYN, REQ | Supplier key for the changed-details features | `supplier_*`, `iban_new_for_known_supplier` |
 
-Payee `created_at` и `name_type`, поля Session для ML и категории Transaction из этой таблицы уже есть в контракте загрузки как необязательные; статистику CustomerProfile и PayeeStats из этой таблицы ядро считает признаками (см. Doc). Нет поля — признак NaN.
+Payee `created_at` and `name_type`, the Session ML fields and the Transaction categories from this table are already in the upload format as optional fields; the CustomerProfile and PayeeStats statistics from this table are computed by the core as features (see [models-and-features.md](models-and-features.md)). A missing field gives a NaN feature.
 
-Три правила для данных под обучение:
+Three rules for training data:
 
-- **Снимок признаков.** Журнал решений хранит все признаки и факты на момент решения и версии моделей и конфигурации. Обучающая выборка пересчитывается на момент каждого события тем же кодом по строкам с `known_at` не позже момента платежа; снимки журнала нужны для воспроизведения решения и для дрейфа в мониторинге.
-- **Неизвестно — null, не false.** Это касается `on_active_call`, `remote_access_active`, `screen_sharing_active` и всех полей SDK.
-- **`vulnerability_score` модели не читают:** их вход — сами факторы (age, digital\_since, self\_declared\_vulnerability, previous\_fraud\_victim, protection\_mode).
+- **Feature snapshot.** The decision log stores all features and facts at decision time and the versions of the models and the decision config. The training set is recomputed at the time of each event by the same code over rows with `known_at` not later than the payment time; the log snapshots are for reproducing a decision and for drift in monitoring.
+- **Unknown is null, not false.** This applies to `on_active_call`, `remote_access_active`, `screen_sharing_active` and all SDK fields.
+- **The models do not read `vulnerability_score`:** their inputs are the factors themselves (age, digital\_since, self\_declared\_vulnerability, previous\_fraud\_victim, protection\_mode).
 
-## Контракт загрузки данных
+## Upload format
 
-Банк загружает данные через API по адресу контура (`/v1/training/datasets` — обучение, `/v1/serving/datasets` — работа; ниже `…/datasets`): `POST …/datasets` создаёт загрузку и возвращает `upload_id`, `PUT …/datasets/{upload_id}/files/{entity}` принимает файл сущности (и `control_cases` — файл контрольных случаев), `POST …/datasets/{upload_id}/commit` проверяет файлы, выпускает отчёт и фиксирует неизменяемую версию датасета (при ошибке — 422 с отчётом). Все источники пишут этим же путём: выгрузка банка, адаптеры песочницы BoC и Jinius (`POST /v1/serving/sources/boc/datasets`, `POST /v1/serving/sources/jinius/datasets` создают новую загрузку только в контуре работы — SERVING, история для решений, не обучение; параметра `purpose` нет), генератор синтетики (в ядре отложен). Файл больше `TI_MAX_UPLOAD_MB` (по умолчанию 200 МБ) — 413. Схемы файлов в коде — `ti.contracts.entities`; при расхождении с таблицами этого документа прав код. Сами эндпоинты и пайплайн обучения описаны в Doc.
+The bank uploads data through the API at the contour's address (`/v1/training/datasets` for training, `/v1/serving/datasets` for serving; below `…/datasets`):
 
-| Файл (entity) | Сущность из этого документа | Ключ | Откуда в банке |
+- `POST …/datasets` creates an upload and returns `upload_id`.
+- `PUT …/datasets/{upload_id}/files/{entity}` accepts an entity file (and `control_cases` — the control cases file). The format is detected from `?format=csv|parquet`, from `Content-Type: text/csv`, or from the Parquet file signature.
+- `POST …/datasets/{upload_id}/commit` checks the files, produces a report and fixes an immutable dataset version. By default it answers 202 and runs in the background; progress and the result are at `GET …/datasets/{upload_id}`. With `?wait=true` it is synchronous: 200 with the report, or 422 with the report if checks fail. A commit of this upload already running gives 409 `commit_busy`.
+
+All sources write through this same path: a bank export, the bank export source (`POST /v1/serving/sources/bank/datasets` fetches a manifest plus files in the upload format from `TI_BANK_URL` and commits a new upload into the serving contour only — SERVING, history for decisions, not training; there is no `purpose` parameter; the same content fingerprint as the loaded version gives `UNCHANGED` and no new version), and the synthetic data generator in `datalab/` (the core's own generator `ti.sources.generator` is a stub). When the bank source is configured (`TI_BANK_URL`, `TI_BANK_KEY`) and there is no SERVING version, the core runs this initialisation itself at startup, in the background; until it finishes `/readyz` answers 503. A file larger than `TI_MAX_UPLOAD_MB` (200 MB by default) gives 413. The file schemas in code are `ti.contracts.entities` (JSON: `contracts/schemas/entities_upload.json`, `entities_stored.json`); if they disagree with the tables in this document, the code is right. The endpoints are described in [REFERENCE.md](../REFERENCE.md); the training pipeline in [models-and-features.md](models-and-features.md).
+
+| File (entity) | Entity in this document | Key | Where it comes from in the bank |
 | --- | --- | --- | --- |
 | customers | Customer | customer\_id | CRM, KYC |
-| accounts | Account | account\_id | Основная банковская система |
-| devices | Device / DeviceLink | device\_id + customer\_id | Журналы входа в онлайн- и мобильный банк |
-| sessions | Session (+ `customer_id`, `device_id`) | session\_id | Журналы сессий, SDK в приложении |
-| payees | Payee | payee\_id | Справочник получателей клиента |
-| transactions | Transaction | transaction\_id | Проводки по счетам |
-| payments | PaymentRequest, плоско | payment\_id | Платёжный шлюз: поручения, включая отменённые |
-| decisions | Decision | decision\_id | Журнал решений, если есть история |
-| labels | Метка (раздел ниже) | subject\_type + subject\_id + known\_at | Кейсы фрода, жалобы клиентов, AML |
+| accounts | Account | account\_id | Core banking system |
+| devices | Device / DeviceLink | device\_id + customer\_id | Online and mobile banking login logs |
+| sessions | Session (+ `customer_id`, `device_id`) | session\_id | Session logs, SDK in the app |
+| payees | Payee | payee\_id | The customer's payee list; a payment does not need a record (since fs-1.3 familiarity comes from payments) |
+| transactions | Transaction | transaction\_id | Account bookings |
+| payments | PaymentRequest, flat | payment\_id | Payment gateway: payment orders, including cancelled ones |
+| decisions | Decision | decision\_id | Decision log, if there is history |
+| labels | Label (section below) | subject\_type + subject\_id + known\_at | Fraud cases, customer complaints, AML |
 
-В каждом файле обязательны ключ, поля с пометкой «Обяз.» из таблицы сущности и два служебных времени. Файл decisions необязателен: прошлые решения в модели не идут, они нужны для симуляции и сравнения; в нём `reasons` — строка JSON, а вместо объекта `action` — `action_type` и `flow_id`. AccountEvent в контракт загрузки не входит.
+Every file must contain the key, the fields marked "Req." in the entity table and two service timestamps. The decisions file is optional: past decisions are not used by the models, they are for simulation and comparison; in it `reasons` is a JSON string, and instead of the `action` object there are `action_type` and `flow_id`. AccountEvent is not part of the upload format.
 
-Отличия файлов от таблиц сущностей:
+How the files differ from the entity tables:
 
-- **payments** — плоский PaymentRequest: вместо объекта `session` ссылка `session_id`; добавлены `amount_eur` (обяз.), `outcome` и `transaction_id` (проводка, если платёж исполнен), `device_id` и `session_id` необязательны (у B2B-файлов их нет — признаки устройства и сессии будут NaN).
-- **Две формы.** Источник присылает открытый IBAN (`accounts.iban`, `payees.iban`, `transactions.counterparty_iban`, `payments.creditor_iban`); при commit он заменяется на `*_hash` и производные страну и код банка, а реквизиты поставщика — на `supplier_id_hash`. В версии датасета открытого IBAN нет, в папке загрузки после commit остаётся только отчёт.
-- **Пустые значения у выписок без реквизитов (схема датасета 1.3).** `transactions.counterparty_iban` (`_hash`), `counterparty_name`, `payment_type` и `accounts.iban` (`iban_hash`) обязаны быть в файле, но значение может быть пустым — так в обоих контурах (TRAINING и SERVING): у признаков есть явное правило для пустого, а доля пустых видна в отчёте загрузки предупреждением `null_share`. Значения не подставляются. С версии 1.4 пустым может быть и `transactions.balance_after`: банк не всегда отдаёт остаток, по которому его можно честно восстановить. Проводки без направления, суммы или валюты источник BoC не загружает и возвращает их число в поле `skipped`.
-- **control\_cases.json** — контрольные случаи: запросы `PaymentRequest` с ожидаемым решением (`expect_at_least` / `expect_at_most`); копируется в версию датасета с хешем вместо IBAN.
+- **payments** is a flat PaymentRequest: instead of the `session` object there is a `session_id` reference; added are `amount_eur` (required), `outcome` (enum: `EXECUTED`, `CANCELLED_BY_CUSTOMER`, `HELD`, `REJECTED`) and `transaction_id` (the booking, if the payment was executed); `device_id` and `session_id` are optional (B2B files do not have them — device and session features will be NaN); `device_id` also feeds device age; `mode` and `bank_fraud_score` are optional.
+- **payees** records are optional per payment (fs-1.3): customers often pay a typed or pasted IBAN without saving the payee. Payee familiarity (`payee_is_new`, `payee_prior_payments_180d`, `days_since_first_payment_to_payee`) comes from accepted payments (outcome not `CANCELLED_BY_CUSTOMER` or `REJECTED`) and bookings; a record only adds `minutes_since_payee_added`, the payee's institution type and, if older than 7 days, familiarity.
+- **Two forms.** A source sends the plain IBAN (`accounts.iban`, `payees.iban`, `transactions.counterparty_iban`, `payments.creditor_iban`); at commit it is replaced with `*_hash` and the derived country and bank code, and supplier identifiers with `supplier_id_hash` (the supplier name with `supplier_name_hash`). A dataset version has no plain IBAN; after commit only the report remains in the upload folder. A file that already carries the hashes (stored form, for example from `ti datasets export-serving`) is accepted as is.
+- **Empty values for statements without counterparty details (dataset schema 1.3).** `transactions.counterparty_iban` (`_hash`), `counterparty_name`, `payment_type` and `accounts.iban` (`iban_hash`) must be present in the file, but the value may be empty — in both contours (TRAINING and SERVING): the features have an explicit rule for empty values, and the share of empty values shows in the upload report as a `null_share` warning. Values are not imputed. Since version 1.4 `transactions.balance_after` may also be empty: the bank does not always provide a balance from which it can be reconstructed reliably.
+- **control\_cases.json** — control cases: `PaymentRequest` requests with an expected decision (`expect_at_least` / `expect_at_most`); copied into the dataset version with a hash instead of the IBAN. Format below.
 
-### Два независимых контура: TRAINING и SERVING
+### Control cases
 
-У загрузки и версии датасета есть назначение `purpose`. Его задаёт адрес: `POST /v1/training/datasets` — TRAINING, `POST /v1/serving/datasets` — SERVING; параметра в запросе нет, CLI — `ti datasets commit <dir> --purpose training|serving` (обязательно). Назначение пишется в `manifest.json`, видно в ответах `GET /v1/{training|serving}/datasets` (версии только своего контура), `GET /v1/{training|serving}/datasets/{upload_id}` (загрузка другого контура — 404) и `GET /v1/status`. Назначений два, третьего («и то и другое») нет:
+`control_cases.json` is a `ControlCaseSet` (`ti.contracts.artifacts`, JSON schema `contracts/schemas/control_cases.json`):
 
-- **TRAINING** (`/v1/training/datasets`; манифест без поля, схема ≤ 1.1, читается как TRAINING) — только обучение, подбор порогов (и перерасчёт при PATCH настроек), мониторинг и автопереобучение. «Актуальный датасет» для обучения — объединение только TRAINING-версий (их метки и дельты между ними); хранилища меток (`POST /v1/serving/labels`, решения оператора) и событий (`data/events/`: исходы и платежи из работы) в него не входят, как и метки работы в новую версию при commit. В историю движка решений не идёт. Переобучение — решение человека на проверенных данных: из работы в обучение автоматически ничего не идёт. Перенос данных работы в обучение — только человеком: `ti datasets export-serving <каталог>` выгружает текущую историю работы (SERVING-версии + метки `POST /v1/serving/labels` и решений оператора + исходы и платежи из `data/events/`) в форме загрузки (stored-форма, IBAN уже хешированы; метки созревания не выгружаются), человек проверяет каталог и фиксирует его в контуре обучения: `ti datasets commit <каталог> --purpose training`.
-- **SERVING** (`/v1/serving/datasets`) — только история движка решений: онлайн-признаки, известные получатели и устройства, граф счетов (`GET /v1/serving/accounts/{id}/graph`), оценки модели 3 для этих счетов и алерты по дропам. В обучение, пороги и мониторинг не идёт.
+| Field | Type | Req. | Meaning |
+| --- | --- | --- | --- |
+| `schema_version` | string | no (default `1.2`) | Schema version |
+| `as_of` | datetime | yes | The moment for which the online store is built when the cases are run (end of history) |
+| `cases` | array | yes | The cases |
+| `cases[].case_id` | string | yes | Case id |
+| `cases[].description` | string | yes | What the case checks |
+| `cases[].request` | PaymentRequest | yes | The request. In the upload with plain `creditor_iban`; in the dataset version without it (hash with the dataset's key, country and bank code) |
+| `cases[].expect_at_least` | action \| null | no | The decision must be at least this strict |
+| `cases[].expect_at_most` | action \| null | no | The decision must be at most this strict |
 
-Контуры друг друга не видят. История движка — объединение SERVING-версий с хранилищами меток и событий (собранная версия `merge:` с purpose=SERVING; обучаться на ней, как и на самой SERVING-версии, нельзя — 400). Нет ни одной SERVING-версии — сервис готов (если выпущены модели), история пуста, решения считаются как для клиентов без истории; `GET /v1/status` → `history: {empty, dataset_id, customers, accounts}`. После commit SERVING-версии через API движок пересобирается до статуса COMMITTED; commit мимо сервиса (CLI) движок замечает при сверке выпуска (не реже раза в 15 с, на ближайшем запросе) — переобучение и перезапуск не нужны.
+Actions are ordered `ALLOW` < `WARN` < `CHALLENGE` < `COOLING_OFF` < `HOLD`.
 
-Одинаковые `customer_id` / `account_id` в TRAINING и SERVING допустимы и друг на друга не влияют. Внутри одного контура повтор id — обновление: действует строка с более поздним `known_at`. Чтобы одни и те же данные работали в обоих контурах, их загружают дважды; `ti bootstrap <каталог>` делает это сам (две фиксации). Каждая загрузка проверяется сама по себе (ссылки — внутри своего контура; `labels` обязателен, может быть пустым).
+```json
+{"schema_version": "1.2", "as_of": "2026-11-27T00:00:00Z", "cases": [
+  {"case_id": "maria_safe_account",
+   "description": "EUR 48,000 to a mule account opened 9 days ago, during a phone call",
+   "request": {"payment_id": "cc_maria", "customer_id": "cust_maria", "debtor_account_id": "acc_maria_cur",
+               "amount": 48000.0, "currency": "EUR", "payment_type": "INTERNAL", "mode": "LIVE", "...": "..."},
+   "expect_at_least": "COOLING_OFF"}]}
+```
 
-Контрольные случаи берутся из `control_cases.json` всех загруженных версий (TRAINING и SERVING; тот же `case_id` из более поздней версии заменяет прежний) и считаются на истории движка (SERVING). Случай, чьего клиента в SERVING-истории нет, при обучении и approve пропускается с предупреждением в запуске обучения, а не проваливается.
+### Two independent contours: TRAINING and SERVING
 
-### Служебные поля event\_time и known\_at
+An upload and a dataset version have a `purpose`. It is set by the address: `POST /v1/training/datasets` — TRAINING, `POST /v1/serving/datasets` — SERVING; there is no request parameter. In the CLI: `ti datasets commit <dir> --purpose training|serving` (required). The purpose is written to `manifest.json` and is visible in the responses of `GET /v1/{training|serving}/datasets` (versions of that contour only), `GET /v1/{training|serving}/datasets/{upload_id}` (an upload of the other contour gives 404) and `GET /v1/status`. There are two purposes; there is no third ("both"):
 
-- `event_time` — когда событие случилось: платёж создан, устройство впервые вошло, лимит поднят.
-- `known_at` — когда банк об этом узнал и мог это использовать. Всегда `known_at` ≥ `event_time`.
+- **TRAINING** (`/v1/training/datasets`; a manifest without the field, schema ≤ 1.1, is read as TRAINING) — only training, threshold fitting (and recomputation on a settings PATCH), monitoring and automatic retraining. The "current dataset" for training is the union of TRAINING versions only (their labels and the deltas between them); the label store (`POST /v1/serving/labels`, operator verdicts) and the event store (`data/events/`: outcomes and payments from serving) are not part of it, and serving labels are not added to a new version at commit either. TRAINING data does not go into the decision engine's history. Retraining is a human decision on checked data: nothing goes from serving into training automatically. Moving serving data into training is done only by a person: `ti datasets export-serving <dir>` exports the current serving history (SERVING versions + labels from `POST /v1/serving/labels` and operator verdicts + outcomes and payments from `data/events/`) in the upload format (stored form, IBANs already hashed; maturation labels are not exported); a person checks the directory and commits it to the training contour: `ti datasets commit <dir> --purpose training`.
+- **SERVING** (`/v1/serving/datasets`) — only the decision engine's history: online features, known payees and devices, the account graph (`GET /v1/serving/accounts/{account_id}/graph`), mule model scores for these accounts and mule alerts. It does not go into training, thresholds or monitoring.
 
-Сборщик признаков на момент решения берёт только строки с `known_at` не позже времени решения. Так обучение видит ровно то, что видела бы модель в работе, и будущее в выборку не попадает.
+The contours do not see each other. The engine's history is the union of SERVING versions with the label and event stores (an assembled `merge:` version with purpose=SERVING; training on it, as on a SERVING version itself, is refused with 400). With no SERVING version the service is ready (if models are released), the history is empty, and decisions are made as for customers without history; `GET /v1/status` → `history: {empty, dataset_id, customers, accounts}`. After a SERVING commit through the API the engine is rebuilt before the status becomes COMMITTED; a commit outside the service (CLI) is picked up by the engine at the release reconciliation (at least every 15 s, on the next request) — no retraining or restart needed.
 
-Пример. Платёж Деспины ушёл 3 марта в 14:05, жалоба пришла 9 марта. У строки метки `event_time` = 3 марта 14:05, `known_at` = 9 марта. Признак «на получателя есть жалобы» для платежа другого клиента 5 марта эту метку не видит, для платежа 10 марта видит.
+The same `customer_id` / `account_id` in TRAINING and SERVING is allowed, and they do not affect each other. Within one contour a repeated id is an update: the row with the later `known_at` wins. For the same data to work in both contours it is uploaded twice; `ti bootstrap <dir>` does this itself (two commits; `--no-serving` commits only to training). Each upload is checked on its own (references only within its own contour; `labels` is required and may be empty).
 
-### Форматы
+Control cases are taken from `control_cases.json` of all loaded versions (TRAINING and SERVING; the same `case_id` from a later version replaces the earlier one) and are run on the engine's history (SERVING). A case whose customer is not in the SERVING history is skipped with a warning in the training run, at training and at approve, instead of failing.
 
-- Parquet или CSV в UTF-8, один файл на сущность в загрузке.
-- Время в UTC, ISO 8601: `2026-03-03T14:05:00Z`.
-- Суммы в EUR плюс сумма и код исходной валюты.
-- IBAN хешируется при приёме (HMAC ключом банка). В сыром хранилище лежит только `iban_hash`.
-- Пропуск — пустое поле в CSV или null в Parquet. Не 0 и не строка-заглушка.
+### Service fields event\_time and known\_at
 
-### Проверки при commit
+- `event_time` — when the event happened: the payment was created, the device first logged in, the limit was raised.
+- `known_at` — when the bank learned about it and could use it. Always `known_at` ≥ `event_time`.
 
-| Проверка | Уровень | Что делает сервис |
-| --- | --- | --- |
-| Схема и типы колонок | error | Отклоняет загрузку; в отчёте поле и ожидаемый тип |
-| Обязательные поля заполнены | error | Отклоняет загрузку; в отчёте поле и число строк |
-| Файл обязательной сущности есть (все, кроме decisions) | error | Отклоняет загрузку |
-| Ссылки существуют (customer\_id, account\_id, session\_id, payment\_id) | error | Отклоняет загрузку; в отчёте примеры ключей без пары |
-| Дубликаты ключей | error | Отклоняет загрузку; в отчёте ключи |
-| `known_at` ≥ `event_time` | error | Отклоняет загрузку; в отчёте число нарушений |
-| Доля пропусков по полю выше порога | warning | Принимает; в отчёте поле, доля и порог |
-| Значение вне диапазона (сумма ≤ 0, дата в будущем) | warning | Принимает; в отчёте поле и число строк |
-| Дни без данных внутри периода | warning | Принимает; в отчёте пропущенные даты |
-| Мало меток | warning | Принимает; в отчёте доля по каждой метке |
+All timestamps are UTC. The point-in-time feature builder takes only rows with `known_at` not later than the decision time. So training sees exactly what the model would see in serving, and no future data leaks into the training set.
 
-Ошибка уровня error отклоняет всю загрузку, версия датасета не создаётся. Warning попадает в отчёт, версия создаётся.
+Example. A payment went out on March 3 at 14:05, the complaint came on March 9. The label row has `event_time` = March 3 14:05, `known_at` = March 9. The feature "the payee has complaints" for another customer's payment on March 5 does not see this label; for a payment on March 10 it does.
 
-Необязательное поле можно не присылать. Загрузка проходит, зависящие от него признаки будут NaN, а в отчёте поле перечислено как отсутствующее.
+### Formats
 
-Пример отчёта (числа условные):
+- Parquet or CSV in UTF-8, one file per entity in an upload.
+- Time in UTC, ISO 8601: `2026-03-03T14:05:00Z`.
+- Amounts in EUR plus the original amount and currency code.
+- The IBAN is hashed on intake (HMAC-SHA256 with the bank's key `TI_IBAN_HASH_KEY`; format `ih_` + 32 hex). The raw store holds only `iban_hash`. Supplier identifiers and names are hashed the same way (`sk_` + 32 hex).
+- A missing value is an empty field in CSV or null in Parquet. Not 0 and not a placeholder string.
+
+### Checks at commit
+
+| Check | Code in the report | Level | What the service does |
+| --- | --- | --- | --- |
+| Schema and column types, enum values, IBAN format, label matches `subject_type` | `schema` | error | Rejects the upload; the report has the field and the expected type |
+| Unknown column | `schema` | warning | Accepts and drops the column; the report names it |
+| Required fields filled | `required` | error | Rejects the upload; the report has the field and the number of rows |
+| File of a required entity present (all except decisions) | `required` | error | Rejects the upload |
+| References exist (customer\_id, account\_id, session\_id, payment\_id; labels.subject\_id → payments or accounts) | `reference` | error | Rejects the upload; the report has example keys without a match |
+| Duplicate keys | `duplicate_key` | error | Rejects the upload; the report has the keys |
+| `known_at` ≥ `event_time` | `known_at_before_event_time` | error | Rejects the upload; the report has the number of violations |
+| Share of missing values in a field above 10% | `null_share` | warning | Accepts; the report has the field, the share and the threshold |
+| Optional field used by features not sent (`payments.device_id`, `payments.session_id`, `payees.bank_bic`) | `missing_optional_field` | warning | Accepts; the report says which features will be NaN |
+| Value out of range (amount ≤ 0, date in the future) | `out_of_range` | warning | Accepts; the report has the field and the number of rows |
+| Days without data within the period | `gap_days` | warning | Accepts; the report has the missing dates |
+| Few labels: fewer than 30 rows of a target label (FRAUD, HONEST for payments; MULE, NOT\_MULE for accounts) | `label_share` | warning | Accepts; the report has the share and count per label |
+
+An error-level issue rejects the whole upload and no dataset version is created. A warning goes into the report and the version is created.
+
+An optional field can be left out. The upload passes, the features that depend on it will be NaN, and the report lists the field as missing.
+
+Example report (numbers are illustrative; `expected` strings are service messages, currently in Russian):
 
 ```json
 {
   "dataset_id": "ds_0007",
+  "upload_id": "up_0012",
   "status": "COMMITTED",
   "version": 7,
   "entities": {
@@ -462,7 +462,7 @@ Payee `created_at` и `name_type`, поля Session для ML и категор�
       {"check": "null_share", "field": "device_id", "value": 0.18, "threshold": 0.10}
     ]},
     "labels": {"rows": 900, "errors": [], "warnings": [
-      {"check": "label_share", "label": "FRAUD", "value": 0.004}
+      {"check": "label_share", "label": "FRAUD", "value": 0.0002, "count": 24, "expected": ">= 30 строк (PAYMENT)"}
     ]}
   },
   "missing_entities": ["decisions"],
@@ -471,228 +471,198 @@ Payee `created_at` и `name_type`, поля Session для ML и категор�
 }
 ```
 
-### Поток событий
+### Event stream
 
-Не в текущей версии: HTTP-вход, который принимает те же сущности построчно и пакетами, по мере того как события происходят. Строка события совпадала бы со строкой файла, включая `event_time` и `known_at`, проходила те же проверки и попадала в то же сырое хранилище.
+Not in the current version: an HTTP input that accepts the same entities row by row and in batches as events happen. An event row would match a file row, including `event_time` and `known_at`, pass the same checks and land in the same raw store.
 
-Сейчас между загрузками ядро получает только исходы поручений: `POST /v1/serving/payments/{payment_id}/outcome` с `EXECUTED`, `CANCELLED` или `REJECTED` и временем `occurred_at`. Исход дописывается строкой поручения в `data/events/` (`CANCELLED` → `CANCELLED_BY_CUSTOMER`) и входит в историю движка решений (SERVING), но не в обучающий датасет: из работы в обучение автоматически ничего не идёт (перенос — `ti datasets export-serving`, см. «Назначение версии»). Платёж с решением ALLOW или WARN и любой платёж в SHADOW входит в историю клиента и получателя сразу; остановленный (CHALLENGE, COOLING\_OFF, HOLD в LIVE) — только после `EXECUTED`. Повтор того же исхода ничего не меняет, другой исход — 409. Онлайн-хранилище обновляется решениями, исходами и метками.
+Between uploads the core currently receives only payment outcomes: `POST /v1/serving/payments/{payment_id}/outcome` with `outcome` = `EXECUTED`, `CANCELLED` or `REJECTED` and the time `occurred_at` (not earlier than the payment's `requested_at`). The outcome is appended as a payment row in `data/events/` (`CANCELLED` → `CANCELLED_BY_CUSTOMER`) and goes into the decision engine's history (SERVING), but not into the training dataset: nothing goes from serving into training automatically (to move it, use `ti datasets export-serving`, see "Two independent contours"). A payment whose `applied_action` is ALLOW or WARN, and so any payment in SHADOW, enters the customer's and payee's history immediately; a stopped one (CHALLENGE, COOLING\_OFF, HOLD in LIVE) only after `EXECUTED`. `CANCELLED` or `REJECTED` for a payment that is already in the history removes it. Repeating the same outcome changes nothing; a different outcome gives 409. The online store is updated by decisions, outcomes and labels.
 
-## Метки
+## Labels
 
-Метки приходят через `POST /v1/serving/labels` (тело `{"labels": [...]}`) или файлом labels в загрузке. В текущей версии метки аналитика и AML ставит guard: при закрытии кейса он отправляет строку с источником ANALYST (кейс по платежу) или AML (алерт по счёту). Банк узнаёт исход позже платежа, поэтому у каждой метки свой `known_at`. Как каждая метка идёт в модели, описано в Doc.
+Labels arrive through `POST /v1/serving/labels` (body `{"labels": [...]}`) or as the labels file in an upload. In the reference integration, guard sets analyst and AML labels: when a case is closed it sends a row with source ANALYST (a payment case) or AML (an account alert). The bank learns the outcome after the payment, so each label has its own `known_at`. How each label is used by the models is described in [models-and-features.md](models-and-features.md).
 
-| Метка платежа | Когда ставится | Источник |
+| Payment label | When it is set | Source |
 | --- | --- | --- |
-| FRAUD | Подтверждено, что клиент платил под влиянием мошенника. Получают все платежи кейса, включая пробный на €1 и оплату фиктивной покупки | Аналитик по жалобе клиента |
-| PROBABLE\_FRAUD | Клиент сам отменил платёж и подтвердил, что на него давили | Ответы клиента, аналитик |
-| HONEST | За окно созревания жалобы не было | Сервис |
-| UNKNOWN | Платёж моложе окна созревания или отменён без объяснения | Сервис |
-| FALSE\_CLAIM | Клиент заявил о мошенничестве, проверка это опровергла | Аналитик |
-| ATO | Платил не клиент: захват доступа. Вне нашей задачи | Аналитик |
-| DISPUTE | Спор с настоящим продавцом, мошенничества нет | Аналитик |
-| FRAUD\_OTHER | Вывод денег дропом со своего счёта | Аналитик, AML |
+| FRAUD | Confirmed that the customer paid under a fraudster's influence. All payments of the case get it, including a €1 test payment and payment for a fake purchase | Analyst, after a customer complaint |
+| PROBABLE\_FRAUD | The customer cancelled the payment and confirmed they were pressured | Customer's answers, analyst |
+| HONEST | No complaint within the maturation window | Service |
+| UNKNOWN | The payment is younger than the maturation window, or cancelled without explanation | Service |
+| FALSE\_CLAIM | The customer claimed fraud, and the investigation disproved it | Analyst |
+| ATO | Not the customer paid: account takeover. Out of scope | Analyst |
+| DISPUTE | A dispute with a real seller, no fraud | Analyst |
+| FRAUD\_OTHER | A mule moving money out of its own account | Analyst, AML |
 
-| Метка счёта | Когда ставится | Источник |
+| Account label | When it is set | Source |
 | --- | --- | --- |
-| MULE | Счёт BoC подтверждён как дроп | AML или аналитик |
-| NOT\_MULE | Алерт по счёту проверен, счёт не дроп | AML или аналитик |
+| MULE | An account at the bank is confirmed as a mule | AML or analyst |
+| NOT\_MULE | The account alert was reviewed; the account is not a mule | AML or analyst |
 
-Метки AML чувствительны: клиента нельзя предупреждать о проверке. Доступ к ним выдаётся по роли.
+AML labels are sensitive: the customer must not be tipped off about the review. Access to them is granted by role.
 
-Строка `POST /v1/serving/labels`:
+A `POST /v1/serving/labels` row:
 
-| Поле | Тип | Обяз. | Смысл |
+| Field | Type | Req. | Meaning |
 | --- | --- | --- | --- |
-| subject\_type | PAYMENT или ACCOUNT | да | К чему относится метка |
-| subject\_id | string | да | payment\_id или account\_id |
-| label | enum из таблиц выше | да | Значение метки |
-| scam\_type | SAFE\_ACCOUNT, INVESTMENT, ROMANCE, INVOICE, PURCHASE, OTHER | нет | Тип схемы, если известен; цель модели 2 |
-| case\_id | string | нет | Кейс, который связывает платежи одной схемы |
-| event\_time | время | да | Время платежа или начала активности счёта |
-| known\_at | время | да | Когда банк узнал: жалоба, решение аналитика или AML |
-| source | CUSTOMER\_COMPLAINT, ANALYST, AML, MATURATION | да | Кто поставил метку |
+| subject\_type | PAYMENT or ACCOUNT | yes | What the label refers to |
+| subject\_id | string | yes | payment\_id or account\_id |
+| label | enum from the tables above (payment labels for PAYMENT, account labels for ACCOUNT) | yes | The label value |
+| scam\_type | SAFE\_ACCOUNT, INVESTMENT, ROMANCE, INVOICE, PURCHASE, OTHER | no | Scheme type, if known; the target of the scam type model |
+| case\_id | string | no | The case that links payments of one scheme |
+| event\_time | datetime | yes | Payment time or start of the account's activity |
+| known\_at | datetime | yes | When the bank learned: complaint, analyst or AML decision |
+| source | CUSTOMER\_COMPLAINT, ANALYST, AML, MATURATION | yes | Who set the label |
 
 ```json
 {"subject_type": "PAYMENT", "subject_id": "pay_8812", "label": "FRAUD", "scam_type": "SAFE_ACCOUNT",
  "case_id": "CASE-1042", "event_time": "2026-03-03T14:05:00Z", "known_at": "2026-03-09T10:20:00Z", "source": "ANALYST"}
 ```
 
-**Созревание.** Платёж без метки остаётся UNKNOWN, пока не пройдёт окно созревания (стартовое значение 30 дней, точное число — открытый вопрос). Если жалобы за это время не было, сервис при сборке датасета ставит HONEST с источником MATURATION и `known_at` на конец окна.
+**Maturation.** A payment without a label stays UNKNOWN until the maturation window passes (default 30 days; the exact value is an open question). If there was no complaint in that time, the service sets HONEST with source MATURATION and `known_at` at the end of the window when the dataset is built. Payments with outcome `CANCELLED_BY_CUSTOMER` or `REJECTED` stay UNKNOWN.
 
-**Замена метки.** Новая строка по тому же субъекту заменяет прежнюю: действует строка с самым поздним `known_at`. Старые строки не удаляются, поэтому обучение на прошлую дату видит ту метку, которая была известна тогда. Пример: HONEST после созревания, через 45 дней жалоба и FRAUD.
+**Replacing a label.** A new row for the same subject replaces the previous one: the row with the latest `known_at` wins. Old rows are not deleted, so training as of a past date sees the label that was known then. Example: HONEST after maturation, then a complaint after 45 days and FRAUD.
 
-## Что даёт каждый источник
+## What each source provides
 
-Все источники пишут через один контракт. Для обучения годятся только выгрузка банка и синтетика.
+All sources write through one upload format. Only a bank export and synthetic data are usable for training.
 
-| Источник | Что есть | Чего нет | Для чего |
+| Source | What it has | What it lacks | What it is for |
 | --- | --- | --- | --- |
-| Выгрузка банка | Все сущности в том объёме, в каком они есть во внутренних системах | Зависит от банка; чего нет, то приходит пропуском | Обучение и решения в работе |
-| Песочница BoC (PSD2) | Шесть счетов, по 9–11 входящих операций на счёт за 2020 год с суммой, описанием и датами; наш платёж целиком, с плательщиком и получателем; доступный остаток через проверку средств | Контрагента и канала в выписке, KYC, проверки получателя, устройств, сессий, меток. Остаток в `/balance` не меняется. Данные изолированы по приложению | Живой платёж в демо: создание, наше решение, согласие клиента, исполнение |
-| Jinius | Строка файла оплаты поставщиков: IBAN и имя получателя, реквизиты поставщика, сумма, счета. История отправленных платежей с IBAN, на которые платили поставщику | Описания вебхуков и причины отказа. Статусы Failed и RejectedByUser метками фрода не служат | Проверка каждой строки файла до отправки; признаки получателя у бизнеса; сценарий подмены IBAN |
-| Генератор синтетики | Все сущности и метки, сценарии демо | Настоящего распределения: качество на синтетике ничего не говорит о работе на данных банка | Демо полного цикла: загрузить, обучить, проверить, одобрить, увидеть новые решения |
+| Bank export (a directory, or the bank export source `TI_BANK_URL`) | All entities to the extent they exist in the bank's internal systems | Depends on the bank; whatever is missing arrives as missing values | Training and serving decisions |
+| Synthetic data generator (`datalab.synth`) | All entities and labels, fraud scenarios, control cases | The real distribution: quality on synthetic data says nothing about performance on bank data | Full cycle: upload, train, check, approve, see new decisions; evaluation |
+| Public dataset adapter (`datalab.amlworld`, IBM "Transactions for Anti Money Laundering") | Transactions for the mule model | What the source lacks is listed in `adapter_report.json` | Mule model checks |
 
-## Выходные данные
+## Output data
 
-**Decision** — ответ `POST /v1/serving/decisions` и `POST /v1/serving/decisions/{decision_id}/answers`.
+**Decision** — the response of `POST /v1/serving/decisions` and `POST /v1/serving/decisions/{decision_id}/answers`.
 
-| Поле | Тип | Описание |
+| Field | Type | Description |
 | --- | --- | --- |
-| `decision_id` | string | Ключ в журнале |
-| `payment_id` | string | Из запроса |
-| `decision` | enum: `ALLOW`, `WARN`, `CHALLENGE`, `COOLING_OFF`, `HOLD` | Рекомендуемая реакция |
-| `risk_score` | float 0–1 | Вероятность мошенничества от модели 1 (сырая оценка CatBoost, отдельной калибровки нет); 0, если модель не вызывалась (свой счёт) |
-| `reasons` | `[{code, weight, text}]` | Например `{"code":"AMOUNT_X_P95","weight":0.50,"text":"Сумма в 171 раз больше обычной"}`. weight — вклад признака в оценку по TreeSHAP; в ответ идут три самых сильных |
-| `scam_type_guess` | enum: `SAFE_ACCOUNT`, `INVESTMENT`, `ROMANCE`, `INVOICE`, `PURCHASE`, `OTHER`, `UNKNOWN` | Самый вероятный тип схемы по модели 2; UNKNOWN — модель 2 не вызывалась. По нему выбирается сценарий вопросов |
-| `action` | `{type, flow_id?, cooling_off_hours?, notify_trusted_contact?}` | Что показать клиенту |
-| `override` | enum: `OWN_ACCOUNT`, `MATERIALITY_CAP`, `PAYEE_ON_WATCHLIST`, `WATCHLIST_ESTABLISHED_PAYEE`, `HOLDOUT`, `CUSTOMER_ANSWER` \| null | Правило, изменившее решение по порогам; `risk_score` при этом остаётся вычисленным |
-| `analyst_summary` | string \| null | LLM-текст для аналитика. Не в текущей версии: поле всегда пустое |
-| `model_version` | string | Версии моделей и конфигурации решений |
-| `mode` | enum: `LIVE`, `SHADOW` | Итоговый режим: SHADOW, если SHADOW задан в запросе или в режиме сервиса |
-| `applied_action` | enum как `decision` | Что применить банку: в SHADOW — `ALLOW`, в LIVE — `decision` |
+| `decision_id` | string | Key in the log |
+| `payment_id` | string | From the request |
+| `decision` | enum: `ALLOW`, `WARN`, `CHALLENGE`, `COOLING_OFF`, `HOLD` | Recommended response |
+| `risk_score` | float 0–1 | Fraud probability from the fraud model (raw CatBoost score, no separate calibration); 0 if the model was not called (own account) |
+| `reasons` | `[{code, weight, text}]` | For example `{"code":"AMOUNT_X_P95","weight":0.50,"text":"Сумма в 171 раз больше обычной"}` (reason texts are currently in Russian). weight is the feature's contribution to the score by TreeSHAP (1.0 for a rule); the three strongest are returned |
+| `scam_type_guess` | enum: `SAFE_ACCOUNT`, `INVESTMENT`, `ROMANCE`, `INVOICE`, `PURCHASE`, `OTHER`, `UNKNOWN` | Most likely scheme type from the scam type model; UNKNOWN — the model was not called. It selects the question flow |
+| `action` | `{type, flow_id?, cooling_off_hours?, notify_trusted_contact?}` | What to show the customer |
+| `override` | enum: `OWN_ACCOUNT`, `MATERIALITY_CAP`, `PAYEE_ON_WATCHLIST`, `WATCHLIST_ESTABLISHED_PAYEE`, `HOLDOUT`, `CUSTOMER_ANSWER` \| null | The rule that changed the threshold decision; `risk_score` stays as computed |
+| `analyst_summary` | string \| null | LLM text for the analyst. Not in the current version: the field is always empty |
+| `model_version` | string | Versions of the models and the decision config, for example `fraud-0003+scam_type-0003+mule-0003@dc-0007` |
+| `mode` | enum: `LIVE`, `SHADOW` | Effective mode: SHADOW if SHADOW is set in the request or in the service mode |
+| `applied_action` | enum as `decision` | What the bank should apply: `ALLOW` in SHADOW, `decision` in LIVE |
 | `latency_ms` | int |  |
-| `questions` | `[{question_id, text, answer_type, options}]` \| null | Вопросы сценария `action.flow_id`, если `decision` = CHALLENGE |
-| `expires_after_minutes`, `expires_at` | int, datetime \| null | CHALLENGE: сколько ждать ответов и до какого момента; без ответа платёж отменяется |
-| `can_confirm_from` | datetime \| null | COOLING\_OFF: подтвердить платёж можно не раньше этого момента |
+| `questions` | `[{question_id, text, answer_type, options}]` \| null | Questions of the `action.flow_id` flow, if `decision` = CHALLENGE |
+| `expires_after_minutes`, `expires_at` | int, datetime \| null | CHALLENGE: how long to wait for answers and until when; without an answer the payment is cancelled |
+| `can_confirm_from` | datetime \| null | COOLING\_OFF: the payment can be confirmed no earlier than this moment |
 
-Пороги между решениями не фиксированы. Слой решений подбирает их для каждой версии модели под бюджеты трения сегмента: какой доле честных платежей можно задать вопросы, какую долю можно поставить на паузу и сколько кейсов успевают разобрать аналитики.
+The thresholds between decisions are not fixed. The decision layer fits them for each model version to the segment's friction budgets: what share of honest payments may get questions, what share may be paused, and how many cases the analysts can handle.
 
-Поверх настроек порогов действуют правила на фактах. Перевод на собственный счёт сразу получает `ALLOW`. При сумме меньше порога существенности сегмента (стартовые значения €1 000, для SME €5 000) решение не выше `WARN`; потолок не действует для переводов на `CRYPTO_VASP` и EMI, зарубежному получателю и получателю с `payee_mule_score` не ниже 0,5. Получатель из watchlist даёт `HOLD` при любой сумме; для перевода давнему получателю на счёт BoC ниже порога существенности — `COOLING_OFF`. В ответе при этом есть поле `override`, а `risk_score` остаётся вычисленным. Ответы клиента могут только повысить решение. Правила не обучаются и меняются через конфигурацию решений.
+Rules on facts apply on top of the threshold settings. A transfer to the customer's own account gets `ALLOW` immediately. Below the segment's materiality threshold (defaults €1,000; €5,000 for SME and corporate customers) the decision is at most `WARN`; the cap does not apply to transfers to `CRYPTO_VASP` and EMI, to a foreign payee, or to a payee with `payee_mule_score` of at least 0.5. A payee on the watchlist gives `HOLD` at any amount; for a transfer below the materiality threshold to a long-standing payee whose account is at the bank — `COOLING_OFF`. In these cases the response has the `override` field, and `risk_score` stays as computed. Customer answers can only raise the decision. The rules are not trained and are changed through the decision config.
 
-**Challenge** — диалог с клиентом. Отдельной сущности и отдельного адреса в текущей версии нет: вопросы, срок и сценарий приходят в полях Decision (`questions`, `expires_at`, `action.flow_id`), ответы клиента банк передаёт через guard (`POST /v1/payments/{payment_id}/answers`), а guard — в ядро через `POST /v1/serving/decisions/{decision_id}/answers`; ответ — обновлённый Decision. Ниже — поля диалога в целевой схеме.
+**Challenge** — the dialogue with the customer. There is no separate entity or endpoint in the current version: the questions, deadline and flow arrive in Decision fields (`questions`, `expires_at`, `action.flow_id`); the bank passes the customer's answers to guard (`POST /v1/payments/{payment_id}/answers`), and guard passes them to the core through `POST /v1/serving/decisions/{decision_id}/answers` (body `{"answers": [{question_id, value, answered_at}]}`); the response is an updated Decision. Below are the dialogue fields in the target design.
 
-| Поле | Тип | Описание |
+| Field | Type | Description |
 | --- | --- | --- |
 | `challenge_id` | string |  |
 | `decision_id` | string |  |
 | `flow_id` | enum: `safe_account_scam`, `investment_scam`, `romance_scam`, `invoice_change`, `general_scam` |  |
-| `questions` | `[{question_id, text, answer_type, options}]` | Из закрытого списка `challenge.flows` конфигурации решений, например «Вам звонили и просили перевести деньги?»; answer\_type — выбор одного кода ответа из `options` |
+| `questions` | `[{question_id, text, answer_type, options}]` | From the closed list `challenge.flows` of the decision config, for example "Did someone call you and ask you to transfer money?"; answer\_type is the choice of one answer code from `options` |
 | `answers` | `[{question_id, value, answered_at}]` |  |
-| `outcome` | enum: `PROCEED`, `CANCELLED_BY_CUSTOMER`, `ESCALATED`, EXPIRED | Ответ «да, мне звонили из банка» → `ESCALATED` |
-| expires\_at | datetime | Нет ответа до срока (по умолчанию 30 мин) → EXPIRED; для CHALLENGE платёж отменяется, для COOLING\_OFF судьбу платежа решает таймер паузы |
+| `outcome` | enum: `PROCEED`, `CANCELLED_BY_CUSTOMER`, `ESCALATED`, `EXPIRED` | The answer "yes, the bank called me" → `ESCALATED` |
+| `expires_at` | datetime | No answer before the deadline (30 min by default) → `EXPIRED`; for CHALLENGE the payment is cancelled, for COOLING\_OFF the fate of the payment is decided by the pause timer |
 
-**TrustedContact** — доверенное лицо, назначенное клиентом заранее. Не в текущей версии: сущности нет, поле `action.notify_trusted_contact` никого не уведомляет.
+**TrustedContact** — a trusted person the customer appointed in advance. Not in the current version: the entity does not exist, and the `action.notify_trusted_contact` field notifies no one.
 
-| Поле | Тип | Описание |
+| Field | Type | Description |
 | --- | --- | --- |
 | `trusted_contact_id` | string |  |
 | `customer_id` | string |  |
-| `name`, `relation` | string | «Сын Никос» |
-| `channel` | enum: `SMS`, `PUSH`, `TELEGRAM` | Telegram — для демо |
-| `address` | string | Телефон / chat id |
-| `permissions` | enum: `NOTIFY_ONLY`, `APPROVE_ABOVE_THRESHOLD` | Только уведомить или подтверждать крупные переводы. При APPROVE платёж в COOLING\_OFF уходит сразу, отказ или молчание оставляют паузу до конца; HOLD доверенное лицо не снимает |
+| `name`, `relation` | string | "Son Nikos" |
+| `channel` | enum: `SMS`, `PUSH`, `TELEGRAM` |  |
+| `address` | string | Phone / chat id |
+| `permissions` | enum: `NOTIFY_ONLY`, `APPROVE_ABOVE_THRESHOLD` | Only notify, or approve large transfers. On APPROVE a payment in COOLING\_OFF goes out immediately; a refusal or no answer keeps the pause until it ends; a trusted contact cannot lift HOLD |
 | `threshold_eur` | decimal |  |
-| `consent_at` | datetime | Согласие клиента (GDPR) |
+| `consent_at` | datetime | Customer consent (GDPR) |
 
-**AuditLog** — журнал аудита ядра, только добавление. Запрос, признаки и решение лежат в журнале решений (`DecisionRecord`); журнал аудита фиксирует, кто и что сделал, без персональных данных. Чтение — `GET /v1/audit`, проверка цепочки — `GET /v1/audit/verify`.
+**AuditLog** — the core's audit log, append-only. The request, features and decision are in the decision log (`DecisionRecord`); the audit log records who did what, without personal data. Read with `GET /v1/audit`, verify the chain with `GET /v1/audit/verify`.
 
-| Поле | Тип | Описание |
+| Field | Type | Description |
 | --- | --- | --- |
 | `event_id` | string |  |
 | `at` | datetime |  |
-| `actor` | string | Кто сделал: роль или `роль:имя` |
-| `action` | string | Например `decision`, `upload`, `commit`, `labels`, `training_run`, `approve`, `promote`, `rollback`, `config`, `mode`, `watchlist`, `retraining_policy`, `erase` |
-| `subject` | string \| null | К чему относится: `decision_id`, версия модели, `dataset_id` и т. п. |
-| `detail` | json | Подробности без персональных данных |
-| `prev_hash`, `hash` | string | Цепочка хешей: любая правка задним числом видна |
+| `actor` | string | Who did it: a role or `role:name` |
+| `action` | string | One of `decision`, `upload`, `commit`, `labels`, `training_run`, `register`, `approve`, `promote`, `retire`, `rollback`, `attach_config`, `config`, `config_rollback`, `mode`, `watchlist`, `retraining_policy`, `erase`, `readiness`, `monitoring_check` |
+| `subject` | string \| null | What it refers to: `decision_id`, model version, `dataset_id` and so on |
+| `detail` | json | Details without personal data |
+| `prev_hash`, `hash` | string | Hash chain: any retroactive edit is visible |
 
-Итог расследования (`final_label`) в журнале аудита не хранится: он приходит меткой и связывается с решением по `payment_id`. Кейсы, остановленные платежи и журнал действий оператора хранит guard в своём хранилище.
+The investigation result (`final_label`) is not stored in the audit log: it arrives as a label and is linked to the decision through `payment_id`. Cases, stopped payments and the operator action log are kept by guard in its own store.
 
-## Синтетический датасет
+## Synthetic dataset
 
-**Реального мошенничества в песочнице не будет, поэтому генерируем размеченный набор: клиенты с историей за 180 дней и внедрённые сценарии мошенничества.** На нём считаем метрики для дашборда и питча.
+**There is no real labelled fraud data for testing, so a labelled set is generated: customers with 180 days of history and injected fraud scenarios.** Metrics are computed on it.
 
-Генератор живёт вне ядра (`datalab/`), в ядре `ti.sources.generator` — заглушка; ниже — исходный замысел набора. Демо-банк работает на базе из 53 клиентов (`apps/demo-bank/README.md`).
+The generator lives outside the core, in `datalab/` (`datalab.synth`; see [datalab/README.md](../../datalab/README.md)); in the core `ti.sources.generator` is a stub. Its parameters are in `datalab/src/datalab/synth/params.py`, each tagged with its source. Below is the original design of the set; where it differs from the parameters in `datalab`, the code is right. Three fixed personas (`ti.contracts.DEMO_PERSONAS`) are always present because the control cases refer to them.
 
-**Персоны** — архетипы для генерации; две первые — герои демо.
+**Personas** — archetypes for generation; the first two are fixed personas used by the control cases.
 
-| Персона | Доля | Профиль | Обычное поведение |
+| Persona | Share | Profile | Usual behaviour |
 | --- | --- | --- | --- |
-| Деспина, 78 | 15% (пенсионеры) | `RETIRED`, `70-79`, отделение, в приложении полгода | Пенсия на вход; ровно 5 получателей за 180 дней (3 коммунальные службы и 2 аптеки, ≤ €300), переводов семье нет — от этого зависит 0,81 в Акте 1; сбережения €50–60 тыс. |
-| Андреас, 41 | 10% (владельцы бизнеса) | RETAIL, `SELF_EMPLOYED`, `40-59`, мобильный | Регулярные переводы €5–60 тыс. поставщикам, много получателей |
-| Сотрудник с зарплатой | 45% | `EMPLOYED`, `25-59` | Зарплата, аренда, переводы друзьям |
-| Студент | 10% | `STUDENT`, `18-24` | Мелкие суммы; часть счетов — дропы |
-| SME | 20% | `SME` | Инвойсы поставщикам, зарплаты сотрудникам (для Jinius) |
+| Despina, 78 | 15% (pensioners) | `RETIRED`, `70-79`, branch, in the app for half a year | Pension coming in; exactly 5 payees over 180 days (3 utilities and 2 pharmacies, ≤ €300), no transfers to family; savings €50–60k |
+| Andreas, 41 | 10% (business owners) | RETAIL, `SELF_EMPLOYED`, `40-59`, mobile | Regular transfers of €5–60k to suppliers, many payees |
+| Salaried employee | 45% | `EMPLOYED`, `25-59` | Salary, rent, transfers to friends |
+| Student | 10% | `STUDENT`, `18-24` | Small amounts; some accounts are mules |
+| SME | 20% | `SME` | Supplier invoices, staff salaries |
 
-**Сценарии мошенничества** — какие признаки внедряет генератор.
+**Fraud scenarios** — which indicators the generator injects.
 
-| `fraud_label` | Кого чаще | Что генерируем |
+| `fraud_label` | Who more often | What is generated |
 | --- | --- | --- |
-| `FRAUD_SAFE_ACCOUNT` | Пенсионеры | Новый получатель и 70–95% баланса всегда; новое устройство \~40%, поднятый лимит \~50%, активный звонок \~60% (только Android), 2–3 перевода подряд \~30% |
-| `FRAUD_INVESTMENT` | Сотрудники, пенсионеры | Растущие переводы на `CRYPTO_VASP` / EMI за рубежом в течение 2–6 недель |
-| `FRAUD_ROMANCE` | Пенсионеры, одинокие | Повторяющиеся переводы одному новому получателю за рубеж, суммы растут |
-| `FRAUD_INVOICE` | SME | Поставщик с тем же именем, но новым IBAN; VoP `CLOSE_MATCH` / `NO_MATCH` |
-| Дропы | Студенты, новые счета | Входящие от многих отправителей, вывод в течение 24 ч (`passthrough_ratio` > 0,8) |
+| `FRAUD_SAFE_ACCOUNT` | Pensioners | New payee and 70–95% of the balance always; new device \~40%, raised limit \~50%, active call \~60% (Android only), 2–3 transfers in a row \~30% |
+| `FRAUD_INVESTMENT` | Employees, pensioners | Growing transfers to `CRYPTO_VASP` / EMI abroad over 2–6 weeks |
+| `FRAUD_ROMANCE` | Pensioners, people living alone | Repeated transfers to one new payee abroad, growing amounts |
+| `FRAUD_INVOICE` | SME | A supplier with the same name but a new IBAN; VoP `CLOSE_MATCH` / `NO_MATCH` |
+| Mules | Students, new accounts | Incoming payments from many senders, outflow within 24 h (`passthrough_ratio` > 0.8) |
 
-Ложные срабатывания тоже генерируем намеренно: пенсионер покупает машину, сотрудник вносит задаток за квартиру. Иначе метрики получатся нечестно хорошими. Инварианты генератора: остаток счёта никогда не уходит в минус (списание без покрытия банк не исполняет, и генератор его не создаёт); притоки и оттоки каждого клиента сбалансированы за месяц; у SME 10–40 постоянных плательщиков, а поток новых отправителей бывает только у туристического бизнеса (около 20% SME), который платит постоянным поставщикам; друзья студента продолжают мелкие переводы ему и после того, как он стал дропом. Без первого правила на четвёртом прогоне 41 из 46 алертов дропов пришлись на честные SME.
+False positives are also generated on purpose: a pensioner buys a car, an employee pays a deposit on a flat. Otherwise the metrics come out unfairly good. Generator invariants: the account balance never goes negative (the bank does not execute a debit without cover, and the generator does not create one); each customer's inflows and outflows are balanced per month; an SME has 10–40 regular payers, and a stream of new senders happens only in the tourism business (about 20% of SMEs), which pays regular suppliers; a student's friends keep sending small transfers to him after he has become a mule. Without the first SME rule, in the fourth trial run 41 of 46 mule alerts fell on honest SMEs.
 
-Допущения генератора, от которых зависят метрики. Их показываем рядом с числами:
+Generator assumptions that the metrics depend on. They are shown next to the numbers:
 
-| Параметр | Значение | Откуда |
+| Parameter | Value | Origin |
 | --- | --- | --- |
-| Честные VoP-несовпадения | CLOSE\_MATCH 4%, NO\_MATCH 1%; половину клиент подтверждает | Допущение, уточнить у банка |
-| bank\_fraud\_score у честных платежей | Шум 0–0,1 у половины | Допущение |
-| Крупные первые платежи новому получателю (машина, задаток) | Около 6 на 100 клиентов за 45 дней | Допущение |
-| Признаки SAFE\_ACCOUNT | Новый получатель и 70–95% баланса всегда; новое устройство \~40%, поднятый лимит \~50%, активный звонок \~60% только на Android, 2–3 перевода подряд \~30% | Допущение; иначе схема ловится на 100% по построению |
-| Честные звонки во время платежа | 2% платежей из приложения на Android | Допущение; вместе с честными VoP-несовпадениями задаёт почти все ложные вмешательства |
-| Честные мелкие переводы на криптобиржи, EMI и за рубеж | У \~8% сотрудников и студентов, €50–500, 1–3 в месяц; у трети привычка начинается внутри окна оценки, иначе первый платёж никогда не проверяется | Допущение; без них снятие потолка для крипто и зарубежных переводов бесплатно по построению |
-| bank\_fraud\_score у мошеннических платежей | 0–0,3: фрод-система банка ищет чужого в аккаунте и обманутого владельца почти не видит | Допущение; иначе BANK\_FRAUD\_SCORE делает работу за нас |
-| Честный тестовый перевод перед крупным (€1, затем вся сумма) | У половины крупных первых платежей | Допущение; проверяет, не стал ли REPEAT\_GROWING\_PAYEE с одним прошлым платежом источником ложных тревог |
+| Honest VoP mismatches | CLOSE\_MATCH 4%, NO\_MATCH 1%; the customer confirms half of them | Assumption, to be checked with the bank |
+| bank\_fraud\_score on honest payments | Noise 0–0.1 for half of them | Assumption |
+| Large first payments to a new payee (car, deposit) | About 6 per 100 customers over 45 days | Assumption |
+| SAFE\_ACCOUNT indicators | New payee and 70–95% of the balance always; new device \~40%, raised limit \~50%, active call \~60% on Android only, 2–3 transfers in a row \~30% | Assumption; otherwise the scheme is caught 100% by construction |
+| Honest calls during a payment | 2% of app payments on Android | Assumption; together with honest VoP mismatches it drives almost all false interventions |
+| Honest small transfers to crypto exchanges, EMIs and abroad | For \~8% of employees and students, €50–500, 1–3 per month; for a third of them the habit starts inside the evaluation window, otherwise the first payment is never checked | Assumption; without them, lifting the cap for crypto and foreign transfers is free by construction |
+| bank\_fraud\_score on fraud payments | 0–0.3: the bank's fraud system looks for a stranger in the account and barely sees a deceived owner | Assumption; otherwise BANK\_FRAUD\_SCORE does the work |
+| Honest test transfer before a large one (€1, then the full amount) | For half of the large first payments | Assumption; checks that REPEAT\_GROWING\_PAYEE with one past payment does not become a source of false alarms |
+| Payments without a payee record (IBAN typed or pasted, payee not saved; all payments to that payee go without a record) | 30% of honest new payees (`Honest.no_payee_record_new`), 15% of established honest payees (`Honest.no_payee_record_established`), 30% of scam payees (`Fraud.no_payee_record_share`) | Assumption, not backed by data: no Cyprus figure exists. The scam share equals the honest new-payee share on purpose, so a missing record alone does not separate fraud from honest payments |
 
-Честная покупка машины по сигналам неотличима от мошенничества, поэтому для неё правильный ответ — пауза с вопросами, а не блокировка. На питче говорим «проверено на сценариях», а не «точность X%».
+An honest car purchase is indistinguishable from fraud by its signals, so the right response to it is a pause with questions, not a block. Results should be reported as "tested on scenarios", not as "X% accuracy".
 
-Метрики для дашборда: recall по сумме (доля спасённых евро), FPR по переводам (доля честных переводов с вмешательством), p99 latency.
+Metrics: recall by amount (share of euros saved), FPR by transfers (share of honest transfers with an intervention), p99 latency.
 
-**Как считаем метрики.** Правила одни для демо, питча и теневого режима:
+**How metrics are computed.** The same rules apply to backtests and to shadow mode:
 
-- История — 180 дней, за ней окно оценки 45 дней, которое кончается 27.11.2026 00:00; метрики считаются только по решениям в окне. Признаки берутся на момент платежа (point-in-time). CustomerProfile — суточный снимок на 00:00. Payee, PayeeStats и признаки счёта считаются потоком на каждую проводку (задержка меньше 5 с), поэтому второй перевод тому же получателю уже не считается новым. Баланс на момент события — из Transaction.balance\_after.
-- Вмешательство — решение CHALLENGE и выше; долю WARN показываем отдельно.
-- Защищённым считаем платёж с решением COOLING\_OFF и выше. CHALLENGE показываем, но не засчитываем: ответы жертве подсказывает мошенник.
-- Уязвимый клиент — vulnerability\_score не ниже 0,4; долю вмешательств у уязвимых показываем рядом с общей.
-- Recall считаем по сумме и по кейсам: кейс пойман, если остановлен его первый платёж. Рецалл по сумме скрывает пропущенные ранние маленькие платежи.
-- Seed фиксирован отдельно для истории и для полей запроса (VoP, сессия).
-- Аналитик в бэктесте симулируется по разметке: через 4 ч после алерта подтверждает счёт, если он настоящий дроп, иначе отклоняет. По платежам в HOLD он отменяет мошеннические и отпускает честные. Жалоба по пропущенному мошенничеству приходит через 3 дня после последнего платежа кейса, а не после каждого: жертва идущей инвестиционной или романтической схемы ещё верит мошеннику и не жалуется. Только тогда получатель получает REPORTED\_FRAUD. На четвёртом прогоне жалоба после каждого платежа сделала 92% суммы по ROMANCE при 0 из 4 пойманных первых платежей.
-- Задержка на ноутбуке — порядок величины, не замер системы. Деньги в бэктесте: мошеннический платёж с COOLING\_OFF и выше не проведён, кейс подтверждён; честный с COOLING\_OFF проводится после паузы, с HOLD — через 4 ч решением аналитика; исходящий платёж дропа на паузе проводится после неё, если счёт ещё не заморожен, а после подтверждённого RESTRICT\_OUTBOUND или FREEZE\_AND\_REPORT отменяется. В транзит дропа поручение входит сразу, каким бы ни было решение. Исходящие платежи счёта-дропа после его вербовки размечаются FRAUD\_OTHER, идут отдельной категорией «вывод дропов» и не входят ни в FPR, ни в recall по жертвам.
+- History of 180 days, followed by a 45-day evaluation window ending on 27.11.2026 00:00; metrics are computed only over decisions in the window. Features are point-in-time. CustomerProfile is a daily snapshot at 00:00. Payee, PayeeStats and account features are computed as a stream on every booking (delay under 5 s), so a second transfer to the same payee is no longer counted as new. The balance at the time of an event comes from Transaction.balance\_after.
+- An intervention is a CHALLENGE decision or higher; the WARN share is shown separately.
+- A payment counts as protected with COOLING\_OFF or higher. CHALLENGE is shown but not counted: the fraudster prompts the victim's answers.
+- A vulnerable customer has vulnerability\_score of at least 0.4; the intervention rate for vulnerable customers is shown next to the overall one.
+- Recall is computed by amount and by case: a case is caught if its first payment is stopped. Recall by amount hides missed early small payments.
+- The seed is fixed separately for the history and for the request fields (VoP, session).
+- In a backtest the analyst is simulated from the ground truth: 4 h after an alert they confirm the account if it is a real mule and dismiss it otherwise. For payments in HOLD they cancel fraud payments and release honest ones. A complaint about missed fraud arrives 3 days after the last payment of the case, not after each one: the victim of an ongoing investment or romance scheme still trusts the fraudster and does not complain. Only then does the payee get REPORTED\_FRAUD. In the fourth trial run, a complaint after every payment produced 92% of the amount for ROMANCE with 0 of 4 first payments caught.
+- Latency on a laptop is an order of magnitude, not a system measurement. Money in a backtest: a fraud payment with COOLING\_OFF or higher is not executed and the case is confirmed; an honest one with COOLING\_OFF is executed after the pause, with HOLD after 4 h by the analyst's decision; a mule's outgoing payment on pause is executed after it if the account is not yet frozen, and cancelled after a confirmed RESTRICT\_OUTBOUND or FREEZE\_AND\_REPORT. A payment order counts towards the mule's pass-through immediately, whatever the decision. Outgoing payments of a mule account after its recruitment are labelled FRAUD\_OTHER, form a separate category "mule outflows" and are counted neither in FPR nor in victim recall.
 
-**Оговорки к числам на питче.** Третий и четвёртый пробные прогоны показали, что часть чисел получается по построению синтетики:
+**Caveats on the numbers.** The third and fourth trial runs showed that some numbers come from how the synthetic data is built:
 
-- SAFE\_ACCOUNT ловится на 100% при любых ослабленных признаках: новый получатель и сумма в 70–95% сбережений уже дают base 0,65. Так же ведут себя честные покупки машины или задаток: 7 из 8 получили вмешательство.
-- INVOICE ловится на 100%, потому что генератор всегда даёт несовпадение VoP. Долю ложных пауз у SME (2,8%) целиком задаёт допущение о честных несовпадениях.
-- Recall по сумме почти целиком делает SAFE\_ACCOUNT (61% евро). На питче показываем recall по кейсам и по схемам, а не одно число.
-- У уязвимых вмешательств меньше, чем в среднем, но это 2 случая из 274. Ориентир «не больше чем вдвое» на такой выборке ничего не проверяет; сравниваем только в теневом режиме на данных банка.
-- Задержка измерена в памяти процесса, без Redis и сети.
+- SAFE\_ACCOUNT is caught 100% with any weakened indicators: a new payee and an amount of 70–95% of savings already give a base of 0.65. Honest car purchases and deposits behave the same way: 7 of 8 got an intervention.
+- INVOICE is caught 100% because the generator always produces a VoP mismatch. The rate of false pauses for SMEs (2.8%) is entirely set by the assumption about honest mismatches.
+- Recall by amount is almost entirely driven by SAFE\_ACCOUNT (61% of euros). Recall by case and by scheme should be shown, not one number.
+- Vulnerable customers get fewer interventions than average, but that is 2 cases out of 274. The "no more than twice" guideline checks nothing on such a sample; the comparison is made only in shadow mode on bank data.
+- Latency was measured in process memory, without Redis or network.
 
-## Откуда берём данные
+Sources:
 
-**Из песочницы BoC стараемся взять счета, транзакции и инициацию платежа; KYC, устройства и мошенничество — синтетические.** Песочница вероятно работает как PSD2 API для стороннего провайдера; это нужно подтвердить на месте.
-
-| Сущность | BoC sandbox | Синтетика | Вычисляем |
-| --- | --- | --- | --- |
-| Customer | Возможно частично (имя, id) | KYC, факторы уязвимости | — |
-| Account | AIS: счета, балансы | Лимиты | — |
-| Transaction | AIS: история | Объём и мошенничество | Категории |
-| Device / Session | — | Всё | — |
-| Payee | Из транзакций | Справочник BIC → тип учреждения | Агрегаты |
-| PaymentRequest | PIS: инициация после `ALLOW` | VoP-результат (если в песочнице нет) | — |
-| CustomerProfile, PayeeStats | — | — | Всё |
-| Decision, AuditLog | — | — | Всё |
-| SME-инвойсы | Jinius API (если дадут доступ) | Иначе синтетика | — |
-
-Открытые вопросы к менторам BoC в первые часы:
-
-- [ ] Какие эндпоинты есть в песочнице (AIS, PIS, другие) и сколько истории в тестовых счетах?
-- [ ] Можно ли создавать свои тестовые счета и транзакции или данные фиксированы?
-- [ ] Есть ли в песочнице Verification of Payee?
-- [ ] Что именно даёт Jinius API (инвойсы, поставщики, платежи?) и как получить доступ?
-- [ ] Какие критерии оценки и формат питча (время, живое демо)?
-- [ ] Как у BoC сейчас устроена проверка платежей на мошенничество — чтобы позиционироваться «поверх», а не «вместо»?
-
-Источники:
-
-- [BoC Fintech Hackathon 7.0 — официальный сайт](https://bochackathon.net)
-- [Cyprus Mail: анонс хакатона и призы](https://cyprus-mail.com/2026/09/11/bank-of-cyprus-opens-applications-for-7th-annual-fintech-hackathon)
-- [EBA/ECB: совместный отчёт о платёжном мошенничестве, декабрь 2025](https://www.eba.europa.eu/publications-and-media/press-releases/joint-eba-ecb-report-payment-fraud-strong-authentication-remains-effective-fraudsters-are-adapting)
-- [Европарламент: соглашение по PSR, ноябрь 2025](https://www.europarl.europa.eu/news/en/press-room/20251121IPR31540/payment-services-deal-more-protection-from-online-fraud-and-hidden-fees)
-- [Sigmalive: предупреждение BoC о телефонном мошенничестве](https://en.sigmalive.com/bank-of-cyprus-scam-how-fraudsters-trap-victims/)
-- [Cyprus Mail: BoC о последствиях киберпреступлений, сентябрь 2026](https://cyprus-mail.com/2026/09/07/bank-of-cyprus-highlights-the-lasting-emotional-toll-of-cybercrime)
-- [Cyprus Mail: банки Кипра о мошенничестве, октябрь 2026](https://cyprus-mail.com/2026/10/22/cyprus-banks-warn-public-about-online-scams)
+- [EBA/ECB: joint report on payment fraud, December 2025](https://www.eba.europa.eu/publications-and-media/press-releases/joint-eba-ecb-report-payment-fraud-strong-authentication-remains-effective-fraudsters-are-adapting)
+- [European Parliament: PSR agreement, November 2025](https://www.europarl.europa.eu/news/en/press-room/20251121IPR31540/payment-services-deal-more-protection-from-online-fraud-and-hidden-fees)

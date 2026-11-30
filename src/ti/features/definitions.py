@@ -23,6 +23,12 @@ MONEY_MOVEMENT_DAYS = 7
 MULE_SCORE_WINDOW_HOURS = 24
 # payee_amount_growth есть, только если прошлых платежей этому получателю за HISTORY_DAYS не меньше.
 PAYEE_GROWTH_MIN_PAYMENTS = 3
+# Запись получателя (payees.created_at) старше этого срока — «устоявшаяся»: получатель не новый, даже
+# если клиент ему ещё не платил. Запись, добавленная за минуты–дни до платежа (так добавляют
+# получателя по указке мошенника), новизну не снимает.
+PAYEE_RECORD_ESTABLISHED_DAYS = 7
+# Устройство моложе этого срока — «новое» (причина NEW_DEVICE_24H).
+NEW_DEVICE_HOURS = 24
 
 # Исходы поручения, при которых деньги не ушли: в историю клиента и получателя не входят.
 EXCLUDED_OUTCOMES: tuple[str, ...] = ("CANCELLED_BY_CUSTOMER", "REJECTED")

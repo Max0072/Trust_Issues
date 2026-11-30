@@ -1,5 +1,5 @@
 {
-  "feature_set_version": "fs-1.2",
+  "feature_set_version": "fs-1.3",
   "payment": [
     {
       "name": "amount_eur_log",
@@ -126,7 +126,7 @@
       "kind": "bool",
       "group": "payee",
       "reason_code": "NEW_PAYEE",
-      "description": "Клиент раньше не платил этому IBAN",
+      "description": "Нет ни прошлого принятого платежа клиента этому IBAN, ни записи получателя старше 7 дней",
       "categorical": false
     },
     {
@@ -134,7 +134,7 @@
       "kind": "number",
       "group": "payee",
       "reason_code": "NEW_PAYEE",
-      "description": "Минут с Payee.created_at",
+      "description": "Минут с Payee.created_at; NaN — записи нет",
       "categorical": false
     },
     {
@@ -143,6 +143,22 @@
       "group": "payee",
       "reason_code": "REPEAT_GROWING_PAYEE",
       "description": "Платежей клиента этому IBAN за 60 дней",
+      "categorical": false
+    },
+    {
+      "name": "payee_prior_payments_180d",
+      "kind": "number",
+      "group": "payee",
+      "reason_code": "NEW_PAYEE",
+      "description": "Принятых платежей клиента этому IBAN за 180 дней до момента (без отменённых и отклонённых)",
+      "categorical": false
+    },
+    {
+      "name": "days_since_first_payment_to_payee",
+      "kind": "number",
+      "group": "payee",
+      "reason_code": "NEW_PAYEE",
+      "description": "Дней с первого принятого платежа клиента этому IBAN; NaN, если не платил",
       "categorical": false
     },
     {
@@ -494,7 +510,7 @@
       "kind": "number",
       "group": "session",
       "reason_code": "NEW_DEVICE_24H",
-      "description": "Часов с Device.first_seen_at",
+      "description": "Часов с первого появления устройства у клиента: Device.first_seen_at или прошлая операция с него",
       "categorical": false
     },
     {

@@ -353,3 +353,25 @@ def test_own_accounts_are_payees(t: dict[str, pd.DataFrame]) -> None:
     assert len(own) and pye.is_own_account.any()
     keys = set(zip(pye[pye.is_own_account].customer_id, pye[pye.is_own_account].iban))
     assert all((c, i) in keys for c, i in zip(own.customer_id, own.creditor_iban))
+
+
+def test_payments_without_payee_record(t: dict[str, pd.DataFrame]) -> None:
+    """Часть пар клиент–IBAN платят без записи payees (IBAN набран в разовом переводе): и первые, и
+    повторные платежи. У честных и у мошеннических — в сопоставимой доле, иначе модель выучит
+    пропуск записи как метку (раньше записи были у всех пар: пропуск значил «только что добавлен»)."""
+    pay, acc, pye, lab = t["payments"], t["accounts"], t["payees"], t["labels"]
+    own = set(zip(acc.customer_id, acc.iban))
+    p = pay[[(c, i) not in own for c, i in zip(pay.customer_id, pay.creditor_iban)]].sort_values("requested_at")
+    keys = set(zip(pye.customer_id, pye.iban))
+    p = p.assign(has_record=[(c, i) in keys for c, i in zip(p.customer_id, p.creditor_iban)],
+                 nth=p.groupby(["customer_id", "creditor_iban"]).cumcount())
+    fraud_ids = set(lab[(lab.subject_type == "PAYMENT") & (lab.label == "FRAUD")].subject_id)
+    p = p.assign(fraud=p.payment_id.isin(fraud_ids))
+    honest, fraud = p[~p.fraud], p[p.fraud]
+    assert ((honest.nth == 0) & ~honest.has_record).sum() > 0  # первый платёж на набранный IBAN
+    assert ((honest.nth >= 1) & ~honest.has_record).sum() > 0  # повторный платёж без записи
+    assert (~fraud.has_record).sum() > 0
+    h_pairs = honest[honest.nth == 0]
+    f_pairs = fraud[fraud.nth == 0]
+    assert 0.1 < (~h_pairs.has_record).mean() < 0.5
+    assert 0.1 < (~f_pairs.has_record).mean() < 0.6

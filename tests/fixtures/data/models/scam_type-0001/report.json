@@ -1,5 +1,5 @@
 {
-  "schema_version": "2.0",
+  "schema_version": "2.1",
   "model_version": "scam_type-0001",
   "name": "scam_type",
   "dataset_id": "ds_0001",
@@ -26,44 +26,44 @@
   "reliability_error": null,
   "feature_importance": [
     {
-      "feature": "amount_eur_log",
-      "importance": 6.7283225108339035
+      "feature": "n_payments_180d",
+      "importance": 11.421337025611694
     },
     {
-      "feature": "remote_access_active",
-      "importance": 6.001779574600193
-    },
-    {
-      "feature": "savings_moved_7d",
-      "importance": 5.4673266143203785
-    },
-    {
-      "feature": "password_reset_7d",
-      "importance": 5.267375027998894
-    },
-    {
-      "feature": "minutes_since_login",
-      "importance": 5.191063799311389
-    },
-    {
-      "feature": "amount_share_of_balance",
-      "importance": 4.574893438934995
-    },
-    {
-      "feature": "screen_sharing_active",
-      "importance": 3.7896594710249705
-    },
-    {
-      "feature": "minutes_since_payee_added",
-      "importance": 3.598686473491957
-    },
-    {
-      "feature": "payee_new_senders_48h",
-      "importance": 3.303209929443476
+      "feature": "supplier_iban_changed_days_ago",
+      "importance": 8.31164306922167
     },
     {
       "feature": "remittance_name_mismatch",
-      "importance": 3.1945995049306037
+      "importance": 6.446931738873672
+    },
+    {
+      "feature": "amount_to_new_payees_24h",
+      "importance": 6.181442972843226
+    },
+    {
+      "feature": "channel_unusual",
+      "importance": 5.763542352003299
+    },
+    {
+      "feature": "screen_sharing_active",
+      "importance": 5.709523063206386
+    },
+    {
+      "feature": "amount_vs_max",
+      "importance": 4.570586903981856
+    },
+    {
+      "feature": "payee_boc_senders_30d",
+      "importance": 4.344246191743092
+    },
+    {
+      "feature": "max_balance_share_hist",
+      "importance": 3.9355441770077197
+    },
+    {
+      "feature": "account_age_days",
+      "importance": 3.801200431756111
     }
   ],
   "comparison": null,
@@ -80,7 +80,7 @@
       "check_id": "dominant_feature",
       "passed": true,
       "blocking": false,
-      "value": 0.06728322510833903,
+      "value": 0.11421337025611694,
       "threshold": 0.5,
       "detail": ""
     }
@@ -97,6 +97,7 @@
       "override": null,
       "segment": "retail_payment",
       "threshold": null,
+      "decision_config_version": null,
       "detail": ""
     },
     {
@@ -110,6 +111,7 @@
       "override": null,
       "segment": "retail_payment",
       "threshold": null,
+      "decision_config_version": null,
       "detail": ""
     },
     {
@@ -123,6 +125,7 @@
       "override": null,
       "segment": "retail_payment",
       "threshold": null,
+      "decision_config_version": null,
       "detail": ""
     }
   ],

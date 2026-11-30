@@ -1,209 +1,305 @@
-# Модули первой версии: контракты и зоны ответственности
+# Modules and contracts of the core
 
-Документ для исполнителей фазы 2 (обновлён в фазе 3: сборка, HTTP API, изменения контрактов — раздел «Решения фазы 3» в конце). Каждый исполнитель пишет один модуль, в своём пакете, и не может договориться с соседями. Всё общее зафиксировано в `ti.contracts`; здесь — что делает каждый модуль, какие функции он обязан реализовать и какие файлы ему принадлежат.
+This document describes how the core `ti` (`src/ti`) is split into modules: what each module owns,
+what it may import, its public interface, and how the assembly layer connects them. It is written for
+a reader of the code. Specifications are in [`docs/spec/`](spec/); running the service, the CLI and
+the API are in [`docs/REFERENCE.md`](REFERENCE.md). If this document and the code of `ti.contracts`
+disagree, the contracts code is authoritative.
 
-Задание — `docs/BUILD.md`, спецификации — `docs/spec/`. Если документ и код `ti.contracts` расходятся, прав код контрактов.
+Docstrings and service messages in the code are currently in Russian.
 
-> Примечание: `docs/BUILD.md` и `docs/BUILD-2.md` (задания сборки), демо-банк `apps/demo-bank`, адаптеры
-> `ti.sources.boc` и `ti.sources.jinius` и демо-сброс удалены из репозитория; они сохранены в теге git
-> `hackathon-final`. Ссылки на них ниже — история решений.
+## General rules
 
-## Общие правила
+1. **Imports.** A module imports only `ti.contracts` and its own package (plus third-party libraries
+   from `pyproject.toml`). `tests/test_isolation.py` checks this; it discovers the packages under
+   `src/ti/*` by itself. The assembly layer (`ti.cli`, `ti.api`, including `ti/api/pipeline.py`) is
+   the only place where modules meet.
+2. **Contracts.** Everything shared between modules is defined in `ti.contracts`
+   (`src/ti/contracts/**`) and exported as JSON Schema to `contracts/schemas/**`. The tests
+   `tests/test_contracts.py` and `tests/test_isolation.py` and the samples in `tests/fixtures/**`
+   pin them down. A module may define its own classes and files inside its package.
+3. **Public interface.** The signatures exported from `src/ti/<module>/__init__.py` are the contract
+   with the assembly layer: names, parameters, types and return values. The implementation may be
+   spread over the package's files; `__init__.py` re-exports the names. The docstring of each public
+   function is its specification.
+4. **Tests.** `tests/<module>/test_*.py`, on the samples in `tests/fixtures/` (or on data created in
+   `tmp_path`), without running neighbouring modules. `uv run pytest` runs the whole suite.
+5. **Storage.** A module writes only to its own folders (table below) and only to paths passed to it
+   as arguments. Modules do not read `TI_DATA_DIR` or other environment variables: the assembly layer
+   reads them (`ti.api.pipeline.Settings.from_env`).
+6. **Compatibility.** Artifacts are read only through the `ti.contracts` functions (`read_*`), which
+   check `schema_version`. A model package and a feature table are matched by
+   `feature_set_version`; a decision config is matched to model versions by `check_config_models`.
+   On a mismatch the result is `ContractMismatch`, never a silent computation.
 
-1. **Импорты.** Модуль импортирует только `ti.contracts` и свой пакет (плюс сторонние библиотеки из `pyproject.toml`). Проверяет `tests/test_isolation.py`. Слой сборки (`ti.cli`, `ti.api`, в том числе `ti/api/pipeline.py`) — единственное место, где модули встречаются.
-2. **Контракты не меняются в фазе 2.** Файлы `src/ti/contracts/**`, `contracts/schemas/**`, `tests/fixtures/**`, `tests/test_contracts.py`, `tests/test_isolation.py` принадлежат фазе 1. Если контракта не хватает — не обходите его, а опишите проблему в отчёте. Новые поля внутри своего пакета (свои классы, свои файлы) — можно.
-3. **Публичные функции.** Сигнатуры в `src/ti/<модуль>/__init__.py` — контракт со слоем сборки: имена, параметры, типы и возвращаемые значения не менять. Реализацию можно разнести по файлам пакета; `__init__.py` должен продолжать экспортировать эти имена. Докстринг каждой функции — её спецификация.
-4. **Тесты.** `tests/<модуль>/test_*.py`, только на образцах из `tests/fixtures/` (или на данных, созданных в `tmp_path`). Соседние модули не запускать. `uv run pytest` должен проходить целиком.
-5. **Хранилища.** Модуль пишет только в свои папки (таблица ниже) и только в те пути, которые ему передали аргументом. `TI_DATA_DIR` и другие переменные окружения модули не читают: их читает слой сборки (`ti.api.pipeline.Settings.from_env`).
-6. **Совместимость.** Читать артефакты только функциями `ti.contracts` (`read_*`): они проверяют `schema_version`. Пакет модели и таблица признаков сверяются по `feature_set_version`, конфигурация решений — по версиям моделей (`check_config_models`). При несовпадении — `ContractMismatch`, не тихий расчёт.
+### Shared conventions
 
-### Соглашения, общие для всех
-
-| Тема | Правило | Где в коде |
+| Topic | Rule | Where in the code |
 | --- | --- | --- |
-| Время | UTC, aware `datetime`; в Parquet `timestamp[us, tz=UTC]` | `ti.contracts.entities` |
-| Пропуск | number/bool — `NaN`, category — `None`; «неизвестно» ≠ «нет» | `ti.contracts.features` |
-| bool-признаки | float64 `0.0 / 1.0 / NaN` | `FeatureKind.BOOL` |
-| Категории для CatBoost | `None` → `CAT_MISSING` (`"__NA__"`), строки | training, models |
-| IBAN | в датасете только `hash_iban(iban, key)` (`ih_` + 32 hex) и производные `*_country`, `*_bank_code` (`iban_bank_code` → `CY:002`). Ключ — аргумент `iban_hash_key: bytes`, отпечаток в `DatasetManifest.iban_key_fingerprint` | `ti.contracts.entities` |
-| Идентификаторы | `ds_NNNN`, `up_NNNN`, `ft_NNNN`, `dc-NNNN`, `tr_NNNN`, модели `<name>-NNNN` (`fraud-0003`); `paths.next_id(parent, prefix, suffix)` | `ti.contracts.paths` |
-| Версия в ответе | `Decision.model_version = format_model_version(models, config_version)` → `fraud-0003+scam_type-0003+mule-0003@dc-0007` | `ti.contracts.decision_api` |
-| Порядок действий | `PaymentAction.rank`, `.at_least()`, `PaymentAction.max(...)`; так же `AccountAction` | `ti.contracts.enums` |
-| Демо-персонажи | `DEMO_PERSONAS` (`cust_maria`, `cust_andreas`, `cust_student_mule` и их счета), `MARIA_SAVINGS_ACCOUNT_ID` | `ti.contracts.service` |
-| Метка на момент | `effective_labels(rows, cutoff)` — строка с самым поздним `known_at` | `ti.contracts.artifacts` |
-| Текст причины | `render_reason_text(code, features)` | `ti.contracts.reasons` |
+| Time | UTC, aware `datetime`; in Parquet `timestamp[us, tz=UTC]` | `ti.contracts.entities` |
+| Missing value | number/bool: `NaN`, category: `None`; "unknown" ≠ "no" | `ti.contracts.features` |
+| Boolean features | float64 `0.0 / 1.0 / NaN` | `FeatureKind.BOOL` |
+| Categories for CatBoost | `None` → `CAT_MISSING` (`"__NA__"`), strings | training, models |
+| IBAN | a dataset holds only `hash_iban(iban, key)` (`ih_` + 32 hex) and the derived `*_country`, `*_bank_code` (`iban_bank_code` → `CY:002`). The key is the argument `iban_hash_key: bytes`; its fingerprint is in `DatasetManifest.iban_key_fingerprint` | `ti.contracts.entities` |
+| Identifiers | `ds_NNNN`, `up_NNNN`, `ft_NNNN`, `dc-NNNN`, `tr_NNNN`, models `<name>-NNNN` (`fraud-0003`); `paths.next_id(parent, prefix, suffix)` | `ti.contracts.paths` |
+| Version in the response | `Decision.model_version = format_model_version(models, config_version)` → `fraud-0003+scam_type-0003+mule-0003@dc-0007` | `ti.contracts.decision_api` |
+| Order of actions | `PaymentAction.rank`, `.at_least()`, `PaymentAction.max(...)`; the same for `AccountAction` | `ti.contracts.enums` |
+| Personas | `DEMO_PERSONAS` (`cust_maria`, `cust_andreas`, `cust_student_mule` and their accounts), `MARIA_SAVINGS_ACCOUNT_ID`; the control cases refer to them | `ti.contracts.service` |
+| Label at a moment | `effective_labels(rows, cutoff)`: the row with the latest `known_at` | `ti.contracts.artifacts` |
+| Reason text | `render_reason_text(code, features)` | `ti.contracts.reasons` |
 
-## Шесть артефактов
+## Six artifacts
 
-| Артефакт | Модель | Файлы | Пишет | Читают |
+| Artifact | Model | Files | Written by | Read by |
 | --- | --- | --- | --- | --- |
-| Версия датасета | `DatasetManifest` (+ `ValidationReport`), сущности по `stored_spec(entity)` | `data/datasets/<ds>/{manifest.json, <entity>.parquet, labels.parquet, control_cases.json}` | datasets | features, слой сборки |
-| Таблица признаков | `FeatureTableManifest` | `data/features/<ft>/{manifest.json, data.parquet}` | features, training (`mule_oof_scores`), mule (`score_accounts`) | training, models, decision, mule |
-| Пакет модели | `ModelPackageManifest`, `TrainingReport` | `data/models/<name>-NNNN/{model.cbm, manifest.json, report.json}` | training (слой сборки дописывает в `report.json` только `control_cases` и `decision_config_version`) | models, registry (report), слой сборки |
-| Конфигурация решений | `DecisionConfig` | `data/config/decision/<dc>.json` | слой сборки (результат `decision.fit_thresholds` / `default_config`) | decision, mule (`account_policy`), monitoring |
-| Журнал решений | `DecisionRecord` | `data/decisions/<YYYY-MM-DD>.jsonl` | слой сборки (результат `decision.decide`) | monitoring |
-| Метки | `LabelRow` | сущность `labels` в датасете; хранилище `data/labels/labels_NNNN.parquet` | generator (в загрузке), datasets | features, monitoring, mule |
+| Dataset version | `DatasetManifest` (+ `ValidationReport`), entities by `stored_spec(entity)` | `data/datasets/<ds>/{manifest.json, <entity>.parquet, labels.parquet, control_cases.json}` | datasets | features, assembly layer |
+| Feature table | `FeatureTableManifest` | `data/features/<ft>/{manifest.json, data.parquet}` | features, training (`mule_oof_scores`), mule (`score_accounts`) | training, models, decision, mule |
+| Model package | `ModelPackageManifest`, `TrainingReport` | `data/models/<name>-NNNN/{model.cbm, manifest.json, report.json}` | training (the assembly layer adds only `control_cases` and `decision_config_version` to `report.json`) | models, registry (report), assembly layer |
+| Decision config | `DecisionConfig` | `data/config/decision/<dc>.json` | assembly layer (result of `decision.fit_thresholds` / `default_config`) | decision, mule (`account_policy`), monitoring |
+| Decision log | `DecisionRecord` | `data/decisions/<YYYY-MM-DD>.jsonl` | assembly layer (result of `decision.decide`) | monitoring |
+| Labels | `LabelRow` | the `labels` entity in a dataset; store `data/labels/labels_NNNN.parquet` | the upload source, datasets | features, monitoring, mule |
 
-Сущности загрузки — `ENTITY_SPECS` (upload-форма, IBAN открытым текстом) и `stored_spec(entity)` (форма в датасете). Отличия от таблиц `data-spec.md`, принятые в фазе 1, перечислены в конце документа.
+Upload entities are defined by `ENTITY_SPECS` (upload form, IBAN in clear text) and
+`stored_spec(entity)` (the form inside a dataset). The differences from the tables in
+[`data-spec.md`](spec/data-spec.md) are listed in "Upload contract compared with data-spec.md" below.
 
-## Цепочка сборки
+With `TI_DATABASE_URL` set, the registry, decision configs, decision log and training runs live in
+Postgres instead of these files (see `ti.storage`).
 
-Код — `src/ti/api/pipeline.py`. Модули видят только свои аргументы.
+## Assembly chain
+
+The code is in `src/ti/api/pipeline.py`. Modules see only their arguments.
 
 ```
-ti bootstrap <каталог загрузки> [--force]             # = run_bootstrap; генератора нет (отложен)
-datasets.commit_directory(src_dir, …, TRAINING)       → ValidationReport (ds_NNNN, обучение)
-datasets.commit_directory(src_dir, …, SERVING)        → ValidationReport (ds_NNNN, история движка решений)
-features.build_feature_table(ds, ACCOUNT, …)          → ft счетов
-features.build_feature_table(ds, PAYMENT, …)          → ft платежей (payee/sender_mule_score = NaN)
+ti bootstrap <upload directory> [--force]             # = run_bootstrap
+datasets.commit_directory(src_dir, …, TRAINING)       → ValidationReport (ds_NNNN, training)
+datasets.commit_directory(src_dir, …, SERVING)        → ValidationReport (ds_NNNN, decision engine history)
+features.build_feature_table(ds, ACCOUNT, …)          → account ft
+features.build_feature_table(ds, PAYMENT, …)          → payment ft (payee/sender_mule_score = NaN)
 registry.next_model_version(…, MULE)
-training.train_mule(ft счетов, models/mule-N, …)      → пакет модели 3;  registry.register
-training.mule_oof_scores(ft счетов, …)                → ft счетов + mule_score (out-of-fold по времени)
-features.attach_mule_scores(ft платежей, ft oof, …)   → ft платежей с mule
-training.train_fraud(ft с mule, models/fraud-N, …)    → пакет модели 1;  registry.register
-training.train_scam_type(ft с mule, …)                → пакет модели 2;  registry.register
-models.load_model(fraud) + models.score_feature_table(ft с mule)  → payment_id, probability
-decision.fit_thresholds(ft с mule, scores, base_config, models=…, version=dc-N) → DecisionConfig (DRAFT)
-  # base_config = действующая конфигурация (всё, что задаёт человек, наследуется; подбираются только пороги);
-  # действующей нет (первое обучение) — decision.default_config
-registry.attach_decision_config(каждая версия, dc-N)
+training.train_mule(account ft, models/mule-N, …)     → model 3 package;  registry.register
+training.mule_oof_scores(account ft, …)               → account ft + mule_score (out-of-fold by time)
+features.attach_mule_scores(payment ft, oof ft, …)    → payment ft with mule
+training.train_fraud(ft with mule, models/fraud-N, …) → model 1 package;  registry.register
+training.train_scam_type(ft with mule, …)             → model 2 package;  registry.register
+models.load_model(fraud) + models.score_feature_table(ft with mule)  → payment_id, probability
+decision.fit_thresholds(ft with mule, scores, base_config, models=…, version=dc-N) → DecisionConfig (DRAFT)
+  # base_config = the active config (everything a person sets is inherited; only thresholds are fitted);
+  # if there is no active config (first training): decision.default_config
+registry.attach_decision_config(each version, dc-N)
 run_control_cases: DecisionEngine.build(as_of = ControlCaseSet.as_of) → decision.check_control_case(case, record, cfg)
-  → результаты (решение, оценка, порог, сегмент, decision_config_version — схема пакета 2.1) в report.json
-  всех трёх пакетов; TrainingRun.warnings, timings_s
-pipeline.refresh_release_draft (в run_approve): действующая конфигурация сменилась после обучения →
-  новый черновик от неё (run_fit_thresholds) и пересчёт контрольных случаев в отчётах трёх моделей
+  → results (decision, score, threshold, segment, decision_config_version; package schema 2.1) in report.json
+  of all three packages; TrainingRun.warnings, timings_s
+pipeline.refresh_release_draft (in run_approve): if the active config changed after training →
+  a new draft from it (run_fit_thresholds) and the control cases recomputed in the three model reports
 registry.approve(version, report[, force]) → registry.promote(version, check=…)
-  # promote/rollback — выпуск целиком: три модели одного запуска + их dc-N, одной транзакцией реестра;
-  # check собирает DecisionEngine выпуска до записи: не собрался → ReleaseNotLoadable (HTTP 409, CLI код 1)
-  # блокирующие провалы (проверки, контрольные случаи) → отказ; force → ModelEntry.forced_approval + history FORCED
+  # promote/rollback act on the whole release: three models of one run + their dc-N, in one registry transaction;
+  # check builds the release's DecisionEngine before writing: if it fails → ReleaseNotLoadable (HTTP 409, CLI exit code 1)
+  # blocking failures (checks, control cases) → refused; force → ModelEntry.forced_approval + history FORCED
 
-DecisionEngine.load (старт сервиса, после promote/rollback/PUT конфигурации):
-  есть выпуск → from_registry: история = pipeline.serving_dataset_id = datasets.current_dataset(
-    purposes=(SERVING,)) (только SERVING-версии + метки + data/events); SERVING-версий нет (или другой ключ
-    IBAN) → пустая история (features.empty_online_store: решения как для клиентов без истории);
-    обучение/пороги/мониторинг — pipeline.current_dataset_id (только TRAINING). Контуры независимы. Новая SERVING-версия
-    (commit через API → Service.after_commit сразу; CLI → сверка раз в 15 с) пересобирает движок без переобучения
-  нет выпуска или он не грузится → NotReady (NO_RELEASE / LOAD_FAILED): движка нет, решения и /answers —
-    HTTP 503 not_ready, ничего в журнал; остальной сервис работает. Режима «только правила» нет.
-    Service сверяет выпуск в реестре раз в 15 с (сменил другой экземпляр → пересборка в фоне);
-    не загрузился — повтор не чаще раза в 5 мин; готовность — state service.readiness + аудит readiness
+DecisionEngine.load (service start, after promote/rollback/PUT config):
+  release exists → from_registry: history = pipeline.serving_dataset_id = datasets.current_dataset(
+    purposes=(SERVING,)) (SERVING versions only + labels + data/events); no SERVING versions (or another
+    IBAN key) → empty history (features.empty_online_store: decisions as for customers without history);
+    training/thresholds/monitoring use pipeline.current_dataset_id (TRAINING only). The contours are independent.
+    A new SERVING version (commit through the API → Service.after_commit at once; CLI → reconciliation every 15 s)
+    rebuilds the engine without retraining
+  no release, or it does not load → NotReady (NO_RELEASE / LOAD_FAILED): no engine, decisions and /answers →
+    HTTP 503 not_ready, nothing in the log; the rest of the service works. There is no "rules only" mode.
+    Service reconciles the release with the registry every 15 s (changed by another instance → rebuild in the background);
+    if loading failed, it retries at most once every 5 min; readiness → state service.readiness + audit event readiness
 DecisionEngine.build / from_registry:
   features.build_online_store(ds, iban_hash_key, as_of)
-  grid = features.mule_grid_moment(as_of or сейчас)                     # полночь UTC
+  grid = features.mule_grid_moment(as_of or now)                       # midnight UTC
   features.build_feature_table(ds, ACCOUNT, tmp, as_of=grid) → mule.score_accounts(…, mule_runner) → mule.latest_scores
-  store.load_mule_scores(scores, as_of=grid)        # оценка действует для t в [grid, grid + 24 ч)
+  store.load_mule_scores(scores, as_of=grid)        # a score is valid for t in [grid, grid + 24 h)
 DecisionEngine.decide(request):
-  если mule_grid_moment(clock()) новее загруженной сетки → пересчёт оценок модели 3 в фоновом потоке
-    (один одновременно; решения не ждут; до конца пересчёта — прежние оценки, пока в окне, иначе NaN;
-    ошибка → повтор не раньше чем через 10 минут)
-  повтор payment_id → прежняя запись (DecisionMemory), журнал не пишется
+  if mule_grid_moment(clock()) is newer than the loaded grid → recompute model 3 scores in a background thread
+    (one at a time; decisions do not wait; until done, the previous scores while in their window, otherwise NaN;
+    on error, retry no sooner than 10 minutes later)
+  repeated payment_id → the earlier record (DecisionMemory), no log write
   snapshot = store.snapshot(request)
-  fraud, scam = runners[...].predict(snapshot.features)    # не вызываются, если facts.is_own_account
-    # ошибка модели → NotReady(MODEL_FAILED) → 503, журнал не пишется (не тихий ALLOW по правилам)
+  fraud, scam = runners[...].predict(snapshot.features)    # not called if facts.is_own_account
+    # model error → NotReady(MODEL_FAILED) → 503, no log write (never a silent ALLOW by rules)
   record = decision.decide(request, snapshot, fraud, scam, config)
-  record = redact_decision_record(record, key)               # в журнале нет открытого IBAN
+  record = redact_decision_record(record, key)               # no clear IBAN in the log
   append_decision_records(log_dir, [record]); store.record_decision(request, applied_decision(decision))
-    # история следует applied_action: ALLOW / WARN и всё в SHADOW — сразу в истории (как ALLOW);
-    # CHALLENGE / COOLING_OFF / HOLD в LIVE — ждут исхода
+    # the history follows applied_action: ALLOW / WARN and everything in SHADOW enter the history at once (as ALLOW);
+    # CHALLENGE / COOLING_OFF / HOLD in LIVE wait for the outcome
 DecisionEngine.record_outcome(payment_id, EXECUTED | CANCELLED | REJECTED, occurred_at):
-  datasets.append_events(data/events, sessions + payments)  # строка поручения с outcome, stored-форма
-    # known_at по applied_action: ALLOW / WARN и SHADOW — requested_at, остановленные — occurred_at
-    # модели не загружены → исход пишется только в события (онлайн-хранилища нет)
+  datasets.append_events(data/events, sessions + payments)  # payment-order row with outcome, stored form
+    # known_at by applied_action: ALLOW / WARN and SHADOW → requested_at; stopped payments → occurred_at
+    # models not loaded → the outcome is written only to the events (there is no online store)
   EXECUTED → store.confirm_execution(payment_id, executed_at=known_at, request=…)
-  CANCELLED / REJECTED → store.cancel_payment(payment_id)   # офлайн такие исходы исключены (EXCLUDED_OUTCOMES)
-  повтор того же исхода — ничего не пишет; другой исход → OutcomeConflict (409)
+  CANCELLED / REJECTED → store.cancel_payment(payment_id)   # offline these outcomes are excluded (EXCLUDED_OUTCOMES)
+  the same outcome again → writes nothing; a different outcome → OutcomeConflict (409)
 
 run_monitor: read_decision_log + read_labels → monitoring.summarize(records, labels, config)
 ```
 
-## Модули
+## Modules
 
-### sources/generator — синтетика (ОТЛОЖЕНО)
+### sources/generator: placeholder
 
-> Генератор отложен решением владельца: в этой версии `ti.sources.generator.generate` — заглушка
-> (`NotImplementedError`), команд `ti generate` и `ti demo bootstrap` нет. Данные приходят только через
-> загрузку (`ti bootstrap <каталог>`, `POST /v1/training/datasets` и `/v1/serving/datasets`); механика проверяется на образце
-> `tests/fixtures/`. Ниже — задание на будущее.
+`ti.sources.generator.generate` is a stub that raises `NotImplementedError`; there is no
+`ti generate` command. Data enters the core only through uploads (`ti bootstrap <dir>`,
+`POST /v1/training/datasets` and `/v1/serving/datasets`). Synthetic data in the upload format is
+produced by [`datalab/`](../datalab/README.md); the mechanics are tested on the sample in
+`tests/fixtures/`. `paths.generated_root` and `GenerationSummary` remain in the contracts.
 
-- **Отвечает за:** детерминированный датасет в upload-форме по `data-spec.md` («Синтетический датасет»: персоны, сценарии, ложные срабатывания, инварианты), метки, три контрольных случая.
-- **Функции:**
-  - `generate(out_dir: Path, *, customers: int = 2000, seed: int = 42, history_days: int = 180, eval_days: int = 45, eval_end: datetime = EVAL_END_DEFAULT) -> GenerationSummary`
-- **Пишет:** `out_dir/<entity>.parquet` для customers, accounts, devices, sessions, payees, transactions, payments, labels через `write_entity(..., stored=False)`; `out_dir/control_cases.json` через `write_control_cases`. Метки HONEST не пишет (созревание делает datasets).
-- **Читает:** ничего.
-- **Обязательно для демо:** персонажи с id из `DEMO_PERSONAS`; у студента-дропа счёт открыт за 9 дней до платежа Деспины, до него только 2 мелких входящих (≤ €300), нет смены устройства; у Деспины ровно 5 получателей за 180 дней (3 коммунальные + 2 аптеки, ≤ €300), сбережения €50–60 тыс. на `MARIA_SAVINGS_ACCOUNT_ID`; Андреас — `customer_type=RETAIL`, `SELF_EMPLOYED` (как в data-spec.md), постоянные поставщики. Контрольный случай «новый IBAN» — сумма от €1 000 (порог существенности RETAIL; см. «Решения фазы 3»). `PaymentRequest` в случаях должен ссылаться на существующие `customer_id`, `debtor_account_id`, `device_id`.
-- **Файлы:** `src/ti/sources/generator/**`, `tests/generator/**`.
+- **Signature:** `generate(out_dir: Path, *, customers: int = 2000, seed: int = 42, history_days: int = 180, eval_days: int = 45, eval_end: datetime = EVAL_END_DEFAULT) -> GenerationSummary`.
+- **Intended output:** a deterministic dataset in the upload form following `data-spec.md`
+  ("Synthetic dataset": personas, scenarios, false positives, invariants), labels and three control
+  cases; `out_dir/<entity>.parquet` for customers, accounts, devices, sessions, payees, transactions,
+  payments, labels via `write_entity(..., stored=False)`; `out_dir/control_cases.json` via
+  `write_control_cases`. HONEST labels are not written (datasets does the maturation).
+- **Personas the control cases rely on** (any generator, including `datalab`, must provide them):
+  ids from `DEMO_PERSONAS`. The student mule's account is opened 9 days before Despina's payment
+  (`cust_maria`), with only 2 small inbound payments (≤ €300) before it and no device change.
+  Despina has exactly 5 payees in 180 days (3 utilities + 2 pharmacies, ≤ €300) and savings of
+  €50–60k on `MARIA_SAVINGS_ACCOUNT_ID`. Andreas is `customer_type=RETAIL`, `SELF_EMPLOYED` (as in
+  data-spec.md), with regular suppliers. The "new IBAN" control case has an amount of €1,000 or more
+  (the RETAIL materiality threshold). `PaymentRequest` in the cases must refer to existing
+  `customer_id`, `debtor_account_id`, `device_id`.
+- **Files:** `src/ti/sources/generator/**`, `tests/generator/**`.
 
-### datasets — приём, проверки, версии
+### datasets: intake, checks, versions
 
-- **Отвечает за:** загрузки по контурам (`POST /v1/training/datasets` | `/v1/serving/datasets`, `PUT …/files/{entity}`, `POST …/commit`), все проверки из `data-spec.md` («Проверки при commit»), хеширование IBAN, созревание меток, хранилище меток `POST /v1/serving/labels`, неизменяемые версии датасета.
-- **Функции:**
-  - `create_upload(uploads_root: Path) -> str`
+- **Owns:** uploads per contour (`POST /v1/training/datasets` | `/v1/serving/datasets`,
+  `PUT …/files/{entity}`, `POST …/commit`), all checks from `data-spec.md` ("Checks at commit"), IBAN
+  hashing, label maturation, the label store behind `POST /v1/serving/labels`, immutable dataset
+  versions.
+- **Public interface:**
+  - `create_upload(uploads_root: Path, purpose=TRAINING) -> str` (SERVING → `purpose.json` in the upload), `upload_purpose(upload_dir) -> DatasetPurpose`
   - `put_entity_file(upload_dir: Path, entity: str, source: Path | bytes, *, fmt: Literal["parquet", "csv"] | None = None) -> Path`
   - `put_control_cases(upload_dir: Path, source: Path | bytes) -> Path`
-  - `validate_upload(upload_dir: Path, *, iban_hash_key: bytes) -> ValidationReport` — схема датасета 1.4: `transactions.counterparty_iban`/`counterparty_name`/`payment_type`, `accounts.iban` и (с 1.4) `transactions.balance_after` (и их хеши в stored-форме) — колонки обязательны, значения могут быть пустыми в обоих контурах (предупреждение `null_share`); `AccountType.CARD`. Признаки: пустой контрагент ни с чем не соединяется, пустой `payment_type` — не перевод (`features.sql.out_all_sql`)
-  - `create_upload(uploads_root, purpose=TRAINING)` (SERVING → `purpose.json` в загрузке), `upload_purpose(upload_dir) -> DatasetPurpose`
-  - `commit_upload(upload_dir: Path, datasets_root: Path, *, iban_hash_key: bytes, labels_store_dir: Path | None = None, source: str | None = None, maturation_days: int = 30, now: datetime | None = None, progress: CommitProgressCallback | None = None, purpose: DatasetPurpose | None = None) -> ValidationReport` — при error бросает `DatasetRejected(report)`; `progress` получает `CommitProgress` (фаза, сущность, пройдено сущностей и строк); `purpose` (None — из загрузки) → `DatasetManifest.purpose`; контуры независимы: одинаковые `customer_id`/`account_id` в TRAINING и SERVING допустимы, повтор внутри контура — обновление
-  - `upload_files(upload_dir)`, `dataset_files(dataset_dir) -> dict[str, UploadedFile]` (размер, строки), `read_upload_report(upload_dir) -> ValidationReport | None`
+  - `validate_upload(upload_dir: Path, *, iban_hash_key: bytes) -> ValidationReport`. Dataset schema 1.4: `transactions.counterparty_iban`/`counterparty_name`/`payment_type`, `accounts.iban` and (since 1.4) `transactions.balance_after` (and their hashes in the stored form) are required columns whose values may be empty in both contours (warning `null_share`); `AccountType.CARD`. In features, an empty counterparty joins with nothing and an empty `payment_type` is not a transfer (`features.sql.out_all_sql`)
+  - `commit_upload(upload_dir: Path, datasets_root: Path, *, iban_hash_key: bytes, labels_store_dir: Path | None = None, source: str | None = None, maturation_days: int = 30, now: datetime | None = None, progress: CommitProgressCallback | None = None, purpose: DatasetPurpose | None = None) -> ValidationReport`. On error it raises `DatasetRejected(report)`. `progress` receives `CommitProgress` (phase, entity, entities and rows done). `purpose` (None means: from the upload) → `DatasetManifest.purpose`. The contours are independent: the same `customer_id`/`account_id` may be in TRAINING and SERVING; a repeat within one contour is an update
+  - `upload_files(upload_dir)`, `dataset_files(dataset_dir) -> dict[str, UploadedFile]` (size, rows), `read_upload_report(upload_dir) -> ValidationReport | None`
   - `commit_directory(src_dir: Path, uploads_root: Path, datasets_root: Path, *, iban_hash_key: bytes, labels_store_dir: Path | None = None, source: str | None = None, purpose: DatasetPurpose = TRAINING) -> ValidationReport`
   - `append_labels(labels_store_dir: Path, rows: Sequence[LabelRow]) -> Path`
-  - `list_datasets(datasets_root: Path) -> list[DatasetManifest]`, `latest_dataset(datasets_root: Path) -> DatasetManifest | None`, `base_datasets(datasets_root, purposes=None)` — загруженные версии без `merge:`
-  - класс `DatasetRejected(Exception)` с полем `report`
-  - сверх списка (фаза 2): `append_events(...)` — поток событий, `current_dataset(..., purposes=(TRAINING,))` — «актуальный датасет» (версии выбранных назначений [+ метки + события, если переданы] → обычная версия `ds_NNNN` с source `merge:…`; с SERVING-частью — purpose=SERVING, обучаться на ней нельзя). `pipeline.current_dataset_id` (обучение) — только TRAINING-версии, без хранилищ меток и событий; `pipeline.serving_dataset_id` (история движка) — SERVING + оба хранилища; commit через pipeline метки хранилища в версию не подмешивает. Переобучение — решение человека на проверенных данных: из работы в обучение автоматически ничего не идёт. Перенос — `ti datasets export-serving <каталог>` (`ti.api.serving_export`) → проверка → `ti datasets commit <каталог>`. Автозапуск обучения считает «новые метки» только по TRAINING-версиям после обучения выпуска (`routes/monitoring.new_training_labels`)
-- **Читает:** файлы загрузки (upload-форма), `data/labels/*.parquet`.
-- **Пишет:** `data/uploads/<up>/` (после успешного commit — только `report.json`), `data/datasets/<ds>/` (stored-форма, `labels.parquet` через `write_labels`, `control_cases.json` без открытого IBAN — `redact_control_cases` ключом версии, `manifest.json`), `data/labels/labels_NNNN.parquet`, `data/events/<entity>/events_NNNN.parquet` (`append_events`; слой сборки пишет сюда исходы поручений).
-- **Образцы:** `tests/fixtures/upload/` — валидная загрузка; её commit ключом из `fixture_info.json` должен дать данные, эквивалентные `tests/fixtures/data/datasets/ds_0001/` (тот же состав колонок и строк сущностей; метки с созреванием).
-- **Файлы:** `src/ti/datasets/**`, `tests/datasets/**`.
+  - `list_datasets(datasets_root: Path) -> list[DatasetManifest]`, `latest_dataset(datasets_root: Path) -> DatasetManifest | None`, `base_datasets(datasets_root, purposes=None)` (uploaded versions without `merge:`), `latest_per_source`
+  - `append_events(...)`: the event stream
+  - `current_dataset(..., purposes=(TRAINING,))`: the "current dataset". The versions of the selected purposes [+ labels + events, if passed] → an ordinary version `ds_NNNN` with source `merge:…`; with a SERVING part it has purpose=SERVING and cannot be trained on. `pipeline.current_dataset_id` (training) uses only TRAINING versions, without the label and event stores; `pipeline.serving_dataset_id` (engine history) uses SERVING + both stores. A commit through the pipeline does not mix stored labels into the version
+  - class `DatasetRejected(Exception)` with the field `report`
+- **Serving data and training.** Retraining is a human decision on reviewed data: nothing flows
+  from serving to training automatically. The transfer path is `ti datasets export-serving <dir>`
+  (`ti.api.serving_export`) → review → `ti datasets commit <dir>`. Automatic training counts "new
+  labels" only in TRAINING versions committed after the release was trained
+  (`routes/monitoring.new_training_labels`).
+- **Reads:** upload files (upload form), `data/labels/*.parquet`.
+- **Writes:** `data/uploads/<up>/` (after a successful commit only `report.json`), `data/datasets/<ds>/`
+  (stored form, `labels.parquet` via `write_labels`, `control_cases.json` without clear IBAN via
+  `redact_control_cases` with the version's key, `manifest.json`), `data/labels/labels_NNNN.parquet`,
+  `data/events/<entity>/events_NNNN.parquet` (`append_events`; the assembly layer writes payment
+  outcomes here).
+- **Samples:** `tests/fixtures/upload/` is a valid upload; its commit with the key from
+  `fixture_info.json` gives data equivalent to `tests/fixtures/data/datasets/ds_0001/` (same columns
+  and entity rows; labels with maturation).
+- **Files:** `src/ti/datasets/**`, `tests/datasets/**`.
 
-### features — признаки на момент события и онлайн-снимки
+### features: point-in-time features and online snapshots
 
-- **Отвечает за:** расчёт всех признаков реестра (`PAYMENT_FEATURES`, `ACCOUNT_FEATURES`) и фактов `PaymentFacts` строго по `known_at <= as_of` (DuckDB по Parquet); служебных колонок таблицы счетов `ACCOUNT_SIGNAL_COLUMNS` (`reported_fraud_count` в `extra_columns`: не признак модели, с fs-1.2); присоединение меток; подстановку `mule_score`; `OnlineStore` в памяти с тем же расчётом.
-- **Функции:**
+- **Owns:** computing every feature in the registry (`PAYMENT_FEATURES`, `ACCOUNT_FEATURES`, defined
+  in `src/ti/features/definitions.py`) and the facts `PaymentFacts` strictly by `known_at <= as_of`
+  (DuckDB over Parquet); the service columns of the account table `ACCOUNT_SIGNAL_COLUMNS`
+  (`reported_fraud_count` in `extra_columns`: not a model feature, since fs-1.2); joining labels;
+  filling `mule_score`; the in-memory `OnlineStore` with the same computation.
+- **Public interface:**
   - `build_feature_table(dataset_dir: Path, subject: SubjectType, out_root: Path, *, as_of: datetime | None = None, with_labels: bool = True) -> FeatureTableManifest`
   - `attach_mule_scores(payment_table_dir: Path, scored_account_table_dir: Path, out_root: Path) -> FeatureTableManifest`
-  - `build_online_store(dataset_dir: Path, *, iban_hash_key: bytes, as_of: datetime | None = None) -> OnlineStore`
-  - класс `InMemoryOnlineStore` — реализация протокола `ti.contracts.OnlineStore` (`snapshot`, `record_decision`, `confirm_execution`, `cancel_payment`, `load_mule_scores`, `add_labels`, атрибут `feature_set_version`); сверх протокола — `pending_payments`, `mule_score_at`, `drop_mule_scores_before`. Запрос может прийти с открытым `creditor_iban` или с `creditor_iban_hash` и производными (`LoggedPaymentRequest`: журнал, контрольные случаи версии датасета).
-- **Пара «поручение — проводка»** (`payments.transaction_id`) входит в историю одной строкой: той стороной, о которой узнали раньше (при равных `known_at` — поручением). `dormant_then_active` берёт предыдущую проводку счёта только среди видимых на момент снимка.
-- **Читает:** версию датасета; оценённую таблицу счетов (для `attach_mule_scores`).
-- **Пишет:** `<out_root>/<ft_NNNN>/` через `write_feature_table`.
-- **Колонки таблиц:** PAYMENT — `PAYMENT_KEY_COLUMNS` + `fact_columns()` + `feature_names(PAYMENT)` + `PAYMENT_LABEL_COLUMNS`; ACCOUNT — `ACCOUNT_KEY_COLUMNS` + `feature_names(ACCOUNT)` + `ACCOUNT_LABEL_COLUMNS`. Без меток (`with_labels=False`) `label_columns=[]`. Строки факта — `payment_facts_to_row`.
-- **Факты:** `payee_on_watchlist` — у IBAN получателя (счёт BoC) действующая метка MULE на момент платежа; `payee_established` — клиент платил этому IBAN до первой метки MULE/алерта по нему; `is_own_account` — получатель — счёт того же клиента (или `Payee.is_own_account`).
-- **Признаков нет в данных** (`contact_change_days`, `hops_to_known_mule` при отсутствии запроса графа, SDK-поля) — NaN. Payee-агрегаты из файла (`payments_count` и т. п.) — снимок, для признаков на момент события их не использовать: считать из `transactions`/`payments`.
-- **Образцы:** `ds_0001`, таблицы `ft_0001`…`ft_0004` — эталон формы (значения признаков в образцах случайные, по ним проверять только схему).
-- **Файлы:** `src/ti/features/**`, `tests/features/**`.
+  - `build_online_store(dataset_dir: Path, *, iban_hash_key: bytes, as_of: datetime | None = None) -> OnlineStore`, `empty_online_store(...)`
+  - `mule_grid_moment(t)`: the midnight UTC grid for mule scores
+  - class `InMemoryOnlineStore`: implementation of the `ti.contracts.OnlineStore` protocol (`snapshot`, `record_decision`, `confirm_execution`, `cancel_payment`, `load_mule_scores`, `add_labels`, attribute `feature_set_version`); beyond the protocol: `pending_payments`, `mule_score_at`, `drop_mule_scores_before`. A request may come with a clear `creditor_iban` or with `creditor_iban_hash` and derived fields (`LoggedPaymentRequest`: the log, control cases of a dataset version)
+  - `RECORD_IMMEDIATELY`
+- **Payment order and transaction pair** (`payments.transaction_id`) enters the history as one row:
+  the side that became known first (on equal `known_at`, the payment order). `dormant_then_active`
+  takes the account's previous transaction only among those visible at the snapshot moment
+  (`tests/features/test_late_known_leaks.py` covers both points).
+- **Payee and device familiarity (fs-1.3)** come from the payment history, not from the payee or
+  device record: `payee_is_new` = no earlier accepted payment to the IBAN and no payee record older
+  than `PAYEE_RECORD_ESTABLISHED_DAYS` (7); `payee_prior_payments_180d`,
+  `days_since_first_payment_to_payee` count accepted payments only (`EXCLUDED_OUTCOMES`: cancelled
+  and rejected never make a payee familiar). `device_age_hours` is from the earliest of
+  `Device.first_seen_at` and the customer's earlier payments or bookings from the device
+  (`payments.device_id`, `transactions.device_id`). Online, ALLOW / WARN enter the history at once;
+  CHALLENGE or stronger only after `confirm_execution` (`tests/features/test_payee_familiarity.py`,
+  including offline/online parity).
+- **Reads:** a dataset version; the scored account table (for `attach_mule_scores`).
+- **Writes:** `<out_root>/<ft_NNNN>/` via `write_feature_table`.
+- **Table columns:** PAYMENT = `PAYMENT_KEY_COLUMNS` + `fact_columns()` + `feature_names(PAYMENT)` +
+  `PAYMENT_LABEL_COLUMNS`; ACCOUNT = `ACCOUNT_KEY_COLUMNS` + `feature_names(ACCOUNT)` +
+  `ACCOUNT_LABEL_COLUMNS`. Without labels (`with_labels=False`) `label_columns=[]`. Fact rows come from
+  `payment_facts_to_row`.
+- **Facts:** `payee_on_watchlist`: the payee IBAN (an account at the bank) has an active MULE label
+  at the payment time; `payee_established`: the customer paid this IBAN before its first MULE
+  label or alert; `is_own_account`: the payee is an account of the same customer (or
+  `Payee.is_own_account`).
+- **Features absent from the data** (`contact_change_days`, `hops_to_known_mule` when the graph
+  query is absent, SDK fields) are NaN. Payee aggregates from the file (`payments_count` and the like)
+  are a snapshot; point-in-time features do not use them and compute from `transactions`/`payments`.
+- **Samples:** `ds_0001`, tables `ft_0001`…`ft_0004` are the reference shape (feature values in the
+  samples are random; check only the schema against them).
+- **Files:** `src/ti/features/**`, `tests/features/**`.
 
-### training — обучение 3 → 1 → 2
+### training: training 3 → 1 → 2
 
-- **Отвечает за:** разбиение по времени, CatBoost, автопроверки, `report.json`; out-of-fold `mule_score` для модели 1.
-- **Функции:**
+- **Owns:** time-based split, CatBoost, automatic checks, `report.json`; out-of-fold `mule_score`
+  for model 1.
+- **Public interface:**
   - `train_mule(account_table_dir: Path, package_dir: Path, *, version: str, training_run_id: str | None = None, params: TrainingParams | None = None, champion_package_dir: Path | None = None) -> ModelPackageManifest`
   - `mule_oof_scores(account_table_dir: Path, out_root: Path, *, params: TrainingParams | None = None) -> FeatureTableManifest`
   - `train_fraud(payment_table_dir: Path, package_dir: Path, *, version: str, training_run_id: str | None = None, params: TrainingParams | None = None, champion_package_dir: Path | None = None) -> ModelPackageManifest`
-  - `train_scam_type(...)` — та же сигнатура, что `train_fraud`
-  - у всех четырёх — необязательный `progress: FitProgressCallback` (итерации CatBoost «N из M», фазы `fit`, `oof k/n`, `without:<признак>`); модуль сам ход не пишет
-- **Читает:** таблицы признаков; пакет текущего CHAMPION (`champion_package_dir`) для сравнения.
-- **Пишет:** пакет модели целиком (`write_model_manifest`, `write_training_report`, `model.cbm` по `model_file_path`); оценённую таблицу счетов в `<out_root>/<ft_NNNN>/`.
-- **Цели:** модель 3 — `label` MULE=1 / NOT_MULE=0; модель 1 — FRAUD=1, HONEST=0 (PROBABLE_FRAUD — по `params.include_probable_fraud`); модель 2 — FRAUD со `scam_type`, классы — все `ScamType`.
-- **Оценка:** сырая вероятность CatBoost (`predict_proba`: Logloss → P(1), MultiClass → softmax); отдельного шага пост-обработки нет. `report.reliability_curve` и `reliability_error` (ECE на test) — справка, не проверка.
-- **Образцы:** `ft_0002` (счета), `ft_0004` (платежи с mule); готовые пакеты `models/*-0001` — эталон формы.
-- **Файлы:** `src/ti/training/**`, `tests/training/**`.
+  - `train_scam_type(...)`: the same signature as `train_fraud`
+  - all four take an optional `progress: FitProgressCallback` (CatBoost iterations "N of M", phases `fit`, `oof k/n`, `without:<feature>`); the module does not record progress itself
+  - `evaluate_scores`, `TrainingDataError`
+- **Reads:** feature tables; the current CHAMPION package (`champion_package_dir`) for comparison.
+- **Writes:** the whole model package (`write_model_manifest`, `write_training_report`, `model.cbm`
+  at `model_file_path`); the scored account table in `<out_root>/<ft_NNNN>/`.
+- **Targets:** model 3: `label` MULE=1 / NOT_MULE=0; model 1: FRAUD=1, HONEST=0 (PROBABLE_FRAUD
+  according to `params.include_probable_fraud`); model 2: FRAUD with `scam_type`, the classes are all
+  `ScamType` values.
+- **Score:** the raw CatBoost probability (`predict_proba`: Logloss → P(1), MultiClass → softmax);
+  there is no separate post-processing step. `report.reliability_curve` and `reliability_error` (ECE
+  on test) are informational, not a check.
+- **Little data.** A class missing from part of the split, an empty validation set, or missing
+  classes for model 2: training proceeds, and the reasons go to `report.json.notes` and
+  `TrainingRun.warnings`. If a model has only one class in all the data, it cannot be trained: the run
+  is `FAILED` with `TrainingDataError` and the reason text.
+- **Samples:** `ft_0002` (accounts), `ft_0004` (payments with mule); the ready packages
+  `models/*-0001` are the reference shape.
+- **Files:** `src/ti/training/**`, `tests/training/**`.
 
-### models — исполнение
+### models: execution
 
-- **Отвечает за:** загрузку пакета, `predict` (сырая вероятность CatBoost; бинарная P(1) не выше 1 − 1e-6), TreeSHAP → три причины, пакетную оценку таблицы. Пакет другой MAJOR-версии схемы (1.x) — `ContractMismatch`.
-- **Функции:**
+- **Owns:** loading a package, `predict` (raw CatBoost probability; binary P(1) capped at
+  1 − 1e-6), TreeSHAP → three reasons, batch scoring of a table. A package with another MAJOR schema
+  version (1.x) → `ContractMismatch`.
+- **Public interface:**
   - `load_model(package_dir: Path, *, expected_feature_set_version: str = FEATURE_SET_VERSION) -> ModelRunner`
-  - `score_feature_table(model: ModelRunner, table_dir: Path) -> pd.DataFrame` — `key_columns` + `probability` (BINARY) или `proba_<class>` + `top_class` (MULTICLASS)
-  - `contributions_to_reasons(contributions: Mapping[str, float], subject: SubjectType, features: FeatureVector | None = None, *, top_k: int = 3) -> list[Reason]`
-  - класс `CatBoostModelRunner` — реализация протокола `ti.contracts.ModelRunner`
-- **Читает:** пакет модели, таблицу признаков.
-- **Пишет:** ничего.
-- **Образцы:** `models/mule-0001`, `fraud-0001`, `scam_type-0001` (настоящие CatBoost-файлы) и `ft_0002`, `ft_0004`.
-- **Файлы:** `src/ti/models/**`, `tests/models/**`.
+  - `score_feature_table(model: ModelRunner, table_dir: Path) -> pd.DataFrame`: `key_columns` + `probability` (BINARY) or `proba_<class>` + `top_class` (MULTICLASS)
+  - `contributions_to_reasons(contributions: Mapping[str, float], subject: SubjectType, features: FeatureVector | None = None, *, top_k: int = 3) -> list[Reason]`:
+    a code is kept only if its fact holds (`FACTS`; for example NEW\_DEVICE\_24H needs
+    `device_age_hours` < 24, `device_is_trusted` no longer triggers it); an empty value counts only
+    where `INFORMATIVE_MISSING` allows it (empty `minutes_since_payee_added` or
+    `days_since_first_payment_to_payee` with `payee_is_new` = 1 → NEW\_PAYEE). The list can be empty
+    even when the action is above ALLOW.
+  - class `CatBoostModelRunner`: implementation of the `ti.contracts.ModelRunner` protocol
+- **Reads:** a model package, a feature table.
+- **Writes:** nothing.
+- **Samples:** `models/mule-0001`, `fraud-0001`, `scam_type-0001` (real CatBoost files) and
+  `ft_0002`, `ft_0004`.
+- **Files:** `src/ti/models/**`, `tests/models/**`.
 
-### decision — слой решений
+### decision: the decision layer
 
-- **Отвечает за:** правила и пороги (порядок — докстринг пакета), holdout, сценарии вопросов, ответы клиента, подбор порогов из бюджетов (база — платежи без жалобы, `HONEST`; эффективный бюджет CHALLENGE+/COOLING_OFF+ = бюджет + `budgets.expected_unreported_fraud_share`, не больше 1, HOLD без поправки; нижние границы `threshold_fit`, малые сегменты — общий подбор; отчёт `ThresholdFitSegment.levels`/`threshold_source`/`budget`), симуляцию, проверку контрольных случаев, стартовую конфигурацию.
-- **Функции:**
+- **Owns:** rules and thresholds (the order is in the package docstring), holdout, question flows,
+  customer answers, fitting thresholds from budgets, simulation, checking control cases, the starting
+  config. Threshold fitting: the base is payments without a complaint (`HONEST`); the effective
+  budget for CHALLENGE+ / COOLING_OFF+ is the budget + `budgets.expected_unreported_fraud_share`,
+  capped at 1; HOLD has no adjustment; lower bounds come from `threshold_fit`; small segments use a
+  shared fit; the report is `ThresholdFitSegment.levels` / `threshold_source` / `budget`.
+- **Public interface:**
   - `default_config(models: ModelVersions, *, version: str, created_at: datetime | None = None) -> DecisionConfig`
   - `select_segment(config: DecisionConfig, facts: PaymentFacts) -> SegmentPolicy`
   - `threshold_action(segment: SegmentPolicy, risk_score: float) -> PaymentAction`
@@ -211,255 +307,435 @@ run_monitor: read_decision_log + read_labels → monitoring.summarize(records, l
   - `decide(request: PaymentRequest, snapshot: OnlineSnapshot, fraud: Prediction | None, scam_type: Prediction | None, config: DecisionConfig, *, decision_id: str | None = None, now: datetime | None = None) -> DecisionRecord`
   - `apply_challenge_answers(record: DecisionRecord, answers: Sequence[ChallengeAnswer], config: DecisionConfig, *, now: datetime | None = None) -> DecisionRecord`
   - `fit_thresholds(payment_table_dir: Path, fraud_scores: pd.DataFrame, base_config: DecisionConfig, *, models: ModelVersions, version: str, now: datetime | None = None) -> DecisionConfig`
-  - `simulate(payment_table_dir: Path, fraud_scores: pd.DataFrame, config: DecisionConfig) -> ThresholdFitReport`
-  - `check_control_case(case: ControlCase, record: DecisionRecord, config: DecisionConfig | None = None) -> ControlCaseResult` — с `config` заполняет `threshold`
-- **Читает:** таблицу признаков платежей (колонки `fact_*`, `label`, `as_of`), конфигурацию (объектом).
-- **Пишет:** ничего (возвращает объекты; на диск пишет слой сборки).
-- **Образцы:** `config/decision/dc-0001.json` (эталон конфигурации и сценариев вопросов из системного дизайна), `decisions/*.jsonl` (эталон `DecisionRecord`), `ft_0004`.
-- **Файлы:** `src/ti/decision/**`, `tests/decision/**`.
+  - `simulate(payment_table_dir: Path, fraud_scores: pd.DataFrame, config: DecisionConfig) -> ThresholdFitReport`; also `simulate_detailed` (before/after per segment, used by settings dry runs)
+  - `check_control_case(case: ControlCase, record: DecisionRecord, config: DecisionConfig | None = None) -> ControlCaseResult`; with `config` it fills `threshold`
+  - `log_decision`
+- **Reads:** the payment feature table (columns `fact_*`, `label`, `as_of`), the config (as an object).
+- **Writes:** nothing (returns objects; the assembly layer writes to disk).
+- **Samples:** `config/decision/dc-0001.json` (reference config and question flows from the system
+  design), `decisions/*.jsonl` (reference `DecisionRecord`), `ft_0004`.
+- **Files:** `src/ti/decision/**`, `tests/decision/**`.
 
-### registry — реестр моделей
+### registry: the model registry
 
-- **Отвечает за:** `data/registry/registry.json`, статусы CANDIDATE → CHALLENGER → CHAMPION → RETIRED, связку «модель + черновик порогов», откат, журнал действий.
-- **Функции:**
-  - `load_state(registry_path: Path) -> RegistryState`
-  - `next_model_version(registry_path: Path, models_root: Path, name: ModelName) -> str`
-  - `register(registry_path: Path, package_dir: Path, *, data_root: Path, actor: str = "system") -> ModelEntry`
-  - `attach_decision_config(registry_path: Path, version: str, decision_config_version: str, *, actor: str = "system") -> ModelEntry`
-  - `list_models(registry_path: Path, name: ModelName | None = None) -> list[ModelEntry]`
-  - `get_entry(registry_path: Path, version: str) -> ModelEntry`
-  - `approve(registry_path: Path, version: str, report: TrainingReport, *, actor: str, force: bool = False, reason: str = "") -> ModelEntry`
-  - `set_active_decision_config(registry_path: Path, decision_config_version: str, *, actor: str) -> RegistryState` (фаза 3)
-  - `champion(registry_path: Path, name: ModelName) -> ModelEntry | None`
-  - `promote(registry_path: Path, version: str, *, actor: str, check=None) -> ModelEntry` — выпуск целиком: три модели запуска `version` и их конфигурация; `check(ActiveRelease)` вызывается до записи, исключение отменяет транзакцию
-  - `rollback(registry_path: Path, name: ModelName, *, actor: str, check=None) -> ModelEntry` — откат выпуска целиком к прежнему
-  - `active_release(registry_path: Path) -> ActiveRelease`
-  - `release_versions(registry_path: Path, training_run_id: str) -> ModelVersions`
-  - класс `RegistryError(Exception)`
-- **Читает:** `manifest.json` пакета (при register), `TrainingReport` (аргументом).
-- **Пишет:** только `registry.json` (через `write_json`, формат `RegistryState`).
-- **Образцы:** `registry/registry.json` (три CHAMPION, активна `dc-0001`), пакеты `models/*-0001`.
-- **Файлы:** `src/ti/registry/**`, `tests/registry/**`.
+- **Owns:** the registry state (`data/registry/registry.json` or Postgres), the statuses
+  CANDIDATE → CHALLENGER → CHAMPION → RETIRED, the link "model + draft thresholds", rollback, the
+  action history.
+- **Public interface** (every function accepts `registry_path: Path | RegistryStore`; class
+  `registry.Registry`; the assembly layer passes `storage(s).registry`):
+  - `load_state(registry_path) -> RegistryState`, `save_state`
+  - `next_model_version(registry_path, models_root: Path, name: ModelName) -> str`
+  - `register(registry_path, package_dir: Path, *, data_root: Path, actor: str = "system") -> ModelEntry`
+  - `attach_decision_config(registry_path, version: str, decision_config_version: str, *, actor: str = "system") -> ModelEntry`
+  - `list_models(registry_path, name: ModelName | None = None) -> list[ModelEntry]`
+  - `get_entry(registry_path, version: str) -> ModelEntry`
+  - `approve(registry_path, version: str, report: TrainingReport, *, actor: str, force: bool = False, reason: str = "") -> ModelEntry`
+  - `set_active_decision_config(registry_path, decision_config_version: str, *, actor: str) -> RegistryState`
+  - `champion(registry_path, name: ModelName) -> ModelEntry | None`
+  - `promote(registry_path, version: str, *, actor: str, check=None) -> ModelEntry`: the whole release, i.e. the three models of the run of `version` and their config; `check(ActiveRelease)` is called before writing, and an exception cancels the transaction
+  - `rollback(registry_path, name: ModelName, *, actor: str, check=None) -> ModelEntry`: rolls the whole release back to the previous one
+  - `active_release(registry_path) -> ActiveRelease`
+  - `release_versions(registry_path, training_run_id: str) -> ModelVersions`
+  - class `RegistryError(Exception)`
+- **Reads:** the package's `manifest.json` (at register), `TrainingReport` (as an argument).
+- **Writes:** only the registry state (`registry.json` via `write_json`, format `RegistryState`, or
+  the `RegistryStore`).
+- **Samples:** `registry/registry.json` (three CHAMPIONs, `dc-0001` active), packages `models/*-0001`.
+- **Files:** `src/ti/registry/**`, `tests/registry/**`.
 
-### mule — оценка счетов и алерты
+### mule: account scoring and alerts
 
-- **Отвечает за:** `mule_score` по таблице счетов, лестницу `AccountAction`, алерты для аналитика с подавлением повторов (подавление после отказа снимает рост `reported_fraud_count` — служебной колонки, не признака — или `shared_device_clients`).
-- **Функции:**
+- **Owns:** `mule_score` over the account table, the `AccountAction` ladder, analyst alerts with
+  repeat suppression. After a dismissal, suppression is lifted by a rise in `reported_fraud_count` (a
+  service column, not a feature) or in `shared_device_clients`.
+- **Public interface:**
   - `score_accounts(account_table_dir: Path, model: ModelRunner, out_root: Path) -> FeatureTableManifest`
   - `latest_scores(scored_table_dir: Path) -> dict[str, float]`
   - `recommend_action(mule_score: float, policy: AccountPolicy) -> AccountAction | None`
   - `build_alerts(scored_table_dir: Path, policy: AccountPolicy, *, model: ModelRunner, existing: Sequence[MuleAlert] = (), labels: Sequence[LabelRow] = (), now: datetime | None = None) -> list[MuleAlert]`
   - `read_alerts(path: Path) -> list[MuleAlert]`, `append_alerts(path: Path, alerts: Sequence[MuleAlert]) -> int`
-- **Читает:** таблицу признаков счетов; модель 3 — объектом `ModelRunner` (в тестах — свой простой фейк, реализующий протокол; `ti.models` не импортировать).
-- **Пишет:** оценённую таблицу счетов в `<out_root>/<ft_NNNN>/`; `data/mule/alerts.jsonl` (путь аргументом).
-- **Образцы:** `ft_0002`, `ft_0003` (эталон оценённой таблицы), `account_policy` в `dc-0001.json`.
-- **Файлы:** `src/ti/mule/**`, `tests/mule/**`.
+  - `last_dismissal`
+- **Reads:** the account feature table; model 3 as a `ModelRunner` object (tests use their own simple
+  fake implementing the protocol; the module does not import `ti.models`).
+- **Writes:** the scored account table in `<out_root>/<ft_NNNN>/`; `data/mule/alerts.jsonl` (path as
+  an argument).
+- **Alerts in the running service.** The live engine builds alerts at every account scoring
+  (`pipeline.run_mule_alerts` → `mule/alerts.jsonl`); labels come from the engine history (SERVING) +
+  the label store. NOT_MULE on an account suppresses alerts for `dismissed_suppress_days` (30): "no
+  higher than MONITOR". In `GET /v1/serving/mule-alerts` an OPEN alert with a label after it is shown
+  as DISMISSED (NOT_MULE) / CONFIRMED (MULE).
+- **Samples:** `ft_0002`, `ft_0003` (reference scored table), `account_policy` in `dc-0001.json`.
+- **Files:** `src/ti/mule/**`, `tests/mule/**`.
 
-### monitoring — сводка
+### monitoring: summary, drift and retraining triggers
 
-- **Отвечает за:** одну сводку по журналу решений и меткам.
-- **Функции:**
-  - `summarize(records: Sequence[DecisionRecord], labels: Sequence[LabelRow] = (), config: DecisionConfig | None = None, *, now: datetime | None = None) -> MonitoringSummary`
-- **Читает:** объекты (журнал и метки читает слой сборки функциями контрактов).
-- **Пишет:** ничего.
-- **Образцы:** `decisions/*.jsonl`, `datasets/ds_0001/labels.parquet`, `labels/`, `dc-0001.json`.
-- **Файлы:** `src/ti/monitoring/**`, `tests/monitoring/**`.
-- **Шаг 1 второй волны (дрейф и автозапуск обучения):** `drift_report(records, reference, *, features, categorical, feature_set_version, labels, config, policy, new_labels_since, now) -> DriftReport` (PSI признаков: таблица обучения fraud-выпуска против `DecisionRecord.features` недавних решений; оценки — окно против предыдущего окна; задержка меток; доли действий против бюджета; без векторов признаков — поля запроса и `missing_journal_fields`), `retrain_reasons(report, policy, quality=True)`, `due(last_check_at, policy, now)`, `count_new_labels`, `psi_numeric` / `psi_categorical` / `psi_from_counts`, `RetrainPolicy`, `RetrainCheck`. Ключи состояния сервиса `monitoring.retrain_policy`, `monitoring.state`. Маршруты — `src/ti/api/routes/monitoring.py`: `GET /v1/monitoring` (прежняя сводка + `drift`, `retrain`; проверка не чаще `check_interval_minutes`), `POST /v1/monitoring/check` (администратор, принудительно), `GET`/`PUT /v1/settings/retraining-policy` (PUT — администратор, поля тела заменяют текущие). Срабатывание → `Service.start_training(None, None)`; дрейф запускает обучение один раз на CHAMPION (пока тот запуск не FAILED), метки считаются от момента обучения выпуска или прошлого автозапуска.
+- **Owns:** the summary over the decision log and labels; drift and the automatic training trigger.
+- **Public interface:**
+  - `summarize(records: Sequence[DecisionRecord], labels: Sequence[LabelRow] = (), config: DecisionConfig | None = None, *, now: datetime | None = None) -> MonitoringSummary`; also `final_records`, `label_delay_days`
+  - `drift_report(records, reference, *, features, categorical, feature_set_version, labels, config, policy, new_labels_since, now) -> DriftReport`: feature PSI (the training table of the fraud release against `DecisionRecord.features` of recent decisions); scores (window against the previous window); label delay; action shares against the budget; without feature vectors, request fields and `missing_journal_fields`
+  - `retrain_reasons(report, policy, quality=True)`, `due(last_check_at, policy, now)`, `count_new_labels`, `psi_numeric` / `psi_categorical` / `psi_from_counts`
+  - types `RetrainPolicy`, `RetrainCheck`, `DriftReport`, `FeatureDrift`, `ScoreDrift`, `ActionShares`, `SegmentShare`
+- **Reads:** objects (the assembly layer reads the log and labels with the contract functions).
+- **Writes:** nothing. Service state keys `monitoring.retrain_policy`, `monitoring.state` are written
+  by the routes.
+- **Routes** (`src/ti/api/routes/monitoring.py`): `GET /v1/monitoring` (summary + `drift`, `retrain`;
+  the check runs no more often than `check_interval_minutes`), `POST /v1/monitoring/check` (admin,
+  forced), `GET`/`PUT /v1/settings/retraining-policy` (PUT is admin; fields of the body replace the
+  current ones). A trigger → `Service.start_training(None, None)`. Drift starts training once per
+  CHAMPION (unless that run is FAILED); labels are counted from the moment the release was trained
+  or from the previous automatic start.
+- **Samples:** `decisions/*.jsonl`, `datasets/ds_0001/labels.parquet`, `labels/`, `dc-0001.json`.
+- **Files:** `src/ti/monitoring/**`, `tests/monitoring/**`.
 
-### audit — аудит и удаление по запросу субъекта
+### audit: audit log and subject erasure
 
-- **Отвечает за:** журнал аудита с цепочкой хешей (`AuditLog`: запись, выборка с фильтрами, `verify`), обёртки хранилищ, которые пишут аудит при изменении (`AuditedRegistryStore`, `AuditedWatchlistStore`, `AuditedStateStore`, `AuditedDecisionLog`), удаление субъекта (`erase_subject`: сбор идентификаторов, план при `dry_run`, запись в аудит, исполнение по владельцам данных — `Eraser`), обезличивание (`Pseudonymizer`, `Scrubber`).
-- **Читает / пишет:** только то, что передал слой сборки: `AuditStore` (`svc.storage.audit`), хранилища для обёрток, список `Eraser`. Хранилищ сам не открывает.
-- **Правила:** в аудите нет персональных данных и открытых IBAN (решение — `decision_id` и действие, субъект удаления — необратимый псевдоним); сбой аудита административного действия отклоняет действие (`AuditUnavailable` → 503 `audit_unavailable`), сбой аудита решения решение не роняет. События — `ti.audit.EVENTS`.
-- **Маршруты** (`src/ti/api/routes/audit.py`, ключ администратора): `GET /v1/audit` (фильтры `event`, `subject`, `actor`, `since`, `until`; `cursor`/`limit`), `GET /v1/audit/verify` (цепочка хешей, первая повреждённая запись), `POST /v1/serving/subjects/{customer_id}/erase[?dry_run=true]` (удаление клиента; повтор идемпотентен; модели, обученные на затронутых данных, помечаются «требует переобучения» в состоянии сервиса).
-- **Файлы:** `src/ti/audit/**`, `tests/audit/**`.
+- **Owns:** the hash-chained audit log (`AuditLog`: write, filtered query, `verify`); storage
+  wrappers that write audit records on change (`AuditedRegistryStore`, `AuditedWatchlistStore`,
+  `AuditedStateStore`, `AuditedDecisionLog`); subject erasure (`erase_subject`: collecting
+  identifiers, a plan for `dry_run`, an audit record, execution by data owners via `Eraser`);
+  pseudonymisation (`Pseudonymizer`, `Scrubber`).
+- **Reads / writes:** only what the assembly layer passes: the `AuditStore` (`svc.storage.audit`),
+  stores for the wrappers, the list of `Eraser`s. It opens no storage by itself.
+- **Rules:** the audit log contains no personal data and no clear IBANs (a decision is its
+  `decision_id` and action; an erased subject is an irreversible pseudonym). A failed audit write for
+  an administrative action refuses the action (`AuditUnavailable` → 503 `audit_unavailable`); a
+  failed audit write for a decision does not fail the decision. Events are listed in
+  `ti.audit.EVENTS`.
+- **Routes** (`src/ti/api/routes/audit.py`, admin key): `GET /v1/audit` (filters `event`, `subject`,
+  `actor`, `since`, `until`; `cursor`/`limit`), `GET /v1/audit/verify` (hash chain, first damaged
+  record), `POST /v1/serving/subjects/{customer_id}/erase[?dry_run=true]` (erase a customer; repeating
+  is idempotent; models trained on the affected data are marked "needs retraining" in the service
+  state).
+- **Files:** `src/ti/audit/**`, `tests/audit/**`.
 
-### api и cli — слой сборки (фаза 3)
+### storage: `ti.contracts.storage` and `ti.storage`
 
-- `src/ti/cli.py` — все команды BUILD.md, тела вызывают `ti.api.pipeline`. Известные ошибки — одна строка в stderr, код 1; `ti bootstrap`, остановленный на approve, — код 2.
-- `src/ti/api/pipeline.py` — цепочки выше: `Settings`, `run_commit`, `upload_create/put/commit`, `run_append_labels`, `current_dataset_id` (TRAINING), `serving_dataset_id` (только SERVING, история решений; None — пустая), `history_customers`, `control_case_sets` (случаи всех версий; `run_control_cases` считает их на SERVING-истории, случай без клиента в истории — пропуск с предупреждением), `run_training`, `run_fit_thresholds`, `run_control_cases`, `run_approve(force)`, `run_promote`, `run_rollback`, `run_put_decision_config`, `run_simulate`, `run_monitor`, `run_bootstrap`, `DecisionMemory` (решения по `decision_id`/`payment_id`, одна на процесс, восстанавливается из журнала), `OutcomeLog` (записанные исходы), `NotReady`, `DecisionEngine` (`load`, `from_registry`, `from_release`, `build`, `decide`, `answer`, `record_outcome`, `clock`, `wait_mule_refresh`).
-- `src/ti/api/progress.py` — ход долгих операций: `RunProgress` (шаги `TrainingStep`, итерации и ETA запуска обучения, запись не чаще 2 с), `CommitTracker` и состояние фиксации `DatasetCommitState` в состоянии сервиса (ключ `dataset_commit:<upload_id>`, пульс; COMMITTING остановившегося процесса → FAILED), `short_error` (ошибка без IBAN и секретов). `src/ti/api/commits.py` — commit загрузки в фоне или синхронно (`wait`), `upload_status`, `sweep` при старте.
-- `src/ti/api/service.py` — `AuthConfig` (X-API-Key, `hmac.compare_digest`), `Service` (текущий движок или `NotReady`, перезагрузка, сверка выпуска с реестром и режим сервиса с TTL 15 с, фоновое обучение — одно за раз, удаление субъекта с короткой блокировкой только на подмену движка).
-- `src/ti/api/app.py` — `create_app(settings=None, auth=None)` (с шага 0 второй волны маршруты — в `src/ti/api/routes/`, см. «Шаг 0»): маршруты BUILD.md + `GET /v1/training/datasets`, `GET /v1/serving/datasets`, `POST /v1/serving/decisions/{decision_id}/answers`, `POST /v1/serving/payments/{payment_id}/outcome`; `ti.api.app` = `create_app()` (окружение читается при старте). `GET /healthz` всегда 200: без ключа — `status`, `ready`, `reason`; подробности (`reason_detail`, версии, датасет, `mule_scores_as_of`) — с любым ключом; `GET /readyz` — 200/503; `/docs` и `/openapi.json` при включённых ключах отключены.
-- `src/ti/api/entrypoint.py` — запуск в контейнере: проверка записи в `TI_DATA_DIR` (нет — код 78), при запуске от root — `chown` и понижение прав до `TI_RUN_AS`.
-- `src/ti/sources/bank` + `src/ti/api/routes/sources_bank.py` — источник «база банка»: банк владеет данными клиентов, ядро забирает его выгрузку (`GET <TI_BANK_URL>/bank/export/manifest` и `/bank/export/files/{name}`, ключ `TI_BANK_KEY`, sha256 каждого файла и отпечаток всей выгрузки) → загрузка SERVING → commit (`source = bank:<отпечаток>`). `POST /v1/serving/sources/bank/datasets` (данные; та же выгрузка уже загружена — `UNCHANGED`, новой версии нет), `GET /v1/serving/sources/bank` (чтение), `ti sources bank init`. При старте: источник настроен и SERVING-версий нет → инициализация в фоне (хук `STARTUP` модуля маршрутов); пока идёт — `/readyz` 503 «история клиентов ещё не загружена», `history_init` в `/healthz` и `/v1/status`; сбой банка ядро не роняет, повтор — по запросу. `ti bootstrap --no-serving` — только контур обучения (история придёт из банка).
-- Переменные окружения: `TI_BANK_URL`, `TI_BANK_KEY`, `TI_BANK_TIMEOUT_S` (база банка), `TI_READ_KEY`, `TI_DATABASE_URL` (шаг 0 второй волны), `TI_DATA_DIR` (корень данных), `TI_IBAN_HASH_KEY` (ключ HMAC для IBAN; пустой — сервис не стартует), `TI_ALLOW_EMPTY_IBAN_KEY` (`1` — разрешить пустой ключ, только для разработки), `TI_DATA_KEY`, `TI_ADMIN_KEY`, `TI_ALLOW_NO_AUTH`, `TI_MAX_UPLOAD_MB` (предел файла загрузки, по умолчанию 200; больше → 413), `TI_RUN_AS` (пользователь entrypoint, по умолчанию `ti`), `TI_SINGLE_INSTANCE` (`1` — один процесс сервиса: sweep при старте сразу помечает FAILED активные запуски обучения и commit чужого владельца; по умолчанию выключено), `PORT`.
+- **Protocols** (no implementation) in `ti.contracts`: `ServiceStateStore` (key → JSON),
+  `RegistryStore` (`load`, `transaction`: the whole RegistryState, atomically; a nested call joins the
+  same transaction), `DecisionConfigStore` (`next_version`, `add`, `get`, `versions`),
+  `DecisionLogStore` (`append`, `get(decision_id)`, `by_payment(payment_id)`,
+  `query(DecisionLogQuery, cursor, limit) → Page`), `TrainingRunStore` (+ `page(descending, cursor,
+  limit)`), `WatchlistStore` (+ the model `WatchlistEntry`), `AuditStore` (+ `AuditEvent`; append
+  only; the store checks that `prev_hash` = `hash` of the last record; the audit module computes the
+  hashes). Errors: `NotFound` (a subclass of FileNotFoundError → HTTP 404), `StorageConflict` (→ 409).
+  A page is `Page[T]` (`items`, `next_cursor`).
+- **`ti.storage`** (imports only `ti.contracts`): `open_storage(data_root, database_url)` → `Storage`
+  (fields `state`, `registry`, `decision_configs`, `decisions`, `training_runs`, `watchlist`, `audit`,
+  `kind`); also `open_files`, `open_postgres`. `files` uses the file layout (`registry/registry.json`,
+  `config/decision/*.json`, `decisions/<day>.jsonl`, `training_runs/*.json`,
+  `state/service_state.json`, `watchlist/entries.json`, `audit/audit.jsonl`). `postgres` uses
+  psycopg 3, a pool, and migrations `postgres.MIGRATIONS` applied on open (append only), no ORM.
+  `copy_storage(src, dst)` moves data (`ti storage migrate`) and is repeatable.
+- **Selection** is done by the assembly layer: `Settings.database_url` (`TI_DATABASE_URL`) →
+  `pipeline.storage(s)` (one set per process). Datasets, feature tables and model packages stay files
+  in `TI_DATA_DIR`. The assembly layer writes configs, the decision log and training runs through
+  the stores.
+- **Tests:** `tests/storage/test_contract.py`, one suite for both implementations; Postgres runs
+  when `TI_TEST_DATABASE_URL` is set.
 
-## Образцы (`tests/fixtures/`)
+### watchlist
 
-Строятся `uv run python tests/fixtures/build_fixtures.py`, результат закоммичен. `fixture_info.json` — ключ HMAC образцов (`ti-fixture-iban-key`, не секрет), идентификаторы и число строк.
+- **Owns** (imports only `ti.contracts`): `WatchlistAdd`, the body of `POST /v1/serving/watchlist`,
+  with exactly one of `account_id` | `iban` (hashed on receipt, not stored) | `iban_hash` |
+  `payment_id` | `decision_id` (the payee IBAN hash is taken from the decision log), plus `reference`,
+  `source`, `reason`, `case_id`, `added_at`.
+- **Public interface:** `add(store, body, …)` is idempotent: `entry_id` is derived from (subject,
+  reference); an active entry → the existing one (`created=False`); a removed entry can be added
+  again (new id). `reason` and `case_id` are kept in `WatchlistEntry.note` (`case_id_of`).
+  `WatchlistIndex.match` matches an account at the bank, an IBAN hash, or "IBAN + reference"
+  (reference is searched in `remittance_info`). `WatchlistCache` is the per-process index
+  (`Service.watchlist`, reset after a write, TTL 15 s). Also `remove`, `iter_entries`,
+  `resolve_subject`, `normalize_reference`, `AddResult`, `Alias`, `WatchlistError`.
+- **The watchlist rule:** after the feature snapshot, `DecisionEngine` sets
+  `facts.payee_on_watchlist` from the store entries (`pipeline.apply_watchlist`; a MULE label in the
+  online store works as before). How long the payee has been known is unknown for a store entry →
+  `payee_established=False` (HOLD). Offline (threshold fitting, simulation) store entries are not seen.
+- **Routes:** `GET /v1/serving/watchlist` (read), `POST /v1/serving/watchlist` (data key, used by
+  guard, or admin), `DELETE /v1/serving/watchlist/{entry_id}` (admin).
+- **Files:** `src/ti/watchlist/**`, `tests/watchlist/**`.
 
-| Путь | Что |
+### settings: the settings API
+
+- Setting texts are the `description` of the fields of `DecisionConfig` and nested types
+  (`ti.contracts.artifacts`), in the format `"<title> — <explanation>\n[en] <title> — <text>"`
+  (`settings.split_description`). `tests/settings/test_settings.py` checks that every field has a
+  description and that the catalogue covers all fields.
+- **`ti.settings`** (imports only `ti.contracts`, stores nothing): `catalog(current, defaults, *,
+  service_mode, retrain)` with sections `SECTION_IDS`. Each setting has `path`
+  (`segments[retail_payment].budgets.challenge_or_above`), `pattern` (`segments[*]…`),
+  `title`/`description` {ru, en}, `type`, `unit`, `allowed` (contract + limits `_meta.LIMITS`),
+  `default`, `current`, `depends_on_models`/`model`, `editable`, `change` (method, route, key),
+  `applies`. Also `help_text()`; `apply_changes(config, [Change(path, value)]) -> PatchResult`
+  (`SettingsError.errors` = `{path, message, allowed, unit, value}`; consistency: the pause budget ≤
+  the question budget, the threshold ladder does not soften upwards, question flows exist);
+  `diff(before, after)`; `with_thresholds(config, fitted, segments)`; `section`, `check_config`,
+  `flatten`, `parse_path`, `walk`.
+- **`PATCH /v1/settings/decision-config`** (admin): body `{comment, changes: [{path, value}],
+  base_version?, actor?}`; `segments[*]` means all segments. Budgets (including
+  `budgets.expected_unreported_fraud_share`; except the marker `expected_unreported_fraud_source`) →
+  thresholds of those segments from `decision.fit_thresholds` (as `ti thresholds fit`); manual
+  thresholds are marked `manual_thresholds`; the `fit_report` of the new version comes from
+  `decision.simulate`; writing goes through `pipeline.run_put_decision_config`. `dry_run=true`
+  returns `changes` and `simulation` (`decision.simulate_detailed` before/after, `delta`) and writes
+  nothing.
+- **Version metadata** (who, why, whether manual) is in the service state:
+  `decision_config.history` (version → metadata), `decision_config.activations` (rollbacks).
+  `GET /v1/settings/decision-config/versions`, `POST …/versions/{v}/activate`
+  (`registry.set_active_decision_config`; the version's models must match the CHAMPION, otherwise 409).
+- **`ti.api.config_guard`** checks control cases before PUT / PATCH / activate:
+  `check(settings, new_cfg, label=…)` runs `pipeline.run_control_cases` on the new and on the active
+  config with the CHAMPION (SERVING history, no log write). The rule is about regressions: a case that
+  passes now and fails with the new config → `enforce` → 409 `control_cases_failed` (field
+  `control_cases`: cases with decision, risk_score, threshold, segment, before/after version).
+  `force` + `reason` → detail `FORCED control_cases: …; reason` in the registry event `set_config`
+  and in the audit log (`config` / `config_rollback`). No CHAMPION or no cases → `status=skipped`.
+  The responses of PUT/PATCH/activate (and their `dry_run`) carry `control_cases`.
+- **Files:** `src/ti/settings/**`, `tests/settings/**`.
+
+### sources/bank: the bank base source
+
+`src/ti/sources/bank` + `src/ti/api/routes/sources_bank.py`. The bank owns customer data; the core
+pulls its export (`GET <TI_BANK_URL>/bank/export/manifest` and `/bank/export/files/{name}`, key
+`TI_BANK_KEY`, sha256 of every file and a fingerprint of the whole export) → SERVING upload → commit
+(`source = bank:<fingerprint>`). `POST /v1/serving/sources/bank/datasets` (data key; if the same
+export is already loaded, `UNCHANGED` and no new version), `GET /v1/serving/sources/bank` (read),
+`ti sources bank init`. At start, if the source is configured and there are no SERVING versions,
+initialisation runs in the background (the `STARTUP` hook of the route module); while it runs,
+`/readyz` returns 503 "customer history not loaded yet" and `history_init` appears in `/healthz` and
+`/v1/status`. A bank failure does not bring the core down; retry on request.
+`ti bootstrap --no-serving` loads only the training contour (the history then comes from the bank).
+
+### api and cli: the assembly layer
+
+- `src/ti/cli.py`: all commands (see [REFERENCE.md](REFERENCE.md#cli)); their bodies call
+  `ti.api.pipeline`. Known errors print one line to stderr and exit with code 1; `ti bootstrap`
+  stopped at approve exits with code 2.
+- `src/ti/api/pipeline.py`: the chains above. `Settings`, `run_commit`, `upload_create/put/commit`,
+  `run_append_labels`, `current_dataset_id` (TRAINING), `serving_dataset_id` (SERVING only, the
+  decision history; None means empty), `history_customers`, `control_case_sets` (cases from all
+  versions; `run_control_cases` evaluates them on the SERVING history; a case whose customer is not
+  in the history is skipped with a warning), `run_training`, `run_fit_thresholds`,
+  `run_control_cases`, `run_approve(force)`, `run_promote`, `run_rollback`,
+  `run_put_decision_config`, `run_simulate`, `run_monitor`, `run_bootstrap`, `run_mule_alerts`,
+  `apply_watchlist`, `current_service_mode`, `set_service_mode`, `DecisionMemory` (decisions by
+  `decision_id`/`payment_id`, one per process, restored from the log), `OutcomeLog` (recorded
+  outcomes), `NotReady`, `DecisionEngine` (`load`, `from_registry`, `from_release`, `build`,
+  `decide`, `answer`, `record_outcome`, `clock`, `wait_mule_refresh`).
+- `src/ti/api/progress.py`: progress of long operations. `RunProgress` (steps `TrainingStep`,
+  iterations and ETA of a training run, written at most every 2 s), `CommitTracker` and the commit
+  state `DatasetCommitState` in the service state (key `dataset_commit:<upload_id>`, heartbeat; a
+  COMMITTING upload of a stopped process → FAILED), `short_error` (an error without IBANs or
+  secrets). `src/ti/api/commits.py`: committing an upload in the background or synchronously
+  (`wait`), `upload_status`, `sweep` at start.
+- `src/ti/api/service.py`: `AuthConfig` (X-API-Key, `hmac.compare_digest`), `Service` (the current
+  engine or `NotReady`, reload, reconciliation of the release with the registry and of the service
+  mode with a 15 s TTL, background training one at a time, subject erasure with a short lock only
+  around swapping the engine).
+- `src/ti/api/app.py`: `create_app(settings=None, auth=None)` mounts the route modules from
+  `src/ti/api/routes/`; `ti.api.app` = `create_app()` (the environment is read at start).
+  `GET /healthz` always returns 200: without a key `status`, `ready`, `reason`; details
+  (`reason_detail`, versions, dataset, `mule_scores_as_of`) with any key. `GET /readyz` returns
+  200/503. `/docs` and `/openapi.json` are disabled when keys are set.
+- `src/ti/api/entrypoint.py`: container start. Checks that `TI_DATA_DIR` is writable (if not, exit
+  code 78); when started as root, `chown` and drop privileges to `TI_RUN_AS`.
+- `src/ti/api/serving_export.py`: `ti datasets export-serving`.
+- **Environment variables** read by the assembly layer: `TI_BANK_URL`, `TI_BANK_KEY`,
+  `TI_BANK_TIMEOUT_S` (bank base), `TI_READ_KEY`, `TI_DATABASE_URL`, `TI_DATA_DIR` (data root),
+  `TI_IBAN_HASH_KEY` (HMAC key for IBANs; empty → the service does not start),
+  `TI_ALLOW_EMPTY_IBAN_KEY` (`1` allows an empty key, development only), `TI_DATA_KEY`,
+  `TI_ADMIN_KEY`, `TI_ALLOW_NO_AUTH`, `TI_MAX_UPLOAD_MB` (upload file limit, default 200; larger →
+  413), `TI_RUN_AS` (entrypoint user, default `ti`), `TI_SINGLE_INSTANCE` (`1`: a single service
+  process; `sweep` at start marks active training runs and commits of another owner FAILED at once;
+  off by default), `PORT`.
+
+#### Keys
+
+`TI_READ_KEY` < `TI_DATA_KEY` < `TI_ADMIN_KEY` (a higher key can do everything a lower one can).
+Dependencies in `ti.api.deps`: `require_read`, `require_data`, `require_admin` and the annotations
+`ReadSvc`, `DataSvc`, `AdminSvc`. Reads are GET routes, except those that return secrets or require
+admin.
+
+#### Route modules
+
+Routes are grouped by area, one file per area:
+
+1. A file `src/ti/api/routes/<area>.py` with `router = APIRouter(tags=[...])`. It may also declare
+   `EXCEPTION_HANDLERS = {MyError: async_handler}` (app.py registers them) and
+   `STARTUP(app, service)`, called after the service starts (it must not block the start; long work
+   goes to a background thread).
+2. One line, the file name, in `ROUTE_MODULES` in `src/ti/api/routes/__init__.py`. The current list:
+   `health`, `mode`, `datasets`, `training`, `models`, `decision_config`, `decisions`, `monitoring`,
+   `read`, `watchlist`, `sources_bank`, `audit`, `status`, `settings` (last, so that the catalogue
+   route `/v1/settings/{section_id}` does not shadow the routes above). `app.py` needs no change.
+3. Dependencies come from `ti.api.deps`: `svc: ReadSvc | DataSvc | AdminSvc` (`Service`); stores
+   are `svc.storage.<name>` (for example `svc.storage.watchlist`, `svc.storage.audit`,
+   `svc.storage.decisions`), settings are `svc.settings`, the engine is `svc.engine`;
+   `ApiError(status, error, message)` for a response with a status code; `check_id`, `actor`. A
+   module (`ti.watchlist`, `ti.audit`, …) receives its store as an argument from the router or from
+   `pipeline` and does not open `ti.storage` itself.
+4. A new package `ti.<module>` is picked up by the isolation rule automatically
+   (`tests/test_isolation.py` discovers the packages `src/ti/*`).
+5. Tests: `tests/api/test_<area>.py` (fixtures in `tests/api/conftest.py`).
+
+#### Read routes
+
+`routes/read.py` and `routes/watchlist.py`, read key: `GET /v1/serving/decisions` (filters
+`DecisionLogQuery`, newest first, `cursor`/`limit`, features with `include_features=true`),
+`GET /v1/serving/decisions/{id}`, `GET /v1/serving/mule-alerts`, `GET /v1/serving/accounts/{id}/graph`
+(senders, receivers and shared devices from the decision engine history, SERVING only; `limit` per
+list), `GET /v1/training/models/{version}/report`, `GET /v1/monitoring/timeseries` (`bucket=day|hour`;
+`stopped`, `saved_eur` = stopped payments with a FRAUD/PROBABLE_FRAUD label, `would_save_eur` = by
+`decision`, `friction_rate`), `GET /v1/serving/watchlist`.
+
+#### Decision response fields for the bank side
+
+`Decision` has optional fields (decision log 1.3 records remain readable): `questions`
+(`ClientQuestion`: text and option codes, without an "alarming" marker) and
+`expires_after_minutes` / `expires_at` for CHALLENGE; `can_confirm_from` for COOLING_OFF (the
+decision time + `action.cooling_off_hours`). After answers that raise the decision, these fields are
+recomputed from the time of the answer.
+
+#### Service mode and `applied_action`
+
+- State: key `SERVICE_MODE_KEY` (`ServiceModeState`: mode, changed_at, changed_by, reason). No key →
+  a new installation is `SHADOW`; if a release is already active, `LIVE` (the earlier behaviour).
+  `pipeline.current_service_mode`, `set_service_mode` (LIVE with `live_blockers` → `ModeConflict`,
+  HTTP 409), `Service.mode` / `Service.set_mode`. Mode changes are recorded in the audit log.
+- The effective decision mode is SHADOW if SHADOW is set in the service mode, in
+  `DecisionConfig.mode` or in `PaymentRequest.mode` (`DecisionEngine.service_mode`, set by Service).
+  `Decision.applied_action` (decision log 1.3): SHADOW → ALLOW, LIVE → `decision`. Records of version
+  1.2 are readable; the field is derived from `mode` (`applied_action_for`, `with_mode`).
+
+## Progress of data and model operations
+
+- `TrainingRun.progress` (run schema 1.2): `step` (`TrainingStep` in the order of `run_training`:
+  ACCOUNT_FEATURES → PAYMENT_FEATURES → MULE → MULE_SCORES → FRAUD → SCAM_TYPE → THRESHOLDS →
+  CONTROL_CASES → REPORT), `step_number` of `steps_total`, `step_started_at`, `steps_done` (step,
+  start, end, `duration_s`), `fit` (phase, `iteration` of `iterations`), `eta_seconds`: only during
+  CatBoost training steps (`MODEL_TRAINING_STEPS`), from the iteration speed of the current
+  training, up to the iteration limit; otherwise null. FAILED gives `failed_step` and a short `error`.
+- Routes (read key): `GET /v1/training/runs` (newest first, `cursor`/`limit`),
+  `GET /v1/{training|serving}/datasets/{upload_id}` (`DatasetUploadStatus`: UPLOADING / COMMITTING /
+  COMMITTED / FAILED, files, check progress, result), `GET /v1/status` (what is running, mode,
+  readiness and CHAMPION, last run and dataset with `purpose`, `datasets` per contour TRAINING /
+  SERVING, `history`: whether the engine history is empty, and how many customers and accounts it
+  has). `POST /v1/{training|serving}/datasets/{upload_id}/commit` returns 202 and runs in the
+  background; `?wait=true` gives the synchronous response; if already running → 409 `commit_busy`.
+  The CLI (`ti datasets commit --purpose training|serving`, `ti bootstrap`) is synchronous and
+  bypasses the commit state (the result is in `report.json`).
+
+## Samples (`tests/fixtures/`)
+
+Built by `uv run python tests/fixtures/build_fixtures.py`; the result is committed.
+`fixture_info.json` holds the HMAC key of the samples (`ti-fixture-iban-key`, not a secret),
+identifiers and row counts.
+
+| Path | What |
 | --- | --- |
-| `upload/*.parquet`, `upload/control_cases.json` | загрузка в upload-форме, 9 сущностей (24 клиента, 37 платежей, 71 проводка, …), персонажи Деспина, Андреас (RETAIL), студент-дроп; `ti bootstrap tests/fixtures/upload` проходит на нём целиком |
-| `data/datasets/ds_0001/` | версия датасета: stored-форма, `labels.parquet` с созреванием, `control_cases.json` (схема 1.1, запросы с хешем IBAN), `manifest.json` — старый манифест без `purpose` (= TRAINING) |
-| `data/datasets/ds_0002/` | те же данные с `purpose=SERVING` (история движка решений; копия ds_0001 без новых случайных чисел) |
-| `data/features/ft_0001` / `ft_0002` / `ft_0003` / `ft_0004` | платежи без mule / счета / счета + `mule_score` / платежи с mule |
-| `data/models/{mule,fraud,scam_type}-0001/` | настоящие CatBoost-пакеты (десятки строк, только чтобы загружались) |
-| `data/config/decision/dc-0001.json` | конфигурация решений с тремя сегментами и сценариями вопросов |
-| `data/decisions/2026-11-26.jsonl` | 6 записей журнала (COOLING_OFF, HOLD, существенность, свой счёт, …), запросы без открытого IBAN |
-| `data/labels/labels_0001.parquet` | хранилище меток (поздняя жалоба FRAUD, MULE на студента) |
-| `data/registry/registry.json`, `data/training_runs/tr_0001.json` | реестр и запуск обучения |
+| `upload/*.parquet`, `upload/control_cases.json` | an upload in the upload form, 9 entities (24 customers, 37 payments, 71 transactions, …), personas Despina, Andreas (RETAIL), the student mule; `ti bootstrap tests/fixtures/upload` runs on it end to end |
+| `data/datasets/ds_0001/` | a dataset version: stored form, `labels.parquet` with maturation, `control_cases.json` (schema 1.1, requests with the IBAN hash), `manifest.json`: an old manifest without `purpose` (= TRAINING) |
+| `data/datasets/ds_0002/` | the same data with `purpose=SERVING` (decision engine history; a copy of ds_0001 without new random numbers) |
+| `data/features/ft_0001` / `ft_0002` / `ft_0003` / `ft_0004` | payments without mule / accounts / accounts + `mule_score` / payments with mule |
+| `data/models/{mule,fraud,scam_type}-0001/` | real CatBoost packages (a few dozen rows, only so that they load) |
+| `data/config/decision/dc-0001.json` | a decision config with three segments and question flows |
+| `data/decisions/2026-11-26.jsonl` | 6 decision log records (COOLING_OFF, HOLD, materiality, own account, …), requests without clear IBAN |
+| `data/labels/labels_0001.parquet` | label store (a late FRAUD complaint, MULE on the student) |
+| `data/registry/registry.json`, `data/training_runs/tr_0001.json` | registry and a training run |
 
-Открытые IBAN есть только в `upload/` (upload-форма); в `data/` их нет (`tests/datasets/test_commit.py::test_fixture_data_has_no_open_iban`). Значения признаков в таблицах образцов случайные; по ним проверяют форму и загрузку, а не качество. Решения контрольных случаев на моделях образцов не гарантированы. `model.cbm` при перестройке меняется побайтно (CatBoost пишет метаданные), остальные файлы детерминированы.
+Clear IBANs exist only in `upload/` (upload form); `data/` has none
+(`tests/datasets/test_commit.py::test_fixture_data_has_no_open_iban`). Feature values in the sample
+tables are random; they check shape and loading, not quality. Control case decisions are not
+guaranteed on the sample models. `model.cbm` changes byte by byte when rebuilt (CatBoost writes
+metadata); the other files are deterministic.
 
-## Решения фазы 1 (отличия от таблиц data-spec.md)
+The control cases of the sample: `andreas_new_iban` is EUR 12,000 (the same amount as the usual
+payment, only the IBAN differs) with the expectation "at least CHALLENGE"; `andreas_usual_supplier`
+expects "at most ALLOW".
 
-1. **Upload и stored.** Источник присылает открытый IBAN (`accounts.iban`, `payees.iban`, `transactions.counterparty_iban`, `payments.creditor_iban`); при commit он заменяется на `*_hash` и производные `counterparty_country`/`counterparty_bank_code`, `creditor_country`/`creditor_bank_code`, `payees.bank_code`. В data-spec у Payee сразу `iban_hash`, но генератор и банк не знают ключа — поэтому хеширует сервис.
-2. **payments** — плоский PaymentRequest: вместо объекта `session` ссылка `session_id`; добавлены `amount_eur` (обяз.), `outcome`, `transaction_id` (необяз.). **transactions** — добавлен `amount_eur` (обяз.: «суммы в EUR плюс исходные»).
-3. **sessions** — добавлены `customer_id` (обяз.) и `device_id`; поля для ML (`screen_sharing_active`, `ip_country`, `vpn_or_proxy`, `session_duration_s`, `amount_pasted`) необязательны.
-4. **devices** — ключ `device_id + customer_id` (DeviceLink: одно устройство у нескольких клиентов), добавлен `ip_hash`.
-5. **decisions** — `reasons` хранится строкой JSON, `action_type`/`flow_id` вместо объекта `action`.
-6. **AccountEvent** не входит в контракт загрузки (его нет в списке 9 файлов), поэтому `contact_change_days` в v1 всегда NaN.
-7. ~~Андреас — SME~~ — отменено в фазе 3: Андреас RETAIL (самозанятый), как в data-spec.md и BUILD.md; см. «Решения фазы 3».
-8. **Признак `amount_eur` назван `amount_eur_log`** (значение — `log1p`), `remittance_keywords` — категория `INVESTMENT / SAFE_ACCOUNT / COLLATERAL / TAX / NONE`, `inflow_remittance_keywords` (модель 3) — доля входящих с ключевыми словами (число). `income_band` — `IncomeBand.rank` (0–3); верхняя граница для `5000+` условно €10 000.
-9. **Факты платежа** (`PaymentFacts`) отделены от признаков: в модель не идут, лежат в таблице платежей колонками `fact_*` и в `OnlineSnapshot.facts`.
-10. **Метки в таблице признаков** — сырая действующая метка (`label`, `scam_type`), а не цель; цель строит training. Для счёта метка может быть выведенной (`label_derived`).
-11. **Контрольные случаи** — файл `control_cases.json` рядом с сущностями загрузки (его пишет генератор; банк может прислать свой), копируется в версию датасета.
+## Upload contract compared with data-spec.md
 
-## Решения фазы 3 (сборка)
+1. **Upload and stored form.** The source sends clear IBANs (`accounts.iban`, `payees.iban`,
+   `transactions.counterparty_iban`, `payments.creditor_iban`); at commit they are replaced by
+   `*_hash` and the derived `counterparty_country`/`counterparty_bank_code`,
+   `creditor_country`/`creditor_bank_code`, `payees.bank_code`. In data-spec, Payee has `iban_hash`
+   directly, but the data source does not know the key, so the service does the hashing.
+2. **payments** is a flat PaymentRequest: instead of the `session` object, a `session_id` reference;
+   added `amount_eur` (required), `outcome`, `transaction_id` (optional). **transactions** has an
+   added `amount_eur` (required: "amounts in EUR plus the original").
+3. **sessions** has added `customer_id` (required) and `device_id`; the ML fields
+   (`screen_sharing_active`, `ip_country`, `vpn_or_proxy`, `session_duration_s`, `amount_pasted`) are
+   optional.
+4. **devices** is keyed by `device_id + customer_id` (DeviceLink: one device may belong to several
+   customers); added `ip_hash`.
+5. **decisions** stores `reasons` as a JSON string, and `action_type`/`flow_id` instead of the
+   `action` object.
+6. **AccountEvent** is not part of the upload contract (it is not among the 9 files), so
+   `contact_change_days` is always NaN.
+7. **Andreas is RETAIL, `SELF_EMPLOYED`**, as in data-spec.md; the materiality threshold is
+   EUR 1,000.
+8. **The feature `amount_eur` is named `amount_eur_log`** (the value is `log1p`);
+   `remittance_keywords` is a category `INVESTMENT / SAFE_ACCOUNT / COLLATERAL / TAX / NONE`;
+   `inflow_remittance_keywords` (model 3) is the share of inbound payments with keywords (a number).
+   `income_band` is `IncomeBand.rank` (0–3); the upper bound for `5000+` is taken as €10,000.
+9. **Payment facts** (`PaymentFacts`) are separate from features: they do not go into the model;
+   they are stored in the payment table as `fact_*` columns and in `OnlineSnapshot.facts`.
+10. **Labels in the feature table** are the raw effective label (`label`, `scam_type`), not the
+    target; training builds the target. An account label may be derived (`label_derived`).
+11. **Control cases** are the file `control_cases.json` next to the upload entities (the data source
+    writes it; the bank may send its own); it is copied into the dataset version.
 
-1. **Андреас — RETAIL, `SELF_EMPLOYED`.** Порог существенности 1 000 EUR. Контрольный случай `andreas_new_iban` в образце — 12 000 EUR (та же сумма, что у привычного платежа, отличается только IBAN), ожидание «не ниже CHALLENGE»; `andreas_usual_supplier` — «не выше ALLOW».
-2. **Контракты (только добавленные поля, MINOR-версии):**
-   - `ControlCaseResult.threshold` — порог risk_score сегмента на границе ожидания (модель пакета 1.1);
-   - `Decision.degraded` — режим деградации в ответе `/v1/serving/decisions` (журнал решений 1.1); **удалён во второй волне** (журнал 1.5: решений без моделей нет, при чтении старых записей поле отбрасывается). `DecisionRecord.degraded` остался и значит «нет части данных о клиенте» (`OnlineSnapshot.missing` непуст); `OnlineSnapshot.degraded` удалён;
-   - `ModelEntry.forced_approval` — блокирующие провалы, с которыми версию одобрили через force (реестр 1.1);
-   - `TrainingRun.warnings`, `TrainingRun.timings_s` — понятные предупреждения и время шагов (запуск обучения 1.1).
-3. **Сигнатуры:** `registry.approve(..., force=False, reason="")`, `registry.set_active_decision_config(...)`, `decision.check_control_case(case, record, config=None)`.
-4. **Генератор и `ti demo bootstrap` удалены из CLI и слоя сборки;** `paths.generated_root` и `GenerationSummary` остаются в контрактах для будущего генератора.
-5. **Мало данных.** Нет класса в части разбиения, пустой valid, нет классов модели 2 — обучение идёт, причины в `report.json.notes` и `TrainingRun.warnings`. Если во всех данных у модели один класс, обучить её нельзя: запуск `FAILED` с `TrainingDataError` и текстом причины.
-6. **`.gitignore`:** правило `data/` заменено на `/data/` — прежнее скрывало `tests/fixtures/data/` (образцы не попадали в git).
+## Contract versions
 
-## Решения фазы 4 (доработки после ревью)
+Contracts evolve by adding fields in MINOR versions; older files remain readable.
 
-1. **Контракты (только добавленные поля, MINOR-версии):**
-   - `ControlCase.request` — `LoggedPaymentRequest` (открытый `creditor_iban` необязателен, есть `creditor_iban_hash`, `creditor_country`, `creditor_bank_code`); контрольные случаи 1.0 → 1.1, файлы 1.0 читаются. `redact_control_cases(cases, key)`;
-   - протокол `OnlineStore`: `confirm_execution(payment_id, executed_at=None, request=None)`, `cancel_payment(payment_id)`; `paths.events_dir`.
-2. **Журнал решений и контрольные случаи версии датасета без открытого IBAN.** Хеш — тем же ключом, что сущности версии; `datasets.current_dataset(..., iban_hash_key=…)` хеширует и контрольные случаи старых версий 1.0.
-3. **Исход поручения** — `POST /v1/serving/payments/{payment_id}/outcome` (ключ данных), тело `{"outcome": "EXECUTED" | "CANCELLED" | "REJECTED", "occurred_at": …}`. Строка поручения с `outcome` (`CANCELLED` → `CANCELLED_BY_CUSTOMER`) пишется в `data/events/` и входит в историю движка (`serving_dataset_id`), поэтому офлайн-пересборка истории видит то же, что онлайн; в обучающий датасет исходы не входят.
-4. **Оценки модели 3 пересчитываются при смене суток** (см. «Цепочка сборки»); `EngineStatus.mule_scores_as_of` — в `/healthz` с ключом.
-5. **Утечки из будущего в признаках счёта и истории** (`dormant_then_active`, пара «поручение — проводка») исправлены, тесты — `tests/features/test_late_known_leaks.py`.
+- `ControlCaseResult.threshold`: the segment's risk_score threshold at the boundary of the
+  expectation (model package 1.1).
+- `Decision` has no degraded-mode field: there are no decisions without models (decision log 1.5;
+  the field is dropped when reading older records). `DecisionRecord.degraded` means "part of the
+  customer data is missing" (`OnlineSnapshot.missing` is not empty).
+- `ModelEntry.forced_approval`: the blocking failures a version was approved with through force
+  (registry 1.1).
+- `TrainingRun.warnings`, `TrainingRun.timings_s`: readable warnings and step times (training run
+  1.1).
+- `ControlCase.request` is a `LoggedPaymentRequest` (a clear `creditor_iban` is optional; it has
+  `creditor_iban_hash`, `creditor_country`, `creditor_bank_code`); control cases 1.1, files of 1.0
+  are readable; `redact_control_cases(cases, key)`. The decision log and the control cases of a
+  dataset version contain no clear IBAN: the hash uses the same key as the version's entities;
+  `datasets.current_dataset(..., iban_hash_key=…)` also hashes the control cases of old 1.0 versions.
+- `OnlineStore` protocol: `confirm_execution(payment_id, executed_at=None, request=None)`,
+  `cancel_payment(payment_id)`; `paths.events_dir`.
+- **Payment outcome:** `POST /v1/serving/payments/{payment_id}/outcome` (data key), body
+  `{"outcome": "EXECUTED" | "CANCELLED" | "REJECTED", "occurred_at": …}`. A payment-order row with
+  `outcome` (`CANCELLED` → `CANCELLED_BY_CUSTOMER`) is written to `data/events/` and enters the engine
+  history (`serving_dataset_id`), so an offline rebuild of the history sees the same as online;
+  outcomes do not enter the training dataset.
+- **Model 3 scores** are recomputed when the day changes (see "Assembly chain");
+  `EngineStatus.mule_scores_as_of` is in `/healthz` with a key.
+- `.gitignore` uses `/data/` (not `data/`), so that `tests/fixtures/data/` is tracked.
 
-## Шаг 0 второй волны (`docs/BUILD-2.md`): основа
+## Known limitations (several service instances)
 
-### Хранилища: `ti.contracts.storage` + `ti.storage`
+With one instance none of the following applies. With several replicas over a shared Postgres:
 
-- Протоколы (без реализации) в `ti.contracts`: `ServiceStateStore` (ключ → JSON), `RegistryStore`
-  (`load`, `transaction` — RegistryState целиком, атомарно, вложенный вызов — та же транзакция),
-  `DecisionConfigStore` (`next_version`, `add`, `get`, `versions`), `DecisionLogStore` (`append`, `get(decision_id)`,
-  `by_payment(payment_id)`, `query(DecisionLogQuery, cursor, limit) → Page`), `TrainingRunStore` (+ `page(descending, cursor, limit)`),
-  `WatchlistStore` (+ модель `WatchlistEntry`), `AuditStore` (+ `AuditEvent`; только добавление, хранилище
-  проверяет `prev_hash` = `hash` последней записи, хеши считает модуль аудита). Ошибки: `NotFound`
-  (подкласс FileNotFoundError → HTTP 404), `StorageConflict` (→ 409). Страница — `Page[T]` (`items`, `next_cursor`).
-- `ti.storage` — модуль (импортирует только `ti.contracts`): `open_storage(data_root, database_url)` → `Storage`
-  (поля `state`, `registry`, `decision_configs`, `decisions`, `training_runs`, `watchlist`, `audit`, `kind`).
-  `files` — прежний формат файлов (`registry/registry.json`, `config/decision/*.json`, `decisions/<день>.jsonl`,
-  `training_runs/*.json`) плюс новые `state/service_state.json`, `watchlist/entries.json`, `audit/audit.jsonl`.
-  `postgres` — psycopg 3, пул, миграции `postgres.MIGRATIONS` при открытии (только дописывать в конец),
-  без ORM. `copy_storage(src, dst)` — перенос (`ti storage migrate`), повторяемый.
-- Выбор — слой сборки: `Settings.database_url` (`TI_DATABASE_URL`) → `pipeline.storage(s)` (один набор на процесс).
-  Датасеты, таблицы признаков и пакеты моделей остаются файлами в `TI_DATA_DIR`.
-- `registry`: каждая функция принимает `registry_path: Path | RegistryStore` (`registry.Registry`); слой сборки
-  передаёт `storage(s).registry`. Конфигурации, журнал решений и запуски обучения пишет слой сборки через хранилища.
-- Тесты: `tests/storage/test_contract.py` — один набор на обе реализации; Postgres — при `TI_TEST_DATABASE_URL`.
-
-### Режим сервиса и `applied_action`
-
-- Состояние: ключ `SERVICE_MODE_KEY` (`ServiceModeState`: mode, changed_at, changed_by, reason).
-  Нет ключа → новая установка `SHADOW`; есть действующий выпуск — `LIVE` (прежнее поведение). `pipeline.current_service_mode`,
-  `set_service_mode` (LIVE при `live_blockers` → `ModeConflict`, HTTP 409), `Service.mode` / `Service.set_mode`.
-- Итоговый режим решения — SHADOW, если он в режиме сервиса, `DecisionConfig.mode` или `PaymentRequest.mode`
-  (`DecisionEngine.service_mode`, подставляет Service). `Decision.applied_action` (журнал решений 1.3):
-  SHADOW → ALLOW, LIVE → `decision`; записи 1.2 читаются, поле выводится из `mode` (`applied_action_for`, `with_mode`).
-- Смена режима пока только в журнале процесса; запись в аудит — модуль `ti.audit` (шаг 1).
-
-### Ключи
-
-`TI_READ_KEY` < `TI_DATA_KEY` < `TI_ADMIN_KEY` (старший может всё, что младший). Зависимости в `ti.api.deps`:
-`require_read`, `require_data`, `require_admin` и аннотации `ReadSvc`, `DataSvc`, `AdminSvc`. Чтение — GET, кроме
-отдающих секреты и требующих администратора.
-
-### Маршруты по областям: как добавить роутер (шаг 1)
-
-1. Файл `src/ti/api/routes/<область>.py` с `router = APIRouter(tags=[...])` (и, если нужно,
-   `EXCEPTION_HANDLERS = {МояОшибка: async_handler}` — app.py зарегистрирует их сам).
-2. Одна строка — имя файла — в `ROUTE_MODULES` в `src/ti/api/routes/__init__.py`. `app.py` не править.
-3. Зависимости — из `ti.api.deps`: `svc: ReadSvc | DataSvc | AdminSvc` (`Service`); хранилища —
-   `svc.storage.<имя>` (например, `svc.storage.watchlist`, `svc.storage.audit`, `svc.storage.decisions`),
-   настройки — `svc.settings`, движок — `svc.engine`; `ApiError(status, error, message)` для ответа с кодом,
-   `check_id`, `actor`. Модуль (`ti.watchlist`, `ti.audit` …) получает хранилище аргументом из роутера или
-   `pipeline`, сам `ti.storage` не открывает.
-4. Новый пакет `ti.<модуль>` правило изоляции подхватит само (`tests/test_isolation.py` находит пакеты `src/ti/*`): правок не нужно.
-5. Тесты — `tests/api/test_<область>.py` (фикстуры `tests/api/conftest.py`).
-
-
-## Шаг 1 второй волны: чтение для дашборда и watchlist
-
-- `ti.watchlist` (импортирует только `ti.contracts`): `WatchlistAdd` — тело `POST /v1/serving/watchlist`, ровно один из
-  `account_id` | `iban` (хешируется при приёме, не хранится) | `iban_hash` | `payment_id` | `decision_id` (хеш IBAN
-  получателя — из журнала решений), плюс `reference`, `source`, `reason`, `case_id`, `added_at`. `add(store, body, …)` —
-  идемпотентно: `entry_id` выводится из (субъект, reference); действующая запись → прежняя (`created=False`), снятую можно
-  внести снова (новый id). `reason` и `case_id` лежат в `WatchlistEntry.note` (`case_id_of`). `WatchlistIndex.match` —
-  счёт BoC, хеш IBAN, «IBAN + reference» (reference ищется в `remittance_info`); `WatchlistCache` — индекс процесса
-  (`Service.watchlist`, сброс после записи, TTL 15 с).
-- Правило watchlist: `DecisionEngine` после снимка признаков ставит `facts.payee_on_watchlist` по записям хранилища
-  (`pipeline.apply_watchlist`; метка MULE онлайн-хранилища действует как прежде). Давность получателя для записи
-  хранилища неизвестна → `payee_established=False` (HOLD). Офлайн (подбор порогов, симуляция) записи хранилища не видит.
-- Алерты по дропам строит живой движок при каждой оценке счетов (`pipeline.run_mule_alerts` → `mule/alerts.jsonl`),
-  метки — история движка (SERVING) + хранилище меток. NOT_MULE по счёту подавляет алерты на `dismissed_suppress_days` (30) —
-  «не выше MONITOR». В `GET /v1/serving/mule-alerts` статус OPEN с меткой после алерта → DISMISSED (NOT_MULE) / CONFIRMED (MULE).
-- Маршруты (`routes/read.py`, `routes/watchlist.py`, ключ чтения): `GET /v1/serving/decisions` (фильтры `DecisionLogQuery`,
-  новые сначала, `cursor`/`limit`, признаки — `include_features=true`), `GET /v1/serving/decisions/{id}`, `GET /v1/serving/mule-alerts`,
-  `GET /v1/serving/accounts/{id}/graph` (отправители, получатели, общие устройства по истории движка решений — только SERVING; `limit` на список),
-  `GET /v1/training/models/{version}/report`, `GET /v1/monitoring/timeseries` (`bucket=day|hour`; `stopped`, `saved_eur` — остановленные
-  с меткой FRAUD/PROBABLE_FRAUD, `would_save_eur` — по `decision`, `friction_rate`), `GET /v1/serving/watchlist`.
-  `POST /v1/serving/watchlist` — ключ данных (guard) или администратора, `DELETE /v1/serving/watchlist/{id}` — администратор.
-- `Decision` (необязательные поля, журнал 1.3 читается): `questions` (`ClientQuestion`: текст и коды вариантов, без
-  пометки «тревожный») и `expires_after_minutes` / `expires_at` — при CHALLENGE; `can_confirm_from` — при COOLING_OFF
-  (момент решения + `action.cooling_off_hours`). После ответов, повысивших решение, поля пересчитываются от момента ответа.
-
-## Шаг 1 второй волны: API настроек (`ti.settings`, `routes/settings.py`, `routes/decision_config.py`)
-
-- Тексты настроек — `description` полей `DecisionConfig` и вложенных типов (`ti.contracts.artifacts`), формат
-  `"<название> — <объяснение>\n[en] <title> — <text>"` (`settings.split_description`). Тест
-  `tests/settings/test_settings.py` проверяет описание у каждого поля и что каталог покрывает все поля.
-- `ti.settings` (импортирует только `ti.contracts`, ничего не хранит): `catalog(current, defaults, *, service_mode,
-  retrain)` — разделы `SECTION_IDS`, у настройки `path` (`segments[retail_payment].budgets.challenge_or_above`),
-  `pattern` (`segments[*]…`), `title`/`description` {ru, en}, `type`, `unit`, `allowed` (контракт + пределы
-  `_meta.LIMITS`), `default`, `current`, `depends_on_models`/`model`, `editable`, `change` (метод, маршрут, ключ),
-  `applies`; `help_text()`; `apply_changes(config, [Change(path, value)]) -> PatchResult` (`SettingsError.errors` —
-  `{path, message, allowed, unit, value}`; согласованность: бюджет пауз ≤ бюджета вопросов, лестница порогов не мягчает
-  вверх, сценарии вопросов существуют); `diff(before, after)`; `with_thresholds(config, fitted, segments)`.
-- `PATCH /v1/settings/decision-config` (админ): тело `{comment, changes: [{path, value}], base_version?, actor?}`, `segments[*]`
-  — все сегменты; бюджеты (включая `budgets.expected_unreported_fraud_share`; кроме пометки `expected_unreported_fraud_source`)
-  → пороги этих сегментов из `decision.fit_thresholds` (как `ti thresholds fit`), ручные пороги
-  помечаются `manual_thresholds`; `fit_report` новой версии — `decision.simulate`; запись — `pipeline.run_put_decision_config`.
-  `dry_run=true` — `changes`, `simulation` (`decision.simulate_detailed` до/после, `delta`), ничего не пишет.
-- Кто/зачем/ручная ли версия — в состоянии сервиса: `decision_config.history` (версия → метаданные),
-  `decision_config.activations` (откаты). `GET /v1/settings/decision-config/versions`, `POST …/versions/{v}/activate`
-  (`registry.set_active_decision_config`, модели версии должны совпасть с CHAMPION, иначе 409).
-- `ti.api.config_guard` — контрольные случаи перед PUT / PATCH / activate: `check(settings, new_cfg, label=…)`
-  прогоняет `pipeline.run_control_cases` на новой и на действующей конфигурации с CHAMPION (история SERVING,
-  журнал не пишется); правило — регрессия: случай, который проходит сейчас и не проходит на новой, →
-  `enforce` → 409 `control_cases_failed` (поле `control_cases`: случаи с решением, risk_score, порогом,
-  сегментом, версией «до/после»); `force` + `reason` → detail `FORCED control_cases: …; reason` в событии
-  реестра `set_config` и в аудите (`config` / `config_rollback`); нет CHAMPION или случаев — `status=skipped`.
-  Ответы PUT/PATCH/activate (и их `dry_run`) несут `control_cases`.
-
-
-## Ход работы с данными и моделями
-
-- `TrainingRun.progress` (схема запуска 1.2): `step` (`TrainingStep` по порядку `run_training`: ACCOUNT_FEATURES → PAYMENT_FEATURES → MULE → MULE_SCORES → FRAUD → SCAM_TYPE → THRESHOLDS → CONTROL_CASES → REPORT), `step_number` из `steps_total`, `step_started_at`, `steps_done` (шаг, начало, конец, `duration_s`), `fit` (фаза, `iteration` из `iterations`), `eta_seconds` — только на шагах обучения CatBoost (`MODEL_TRAINING_STEPS`), по скорости итераций текущего обучения, до верхней границы итераций; иначе null. FAILED — `failed_step` и краткий `error`.
-- Маршруты (ключ чтения): `GET /v1/training/runs` (новые сверху, `cursor`/`limit`), `GET /v1/{training|serving}/datasets/{upload_id}` (`DatasetUploadStatus`: UPLOADING / COMMITTING / COMMITTED / FAILED, файлы, ход проверки, итог), `GET /v1/status` (что идёт, режим, готовность и CHAMPION, последний запуск и датасет с `purpose`, `datasets` по контурам TRAINING / SERVING, `history` — пуста ли история движка, клиентов и счетов в ней). `POST /v1/{training|serving}/datasets/{upload_id}/commit` — 202 и фон; `?wait=true` — прежний синхронный ответ; идёт → 409 `commit_busy`. CLI (`ti datasets commit --purpose training|serving`, `ti bootstrap`) — синхронно, мимо состояния фиксации (итог виден по `report.json`).
-
-## Известные ограничения (несколько экземпляров сервиса)
-
-Один экземпляр — всё ниже не проявляется. На нескольких репликах над общим Postgres:
-
-- **Память решений** (`DecisionMemory`) — своя у каждого процесса; повтор `payment_id` на другой реплике находит запись в журнале (идемпотентность есть), но ответы на вопросы, пришедшие на другую реплику за время между записью и чтением журнала, видят журнал, а не память.
-- **Автозапуск обучения мониторингом** — блокировка проверки в процессе; две реплики в одном интервале могут обе проверить. Второй запуск отклоняется только если обучение уже идёт в этом же процессе; номер запуска занимается условной записью (`TrainingRunStore.create`), так что запуски не затирают друг друга, но два кандидата возможны.
-- **Удаление субъекта и загрузка данных** — `_ERASE_LOCK` действует в процессе: commit или метки на другой реплике во время удаления не ждут. Удаление возобновляемо (идентификаторы в `audit.erase_pending`), повтор после такого commit дочищает новую версию.
-- **Исходы поручений во время удаления** — пишутся в `data/events` без ожидания удаления; на другой реплике исход клиента, удаляемого в этот момент, может попасть в события после прохода владельца `datasets` (повтор удаления дочищает).
-- **Сверка выпуска** — другой экземпляр видит promote/rollback не позже чем через 15 с (`Service.RELEASE_TTL_S`), режим сервиса — через 15 с (`MODE_TTL_S`), watchlist — через 15 с (TTL кэша).
-- **Commit датасета** — исключительность (409) проверяется в процессе по состоянию фиксации; одновременный commit одной загрузки на двух репликах в одну и ту же долю секунды не исключён. Чужой COMMITTING считается прерванным после 120 с без пульса (на том же хосте — сразу, по pid).
-- **`ti storage migrate`** переносит аудит только в пустой журнал Postgres: запускать до первого старта сервиса на Postgres.
+- **Decision memory** (`DecisionMemory`) is per process. A repeated `payment_id` on another replica
+  finds the record in the log (idempotency holds), but answers to questions that arrive at another
+  replica between writing and reading the log see the log, not the memory.
+- **Automatic training started by monitoring** uses an in-process check lock; two replicas in the
+  same interval may both check. A second start is refused only if training is already running in the
+  same process. The run number is taken by a conditional write (`TrainingRunStore.create`), so runs do
+  not overwrite each other, but two candidates are possible.
+- **Subject erasure and data upload:** `_ERASE_LOCK` works within one process; a commit or labels on
+  another replica during an erasure do not wait. Erasure is resumable (identifiers in
+  `audit.erase_pending`); repeating it after such a commit cleans the new version.
+- **Payment outcomes during an erasure** are written to `data/events` without waiting for the
+  erasure; on another replica the outcome of a customer being erased at that moment may reach the
+  events after the `datasets` owner has been processed (repeating the erasure cleans it).
+- **Release reconciliation:** another instance sees promote/rollback within 15 s
+  (`Service.RELEASE_TTL_S`), the service mode within 15 s (`MODE_TTL_S`), the watchlist within 15 s
+  (cache TTL).
+- **Dataset commit:** exclusivity (409) is checked in-process by the commit state; a simultaneous
+  commit of the same upload on two replicas in the same fraction of a second is not excluded. Another
+  process's COMMITTING is considered interrupted after 120 s without a heartbeat (on the same host,
+  at once, by pid).
+- **`ti storage migrate`** moves the audit log only into an empty Postgres log: run it before the
+  first start of the service on Postgres.

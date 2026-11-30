@@ -2,7 +2,7 @@
   "schema_version": "1.0",
   "feature_table_id": "ft_0003",
   "subject": "ACCOUNT",
-  "feature_set_version": "fs-1.2",
+  "feature_set_version": "fs-1.3",
   "dataset_id": "ds_0001",
   "created_at": "2026-11-27T06:00:00Z",
   "key_columns": [

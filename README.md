@@ -131,6 +131,8 @@ An upload is one Parquet or CSV file per entity — `customers`, `accounts`, `de
 `control_cases.json`: payments with an expected action that every new release must pass. Schemas:
 `contracts/schemas/` (`entities_upload.json`, `control_cases.json`, `payment_request.json`); field
 meanings: [docs/spec/data-spec.md](docs/spec/data-spec.md). IBANs are hashed with `TI_IBAN_HASH_KEY`.
+A payment does not need a `payees` record: whether the customer knows the payee comes from their
+payment history, and `payments.device_id` / `transactions.device_id` feed device age.
 
 Data goes into one of two contours: `training` (model training, thresholds, monitoring) and
 `serving` (the customer history the decision engine reads):
@@ -201,9 +203,10 @@ Variables of the reference integration (`GUARD_CORE_URL`, `GUARD_CORE_KEY`, `GUA
 
 Measured with the evaluation bench in `datalab/`: train on one synthetic dataset, then replay
 held-out datasets the service has not seen through the decision API, one payment at a time.
-Numbers below are from the same-distribution test set.
+Numbers below were measured on the first build (feature set before fs-1.3), on the
+same-distribution test set.
 
-| Measure | Result |
+| Measure (first build) | Result |
 | --- | --- |
 | Scam money stopped by `COOLING_OFF` or `HOLD` | 88.5% (41 fraud payments, EUR 130,095) |
 | Honest payments interrupted (`CHALLENGE` or stronger) | 1.0% of 5,902 |
@@ -221,6 +224,25 @@ How to read this:
 - The service is weaker on scam schemes it was not trained on: 60.7% of scam money stopped instead
   of 88.5%.
 
+### Payee familiarity (fs-1.3), before and after
+
+Same data in both arms: training on 4,000 customers, two test sets of 1,500 customers each;
+"dense" has 10 times the scam rate of "realistic". A is before the change, B is after.
+
+| | Realistic A | Realistic B | Dense A | Dense B |
+|---|---|---|---|---|
+| Scam money stopped (pause/hold) | 61.8% | 61.8% | 88.9% | 88.0% |
+| Honest payments CHALLENGE or stronger | 0.71% | 0.58% | 1.05% | 0.89% |
+| Honest payments WARN or stronger | 1.87% | 1.49% | 2.77% | 2.25% |
+| Fraud model PR-AUC on replay | 0.757 | 0.790 | 0.759 | 0.795 |
+| Honest repeat payments, no payee record: WARN or stronger | 2.27% | 0.34% | 3.60% | 1.31% |
+| Honest repeat payments, with payee record: WARN or stronger | 0.44% | 0.38% | 0.58% | 0.48% |
+
+What changed: whether the customer knows the payee now comes from their payment history, not from
+whether a payee record exists, so repeat payments to an unsaved IBAN stop looking new. Caveats: the
+realistic set has 32 scams and the dense one 212, so the realistic 61.8% rests on 32 scams; the
+data is synthetic.
+
 ## Repository map
 
 | Folder | Contents |
@@ -231,7 +253,7 @@ How to read this:
 | `datalab` | Synthetic data generator, calibration sources, dataset adapters, evaluation bench |
 | `e2e` | End-to-end script: the core and the reference integration through their APIs |
 | `tests` | Core tests and the small sample dataset (`tests/fixtures`) |
-| `docs` | Detailed documentation and specifications (in Russian) |
+| `docs` | Detailed reference, module contracts and specifications |
 
 ## Tech stack
 
@@ -244,8 +266,8 @@ How to read this:
   system. The hackathon version, with a demo bank and sandbox adapters, is kept under the git tag
   `hackathon-final`.
 - The models have been trained on synthetic data only.
-- Error messages, reason texts and the detailed documentation in `docs/` are in Russian:
-  [docs/README.ru.md](docs/README.ru.md), [docs/MODULES.md](docs/MODULES.md), [docs/spec/](docs/spec/).
+- Error messages and reason texts are in Russian. Detailed documentation:
+  [docs/REFERENCE.md](docs/REFERENCE.md), [docs/MODULES.md](docs/MODULES.md), [docs/spec/](docs/spec/).
 
 ## License
 

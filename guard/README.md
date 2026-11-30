@@ -1,190 +1,216 @@
-# guard — образец стороны банка: применение решений ядра
+# guard: reference implementation of the bank-side part
 
-Это не часть сервиса, а пример той половины, которую интегратор (банк) пишет у себя: её можно взять
-за основу или заменить своей. Ядро (`ti`) решает;
-guard применяет `applied_action`: ведёт остановленный платёж и его сроки, вопросы клиенту,
-запрос «ускорить паузу», очередь кейсов и решения оператора, а итог возвращает в ядро меткой,
-исходом платежа и записью watchlist. Связь только по HTTP API ядра, в одну сторону.
-Из ядра импортируются только типы `ti.contracts`.
+This is a reference implementation of the bank-side part, to copy from or replace. It is not part of
+the service: it is an example of the half that the integrator (the bank) writes on its own side. The
+core (`ti`) decides; guard applies `applied_action`. It keeps a stopped payment and its deadlines, the
+customer questions, the "speed up the pause" request, the case queue and operator decisions, and it
+sends the result back to the core as a label, a payment outcome and a watchlist entry. It talks to
+the core only through the core's HTTP API, in one direction. From the core it imports only the
+`ti.contracts` types.
 
-Данные клиентов в guard не попадают и через него не идут: историю клиентов ядро получает загрузкой
-датасета или забирает выгрузку банка напрямую (`/v1/serving/sources/bank`). guard видит только запросы платежей.
+Customer data does not enter guard and does not pass through it: the core gets customer history by a
+dataset upload or pulls the bank export directly (`/v1/serving/sources/bank`). guard sees only
+payment requests.
 
-## Запуск
+Messages that the core returns (reason texts, error messages) are currently in Russian; guard passes
+them through as they are.
+
+## Running
 
 ```
 cd guard
 uv sync
-GUARD_ALLOW_NO_AUTH=1 GUARD_CORE_URL=http://localhost:8000 uv run guard serve   # или: uv run uvicorn guard.api:app
+GUARD_ALLOW_NO_AUTH=1 GUARD_CORE_URL=http://localhost:8000 uv run guard serve   # or: uv run uvicorn guard.api:app
 uv run pytest -p no:warnings
 ```
 
-Docker (контекст — корень репозитория): `docker build -f guard/Dockerfile .`
+Docker (the build context is the repository root): `docker build -f guard/Dockerfile .`
 
-## Переменные
+## Variables
 
-| Переменная | По умолчанию | Смысл |
+| Variable | Default | Meaning |
 | --- | --- | --- |
-| `GUARD_DATA_DIR` | `./guard-data` | файлы хранилища (платежи, кейсы, журнал оператора) |
-| `GUARD_CORE_URL` | `http://localhost:8000` | адрес ядра |
-| `GUARD_CORE_KEY` | — | ключ данных ядра (`TI_DATA_KEY`) |
-| `GUARD_CORE_TIMEOUT_S` | `5` | таймаут одного вызова ядра (секунды): дольше банк не ждёт решения — нет ответа, значит ядро недоступно. Должен быть меньше таймаута банка на вызов guard |
-| `GUARD_FAIL_MODE` | `open` | что делать с новым платежом, если решения ядра нет: `open` — пропустить без проверки (`PASSED_UNSCREENED`), `closed` — ответить 503 `core_unavailable` (платёж не проходит) |
-| `GUARD_BANK_KEY` | — | `X-API-Key` маршрутов банка |
-| `GUARD_OPERATOR_KEY` | — | `X-API-Key` маршрутов оператора (+ заголовок `X-Operator`); должен отличаться от ключа банка, иначе guard не стартует |
-| `GUARD_ALLOW_NO_AUTH` | — | `1` — старт без ключей (разработка) |
-| `GUARD_CHALLENGE_TTL_MIN` | `30` | срок ответа на вопросы, если его нет у ядра |
-| `GUARD_COOLING_OFF_DEFAULT_H` | `24` | пауза, если ядро не прислало `cooling_off_hours` |
-| `GUARD_CONFIRM_WINDOW_H` | `48` | сколько ждать подтверждения после конца паузы и после WARN (крайний срок) |
-| `PORT` | `8080` | порт `guard serve` |
+| `GUARD_DATA_DIR` | `./guard-data` | storage files (payments, cases, operator log) |
+| `GUARD_CORE_URL` | `http://localhost:8000` | core address |
+| `GUARD_CORE_KEY` | — | core data key (`TI_DATA_KEY`) |
+| `GUARD_CORE_TIMEOUT_S` | `5` | timeout of one core call (seconds): the bank does not wait longer for a decision; no answer means the core is unavailable. Must be less than the bank's timeout for its call to guard |
+| `GUARD_FAIL_MODE` | `open` | what to do with a new payment when there is no core decision: `open` lets it through unscreened (`PASSED_UNSCREENED`), `closed` answers 503 `core_unavailable` (the payment does not go through) |
+| `GUARD_BANK_KEY` | — | `X-API-Key` of the bank routes |
+| `GUARD_OPERATOR_KEY` | — | `X-API-Key` of the operator routes (+ the `X-Operator` header); must differ from the bank key, otherwise guard does not start |
+| `GUARD_ALLOW_NO_AUTH` | — | `1`: start without keys (development) |
+| `GUARD_CHALLENGE_TTL_MIN` | `30` | deadline for answering questions, if the core does not give one |
+| `GUARD_COOLING_OFF_DEFAULT_H` | `24` | pause length, if the core did not send `cooling_off_hours` |
+| `GUARD_CONFIRM_WINDOW_H` | `48` | how long to wait for confirmation after the pause ends and after WARN (final deadline) |
+| `PORT` | `8080` | port of `guard serve` |
 
-## Маршруты
+## Routes
 
-Банк (`X-API-Key: $GUARD_BANK_KEY`):
+Bank (`X-API-Key: $GUARD_BANK_KEY`):
 
-- `POST /v1/payments` — тело как у `POST /v1/serving/decisions` ядра; решение, состояние и что показать клиенту. Повтор с тем же `payment_id` и тем же телом — то же состояние; с другим телом — 409 (guard хранит HMAC-отпечаток тела, ключ — `GUARD_BANK_KEY`; после смены ключа повтор старого платежа тоже даст 409). Решения ядра нет → см. «Ядро недоступно» (по умолчанию платёж проходит без проверки). `payment_id` `unscreened` и `expire-due` заняты маршрутами (400).
+- `POST /v1/payments`: the body is the same as for the core's `POST /v1/serving/decisions`; returns
+  the decision, the state and what to show the customer. A repeat with the same `payment_id` and the
+  same body returns the same state; with a different body, 409 (guard stores an HMAC fingerprint of
+  the body keyed with `GUARD_BANK_KEY`; after a key change, repeating an old payment also gives 409).
+  No core decision → see "Core unavailable" (by default the payment goes through unscreened). The
+  `payment_id` values `unscreened` and `expire-due` are taken by routes (400).
 - `GET /v1/payments/{id}`, `POST /v1/payments/{id}/answers`, `/confirm`, `/cancel`, `/review-request`.
 
-Оператор (`X-API-Key: $GUARD_OPERATOR_KEY`, `X-Operator: <имя>`):
+Operator (`X-API-Key: $GUARD_OPERATOR_KEY`, `X-Operator: <name>`):
 
 - `GET /v1/cases?status=&kind=&assignee=&offset=&limit=`, `GET /v1/cases/{id}`
-- `POST /v1/cases` — алерт ядра по дропу: `{"kind": "MULE_ALERT", "alert": <MuleAlert>}`
-- `POST /v1/cases/{id}/assign` `{"assignee": "..."}`, `POST /v1/cases/{id}/resolve` `{"decision": "...", "comment": "...", "takeover": false}`.
-  Решить кейс может его исполнитель (`assignee`); кейс без исполнителя — любой оператор; чужой — только
-  с `takeover: true` (иначе 403 `not_assignee`), перехват пишется в журнал (`action: takeover`) и в
-  `resolution.takeover_from`. Ответ: `{"case", "payment", "sent": {"label", "watchlist"}, "undelivered": [{"what", "message"}]}`.
-- `POST /v1/payments/expire-due` — зафиксировать истёкшие сроки, закрыть их кейсы, создать недостающие
-  кейсы HOLD и дослать недоставленные исходы. Ответ `{"expired", "reported", "rejected", "pending",
-  "cases_opened"}` (списки `payment_id`). Фоновых потоков нет: вызывать по расписанию снаружи (cron).
-- `GET /v1/payments/unscreened?offset=&limit=` — платежи, пропущенные без проверки, новые первыми:
+- `POST /v1/cases`: a mule alert from the core: `{"kind": "MULE_ALERT", "alert": <MuleAlert>}`
+- `POST /v1/cases/{id}/assign` `{"assignee": "..."}`, `POST /v1/cases/{id}/resolve`
+  `{"decision": "...", "comment": "...", "takeover": false}`.
+  A case can be resolved by its assignee (`assignee`); a case without an assignee by any operator;
+  someone else's case only with `takeover: true` (otherwise 403 `not_assignee`). A takeover is
+  written to the log (`action: takeover`) and to `resolution.takeover_from`. Response:
+  `{"case", "payment", "sent": {"label", "watchlist"}, "undelivered": [{"what", "message"}]}`.
+- `POST /v1/payments/expire-due`: records expired deadlines, closes their cases, creates missing HOLD
+  cases and resends undelivered outcomes. Response `{"expired", "reported", "rejected", "pending",
+  "cases_opened"}` (lists of `payment_id`). There are no background threads: call it on a schedule
+  from outside (cron).
+- `GET /v1/payments/unscreened?offset=&limit=`: payments let through unscreened, newest first:
   `{"items": [{payment_id, customer_id, debtor_account_id, amount, currency, creditor_name, requested_at,
   passed_at, unscreened_reason, core_error, outcome_reported, outcome_error, undelivered}], "total",
-  "offset", "limit", "since_start", "undelivered"}`. Открытого IBAN нет.
-- `GET /v1/operator-log` — журнал действий (только добавление): `create`, `assign`, `resolve`, `takeover`,
-  `expire_due`; от имени `guard` — `close` (кейс закрыт: платёж отменён или истёк), `core_rejected`
-  (ядро отклонило исход или запись watchlist; у записи есть `payment_id`) и `unscreened` (платёж пропущен
-  без проверки: причина, сумма, клиент).
+  "offset", "limit", "since_start", "undelivered"}`. No clear IBAN.
+- `GET /v1/operator-log`: the action log (append only): `create`, `assign`, `resolve`, `takeover`,
+  `expire_due`; on behalf of `guard`: `close` (case closed: payment cancelled or expired),
+  `core_rejected` (the core rejected an outcome or a watchlist entry; the record has `payment_id`) and
+  `unscreened` (a payment let through unscreened: reason, amount, customer).
 
-`GET /healthz` — без ключа: `{"status", "core_mode", "core_mode_at", "fail_mode", "core_link",
-"unscreened_since_start"}`. `core_mode` — режим (`SHADOW`/`LIVE`) последнего решения ядра, которое видел
-guard (до первого решения — `null`); `core_link` — `{"state", "at", "since"}` по последнему вызову ядра и
-по короткой пробе `GET /readyz` ядра, которую делает сам `/healthz` (таймаут 0,5 с, не чаще раза в 3 с,
-хранилище и платежи не блокирует): `unknown` (ни вызовов, ни пробы ещё не было), `ok`, `core_unavailable`,
-`core_not_ready`, `core_timeout`. Поэтому баннер оператора появляется и снимается в пределах нескольких
-секунд после падения, подъёма или выпуска моделей ядра, даже без платежей;
-`unscreened_since_start` — сколько платежей пропущено без проверки с момента старта. Всё — в памяти процесса.
+`GET /healthz` without a key: `{"status", "core_mode", "core_mode_at", "fail_mode", "core_link",
+"unscreened_since_start"}`. `core_mode` is the mode (`SHADOW`/`LIVE`) of the last core decision guard
+saw (`null` before the first decision). `core_link` is `{"state", "at", "since"}` from the last core
+call and from a short probe of the core's `GET /readyz` that `/healthz` itself makes (timeout 0.5 s,
+at most once every 3 s, does not block storage or payments): `unknown` (no calls and no probe yet),
+`ok`, `core_unavailable`, `core_not_ready`, `core_timeout`. So an operator banner appears and clears
+within a few seconds after the core goes down, comes up or releases models, even without payments.
+`unscreened_since_start` is how many payments were let through unscreened since start. All of this
+is kept in process memory.
 
-## Ядро недоступно (fail-open)
+## Core unavailable (fail-open)
 
-Решение владельца: антифрод не останавливает платежи банка, когда сам недоступен. Если по новому
-платежу решения ядра получить не удалось, в режиме `GUARD_FAIL_MODE=open` (по умолчанию) `POST /v1/payments`
-отвечает 200: `status: PASSED_UNSCREENED`, `passes: true`, `decision`/`decision_id`/`applied_action`/`mode` —
-`null`, `unscreened_reason`:
+Design choice: the anti-fraud layer does not stop the bank's payments when it is itself unavailable.
+If no core decision could be obtained for a new payment, in `GUARD_FAIL_MODE=open` mode (the default)
+`POST /v1/payments` answers 200: `status: PASSED_UNSCREENED`, `passes: true`,
+`decision`/`decision_id`/`applied_action`/`mode` are `null`, and `unscreened_reason` is:
 
-| Что с ядром | `unscreened_reason` |
+| What happened to the core | `unscreened_reason` |
 | --- | --- |
-| нет соединения, 5xx, ответ не по контракту | `core_unavailable` |
-| 503 `not_ready` (ядро без выпущенных моделей решений не принимает) | `core_not_ready` |
-| нет ответа за `GUARD_CORE_TIMEOUT_S` | `core_timeout` |
+| no connection, 5xx, response that breaks the contract | `core_unavailable` |
+| 503 `not_ready` (a core without released models makes no decisions) | `core_not_ready` |
+| no answer within `GUARD_CORE_TIMEOUT_S` | `core_timeout` |
 
-Не пропускаются: 4xx от ядра (неверный запрос, 401/403 из-за ключа — ошибка настройки) → 422
-`core_rejected`, как раньше; режим `closed` → 503 `core_unavailable`.
+Not let through: a 4xx from the core (bad request, 401/403 because of the key, i.e. a configuration
+error) → 422 `core_rejected`; `closed` mode → 503 `core_unavailable`.
 
-Пропущенный платёж сохраняется (`unscreened/<payment_id>.json`: клиент, счёт, сумма, имя получателя, время,
-причина — без открытого IBAN), пишется в журнал (`unscreened`), кейса не создаёт. Повтор с тем же
-`payment_id` отдаёт то же (ядро не спрашивается снова); `GET /v1/payments/{id}` — тот же вид;
-`confirm`/`cancel`/`answers`/`review-request` — 409. Исход `EXECUTED`:
+A payment let through is stored (`unscreened/<payment_id>.json`: customer, account, amount, payee
+name, time, reason; no clear IBAN), written to the log (`unscreened`), and creates no case. A repeat
+with the same `payment_id` returns the same result (the core is not asked again);
+`GET /v1/payments/{id}` returns the same view; `confirm`/`cancel`/`answers`/`review-request` return
+409. Outcome `EXECUTED`:
 
-- `core_unavailable`, `core_not_ready` — ядро этого платежа не видело, исход ему не шлётся вовсе:
-  `outcome_not_sent: "not sent: core never saw this payment"` (не ошибка, не `undelivered`);
-- `core_timeout` — ядро могло успеть решить, исход шлётся позже (не в том же запросе — банк уже ждал):
-  пока ядро недоступно — `undelivered: [{"what": "outcome"}]` и повтор при обращении к платежу или
-  `POST /v1/payments/expire-due`; 404 — у ядра решения нет: `outcome_not_sent: "not sent: core has no
-  decision for this payment"`, без повтора и без `core_rejected`; другой 4xx — `outcome_error` и
-  `core_rejected` в журнале, без повтора. `expire-due` перечисляет такие платежи в `not_sent`.
+- `core_unavailable`, `core_not_ready`: the core never saw this payment, so no outcome is sent to it:
+  `outcome_not_sent: "not sent: core never saw this payment"` (not an error, not `undelivered`);
+- `core_timeout`: the core may have decided, so the outcome is sent later (not in the same request:
+  the bank has already waited). While the core is unavailable: `undelivered: [{"what": "outcome"}]`,
+  with a retry when the payment is accessed or on `POST /v1/payments/expire-due`. A 404 means the
+  core has no decision: `outcome_not_sent: "not sent: core has no decision for this payment"`, no
+  retry and no `core_rejected`. Another 4xx: `outcome_error` and `core_rejected` in the log, no
+  retry. `expire-due` lists such payments in `not_sent`.
 
-Уже остановленные платежи отказ ядра не ослабляет: WARN, CHALLENGE, COOLING_OFF и HOLD остаются в своём
-состоянии со своими сроками; `answers` при недоступном ядре — 503 (состояние не меняется), подтвердить
-раньше срока — 409, повтор `POST /v1/payments` отдаёт сохранённое состояние, а не пропуск.
+A core outage does not weaken payments that are already stopped: WARN, CHALLENGE, COOLING_OFF and
+HOLD stay in their state with their deadlines; `answers` while the core is unavailable → 503 (the
+state does not change); confirming before the deadline → 409; repeating `POST /v1/payments` returns
+the stored state, not a pass.
 
-## Что показать клиенту (`show` в ответах `/v1/payments`)
+## What to show the customer (`show` in `/v1/payments` responses)
 
-- `reasons: [{code, text}]` — код из справочника ядра и текст ядра как есть; язык интерфейс выбирает по коду.
-- `questions: [{question_id, text, options}]` — `options` — коды ответов; пометки «тревожный» нет.
+- `reasons: [{code, text}]`: the code from the core's catalogue and the core's text as is; the user
+  interface chooses the language by code.
+- `questions: [{question_id, text, options}]`: `options` are answer codes; there is no "alarming"
+  marker.
 - `confirm_from`, `expires_at`.
 
-Вопросы, `expires_at` и `can_confirm_from` берутся из ответа решения ядра; если их там нет —
-вопросы и срок из `GET /v1/settings/decision-config`, пауза и крайний срок — из настроек guard.
+Questions, `expires_at` and `can_confirm_from` come from the core's decision response; if they are
+absent, questions and the deadline come from `GET /v1/settings/decision-config`, and the pause and
+the final deadline from the guard settings.
 
-## Карточка кейса (`GET /v1/cases/{id}`)
+## Case card (`GET /v1/cases/{id}`)
 
-`{"case": Case, "payment": PaymentView | null, "card": PaymentCard | null}`. В `case` — `amount`,
-`currency`, `core_decision`, `reasons` (код, вес, текст), `sent` (что уже доставлено в ядро).
-`card` (для кейсов по платежу): сумма, валюта, имя получателя, страна и `•••• 1234` (только если ядро
-вернуло `creditor_country` / `creditor_iban_last4`), решение ядра и применяемое действие, режим,
-причины, вопросы и ответы клиента, `history` — события платежа (`opened`, `answered`,
-`raised_by_answers`, `operator_release|hold|reject`, `confirmed`, `cancelled`, `expired`) с состоянием
-после события, `notify_trusted_contact` (рекомендация ядра; guard никого не уведомляет). `summary` —
-только для людей, разбирать его не нужно.
+`{"case": Case, "payment": PaymentView | null, "card": PaymentCard | null}`. `case` has `amount`,
+`currency`, `core_decision`, `reasons` (code, weight, text), `sent` (what has already been delivered
+to the core). `card` (for payment cases): amount, currency, payee name, country and `•••• 1234` (only
+if the core returned `creditor_country` / `creditor_iban_last4`), the core decision and the applied
+action, mode, reasons, questions and the customer's answers, `history`: payment events (`opened`,
+`answered`, `raised_by_answers`, `operator_release|hold|reject`, `confirmed`, `cancelled`,
+`expired`) with the state after each event, `notify_trusted_contact` (the core's recommendation;
+guard notifies nobody). `summary` is for people only; do not parse it.
 
-## Состояния платежа
+## Payment states
 
-| `applied_action` | Состояние | Что дальше |
+| `applied_action` | State | What happens next |
 | --- | --- | --- |
-| ALLOW | `ALLOWED` (не хранится) | платёж проходит |
-| — (решения ядра нет, `GUARD_FAIL_MODE=open`) | `PASSED_UNSCREENED` | платёж проходит без проверки; кейса нет, виден оператору в `GET /v1/payments/unscreened` |
-| WARN | `WARNED` | предупреждение; подтвердить можно сразу; без подтверждения до `GUARD_CONFIRM_WINDOW_H` → `EXPIRED` |
-| CHALLENGE | `AWAITING_ANSWERS` → `READY_TO_CONFIRM` | без ответа до срока → `EXPIRED` (отмена) |
-| COOLING_OFF | `COOLING_OFF` → `READY_TO_CONFIRM` | подтвердить раньше срока нельзя (409); после крайнего срока → `EXPIRED` |
-| HOLD | `HOLD` | ждёт оператора, срока нет |
+| ALLOW | `ALLOWED` (not stored) | the payment goes through |
+| — (no core decision, `GUARD_FAIL_MODE=open`) | `PASSED_UNSCREENED` | the payment goes through unscreened; no case; visible to the operator in `GET /v1/payments/unscreened` |
+| WARN | `WARNED` | a warning; can be confirmed at once; without confirmation until `GUARD_CONFIRM_WINDOW_H` → `EXPIRED` |
+| CHALLENGE | `AWAITING_ANSWERS` → `READY_TO_CONFIRM` | no answer by the deadline → `EXPIRED` (cancellation) |
+| COOLING_OFF | `COOLING_OFF` → `READY_TO_CONFIRM` | cannot be confirmed before the deadline (409); after the final deadline → `EXPIRED` |
+| HOLD | `HOLD` | waits for an operator, no deadline |
 
-Итоговые: `CONFIRMED` (исход EXECUTED), `CANCELLED`, `EXPIRED` (CANCELLED), `REJECTED` (REJECTED).
-Сроки не отслеживаются таймерами: истечение фиксируется при следующем обращении к платежу или
-вызовом `POST /v1/payments/expire-due`, тогда же исход уходит в ядро (ядро недоступно — повтор при
-следующем обращении или вызове). Если ядро отклонило исход (4xx, например 409 «уже записан другой
-исход»), платёж не помечается доставленным: `outcome_reported: false`, `outcome_error` в ответе,
-`outcome_rejected` в карточке, запись `core_rejected` в журнале; автоматического повтора нет.
-Отмена клиентом и истечение закрывают открытые кейсы платежа (`resolution.auto: true`, оператор `guard`).
+Final states: `CONFIRMED` (outcome EXECUTED), `CANCELLED`, `EXPIRED` (CANCELLED), `REJECTED`
+(REJECTED). Deadlines are not tracked by timers: expiry is recorded on the next access to the payment
+or by a call to `POST /v1/payments/expire-due`, and the outcome goes to the core at that moment (if
+the core is unavailable, it is retried on the next access or call). If the core rejected the outcome
+(4xx, for example 409 "a different outcome is already recorded"), the payment is not marked as
+delivered: `outcome_reported: false`, `outcome_error` in the response, `outcome_rejected` in the
+card, a `core_rejected` record in the log; there is no automatic retry. Cancellation by the customer
+and expiry close the payment's open cases (`resolution.auto: true`, operator `guard`).
 
-## Кейсы и решения оператора
+## Cases and operator decisions
 
-| Кейс | Источник | Решения |
+| Case | Source | Decisions |
 | --- | --- | --- |
-| `PAYMENT_HOLD` | платёж в HOLD | `release`, `keep`, `hold`, `fraud_confirmed`, `honest_confirmed` |
-| `ALARMING_ANSWER` | ядро подняло решение после ответов | те же |
-| `REVIEW_REQUEST` | клиент на паузе просит проверку (повтор — тот же кейс) | `release`, `keep`, `hold` |
+| `PAYMENT_HOLD` | payment in HOLD | `release`, `keep`, `hold`, `fraud_confirmed`, `honest_confirmed` |
+| `ALARMING_ANSWER` | the core raised the decision after the answers | the same |
+| `REVIEW_REQUEST` | a customer on pause asks for a review (a repeat gives the same case) | `release`, `keep`, `hold` |
 | `MULE_ALERT` | `POST /v1/cases` | `mule_confirmed`, `not_mule` |
 
-Метки в ядро: `fraud_confirmed` → FRAUD (платёж отклонён) + получатель в `POST /v1/serving/watchlist` по
-`payment_id`, `honest_confirmed` → HONEST, `mule_confirmed` → MULE + `POST /v1/serving/watchlist` по `account_id`,
-`not_mule` → NOT_MULE. `release` метку не ставит. Тело watchlist: `payment_id` или `account_id` (ровно
-один субъект, как требует ядро), `source`, `reason`, `case_id`, `added_at`.
+Labels sent to the core: `fraud_confirmed` → FRAUD (payment rejected) + the payee into
+`POST /v1/serving/watchlist` by `payment_id`; `honest_confirmed` → HONEST; `mule_confirmed` → MULE +
+`POST /v1/serving/watchlist` by `account_id`; `not_mule` → NOT_MULE. `release` sets no label. The
+watchlist body: `payment_id` or `account_id` (exactly one subject, as the core requires), `source`,
+`reason`, `case_id`, `added_at`.
 
-Повтор после сбоя: каждая доставка (метка, watchlist) отмечается в кейсе (`case.sent`) сразу после
-успеха, так что повтор того же решения шлёт только недошедшее. Повтор с другим решением после
-частичной доставки — 409. Если метка ушла, а запись watchlist ядро отклонило (4xx), кейс всё равно
-решается: отказ — в `case.sent.watchlist_rejected`, в `undelivered` ответа и в журнале (`core_rejected`).
+Retry after a failure: each delivery (label, watchlist) is marked in the case (`case.sent`) right
+after it succeeds, so repeating the same decision sends only what did not arrive. Repeating with a
+different decision after a partial delivery → 409. If the label went through but the core rejected
+the watchlist entry (4xx), the case is still resolved: the rejection goes to
+`case.sent.watchlist_rejected`, to `undelivered` in the response and to the log (`core_rejected`).
 
-Кейс помнит применяемое действие платежа на момент открытия (`case.payment_action`). Если с тех пор
-платёж перешёл в другое действие (например, тревожный ответ поставил HOLD, пока висел запрос
-«ускорить паузу»), `release`/`hold`/метка по этому кейсу — 409 с объяснением; закрыть его можно `keep`.
+A case remembers the payment's applied action at the time it was opened (`case.payment_action`). If
+the payment has since moved to another action (for example, an alarming answer set HOLD while a
+"speed up the pause" request was pending), `release`/`hold`/a label on this case → 409 with an
+explanation; it can be closed with `keep`.
 
-Платёж в HOLD всегда в очереди: если после решения (`hold`, `keep`) у него не осталось открытого кейса
-`PAYMENT_HOLD` или `ALARMING_ANSWER`, guard открывает новый `PAYMENT_HOLD`.
+A payment in HOLD is always in the queue: if after a decision (`hold`, `keep`) it has no open
+`PAYMENT_HOLD` or `ALARMING_ANSWER` case left, guard opens a new `PAYMENT_HOLD`.
 
-## Хранилище
+## Storage
 
-Файловое хранилище рассчитано на **один процесс** guard: `transaction()` — блокировка внутри процесса,
-отката нет; несколько экземпляров над одной папкой дадут гонки и одинаковые `case_id`. Для нескольких
-экземпляров нужна реализация `GuardStore` на Postgres с настоящей транзакцией.
+The file storage is designed for **one** guard process: `transaction()` is an in-process lock, with
+no rollback; several instances over one folder will race and produce duplicate `case_id`s. Several
+instances need a Postgres implementation of `GuardStore` with a real transaction.
 
-Без отката порядок записей выбран так, чтобы сбой посередине чинился повтором:
-- платёж пишется раньше своего кейса, номер кейса заранее в `case_ids`: сбой между записями даёт
-  платёж со ссылкой на ещё не созданный кейс (не кейс без платежа); следующее обращение к платежу или
-  `expire-due` создаёт кейс с этим номером;
-- `resolve`: ядро → решение закреплено в кейсе (`sent.decision`) → платёж (событие истории с `case_id`)
-  → новый кейс HOLD, если нужен → журнал → кейс `RESOLVED`. Повтор того же решения видит по `case_id`
-  в истории платежа, что оно уже применено, и доделывает остальное; другое решение — 409.
+Without rollback, the order of writes is chosen so that a failure in the middle is fixed by a retry:
+- a payment is written before its case, with the case number reserved in advance in `case_ids`: a
+  failure between the writes leaves a payment referring to a case that does not exist yet (never a
+  case without a payment); the next access to the payment or `expire-due` creates the case with that
+  number;
+- `resolve`: core → decision pinned in the case (`sent.decision`) → payment (history event with
+  `case_id`) → a new HOLD case, if needed → log → case `RESOLVED`. A repeat of the same decision sees
+  by `case_id` in the payment history that it was already applied and finishes the rest; a different
+  decision → 409.
 
-В хранилище, журнале и логах guard нет открытого IBAN: хранятся ответ ядра, идентификаторы и имя
-получателя (для карточки оператора).
+guard's storage, log and logs contain no clear IBAN: they hold the core's response, identifiers and
+the payee name (for the operator card).

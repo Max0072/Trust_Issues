@@ -1,63 +1,81 @@
-# Калибровка синтетики под Кипр и BoC — источники
+# Calibration of the synthetic data for Cyprus and BoC: sources
 
-Собрано 2026-11-28 только из открытых веб-источников. Все факты лежат в `findings.json`: одна запись — один факт из одного источника. Пометка `derived: X/Y` значит, что число посчитано нами из чисел того же источника.
+Collected on 2026-11-28 from public web sources only. All facts are in `findings.json`: one record is
+one fact from one source. The note `derived: X/Y` means that we computed the number from numbers in
+the same source.
 
-## Самые надёжные источники
+## The most reliable sources
 
-| Тема | Источник | Почему |
+| Topic | Source | Why |
 | --- | --- | --- |
-| Возраст, гражданство, занятость, интернет-банк по возрасту | Eurostat API (`demo_pjangroup`, `migr_pop1ctz`, `lfsa_*`, `isoc_ci_ac_i`) | Числа берутся прямо из JSON, данные за 2025 год |
-| Зарплаты | CYSTAT, Earnings of Employees 2025 (окт. 2026) | Данные соцстраха: медиана €1 953, среднее €2 591 |
-| Платежи на Кипре | ЦБК, Payment Statistics H1/H2 2025 | Средний перевод €4 500, SEPA Instant 32% по числу, средний instant-перевод €1 500 |
-| Мошенничество на Кипре | ЦБК, полугодовые релизы о фроде (H2 2024, H1 2025, H2 2025) | Главный источник для калибровки под Кипр: средний мошеннический перевод €5,5–8 тыс. (самый высокий в еврозоне), манипуляция плательщиком — 59–75% случаев, клиент несёт ~95% потерь |
-| Фрод в EEA | Совместные отчёты EBA/ECB за 2024 и 2025 годы | Доля фрода, доля манипуляции плательщиком 74% по сумме, трансграничная доля 40–50% по сумме |
-| BoC | Результаты FY2025 и 1Q2026 на сайте Athens Exchange | 504 тыс. активных цифровых пользователей, из них 475 тыс. в приложении; депозиты по бизнес-линиям |
-| Дропы | FCA multi-firm review 2025, Cifas, RUSI | Возраст, срок жизни счёта, число звеньев цепочки |
-| Получатели скам-денег | Таблицы PSR за 2022–2023 | Коэффициенты по конкретным фирмам: у EMI в 3–40 раз выше, чем у крупных банков |
-| Справочник IBAN | Реестр кодов Банка Литвы, Bundesbank, реальные IBAN BoC и Hellenic | Коды 002 и 005, Revolut 32500, Paysera 35000, N26 10011001 |
+| Age, citizenship, employment, internet banking by age | Eurostat API (`demo_pjangroup`, `migr_pop1ctz`, `lfsa_*`, `isoc_ci_ac_i`) | Numbers are taken directly from the JSON; data for 2025 |
+| Earnings | CYSTAT, Earnings of Employees 2025 (Oct. 2026) | Social insurance data: median €1,953, mean €2,591 |
+| Payments in Cyprus | Central Bank of Cyprus (CBC), Payment Statistics H1/H2 2025 | Average transfer €4,500, SEPA Instant 32% by number, average instant transfer €1,500 |
+| Fraud in Cyprus | CBC, half-yearly fraud releases (H2 2024, H1 2025, H2 2025) | The main source for calibrating to Cyprus: average fraudulent transfer €5.5–8k (the highest in the euro area), payer manipulation 59–75% of cases, the customer bears ~95% of losses |
+| Fraud in the EEA | Joint EBA/ECB reports for 2024 and 2025 | Fraud rate, payer manipulation share 74% by value, cross-border share 40–50% by value |
+| BoC | FY2025 and 1Q2026 results on the Athens Exchange website | 504k active digital users, of them 475k in the app; deposits by business line |
+| Mules | FCA multi-firm review 2025, Cifas, RUSI | Age, account lifetime, number of links in the chain |
+| Receivers of scam money | PSR tables for 2022–2023 | Rates for specific firms: EMIs are 3–40 times higher than large banks |
+| IBAN reference | Bank of Lithuania code registry, Bundesbank, real BoC and Hellenic IBANs | Codes 002 and 005, Revolut 32500, Paysera 35000, N26 10011001 |
 
-С оговоркой (`medium`): разбивка APP-скамов UK Finance по типам за 2024–2025 годы. PDF не читается, поэтому числа взяты из поискового индекса текста отчёта. Суммы по типам точно сходятся с итогами из HTML пресс-релизов. Данные за 2023 год взяты из перепечатки, поэтому у них `low`.
+With a caveat (`medium`): the UK Finance breakdown of APP scams by type for 2024–2025. The PDF could
+not be read, so the numbers come from a search index of the report's text. The totals by type match
+the totals in the HTML press releases exactly. The 2023 data comes from a reprint, so it is `low`.
 
-## Чего не нашлось
+## What was not found
 
-Полный список — в `gaps` в `findings.json`. Главное для генератора:
+The full list is in `gaps` in `findings.json`. The main gaps for the generator:
 
-- **Задержка жалобы.** Распределения нет нигде. Есть только косвенный ориентир: romance-платежи растягиваются в среднем на 62 дня (TSB, low).
-- **Доля платежей, отправленных вопреки предупреждению VoP/CoP.** Не публикуется ни в UK, ни в ЕС.
-- **Структура скамов по типам для Кипра или ЕС.** Её нет. Есть только UK и банковский helpdesk-фрод в Нидерландах.
-- **Медианы сумм случаев.** Нигде не публикуются, есть только средние. Есть хвост PSR: 0,2% случаев дороже £85 тыс. дают ~10% суммы.
-- **Число платежей на случай.** Есть только для romance: 9,7.
-- **Возраст жертв по типам.** Есть только полосы, и все с `low`.
-- **Доля счетов-дропов среди всех счетов и типичные суммы дропов.** Не публикуются.
-- **Число клиентов BoC и его доля рынка.** Подтверждённых данных нет.
-- **Коды IBAN большинства кипрских банков, кроме 002 и 005.**
-- **Мобильный банк отдельно от интернет-банка.** Таких данных нет.
+- **Complaint delay.** No distribution is published anywhere. There is only an indirect reference:
+  romance payments stretch over 62 days on average (TSB, low).
+- **Share of payments sent despite a VoP/CoP warning.** Not published in the UK or the EU.
+- **Scam mix by type for Cyprus or the EU.** Not available. There is only the UK and bank helpdesk
+  fraud in the Netherlands.
+- **Median case amounts.** Not published anywhere; only means. There is the PSR tail: 0.2% of cases
+  above £85k account for ~10% of the value.
+- **Number of payments per case.** Only for romance: 9.7.
+- **Victim age by type.** Only bands, all `low`.
+- **Share of mule accounts among all accounts and typical mule amounts.** Not published.
+- **BoC's number of customers and its market share.** No confirmed data.
+- **IBAN codes of most Cypriot banks other than 002 and 005.**
+- **Mobile banking separately from internet banking.** No such data.
+- **Share of transfers made without saving the payee** (typed or pasted IBAN, one-off transfer).
+  No Cypriot or EU figure. The generator uses assumptions: 30% of honest new payees
+  (`no_payee_record_new`), 15% of established honest payees (`no_payee_record_established`), 30% of
+  scam payees (`no_payee_record_share`).
 
-## Что остаётся допущением
+## What remains an assumption
 
-Сверка с допущениями из `docs/spec/data-spec.md`:
+Comparison with the assumptions in `docs/spec/data-spec.md`:
 
-| Допущение спецификации | Что показывают данные | Вывод |
+| Specification assumption | What the data shows | Conclusion |
 | --- | --- | --- |
-| Честные VoP: CLOSE_MATCH 4%, NO_MATCH 1% | В ЕС (Q2 2026, low) close 16%, no 15%; в Люксембурге 19% и 14% | В ЕС реальные доли в 4–15 раз выше. Эти цифры включают бизнес-платежи и ранний этап VoP, так что для розничных платежей своему получателю они завышены. Оставить допущением, но показать чувствительность метрик |
-| «Половину несовпадений клиент подтверждает» | Данных нет | Остаётся допущением |
-| ~1% мошеннических переводов | Реальная доля в EEA и на Кипре — 0,001–0,002% по числу | Наша доля завышена в ~500 раз намеренно, ради обучаемости. Так и подписывать на питче |
-| Суммы SAFE_ACCOUNT = 70–95% баланса | Средний мошеннический перевод на Кипре — €5,5–8 тыс.; impersonation в UK — ~£9 тыс. на случай, в NL — ~€4,4 тыс. | Порядок сумм совпадает. Доля от баланса остаётся допущением |
-| Растущие суммы и 2–6 недель для INVESTMENT/ROMANCE | Romance — 9,7 платежа и ~62 дня на случай (UK) | Romance лучше растянуть до ~2 месяцев. Длительность investment остаётся допущением |
-| Жалоба через 3 дня после последнего платежа | Данных нет | Остаётся допущением |
-| Дропы — студенты и новые счета | 57% дропов моложе 30 лет (Cifas 2026); 47% закрытых счетов моложе года; у EMI — 74% моложе 6 мес.; но 45% банковских дропов — счета старше 2 лет (FCA) | Добавить сценарий «старый счёт, завербованный позже». Дропов только из новых счетов недостаточно |
-| Вывод у дропа за 24 ч | Через 24 ч на счёте остаётся меньше 15% (low), больше половины уходит за час (medium) | Подтверждено |
-| Получатели — CRYPTO_VASP и EMI | EMI в UK получают в 3–40 раз больше скам-денег на £1 млн оборота | Подтверждено качественно. Числовая доля по Кипру остаётся допущением |
+| Honest VoP: CLOSE_MATCH 4%, NO_MATCH 1% | In the EU (Q2 2026, low) close 16%, no 15%; in Luxembourg 19% and 14% | Real shares in the EU are 4–15 times higher. These figures include business payments and the early stage of VoP, so for retail payments to one's own payee they are overstated. Keep as an assumption, but show the sensitivity of the metrics |
+| "The customer confirms half of the mismatches" | No data | Remains an assumption |
+| ~1% fraudulent transfers | The real share in the EEA and Cyprus is 0.001–0.002% by number | Our share is deliberately inflated ~500 times, for learnability. Label it as such whenever results are presented |
+| SAFE_ACCOUNT amounts = 70–95% of the balance | Average fraudulent transfer in Cyprus €5.5–8k; impersonation in the UK ~£9k per case, in NL ~€4.4k | The order of magnitude matches. The share of the balance remains an assumption |
+| Growing amounts and 2–6 weeks for INVESTMENT/ROMANCE | Romance: 9.7 payments and ~62 days per case (UK) | Romance should be stretched to ~2 months. Investment duration remains an assumption |
+| Complaint 3 days after the last payment | No data | Remains an assumption |
+| Mules are students and new accounts | 57% of mules are under 30 (Cifas 2026); 47% of closed accounts are under a year old; at EMIs 74% are under 6 months; but 45% of bank mules are accounts older than 2 years (FCA) | Add a scenario "old account recruited later". Mules from new accounts only are not enough |
+| Mule cash-out within 24 h | After 24 h less than 15% remains on the account (low), more than half leaves within an hour (medium) | Confirmed |
+| Receivers are CRYPTO_VASP and EMI | In the UK, EMIs receive 3–40 times more scam money per £1m of turnover | Confirmed qualitatively. The numeric share for Cyprus remains an assumption |
+| Payments without a payee record: 30% of honest new payees, 15% of established honest payees, 30% of scam payees | No data | Remains an assumption. The scam share equals the honest new-payee share on purpose: a missing record alone should not separate fraud from honest payments |
 
-**Расчёт из двух источников, поэтому записью не оформлен.** Кредитных переводов на Кипре за год ≈ 27,8 млн × 2 / 983 тыс. жителей ≈ **57 на жителя**. Это включает бизнес и госплатежи. По еврозоне ~100 в год (2 × 50,4 за полугодие).
+**Computed from two sources, so not recorded as a finding.** Credit transfers in Cyprus per year ≈
+27.8 million × 2 / 983 thousand residents ≈ **57 per resident**. This includes business and
+government payments. Euro area: ~100 per year (2 × 50.4 per half-year).
 
-**Переносимость UK → Кипр.**
-- Доли типов скамов и средние суммы из UK пригодны только как форма распределения.
-- На Кипре мало карточных маркетплейс-покупок через перевод, а средний мошеннический перевод выше.
-- Возмещение в UK (61–88%) на Кипр не переносится: там клиент несёт ~95% потерь.
+**Transferability UK → Cyprus.**
+- Scam type shares and average amounts from the UK are usable only as the shape of a distribution.
+- In Cyprus there are few marketplace card-style purchases paid by transfer, and the average
+  fraudulent transfer is higher.
+- UK reimbursement (61–88%) does not transfer to Cyprus: there the customer bears ~95% of losses.
 
-## Технические замечания
+## Technical notes
 
-- Часть PDF (EBA/ECB, ЦБК) читалась через текстовый прокси `r.jina.ai`. Ему передавались только публичные URL.
-- WebFetch сам сохранял копии некоторых PDF в служебную папку сессии. Сами мы файлы не скачивали.
-- Не открывались: lloydsbank.com, reportfraud.police.uk, swift.com (IBAN registry), ECB Data Portal (503), справка Revolut, PDF PSR и UK Finance. Это либо блокировка, либо PDF, который не удаётся прочитать.
+- Some PDFs (EBA/ECB, CBC) were read through the text proxy `r.jina.ai`. Only public URLs were passed
+  to it.
+- WebFetch saved copies of some PDFs to a session working folder by itself. We did not download the
+  files ourselves.
+- Not opened: lloydsbank.com, reportfraud.police.uk, swift.com (IBAN registry), ECB Data Portal (503),
+  Revolut help, the PSR and UK Finance PDFs. Either blocked, or a PDF that could not be read.

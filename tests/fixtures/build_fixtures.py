@@ -139,6 +139,11 @@ CONFIG_VERSION = "dc-0001"
 RUN_ID = "tr_0001"
 
 rng = np.random.default_rng(7)
+# Признаки, добавленные после первой сборки, берут значения из своего потока: основной rng тянется
+# в прежнем порядке, и остальные образцы (признаки счетов, модель mule, mule_score) от добавления
+# признака не меняются. Новый признак — в конец кортежа (сид = позиция в нём).
+_LATER_FEATURES = ("payee_prior_payments_180d", "days_since_first_payment_to_payee")  # fs-1.3
+_later_rng = {name: np.random.default_rng([7, 1000 + i]) for i, name in enumerate(_LATER_FEATURES)}
 
 
 def ts(days: float, hours: float = 10.0) -> datetime:
@@ -543,16 +548,17 @@ _CAT_VALUES: dict[str, list[str]] = {
 
 
 def _fake_value(spec: F.FeatureSpec, risky: bool):
+    g = _later_rng.get(spec.name, rng)
     if spec.kind == FeatureKind.CATEGORY:
         vals = _CAT_VALUES.get(spec.name, ["A", "B"])
-        return None if rng.random() < 0.05 else str(vals[int(rng.integers(0, len(vals)))])
+        return None if g.random() < 0.05 else str(vals[int(g.integers(0, len(vals)))])
     if spec.kind == FeatureKind.BOOL:
-        if rng.random() < 0.15:
+        if g.random() < 0.15:
             return math.nan
-        return float(rng.random() < (0.7 if risky else 0.2))
+        return float(g.random() < (0.7 if risky else 0.2))
     if spec.name in F.MULE_DERIVED_PAYMENT_FEATURES:
         return math.nan
-    base = float(rng.lognormal(0, 1))
+    base = float(g.lognormal(0, 1))
     return base * (8 if risky else 1)
 
 

@@ -39,6 +39,7 @@ from ti.features.definitions import (
     NEW_SENDERS_HOURS,
     NON_TRANSFER_CATEGORIES,
     PAYEE_GROWTH_MIN_PAYMENTS,
+    PAYEE_RECORD_ESTABLISHED_DAYS,
     PAYEE_REPEAT_DAYS,
     RECENT_DAYS,
     REMITTANCE_NONE,
@@ -102,6 +103,7 @@ OUT_ALL_COLUMNS: tuple[str, ...] = (
     "sup_id",
     "sup_name",
     "executed",
+    "device_id",
 )
 
 
@@ -121,7 +123,8 @@ def out_all_sql() -> str:
     ``count(DISTINCT)`` не считается: разные проводки без реквизитов не становятся «одним получателем».
     ``sup_id`` / ``sup_name`` — хеши реквизита и имени поставщика из самой операции (у проводки
     только имя). ``executed`` — деньги точно ушли: проводка или поручение с outcome = EXECUTED
-    (или со ссылкой на проводку); по нему считаются признаки поставщика.
+    (или со ссылкой на проводку); по нему считаются признаки поставщика. ``device_id`` — устройство
+    операции, если известно (по нему device_age_hours видит, что клиент уже платил с устройства).
     """
     return f"""
 WITH ops AS (
@@ -130,7 +133,7 @@ WITH ops AS (
            x.payment_type, x.balance_after + x.amount_eur AS balance_before,
            (coalesce(x.payment_type <> 'CARD', FALSE)
             AND coalesce(x.category, '') NOT IN {sql_in(NON_TRANSFER_CATEGORIES)}) AS is_transfer,
-           NULL::VARCHAR AS sup_id, x.supplier_name_hash AS sup_name, TRUE AS executed
+           NULL::VARCHAR AS sup_id, x.supplier_name_hash AS sup_name, TRUE AS executed, x.device_id
     FROM transactions x JOIN accounts a ON a.account_id = x.account_id
     WHERE x.direction = 'DEBIT'
       AND NOT EXISTS (SELECT 1 FROM payments lp WHERE lp.transaction_id = x.transaction_id
@@ -140,7 +143,7 @@ WITH ops AS (
            p.amount_eur, p.creditor_iban_hash, p.creditor_country, NULL::VARCHAR,
            p.payment_type, NULL::DOUBLE, TRUE,
            p.supplier_id_hash, p.supplier_name_hash,
-           coalesce(p.outcome = 'EXECUTED' OR p.transaction_id IS NOT NULL, FALSE)
+           coalesce(p.outcome = 'EXECUTED' OR p.transaction_id IS NOT NULL, FALSE), p.device_id
     FROM payments p
     WHERE (p.outcome IS NULL OR p.outcome NOT IN {sql_in(EXCLUDED_OUTCOMES)})
       AND NOT EXISTS (SELECT 1 FROM transactions lx JOIN accounts la ON la.account_id = lx.account_id
@@ -150,7 +153,7 @@ WITH ops AS (
 SELECT o.src, o.ref_id, o.customer_id, o.account_id, o.event_time, o.known_at, o.amount_eur, o.iban,
        o.country, o.category, o.payment_type, o.balance_before,
        (coalesce(o.category, '') = 'OWN_TRANSFER') AS is_own,
-       o.is_transfer, o.sup_id, o.sup_name, o.executed
+       o.is_transfer, o.sup_id, o.sup_name, o.executed, o.device_id
 FROM ops o
 """
 
@@ -471,6 +474,12 @@ def payment_features_sql(*, has_remittance: bool, has_trusted_contact: bool, ref
         else NAN
     )
     cur_new24 = f"(cpf.pf IS NULL OR cpf.pf > q.t - INTERVAL {SPLIT_HOURS} HOUR)"
+    # Получатель новый: нет прошлого принятого платежа ему (pf — первое событие пары в out_all, где
+    # отменённых и отклонённых поручений нет) и нет записи получателя старше PAYEE_RECORD_ESTABLISHED_DAYS.
+    payee_is_new = b2f(
+        "NOT (cpf.pf IS NOT NULL AND cpf.pf < q.t) AND NOT coalesce(prow.created_at <= q.t - INTERVAL "
+        f"{PAYEE_RECORD_ESTABLISHED_DAYS} DAY, FALSE)"
+    )
     institution = (
         "coalesce(prow.institution_type, pany.institution_type, pbank.institution_type, "
         "CASE WHEN pacc.payee_account_id IS NOT NULL THEN 'BANK' END, 'UNKNOWN')"
@@ -545,6 +554,20 @@ pbank AS (
 dev AS (
     SELECT q.payment_id, d.first_seen_at, d.platform, d.is_trusted
     FROM q JOIN devices d ON d.device_id = q.device_id AND d.customer_id = q.customer_id AND d.known_at <= q.t
+),
+-- Первая операция клиента с устройства, известная на t (бегущий минимум event_time по known_at и
+-- ASOF known_at <= t). Берётся, только если она раньше t: текущий платёж (event_time = t) устройство
+-- знакомым не делает. Устройство, с которого клиент уже платил, не новое, даже если запись devices
+-- позже (переустановка, повторная привязка) или её нет.
+dev_run AS (
+    SELECT customer_id, device_id, known_at,
+           min(event_time) OVER (PARTITION BY customer_id, device_id ORDER BY known_at
+                                 RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS first_et
+    FROM out_all WHERE device_id IS NOT NULL
+),
+dhist AS (
+    SELECT q.payment_id, CASE WHEN r.first_et < q.t THEN r.first_et END AS first_et
+    FROM q ASOF JOIN dev_run r ON r.customer_id = q.customer_id AND r.device_id = q.device_id AND r.known_at <= q.t
 ),
 ses AS (
     SELECT q.payment_id, s.* EXCLUDE (session_id, customer_id, device_id, event_time, known_at)
@@ -742,9 +765,11 @@ SELECT
     {div("hist.same_hour", "hist.n_pay")} AS hour_vs_usual,
     {minutes_between("q.t", "s.login_at")} AS minutes_since_login,
     -- получатель
-    {b2f("NOT (cpf.pf IS NOT NULL AND cpf.pf < q.t)")} AS payee_is_new,
+    {payee_is_new} AS payee_is_new,
     {minutes_between("q.t", "prow.created_at")} AS minutes_since_payee_added,
     coalesce(hist.payee_60, 0)::DOUBLE AS payee_prior_payments_60d,
+    coalesce(hist.payee_n, 0)::DOUBLE AS payee_prior_payments_180d,
+    (CASE WHEN cpf.pf < q.t THEN {days_between("q.t", "cpf.pf")} ELSE {NAN} END) AS days_since_first_payment_to_payee,
     (CASE WHEN coalesce(hist.payee_n, 0) >= {PAYEE_GROWTH_MIN_PAYMENTS}
           THEN {div("q.amount_eur", "hist.payee_median")} END) AS payee_amount_growth,
     {institution} AS payee_institution_type,
@@ -793,7 +818,7 @@ SELECT
     (coalesce(hist.split_payees, 0)
      + CASE WHEN {cur_new24} AND NOT coalesce(hist.split_has_q, FALSE) THEN 1 ELSE 0 END)::DOUBLE AS count_to_new_payees_24h,
     -- сессия и устройство
-    {hours_between("q.t", "dev.first_seen_at")} AS device_age_hours,
+    {hours_between("q.t", "least(dev.first_seen_at, dhist.first_et)")} AS device_age_hours,
     dev.platform::VARCHAR AS device_platform,
     {b2f("dev.is_trusted")} AS device_is_trusted,
     {b2f("s.on_active_call")} AS on_active_call,
@@ -826,6 +851,7 @@ LEFT JOIN prow ON prow.payment_id = q.payment_id
 LEFT JOIN pany ON pany.payment_id = q.payment_id
 LEFT JOIN pbank ON pbank.payment_id = q.payment_id
 LEFT JOIN dev ON dev.payment_id = q.payment_id
+LEFT JOIN dhist ON dhist.payment_id = q.payment_id
 LEFT JOIN ses s ON s.payment_id = q.payment_id
 LEFT JOIN hist ON hist.payment_id = q.payment_id
 LEFT JOIN pf cpf ON cpf.payment_id = q.payment_id AND cpf.iban = q.iban

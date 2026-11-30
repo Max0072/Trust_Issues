@@ -61,14 +61,19 @@ self-employed, students, business owners), honest activity (salaries, card spend
 transfers to friends), six scam schemes (safe account, investment, romance, invoice, purchase,
 other) whose signals also appear separately in honest behaviour, and mule accounts that receive
 victims' money and move it on. Fraud labels arrive after a complaint delay (its distribution is an
-assumption) and some fraud is never reported.
+assumption) and some fraud is never reported. Some payments go to a payee with no record in
+`payees` (IBAN typed or pasted, payee not saved; then every payment to that payee goes without a
+record). The shares are assumptions, not backed by data: 30% of honest new payees
+(`Honest.no_payee_record_new`), 15% of established honest payees
+(`Honest.no_payee_record_established`) and 30% of scam payees (`Fraud.no_payee_record_share`, equal
+to the honest new-payee share so that a missing record alone does not mark fraud).
 Three fixed personas (`ti.contracts.DEMO_PERSONAS`) are always present because the control cases
 used for model approval refer to them.
 
 ## Calibration
 
 `calibration/findings.json` holds one fact per record, each with its source, date and reliability;
-`calibration/SOURCES.md` (in Russian) summarises them. Main sources: Eurostat (age, citizenship,
+`calibration/SOURCES.md` summarises them. Main sources: Eurostat (age, citizenship,
 employment, internet banking use), CYSTAT earnings, Central Bank of Cyprus payment and fraud
 statistics, the EBA/ECB fraud reports, UK Finance and PSR APP-fraud data, FCA, Cifas and RUSI on
 mule accounts. Gaps (for example, complaint delays or the share of payments sent despite a
