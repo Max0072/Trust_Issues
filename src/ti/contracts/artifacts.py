@@ -953,7 +953,7 @@ def redact_payment_request(request: PaymentRequest, iban_hash_key: bytes) -> Log
             creditor_bank_code=iban_bank_code(iban),
         )
     # Реквизиты поставщика → хеши; открытые значения в журнал не пишутся. Подкласс запроса
-    # адаптера Jinius называет рег. номер supplier_registration_number.
+    # может называть рег. номер supplier_registration_number (принимаются оба имени).
     reg_no = raw.get("supplier_reg_no") or raw.get("supplier_registration_number")
     id_hash, name_hash = supplier_hashes(raw.get("supplier_tin"), raw.get("supplier_vat"), reg_no,
                                          raw.get("creditor_name"), iban_hash_key)

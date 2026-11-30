@@ -493,7 +493,7 @@ class InMemoryOnlineStore:
         """(supplier_id_hash, supplier_name_hash) запроса — так же, как при commit.
 
         Открытые реквизиты хешируются ключом хранилища; запрос из журнала или контрольного случая
-        (LoggedPaymentRequest) несёт готовые хеши. Рег. номер в запросе адаптера Jinius называется
+        (LoggedPaymentRequest) несёт готовые хеши. Рег. номер принимается и под именем
         ``supplier_registration_number``."""
         reg_no = request.supplier_reg_no or getattr(request, "supplier_registration_number", None)
         id_hash, name_hash = supplier_hashes(

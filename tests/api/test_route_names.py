@@ -28,7 +28,7 @@ CONTOUR_GROUPS = {
                 "accounts", "subjects"},
 }
 """Контуры данных: обучение и работа. Назначение (purpose) задаёт адрес."""
-COMMON = {"monitoring", "settings", "audit", "status", "demo"}
+COMMON = {"monitoring", "settings", "audit", "status"}
 """Общие группы, без префикса контура."""
 TOP_LEVEL = set(CONTOUR_GROUPS) | COMMON
 OLD_TOP_LEVEL = ("datasets", "labels", "training-runs", "models", "decisions", "payments", "watchlist",
@@ -105,7 +105,7 @@ def test_old_addresses_answer_404(client: TestClient) -> None:
     for method, path in (("POST", "/v1/datasets"), ("GET", "/v1/datasets"), ("POST", "/v1/decisions"),
                          ("GET", "/v1/training-runs"), ("GET", "/v1/models"), ("POST", "/v1/labels"),
                          ("GET", "/v1/watchlist"), ("POST", "/v1/payments/p1/outcome"),
-                         ("POST", "/v1/sources/boc/datasets"), ("GET", "/v1/mule-alerts")):
+                         ("POST", "/v1/sources/bank/datasets"), ("GET", "/v1/mule-alerts")):
         assert client.request(method, path, headers=DATA).status_code == 404, (method, path)
 
 

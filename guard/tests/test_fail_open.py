@@ -103,7 +103,7 @@ def test_fail_mode_and_timeout_from_env(monkeypatch: pytest.MonkeyPatch) -> None
     monkeypatch.delenv("GUARD_FAIL_MODE", raising=False)
     monkeypatch.delenv("GUARD_CORE_TIMEOUT_S", raising=False)
     s = GuardSettings.from_env()
-    # по умолчанию 5 с: ядру хватает на решение, а demo-bank ждёт guard 10 с (DEMO_GUARD_TIMEOUT_S)
+    # по умолчанию 5 с: ядру хватает на решение, а банк ждёт guard дольше
     assert s.fail_mode == FailMode.OPEN and s.core_timeout_s == 5.0 and s.core_timeout_s < 10
     monkeypatch.setenv("GUARD_FAIL_MODE", "Closed")
     assert GuardSettings.from_env().fail_mode == FailMode.CLOSED

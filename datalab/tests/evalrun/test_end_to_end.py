@@ -1,14 +1,13 @@
 """Сквозной прогон стенда через процесс сервиса: механика и формат отчёта, не качество.
 
 train = образец; test = образец, образец без платежей, образец без меток счетов.
-TI_DATA_DIR прогонов — в datalab/data/runs/evalrun-test-*, удаляются после теста.
+TI_DATA_DIR прогонов — во временном каталоге pytest (tmp_path), не в datalab/data.
 """
 
 from __future__ import annotations
 
 import json
 import shutil
-import uuid
 from pathlib import Path
 
 import pandas as pd
@@ -45,10 +44,9 @@ def _no_account_labels(dst: Path) -> Path:
 
 
 @pytest.fixture()
-def work() -> Path:
-    w = DATALAB / "data" / "runs" / f"evalrun-test-{uuid.uuid4().hex[:8]}"
-    yield w
-    shutil.rmtree(w, ignore_errors=True)
+def work(tmp_path: Path) -> Path:
+    # pytest's temporary directory: tests never write into datalab/data
+    return tmp_path / "evalrun-work"
 
 
 def test_run_eval_end_to_end(work: Path, tmp_path: Path) -> None:

@@ -4,14 +4,13 @@
 счета-дропы. Сервис сам обучается на данных банка (три модели CatBoost) и на каждый платёж отвечает
 действием `ALLOW` / `WARN` / `CHALLENGE` / `COOLING_OFF` / `HOLD` с причинами.
 
-**Демо:** развёрнутый стенд выключен; демо запускается локально (см. «Быстрый старт» ниже) — экран
-клиента банка и пульт ведущего (Demo controls): выбор любого из 53 клиентов базы банка и шаблона сценария.
+> Английское описание проекта — [README.md](../README.md). Демо-банк, адаптеры песочниц BoC и Jinius
+> и демо-сброс удалены из репозитория; полная версия хакатона — тег git `hackathon-final`.
 
 | Сервис | Где | Что делает |
 | --- | --- | --- |
 | ядро `ti` | `src/ti` | данные, обучение, решения (`/v1/training/…`, `/v1/serving/…`, `/v1/settings/…`) |
 | guard | [`guard/`](../guard/README.md) | применяет решение: пауза, вопросы клиенту, кейсы оператора; итог — обратно в ядро |
-| demo-bank | [`apps/demo-bank/`](../apps/demo-bank/README.md) | демо-банк со своей базой клиентов; ядро забирает её при старте (`TI_BANK_URL`) |
 
 - Модель 3 (`mule`) — P(счёт — дроп); её оценка идёт в модель 1.
 - Модель 1 (`fraud`) — P(платёж сделан под влиянием мошенника).
@@ -23,13 +22,11 @@
 Быстрый старт:
 
 ```sh
-e2e/run.sh                                            # вся система локально: demo-bank → ядро → guard → сценарии (нужны uv, python3, curl)
-cd apps/demo-bank && uv sync && DEMO_FAKE=1 uv run demo-bank   # только экран демо-банка без guard, http://localhost:8000
+e2e/run.sh      # ядро → guard → сценарии через API guard и ядра (нужны uv, python3, curl)
 ```
 
 Документация: [`docs/MODULES.md`](MODULES.md) (модули и контракты), [`docs/spec/`](spec/)
-(спецификации), [`e2e/README.md`](../e2e/README.md) (сквозные сценарии); история сборки —
-[`docs/BUILD.md`](BUILD.md), [`docs/BUILD-2.md`](BUILD-2.md). Маленький образец
+(спецификации), [`e2e/README.md`](../e2e/README.md) (сквозные сценарии). Маленький образец
 `tests/fixtures/upload/` проверяет механику, а не качество моделей.
 
 ## Запуск ядра локально
@@ -149,16 +146,10 @@ ti datasets commit $DIR --purpose training   # обучающие данные
 Commit SERVING-версии через API пересобирает движок до статуса `COMMITTED`: переобучение и перезапуск не
 нужны. Обучаться на SERVING-версии нельзя — 400.
 
-Обычный путь в демо: история клиентов — из базы банка. Ядро с `TI_BANK_URL`/`TI_BANK_KEY` при старте без
-SERVING-версий само забирает выгрузку банка (до конца — `/readyz` 503); повтор — `POST
-/v1/serving/sources/bank/datasets` или `ti sources bank init`. Подробнее — `apps/demo-bank/README.md`.
-
-Адаптеры источников пишут только в контур работы (SERVING-загрузки; параметра `purpose` нет, commit —
-`POST /v1/serving/datasets/{upload_id}/commit`, адрес — в поле `next` ответа): `POST
-/v1/serving/sources/boc/datasets` — счета и выписки песочницы BoC с клиентом подписки и пустыми прочими
-сущностями (commit проходит: контрагент, тип платежа и IBAN карточного счёта, которых в песочнице нет,
-остаются пустыми — схема датасета 1.4, предупреждение `null_share`; см. [docs/boc-sandbox.md](boc-sandbox.md)); `POST /v1/serving/sources/jinius/datasets` — история платежей
-поставщикам.
+Историю клиентов можно также забирать из выгрузки банка. Ядро с `TI_BANK_URL`/`TI_BANK_KEY` при старте без
+SERVING-версий само забирает выгрузку (`GET <TI_BANK_URL>/bank/export/manifest` и
+`/bank/export/files/<имя>`, протокол — в `src/ti/sources/bank`; до конца — `/readyz` 503); повтор — `POST
+/v1/serving/sources/bank/datasets` или `ti sources bank init`.
 
 Контрольные случаи берутся из `control_cases.json` всех версий и считаются на истории движка (SERVING);
 случай, чьего клиента в этой истории нет, при обучении и approve пропускается с предупреждением.
@@ -312,9 +303,6 @@ ti storage migrate                          # схема Postgres + перено
 | `GET /v1/training/datasets`, `GET /v1/serving/datasets` | чтение | версии датасета контура (с `purpose`) |
 | `POST /v1/serving/sources/bank/datasets` | данные | забрать выгрузку базы банка (`TI_BANK_URL`) → SERVING-версия, синхронно; тот же отпечаток — `UNCHANGED`; отказ проверок — 422 |
 | `GET /v1/serving/sources/bank` | чтение | настроен ли источник «база банка» и итог последней инициализации |
-| `POST /v1/serving/sources/boc/datasets` | данные | счета и выписки песочницы BoC → новая загрузка контура работы (SERVING; `next` — адрес commit); без `BOC_*` — 503 |
-| `POST /v1/serving/sources/jinius/datasets` | данные | история платежей Jinius → новая загрузка контура работы (payees, payments; SERVING) |
-| `POST /v1/serving/sources/jinius/remittances/screen` | данные | проверка строк файла оплаты поставщикам решением ядра; ничего не отправляет |
 | `PUT /v1/{training\|serving}/datasets/{upload_id}/files/{entity}` | данные | файл сущности (Parquet/CSV) или `control_cases` |
 | `POST /v1/{training\|serving}/datasets/{upload_id}/commit` | данные | 202: проверка → версия датасета в фоне, итог — `GET /v1/{training\|serving}/datasets/{upload_id}`; `?wait=true` — синхронно: 200 и отчёт (422 с отчётом при отказе); commit этой загрузки уже идёт → 409 `commit_busy` |
 | `GET /v1/{training\|serving}/datasets/{upload_id}` | чтение | состояние загрузки `UPLOADING` / `COMMITTING` / `COMMITTED` / `FAILED`; `files` по сущностям (`bytes`, `rows`); в COMMITTING — `progress` (`phase`, `entity`, `entities_done` из `entities_total`, `rows_done`); итог — `dataset_id` и `report` или `error`. Процесс упал во время проверки → после старта `FAILED` с причиной; `purpose` загрузки |
@@ -375,7 +363,7 @@ IBAN (хеш тем же ключом и производные), а после 
 | `TI_DATABASE_URL` | Postgres для реестра, конфигураций решений, журнала решений, запусков обучения, состояния сервиса, watchlist и аудита (миграции схемы при старте); не задан — файлы в `TI_DATA_DIR`. Датасеты, признаки и пакеты моделей всегда в `TI_DATA_DIR` |
 | `TI_SINGLE_INSTANCE` | `1` — сервис всегда один процесс (один контейнер, один воркер): при старте запуски обучения и commit датасетов, оставшиеся активными от прежнего процесса, сразу помечаются FAILED (без ожидания 120 с пульса после пересоздания контейнера). По умолчанию выключено; с несколькими репликами не включать |
 | `TI_RUN_AS` | пользователь, до которого entrypoint понижает права при запуске от root (по умолчанию `ti`) |
-| `PORT` | порт uvicorn в контейнере (Railway задаёт сам) |
+| `PORT` | порт uvicorn в контейнере (по умолчанию 8000) |
 
 ## Docker
 
@@ -389,7 +377,7 @@ docker run --rm -p 8000:8000 -v ti-data:/data \
 
 Том `/data` часто принадлежит root. Контейнер по умолчанию работает от `ti`: если `/data`
 недоступен для записи, entrypoint пишет причину в лог и выходит с кодом 78. Если контейнер
-запущен от root (на Railway это настраивается), entrypoint делает `chown` тома и понижает права
+запущен от root, entrypoint делает `chown` тома и понижает права
 до `ti` перед запуском uvicorn.
 
 ## Тесты

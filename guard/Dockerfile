@@ -18,7 +18,7 @@ WORKDIR /app/guard
 
 # Зависимости строго по guard/uv.lock (слой кешируется, пока lock не меняется)
 COPY pyproject.toml /app/pyproject.toml
-COPY docs/BUILD.md /app/docs/BUILD.md
+COPY README.md /app/README.md
 COPY src/ti /app/src/ti
 COPY guard/pyproject.toml guard/uv.lock guard/README.md ./
 RUN uv sync --frozen --no-dev --no-install-project

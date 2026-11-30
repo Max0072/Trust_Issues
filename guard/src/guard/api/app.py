@@ -15,7 +15,6 @@ import hashlib
 import hmac
 import json
 import logging
-import os
 import re
 import threading
 import uuid
@@ -896,9 +895,6 @@ def _check_id(value: str, what: str) -> str:
     return value
 
 
-DEMO_RESET_ENV = "GUARD_DEMO_RESET_ENABLED"
-
-
 def create_app(runtime: Runtime | None = None) -> FastAPI:
     """Без ``runtime`` настройки читаются из окружения при старте (без ключей и без
     GUARD_ALLOW_NO_AUTH=1 — RuntimeError, процесс не стартует)."""
@@ -987,21 +983,6 @@ def create_app(runtime: Runtime | None = None) -> FastAPI:
                 "core_link": {"state": link.state, "at": iso(link.at), "since": iso(link.since)}
                 if link is not None else None,
                 "unscreened_since_start": svc.unscreened_since_start if svc is not None else 0}
-
-    # --- сброс демо-истории (только GUARD_DEMO_RESET_ENABLED=1, ключ банка) ---------------
-    @app.post("/v1/demo/reset")
-    def demo_reset(svc: Bank) -> Any:
-        if os.environ.get(DEMO_RESET_ENV, "") != "1":
-            return _err(404, "not_found", "Not Found")
-        try:  # сначала ядро: отказало — guard ничего не стирает
-            core = svc.rt.core.demo_reset()
-        except GuardError as e:
-            return JSONResponse(status_code=502, content={
-                "error": "core_reset_refused", "message": f"ядро не сбросило демо-историю: {e}",
-                "core_status": getattr(e, "core_status", None)})
-        removed = svc.store.demo_reset()
-        svc.unscreened_since_start = 0  # режим ядра не забываем: связь с ядром не история демо
-        return {"reset": True, "removed": removed, "core": core}
 
     # --- банк ----------------------------------------------------------------
     @app.post("/v1/payments")

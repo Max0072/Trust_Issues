@@ -35,7 +35,7 @@ def _history_init(request: Request) -> dict[str, Any] | None:
 
 @router.get("/healthz")
 def healthz(request: Request, x_api_key: Annotated[str | None, Header(alias="X-API-Key")] = None) -> dict[str, Any]:
-    """Проверка живости (Railway): всегда 200. ``ready`` — принимаются ли решения, ``reason`` — почему нет
+    """Проверка живости (для оркестратора контейнеров): всегда 200. ``ready`` — принимаются ли решения, ``reason`` — почему нет
     (коротко). С любым ключом (или когда авторизация отключена) — подробности: текст ошибки загрузки
     ``reason_detail``, версии, датасет, ``mule_scores_as_of``, режим сервиса ``service_mode``."""
     svc: Service | None = getattr(request.app.state, "service", None)

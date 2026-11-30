@@ -1,26 +1,85 @@
-# datalab — данные отдельно от сервиса
+# datalab — test data for Trust Issues
 
-Внешние датасеты, их перевод в контракт загрузки, адаптация под Кипр и тестовые наборы.
-Свой проект uv, своё окружение, свои тесты. Файлы сервиса (`src/ti`, `tests`, `contracts`) отсюда не меняются.
+A separate uv project for producing and checking data for the service: a synthetic data generator,
+the calibration facts behind it, an adapter for a public dataset and an evaluation bench. Every
+output that goes to the service is a directory in the upload format (`<entity>.parquet` plus
+`control_cases.json`) that `ti bootstrap` or `ti datasets commit` accepts.
 
-## Правила изоляции
+## Generate → bootstrap → evaluate
 
-1. Из сервиса импортируется только `ti.contracts`. Проверяет `tests/test_isolation.py`.
-2. Каждый шаг — отдельный пакет в `src/datalab/`. Пакеты друг друга не импортируют и общаются только файлами.
-3. Выход любого шага, который идёт в сервис, — папка в upload-форме контракта (`<entity>.parquet`), её принимает `ti datasets commit`.
-4. Всё скачанное и сгенерированное лежит в `datalab/data/` и в git не попадает.
+Verified on a laptop; outputs go to temporary directories.
 
-| Пакет | Вход | Выход |
+```sh
+cd datalab && uv sync
+
+# 1. Generate a synthetic bank: 1,500 customers in about 3 s (500 for a held-out set: about 2 s)
+uv run python -m datalab.synth --out /tmp/ti-world --customers 1500 --seed 7
+uv run python -m datalab.synth --out /tmp/ti-world-test --customers 500 --seed 8
+
+# 2. Load it into the service, train, approve, promote (from the repository root): about 47 s
+cd .. && export TI_DATA_DIR=$(mktemp -d) TI_IBAN_HASH_KEY=change-me-local-key
+uv run ti bootstrap /tmp/ti-world
+
+# 3. Evaluate: train on one set, replay the last two weeks of another through the decision API
+cd datalab && uv run python -m datalab.evalrun --train /tmp/ti-world \
+    --test heldout=/tmp/ti-world-test --out /tmp/ti-eval --work /tmp/ti-eval-work \
+    --eval-from 2026-11-13T00:00:00+00:00
+```
+
+Step 3 is self-contained: it bootstraps its own service in `--work` (default:
+`datalab/data/runs/evalrun-<out>`), copies only the release into a fresh data directory per test
+set, replays every payment of the test set in time order and writes `report.json` and `report.md`
+to `--out`. If approval fails on the training set, the bench approves with `--force` and marks the
+report as a forced release. The run above took 106 s: 1,798 payments replayed, 0 errors, decision
+latency p50 14 ms / p99 23 ms.
+
+Two practical limits. Replaying a whole test set is slow: on the 500-customer set (26,206 payments)
+throughput fell from about 13 to about 2 requests per second after 10,000 requests while measured
+decision latency stayed at about 15 ms, so use `--eval-from` or a smaller set. And honest labels are
+assigned only after a maturity period, so a window at the very end of the data contains only fraud
+labels: in the run above the fraud-model metrics are empty, while the decision-layer, scam-type and
+mule sections are filled.
+
+`datalab.synth` options: `--customers N` (default 2000), `--seed S`, `--profile` (`base`,
+`shift_schemes` — scheme mix and fraudster behaviour shifted, `shift_demography` — older and more
+foreign customers), `--params <json>` to override single parameters. The generator also writes
+`generator_report.json`: row counts, how the world compares with the calibration facts, and which
+numbers are deliberately inflated (the fraud rate is about 250 times the EEA rate, so that the
+models get enough positive examples).
+
+## Packages
+
+| Package | Input | Output |
 | --- | --- | --- |
-| `amlworld` | CSV IBM AMLworld (`data/external/amlworld/`) | `data/upload/amlworld-<вариант>/` в upload-форме + `adapter_report.json` |
-| `mule_baseline` | папка в upload-форме | `data/models/<имя>/` — `features.parquet`, `model.cbm`, `report.json`. Оценка сигнала, не пакет модели сервиса |
+| `synth` | parameters (`synth/params.py`, each number tagged with its source) | upload directory: customers, accounts, devices, sessions, payees, payments, transactions, labels, control cases |
+| `evalrun` | a training upload directory and one or more test directories | `report.json`, `report.md`: fraud, scam-type and mule model metrics, decision-layer outcomes, latency |
+| `amlworld` | IBM "Transactions for Anti Money Laundering" CSVs (CDLA-Sharing-1.0, downloaded separately) | upload directory for the mule model, plus `adapter_report.json` listing what the source lacks |
+| `mule_baseline` | an upload directory | a stand-alone mule model and its metrics: a check that the data carries signal, not a service model package |
 
-## Запуск
+The world `synth` builds: retail and SME customers by persona (pensioners, employees,
+self-employed, students, business owners), honest activity (salaries, card spending, bills, rent,
+transfers to friends), six scam schemes (safe account, investment, romance, invoice, purchase,
+other) whose signals also appear separately in honest behaviour, and mule accounts that receive
+victims' money and move it on. Fraud labels arrive after a complaint delay (its distribution is an
+assumption) and some fraud is never reported.
+Three fixed personas (`ti.contracts.DEMO_PERSONAS`) are always present because the control cases
+used for model approval refer to them.
 
-```
-cd datalab
-uv sync
-uv run pytest
-uv run python -m datalab.amlworld --trans data/external/amlworld/HI-Small_Trans.csv \
-    --accounts data/external/amlworld/HI-Small_accounts.csv --out data/upload/amlworld-hi-small
-```
+## Calibration
+
+`calibration/findings.json` holds one fact per record, each with its source, date and reliability;
+`calibration/SOURCES.md` (in Russian) summarises them. Main sources: Eurostat (age, citizenship,
+employment, internet banking use), CYSTAT earnings, Central Bank of Cyprus payment and fraud
+statistics, the EBA/ECB fraud reports, UK Finance and PSR APP-fraud data, FCA, Cifas and RUSI on
+mule accounts. Gaps (for example, complaint delays or the share of payments sent despite a
+name-check warning) are listed there too; the generator marks the numbers that are assumptions.
+
+## Rules
+
+1. Only `ti.contracts` is imported from the service (checked by `tests/test_isolation.py`).
+2. Each step is its own package under `src/datalab/`; packages do not import each other and
+   exchange files only.
+3. Anything a step hands to the service is a directory in the upload format.
+4. Downloaded and generated data lives in `datalab/data/` and is not committed.
+
+Tests: `uv run pytest -q -p no:warnings`.

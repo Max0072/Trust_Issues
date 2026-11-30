@@ -2,7 +2,7 @@
 .env.*
 !.env.example
 
-# Пробные прогоны до хакатона: в репозиторий не попадают
+# Local trial runs: not committed
 dryrun*/
 
 # Python и данные сервиса

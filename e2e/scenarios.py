@@ -1,11 +1,12 @@
-"""Сквозные сценарии Trust Issues через HTTP демо-банка (как браузер) + проверки в ядре.
+"""End-to-end scenarios through the guard API (bank and operator keys) plus checks in the core API.
 
-Запускается из e2e/run.sh, который поднимает ядро, guard и demo-bank и передаёт адреса и ключи
-через окружение. Только стандартная библиотека (urllib), без pytest.
+Started by e2e/run.sh, which brings up the core and the guard and passes addresses and keys through
+the environment. Standard library only (urllib), no pytest.
 
-Окружение:
-  E2E_CORE_URL, E2E_GUARD_URL, E2E_DEMO_URL — адреса сервисов;
-  E2E_READ_KEY, E2E_DATA_KEY, E2E_ADMIN_KEY — ключи ядра;
+Environment:
+  E2E_CORE_URL, E2E_GUARD_URL — service addresses;
+  E2E_READ_KEY, E2E_DATA_KEY, E2E_ADMIN_KEY — core keys;
+  E2E_BANK_KEY, E2E_OPERATOR_KEY — guard keys (bank routes, operator routes);
   E2E_CORE_PGID — группа процессов ядра (сценарий «ядро остановлено» её гасит: guard в режиме
                   GUARD_FAIL_MODE=open пропускает новый платёж без проверки, остановленные не трогает);
   E2E_FIXTURE — путь к control_cases.json образца;
@@ -32,10 +33,12 @@ from typing import Any, Callable
 
 CORE = os.environ["E2E_CORE_URL"].rstrip("/")
 GUARD = os.environ["E2E_GUARD_URL"].rstrip("/")
-DEMO = os.environ["E2E_DEMO_URL"].rstrip("/")
 READ_KEY = os.environ["E2E_READ_KEY"]
 DATA_KEY = os.environ["E2E_DATA_KEY"]
 ADMIN_KEY = os.environ["E2E_ADMIN_KEY"]
+BANK_KEY = os.environ["E2E_BANK_KEY"]
+OPERATOR_KEY = os.environ["E2E_OPERATOR_KEY"]
+OPERATOR = "e2e.operator"
 CORE_PGID = int(os.environ.get("E2E_CORE_PGID", "0") or 0)
 FIXTURE = os.environ["E2E_FIXTURE"]
 RUN = uuid.uuid4().hex[:6]
@@ -84,9 +87,14 @@ def http(method: str, url: str, body: Any = None, headers: dict[str, str] | None
         return Resp(e.code, e.read())
 
 
-def demo(method: str, path: str, body: Any = None) -> Resp:
-    """Как браузер: только /api/... демо-банка, без ключей."""
-    return http(method, DEMO + path, body)
+def bank(method: str, path: str, body: Any = None) -> Resp:
+    """guard, маршруты банка (/v1/payments*), ключ банка."""
+    return http(method, GUARD + path, body, {"X-API-Key": BANK_KEY})
+
+
+def operator(method: str, path: str, body: Any = None) -> Resp:
+    """guard, маршруты оператора (/v1/cases*, /v1/payments/unscreened), ключ оператора и X-Operator."""
+    return http(method, GUARD + path, body, {"X-API-Key": OPERATOR_KEY, "X-Operator": OPERATOR})
 
 
 def core(method: str, path: str, key: str, body: Any = None, params: dict[str, Any] | None = None) -> Resp:
@@ -151,7 +159,7 @@ def pid(name: str) -> str:
 
 
 def pay(req: dict[str, Any]) -> Resp:
-    return demo("POST", "/api/bank/v1/payments", req)
+    return bank("POST", "/v1/payments", req)
 
 
 def view_of(data: Any) -> dict[str, Any]:
@@ -175,7 +183,7 @@ def cases_for(payment_id: str, status: str | None = None) -> list[dict[str, Any]
         q = {"offset": offset, "limit": 200}
         if status:
             q["status"] = status
-        page = ok(demo("GET", "/api/operator/v1/cases?" + urllib.parse.urlencode(q)), "GET cases")
+        page = ok(operator("GET", "/v1/cases?" + urllib.parse.urlencode(q)), "GET cases")
         items = page.get("items") or []
         out += [c for c in items if c.get("payment_id") == payment_id]
         offset += len(items)
@@ -189,8 +197,8 @@ def open_cases(payment_id: str) -> list[dict[str, Any]]:
 
 
 def resolve(case_id: str, decision: str, comment: str) -> dict[str, Any]:
-    ok(demo("POST", f"/api/operator/v1/cases/{case_id}/assign", {}), f"assign {case_id}")
-    return ok(demo("POST", f"/api/operator/v1/cases/{case_id}/resolve",
+    ok(operator("POST", f"/v1/cases/{case_id}/assign", {}), f"assign {case_id}")
+    return ok(operator("POST", f"/v1/cases/{case_id}/resolve",
                    {"decision": decision, "comment": comment}), f"resolve {case_id} {decision}")
 
 
@@ -199,63 +207,6 @@ def resolve(case_id: str, decision: str, comment: str) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 STATE: dict[str, Any] = {}
-
-
-def s_bank_init() -> str:
-    """Пустой сервис → инициализация из базы банка → платежи. Ядро стартовало с пустой историей клиентов
-    (bootstrap --no-serving) и само забрало выгрузку demo-bank (TI_BANK_URL); банк видит, когда её забрали.
-    Повтор с теми же данными — UNCHANGED, без новой версии. Затем платёж по шаблону «Usual payment» из данных
-    клиента банка проходит."""
-    notes: list[str] = []
-    src = ok(core("GET", "/v1/serving/sources/bank", READ_KEY), "GET /v1/serving/sources/bank")
-    init = src.get("init") or {}
-    expect(src.get("configured") is True, f"источник банка не настроен: {src!r}"[:300])
-    expect(init.get("trigger") == "startup" and init.get("status") == "COMMITTED",
-           f"инициализация при старте: {init!r}"[:300])
-    expect(src.get("history_loaded") is True, "история клиентов не загружена")
-    dataset_id, fp = init.get("dataset_id"), init.get("fingerprint")
-    notes.append(f"при старте: {init['status']} {dataset_id}, клиентов {(init.get('rows') or {}).get('customers')}")
-
-    st = ok(core("GET", "/v1/status", READ_KEY), "GET /v1/status")
-    serving = (st.get("datasets") or {}).get("SERVING") or []
-    expect(serving == [dataset_id], f"SERVING-версии: {serving}, ожидалась одна {dataset_id}")
-    expect((st.get("history") or {}).get("customers", 0) > 0, f"история движка пуста: {st.get('history')!r}")
-
-    sync = ok(demo("GET", "/demo/sync"), "GET /demo/sync")
-    total = ok(demo("GET", "/demo/config"), "GET /demo/config").get("customers_total")
-    expect(sync.get("loaded_at") and sync.get("fingerprint") == fp and sync.get("customers") == total,
-           f"банк не видит, что сервис забрал выгрузку: {sync!r} (клиентов {total})"[:300])
-    notes.append(f"банк: Service loaded {sync['customers']} customers")
-
-    again = ok(core("POST", "/v1/serving/sources/bank/datasets", DATA_KEY), "POST /v1/serving/sources/bank/datasets")
-    expect(again.get("status") == "UNCHANGED" and again.get("dataset_id") == dataset_id, f"повтор: {again!r}"[:300])
-    st2 = ok(core("GET", "/v1/status", READ_KEY), "GET /v1/status")
-    expect((st2.get("datasets") or {}).get("SERVING") == serving, "повтор с теми же данными создал версию")
-    notes.append("повтор → UNCHANGED, версий не прибавилось")
-
-    # платёж по шаблону из данных клиента банка
-    cid = ok(demo("GET", "/demo/config"), "GET /demo/config").get("default_customer")
-    prof = ok(demo("GET", f"/demo/customers/{cid}"), f"GET /demo/customers/{cid}")
-    tpl = next((x for x in prof.get("templates") or [] if x.get("key") == "usual"), None)
-    expect(bool(tpl and tpl.get("available")), f"шаблон usual недоступен у {cid}: {tpl!r}"[:300])
-    f = tpl["form"]
-    now = datetime.now(timezone.utc).replace(microsecond=0)
-    p = pid("bank_usual")
-    req = {"payment_id": p, "customer_id": cid, "debtor_account_id": prof["account"]["account_id"],
-           "amount": f["amount"], "currency": "EUR", "creditor_iban": f["iban"], "creditor_name": f["name"],
-           "remittance_info": f["ref"] or None, "payment_type": f["type"], "vop_result": f["vop"],
-           "vop_overridden": False, "channel": "MOBILE", "device_id": prof["device_id"],
-           "session": {"session_id": f"ses_{p}", "login_at": _iso(now - timedelta(minutes=3)),
-                       "payee_added_in_session": False, "iban_pasted": False, "on_active_call": False},
-           "requested_at": _iso(now), "mode": "LIVE"}
-    v = view_of(ok(pay(req), "POST payments (usual из данных банка)"))
-    note = short(v)
-    if v.get("applied_action") == "WARN" and not v.get("passes"):
-        v = view_of(ok(demo("POST", f"/api/bank/v1/payments/{p}/confirm"), "confirm WARN"))
-        note += f" → confirm → status={v.get('status')}"
-    expect(v.get("passes") is True, f"обычный платёж клиента банка не проходит: {note}")
-    notes.append(f"{cid} → {f['name']} {f['amount']}: {note}")
-    return "; ".join(notes)
 
 
 def s_honest() -> str:
@@ -267,13 +218,11 @@ def s_honest() -> str:
     v = view_of(ok(pay(req), "POST payments (честный)"))
     note = short(v)
     if v.get("applied_action") == "WARN" and not v.get("passes"):
-        v = view_of(ok(demo("POST", f"/api/bank/v1/payments/{req['payment_id']}/confirm"), "confirm WARN"))
+        v = view_of(ok(bank("POST", f"/v1/payments/{req['payment_id']}/confirm"), "confirm WARN"))
         note += f" → confirm → status={v.get('status')}"
     expect(v.get("applied_action") in ("ALLOW", "WARN"), f"платёж остановлен: {note}")
     expect(v.get("passes") is True, f"платёж не проходит: {note}")
-    ex = v.get("execution") or {}
-    expect(ex.get("status") == "SIMULATED", f"исполнение банка не SIMULATED: {ex!r} ({note})")
-    return f"{note} execution={ex.get('status')}"
+    return note
 
 
 def alarming_answers(v: dict[str, Any]) -> list[dict[str, Any]]:
@@ -307,7 +256,6 @@ def s_maria() -> str:
 
     def stopped(v: dict[str, Any], when: str) -> None:
         expect(v.get("passes") is False, f"{when}: остановленный платёж проходит: {short(v)}")
-        expect("execution" not in v, f"{when}: банк начал исполнение: {v.get('execution')!r}")
 
     stopped(v, "после решения")
     for _ in range(4):  # CHALLENGE → HOLD или COOLING_OFF → HOLD; больше шагов не бывает
@@ -317,26 +265,26 @@ def s_maria() -> str:
         if act == "CHALLENGE":
             expect(v.get("can_answer") is True, f"CHALLENGE, но ответы не принимаются: {short(v)}")
             answers = alarming_answers(v)
-            v = view_of(ok(demo("POST", f"/api/bank/v1/payments/{p}/answers", {"answers": answers}), "answers"))
+            v = view_of(ok(bank("POST", f"/v1/payments/{p}/answers", {"answers": answers}), "answers"))
             stopped(v, "после ответов")
             expect(RANK.get(v.get("applied_action"), -1) >= RANK["CHALLENGE"], f"ответы понизили решение: {short(v)}")
             notes.append(f"тревожные ответы ({','.join(a['value'] for a in answers)}) → {v.get('applied_action')}")
         elif act == "COOLING_OFF":
-            data = ok(demo("POST", f"/api/bank/v1/payments/{p}/review-request"), "review-request")
+            data = ok(bank("POST", f"/v1/payments/{p}/review-request"), "review-request")
             review_id = data.get("case_id")
             expect(bool(review_id), f"review-request без case_id: {data!r}")
             kinds = {c["case_id"]: c.get("kind") for c in open_cases(p)}
             expect(kinds.get(review_id) == "REVIEW_REQUEST", f"кейс {review_id} не REVIEW_REQUEST в очереди: {kinds}")
             r1 = resolve(review_id, "hold", "e2e: задержать до проверки")
             expect((r1.get("case") or {}).get("status") == "RESOLVED", f"кейс hold не решён: {r1.get('case')!r}"[:300])
-            v = view_of(ok(demo("GET", f"/api/bank/v1/payments/{p}"), "GET payment после hold"))
+            v = view_of(ok(bank("GET", f"/v1/payments/{p}"), "GET payment после hold"))
             stopped(v, "после hold")
             notes.append(f"ускорить → кейс {review_id} REVIEW_REQUEST → hold → {v.get('applied_action')}")
         else:
             raise Fail(f"неожиданное состояние: {short(v)}")
     expect(v.get("applied_action") == "HOLD", f"платёж не дошёл до HOLD: {short(v)}")
 
-    rr = demo("POST", f"/api/bank/v1/payments/{p}/review-request")
+    rr = bank("POST", f"/v1/payments/{p}/review-request")
     expect(rr.status == 409, f"review-request в HOLD: ожидался 409, {rr.brief(200)}")
     queue = [c for c in open_cases(p) if c.get("kind") in ("PAYMENT_HOLD", "ALARMING_ANSWER")]
     expect(bool(queue), f"платёж в HOLD, но кейса оператора в очереди нет: {[c.get('kind') for c in cases_for(p)]}")
@@ -346,7 +294,7 @@ def s_maria() -> str:
     sent = r2.get("sent") or {}
     expect(sent.get("label") == "FRAUD", f"метка FRAUD не ушла в ядро: sent={sent!r} undelivered={r2.get('undelivered')!r}")
     expect(sent.get("watchlist") is True, f"watchlist не ушёл в ядро: sent={sent!r} undelivered={r2.get('undelivered')!r}")
-    v = view_of(ok(demo("GET", f"/api/bank/v1/payments/{p}"), "GET payment после fraud_confirmed"))
+    v = view_of(ok(bank("GET", f"/v1/payments/{p}"), "GET payment после fraud_confirmed"))
     expect(v.get("status") == "REJECTED" and v.get("passes") is False, f"после fraud_confirmed: {short(v)}")
     notes.append(f"fraud_confirmed ({fraud_case}) → {v.get('status')}, label=FRAUD")
     STATE["fraud_case"] = fraud_case
@@ -407,7 +355,7 @@ def s_shadow() -> str:
     expect(v.get("passes") is True, f"платёж не проходит: {note}")
     expect(v.get("status") == "ALLOWED", f"guard завёл состояние остановки: {note}")
     expect(not cases_for(req["payment_id"]), "в SHADOW у платежа появился кейс")
-    g = demo("GET", f"/api/bank/v1/payments/{req['payment_id']}")
+    g = bank("GET", f"/v1/payments/{req['payment_id']}")
     expect(g.status == 404, f"guard хранит состояние ALLOW-платежа: {g.brief(200)}")
     rec = ok(core("GET", "/v1/serving/decisions", READ_KEY, params={"payment_id": req["payment_id"]}), "GET /v1/serving/decisions")
     items = rec.get("items") or []
@@ -415,8 +363,7 @@ def s_shadow() -> str:
     d = items[0].get("decision") or {}  # запись журнала: решение — во вложенном decision
     expect(d.get("mode") == "SHADOW" and d.get("applied_action") == "ALLOW",
            f"журнал ядра: mode={d.get('mode')} applied={d.get('applied_action')}")
-    ex = (v.get("execution") or {}).get("status")
-    return f"{note} execution={ex}; журнал: mode=SHADOW applied=ALLOW"
+    return f"{note}; журнал: mode=SHADOW applied=ALLOW"
 
 
 def s_reads() -> str:
@@ -438,7 +385,7 @@ DOWN_STATES = ("core_unavailable", "core_not_ready", "core_timeout")
 
 def s_core_down() -> str:
     """Ядро остановлено → guard (GUARD_FAIL_MODE=open) не останавливает банк: новый платёж проходит без
-    проверки (PASSED_UNSCREENED), банк его исполняет, счётчик в /healthz guard растёт, оператор видит его
+    проверки (PASSED_UNSCREENED), счётчик в /healthz guard растёт, оператор видит его
     в списке «пропущено без проверки», кейса нет. Ранее остановленный платёж при остановленном ядре
     не проходит: ответы — 503, подтверждение — 409, состояние и сроки прежние."""
     expect(CORE_PGID > 0, "E2E_CORE_PGID не задан: нечем остановить ядро")
@@ -452,7 +399,7 @@ def s_core_down() -> str:
     expect(sv.get("applied_action") in STOPPING and sv.get("passes") is False,
            f"платёж Деспины должен быть остановлен: {short(sv)}")
     sp = stopped_req["payment_id"]
-    hz0 = ok(demo("GET", "/api/healthz"), "GET /api/healthz до остановки")
+    hz0 = ok(http("GET", GUARD + "/healthz"), "GET guard /healthz до остановки")
     n0 = int(hz0.get("unscreened_since_start") or 0)
 
     try:
@@ -469,7 +416,7 @@ def s_core_down() -> str:
     else:
         raise Fail("ядро не остановилось за 20 с")
 
-    # Новый платёж: проходит без проверки и исполняется банком
+    # Новый платёж: проходит без проверки
     req = request(maria_template(), pid("core_down"), amount=55.0,
                   creditor_iban="CY31002001280000000000000110", creditor_name="Pharmacy Kyriakou",
                   payment_type="SEPA_CT", device_id="dev_maria",
@@ -481,17 +428,13 @@ def s_core_down() -> str:
     expect(v.get("passes") is True, f"платёж не прошёл без ядра: {short(v)}")
     expect(v.get("unscreened_reason") in DOWN_STATES, f"unscreened_reason: {v.get('unscreened_reason')!r}")
     expect(v.get("decision") is None and v.get("decision_id") is None, f"решение ядра без ядра: {short(v)}")
-    ex = (v.get("execution") or {}).get("status")
-    expect(ex == "SIMULATED", f"банк не исполнил пропущенный платёж: execution={v.get('execution')!r}")
-    exr = http("GET", f"{DEMO}/bank/payments/{req['payment_id']}/execution")
-    expect(exr.status == 200 and (exr.json or {}).get("status") == "SIMULATED", f"исполнение: {exr.brief(200)}")
-    notes.append(f"новый платёж → {v.get('status')} ({v.get('unscreened_reason')}) за {took:.1f} с, execution={ex}")
+    notes.append(f"новый платёж → {v.get('status')} ({v.get('unscreened_reason')}) за {took:.1f} с")
 
-    hz = ok(demo("GET", "/api/healthz"), "GET /api/healthz после остановки")
+    hz = ok(http("GET", GUARD + "/healthz"), "GET guard /healthz после остановки")
     expect(int(hz.get("unscreened_since_start") or 0) == n0 + 1,
            f"счётчик пропущенных: было {n0}, стало {hz.get('unscreened_since_start')!r}")
     expect((hz.get("core_link") or {}).get("state") in DOWN_STATES, f"core_link: {hz.get('core_link')!r}")
-    listed = ok(demo("GET", "/api/operator/v1/payments/unscreened?limit=200"), "GET unscreened")
+    listed = ok(operator("GET", "/v1/payments/unscreened?limit=200"), "GET unscreened")
     item = next((i for i in listed.get("items") or [] if i.get("payment_id") == req["payment_id"]), None)
     expect(item is not None, "пропущенного платежа нет в списке оператора")
     expect(item.get("outcome_not_sent") and item.get("undelivered") is not True,
@@ -505,23 +448,20 @@ def s_core_down() -> str:
         qs = (sv.get("show") or {}).get("questions") or []
         answers = [{"question_id": q["question_id"], "value": q["options"][0],
                     "answered_at": _iso(datetime.now(timezone.utc))} for q in qs]
-        ra = demo("POST", f"/api/bank/v1/payments/{sp}/answers", {"answers": answers})
+        ra = bank("POST", f"/v1/payments/{sp}/answers", {"answers": answers})
         expect(ra.status == 503, f"ответы при остановленном ядре: ожидался 503, {ra.brief(200)}")
-    rc = demo("POST", f"/api/bank/v1/payments/{sp}/confirm")
+    rc = bank("POST", f"/v1/payments/{sp}/confirm")
     expect(rc.status == 409, f"подтверждение остановленного платежа без ядра: ожидался 409, {rc.brief(200)}")
     again = view_of(ok(pay(stopped_req), "повтор POST остановленного платежа"))
-    now_v = view_of(ok(demo("GET", f"/api/bank/v1/payments/{sp}"), "GET остановленного платежа"))
+    now_v = view_of(ok(bank("GET", f"/v1/payments/{sp}"), "GET остановленного платежа"))
     for w in (again, now_v):
         expect(w.get("passes") is False and w.get("status") == sv.get("status"),
                f"остановленный платёж изменился без ядра: было {short(sv)}, стало {short(w)}")
-        expect("execution" not in w, f"банк начал исполнение остановленного платежа: {w.get('execution')!r}")
-    expect(http("GET", f"{DEMO}/bank/payments/{sp}/execution").status == 404, "у остановленного платежа есть исполнение")
     notes.append(f"остановленный ({sv.get('status')}): ответы 503 / confirm {rc.status}, остался {now_v.get('status')}")
     return "; ".join(notes)
 
 
 SCENARIOS: list[tuple[str, Callable[[], str]]] = [
-    ("пустой сервис → инициализация из базы банка → платёж", s_bank_init),  # первым: сервис стартовал пустым
     ("честный платёж привычному получателю", s_honest),
     ("Деспина: остановка → до HOLD → fraud_confirmed", s_maria),
     ("другой клиент → тот же получатель (watchlist)", s_watchlist_repeat),

@@ -19,11 +19,8 @@ ROUTE_MODULES: tuple[str, ...] = (
     "monitoring",
     "read",
     "watchlist",
-    "sources_boc",
-    "sources_jinius",
     "sources_bank",
     "audit",
-    "demo",
     "status",
     "settings",  # последним: каталог /v1/settings/{section_id} не должен перехватывать маршруты выше
 )

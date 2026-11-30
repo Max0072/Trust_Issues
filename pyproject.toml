@@ -1,8 +1,8 @@
 [project]
 name = "ti"
 version = "0.1.0"
-description = "Trust Issues: APP-fraud and mule detection service (first version)"
-readme = "docs/BUILD.md"
+description = "Trust Issues: anti-fraud decision service for bank transfers (APP fraud and mule accounts) with an HTTP API"
+readme = "README.md"
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "pydantic>=2.7",

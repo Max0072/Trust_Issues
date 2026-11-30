@@ -248,7 +248,7 @@ def render_markdown(r: dict[str, Any]) -> str:
               + f"; предупреждений проверки: {x.get('dataset_warnings')}. Время: {_fmt(x.get('seconds'))} с.", ""]
         rp = x.get("replay") or {}
         if rp.get("requests"):
-            L += [f"Поток /v1/decision: запросов {rp['requests']}, ответов {rp.get('answered')}, ошибок {rp.get('errors')}, "
+            L += [f"Поток /v1/serving/decisions: запросов {rp['requests']}, ответов {rp.get('answered')}, ошибок {rp.get('errors')}, "
                   f"пропущено при сборке {rp.get('skipped')}; {_fmt(rp.get('seconds'))} с ({_fmt(rp.get('per_second'))}/с), "
                   f"latency p50/p99 {rp.get('latency_ms_p50')}/{rp.get('latency_ms_p99')} мс, старт сервиса "
                   f"{_fmt(rp.get('startup_seconds'))} с; решений с degraded {rp.get('degraded_decisions')}; "

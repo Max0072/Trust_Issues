@@ -1,4 +1,4 @@
-# В образ попадают только pyproject.toml, uv.lock, src/, contracts/, docs/BUILD.md
+# В образ попадают только pyproject.toml, uv.lock, README.md, src/, contracts/
 data/
 dryrun*
 datalab/

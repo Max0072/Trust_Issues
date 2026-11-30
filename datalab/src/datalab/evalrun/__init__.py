@@ -11,7 +11,7 @@
    ``ti datasets commit <test>`` делает тестовый набор единственной версией датасета.
    Переобучения нет.
 
-   *Платежи — поток ``POST /v1/decision``* (ближе всего к живой работе). Поднимается
+   *Платежи — поток ``POST /v1/serving/decisions``* (ближе всего к живой работе). Поднимается
    ``ti serve``; по каждому платежу набора в порядке ``requested_at`` отправляется
    ``PaymentRequest`` (платёж + его сессия из ``sessions``). Ответы и журнал решений
    (``decisions/*.jsonl``: признаки, оценки моделей 1 и 2, holdout) — источник всех метрик
@@ -231,7 +231,7 @@ def _decision_eval(sub: pd.DataFrame, cls_col: str, scheme_col: str, case_col: s
 
 def eval_payments(test_dir: Path, ti: Ti, dataset_dir: Path, snaps: pd.DataFrame | None,
                   fraud_pkg: Path, eval_from: datetime | None) -> dict[str, Any]:
-    """Поток /v1/decision по платежам набора → модель 1, модель 2, слой решений."""
+    """Поток /v1/serving/decisions по платежам набора → модель 1, модель 2, слой решений."""
     requests, skipped = D.build_requests(test_dir, eval_from)
     if not requests:
         reason = "в наборе нет платежей" if not skipped else f"нет платежей, из которых собирается запрос: {skipped}"

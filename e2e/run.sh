@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Сквозная проверка Trust Issues одной командой: demo-bank (база банка) → ядро (обучение из образца, история клиентов
-# забирается из базы банка при старте) → guard → сценарии через HTTP.
+# End-to-end check in one command: core (trained on the bundled sample) → guard → scenarios over HTTP
+# through the guard API (bank and operator keys) and the core API.
 # Подробности — e2e/README.md. Код выхода ≠ 0 при любом FAIL.
 set -u
 set -m  # каждый фоновый сервис — своя группа процессов: гасим uv вместе с uvicorn
@@ -12,7 +12,7 @@ FIXTURE_DIR="$ROOT/tests/fixtures/upload"
 READY_TIMEOUT_S="${E2E_READY_TIMEOUT_S:-180}"
 
 mkdir -p "$LOGS"
-: >"$LOGS/core.log"; : >"$LOGS/guard.log"; : >"$LOGS/demo-bank.log"; : >"$LOGS/bootstrap.log"
+: >"$LOGS/core.log"; : >"$LOGS/guard.log"; : >"$LOGS/bootstrap.log"
 
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/ti-e2e.XXXXXX")"
 STEPS="$TMP/steps.jsonl"
@@ -97,78 +97,40 @@ tail_log() { echo "--- хвост $1 ---" >&2; tail -n 30 "$1" >&2; }
 # --- ключи и окружение (сгенерированы на месте, наружу не уходят) ------------
 
 READ_KEY=$(gen_key); DATA_KEY=$(gen_key); ADMIN_KEY=$(gen_key)
-BANK_KEY=$(gen_key); OPERATOR_KEY=$(gen_key); EXPORT_KEY=$(gen_key)
-CORE_PORT=$(free_port); GUARD_PORT=$(free_port); DEMO_PORT=$(free_port)
+BANK_KEY=$(gen_key); OPERATOR_KEY=$(gen_key)
+CORE_PORT=$(free_port); GUARD_PORT=$(free_port)
 CORE_URL="http://127.0.0.1:$CORE_PORT"
 GUARD_URL="http://127.0.0.1:$GUARD_PORT"
-DEMO_URL="http://127.0.0.1:$DEMO_PORT"
 
-# Не тянуть чужое окружение: файловые хранилища, без песочницы BoC, без fake-guard.
-unset TI_DATABASE_URL TI_ALLOW_NO_AUTH TI_ALLOW_EMPTY_IBAN_KEY GUARD_ALLOW_NO_AUTH DEMO_FAKE DEMO_FAKE_MODE \
-  BOC_CLIENT_ID BOC_CLIENT_SECRET BOC_SUBSCRIPTION_ID BOC_DEBTOR_ACCOUNT_ID BOC_REDIRECT_URI \
-  BOC_BASE_URL BOC_TIMEOUT_S BOC_CREDITOR_BANK_ID PORT GUARD_CORE_TIMEOUT_S DEMO_GUARD_TIMEOUT_S \
-  TI_BANK_URL TI_BANK_KEY DEMO_BANK_DATA DEMO_EXPORT_KEY
+# Не тянуть чужое окружение: файловые хранилища, без внешнего источника истории.
+unset TI_DATABASE_URL TI_ALLOW_NO_AUTH TI_ALLOW_EMPTY_IBAN_KEY GUARD_ALLOW_NO_AUTH PORT GUARD_CORE_TIMEOUT_S \
+  TI_BANK_URL TI_BANK_KEY
 
 export TI_DATA_DIR="$TMP/core-data"
 export TI_IBAN_HASH_KEY="ti-fixture-iban-key"   # ключ, которым захешированы данные образца
 mkdir -p "$TI_DATA_DIR"
 
-# --- 1. demo-bank: база банка (каталог образца), выгрузка для ядра ----------------
-# Поднимается первым: ядро при старте само забирает у него историю клиентов. guard ещё нет — demo-bank к нему
-# ходит только по запросам экранов, готовность — /demo/config.
+# --- 1. ядро: образец в оба контура (обучение и история клиентов) ---------------
+# На образце из нескольких десятков строк часть контрольных случаев не проходит: --force одобряет выпуск
+# вопреки им (это пишется в реестр).
 
-(cd "$ROOT/apps/demo-bank" && DEMO_GUARD_URL="$GUARD_URL" DEMO_GUARD_BANK_KEY="$BANK_KEY" \
-  DEMO_GUARD_OPERATOR_KEY="$OPERATOR_KEY" DEMO_OPERATOR_NAME="e2e.operator" \
-  DEMO_BANK_DATA="$FIXTURE_DIR" DEMO_EXPORT_KEY="$EXPORT_KEY" \
-  PORT="$DEMO_PORT" exec uv run demo-bank) </dev/null >"$LOGS/demo-bank.log" 2>&1 &
-DEMO_PGID=$!; PGIDS="$PGIDS $DEMO_PGID"
-if res=$(wait_http "$DEMO_URL/demo/config" "$DEMO_PGID"); then
-  sandbox=$(curl -s --max-time 5 "$DEMO_URL/demo/config" | python3 -c 'import json,sys
-try: print(json.load(sys.stdin).get("bank_sandbox"))
-except Exception: print("?")')
-  if [ "$sandbox" = "False" ]; then
-    step "demo-bank: готов" PASS "/demo/config 200 на :$DEMO_PORT, база банка $FIXTURE_DIR, BoC не настроен (исполнение имитируется)"
-  else
-    step "demo-bank: готов" FAIL "bank_sandbox=$sandbox: ожидалась имитация исполнения"; abort "demo-bank не в режиме имитации"
-  fi
-else
-  step "demo-bank: готов" FAIL "$res"; tail_log "$LOGS/demo-bank.log"; abort "demo-bank не поднялся"
-fi
-
-# --- 2. ядро: обучение на образце, история клиентов — из базы банка ----------------
-
-echo "ядро: bootstrap образца в $TI_DATA_DIR только в контур обучения (лог e2e/.logs/bootstrap.log)" >&2
-if (cd "$ROOT" && uv run ti bootstrap "$FIXTURE_DIR" --force --no-serving) >"$LOGS/bootstrap.log" 2>&1; then
-  step "ядро: bootstrap --force --no-serving" PASS "commit TRAINING → train → approve(force) → promote; история клиентов пуста"
+echo "ядро: bootstrap образца в $TI_DATA_DIR (лог e2e/.logs/bootstrap.log)" >&2
+if (cd "$ROOT" && uv run ti bootstrap "$FIXTURE_DIR" --force) >"$LOGS/bootstrap.log" 2>&1; then
+  step "ядро: bootstrap --force" PASS "commit TRAINING + SERVING → train → approve(force) → promote"
 else
   rc=$?
-  step "ядро: bootstrap --force --no-serving" FAIL "код $rc, см. e2e/.logs/bootstrap.log"
+  step "ядро: bootstrap --force" FAIL "код $rc, см. e2e/.logs/bootstrap.log"
   tail_log "$LOGS/bootstrap.log"; abort "bootstrap не прошёл"
 fi
 
 (cd "$ROOT" && TI_READ_KEY="$READ_KEY" TI_DATA_KEY="$DATA_KEY" TI_ADMIN_KEY="$ADMIN_KEY" \
-  TI_BANK_URL="$DEMO_URL" TI_BANK_KEY="$EXPORT_KEY" \
   exec uv run ti serve --host 127.0.0.1 --port "$CORE_PORT") </dev/null >"$LOGS/core.log" 2>&1 &
 CORE_PGID=$!; PGIDS="$PGIDS $CORE_PGID"
 
-# Готовность: /readyz (503, пока идёт инициализация истории клиентов из базы банка); пока маршрута нет (404) —
-# /healthz с "mode": "full".
-ready=""
-deadline=$(( $(date +%s) + READY_TIMEOUT_S ))
-while [ "$(date +%s)" -lt "$deadline" ]; do
-  kill -0 -- "-$CORE_PGID" 2>/dev/null || break
-  code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 3 "$CORE_URL/readyz" || true)
-  if [ "$code" = "200" ]; then ready="/readyz 200"; break; fi
-  if [ "$code" = "404" ] && curl -s --max-time 3 "$CORE_URL/healthz" | grep -q '"mode": *"full"'; then
-    ready="/readyz нет (404), /healthz mode=full"; break
-  fi
-  sleep 1
-done
-if [ -n "$ready" ]; then
-  step "ядро: готово" PASS "$ready на :$CORE_PORT"
+if res=$(wait_http "$CORE_URL/readyz" "$CORE_PGID"); then
+  step "ядро: готово" PASS "/readyz 200 на :$CORE_PORT"
 else
-  step "ядро: готово" FAIL "нет /readyz 200 за ${READY_TIMEOUT_S} с (последний код ${code:-—})"
-  tail_log "$LOGS/core.log"; abort "ядро не поднялось"
+  step "ядро: готово" FAIL "$res"; tail_log "$LOGS/core.log"; abort "ядро не поднялось"
 fi
 
 mode_out=$(curl -s -w '\n%{http_code}' --max-time 30 -X PUT "$CORE_URL/v1/settings/mode" \
@@ -186,9 +148,8 @@ else
   abort "ядро не перешло в LIVE"
 fi
 
-# --- 3. guard ------------------------------------------------------------------
-# Таймауты по умолчанию (не переопределяются): guard ждёт ядро GUARD_CORE_TIMEOUT_S = 5 с,
-# demo-bank ждёт guard DEMO_GUARD_TIMEOUT_S = 10 с — так их проверяет и e2e.
+# --- 2. guard ------------------------------------------------------------------
+# Таймаут по умолчанию (не переопределяется): guard ждёт ядро GUARD_CORE_TIMEOUT_S = 5 с.
 
 (cd "$ROOT/guard" && GUARD_DATA_DIR="$TMP/guard-data" GUARD_CORE_URL="$CORE_URL" GUARD_CORE_KEY="$DATA_KEY" \
   GUARD_FAIL_MODE=open GUARD_BANK_KEY="$BANK_KEY" GUARD_OPERATOR_KEY="$OPERATOR_KEY" \
@@ -200,16 +161,17 @@ else
   step "guard: готов" FAIL "$res"; tail_log "$LOGS/guard.log"; abort "guard не поднялся"
 fi
 
-# --- 4. сценарии ---------------------------------------------------------------
+# --- 3. сценарии ---------------------------------------------------------------
 
-E2E_CORE_URL="$CORE_URL" E2E_GUARD_URL="$GUARD_URL" E2E_DEMO_URL="$DEMO_URL" \
+E2E_CORE_URL="$CORE_URL" E2E_GUARD_URL="$GUARD_URL" \
 E2E_READ_KEY="$READ_KEY" E2E_DATA_KEY="$DATA_KEY" E2E_ADMIN_KEY="$ADMIN_KEY" \
+E2E_BANK_KEY="$BANK_KEY" E2E_OPERATOR_KEY="$OPERATOR_KEY" \
 E2E_CORE_PGID="$CORE_PGID" E2E_FIXTURE="$FIXTURE_DIR/control_cases.json" E2E_RESULTS="$RESULTS" \
   python3 -I "$E2E_DIR/scenarios.py"
 scen_rc=$?
 [ -f "$RESULTS" ] || step "сценарии" FAIL "scenarios.py завершился с кодом $scen_rc без результатов"
 
-# --- 5. итог -------------------------------------------------------------------
+# --- 4. итог -------------------------------------------------------------------
 
 print_table
 python3 - "$STEPS" "$RESULTS" <<'PY'

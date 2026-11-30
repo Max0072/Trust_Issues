@@ -1,165 +1,201 @@
 # Trust Issues
 
-An anti-fraud service for bank transfers that catches payments a customer is tricked into making
-(authorised push payment fraud) and the mule accounts that receive the money.
+An anti-fraud decision service for bank transfers (authorised push payment fraud and mule accounts)
+with an HTTP API: you load payment history, it trains its models, and it returns a decision with
+reasons for every payment.
 
-![Trust Issues demo bank: customer screen and operator screen](docs/img/hero.png)
+## What you get
 
-## The problem
+- **Five actions with reasons.** `ALLOW`, `WARN` (confirm a warning), `CHALLENGE` (answer questions),
+  `COOLING_OFF` (paused for a set time) or `HOLD` (waits for an operator), with reason codes and texts.
+- **Three CatBoost models.** *fraud* — probability that the payment is made under a fraudster's
+  influence; *scam type* — the likely scheme (safe account, investment, romance, invoice, purchase,
+  other); *mule* — probability that an account is a mule. The mule score feeds the fraud model and
+  drives account-level recommendations (monitor, hold inbound, restrict outbound, freeze and report).
+- **A configurable decision layer.** Thresholds come from friction budgets on honest payments per
+  segment; fixed rules on top: own-account transfers pass, small payments get at most a warning
+  (with exceptions), a watchlisted payee means `HOLD`.
+- **Scam-specific questions.** The scam type picks the question flow; answers can only raise the action.
+- **Watchlist.** Payees confirmed as fraud receivers; the next payment to them from any customer is held.
+- **Retraining with human approval.** A retraining policy can start training on new labelled
+  training data or detected drift. New models stay candidates until checks and control cases pass
+  and a person approves; a release (three models and thresholds) is promoted or rolled back whole.
+  Operator outcomes become labels and watchlist entries but do not feed training by themselves:
+  you export them (`ti datasets export-serving`) and commit them as training data deliberately.
+- **Settings API with dry run.** Budgets, segments, questions, pause length and mode (`LIVE`/`SHADOW`)
+  change via the API; `PATCH /v1/settings/decision-config?dry_run=true` previews the effect.
+- **Hash-chained audit log.** Decisions, settings, releases and watchlist changes; `GET /v1/audit/verify`.
 
-Banks are good at stopping payments made with stolen credentials: the device, the location or the
-login gives the fraudster away. In authorised push payment fraud there is no fraudster at the
-controls. The real customer, on their own phone, sends the money after a convincing call, message or
-advert, so to the bank the payment looks legitimate. Catching it means looking at the payment, the
-payee and the circumstances together, and talking to the customer before the money leaves.
+## Quick start
 
-## What it does
+Prerequisites: [uv](https://docs.astral.sh/uv/), Python 3.12. Use a fresh `TI_DATA_DIR` per bootstrap.
 
-- **One decision per payment.** Every outgoing transfer gets one of five actions, with reasons in
-  plain language that are shown to the customer and the operator:
-  - `ALLOW` — the payment goes through;
-  - `WARN` — goes through after the customer confirms a warning;
-  - `CHALLENGE` — the customer answers a few questions first;
-  - `COOLING_OFF` — the payment is paused for a set time;
-  - `HOLD` — the payment waits for an operator.
-- **Three CatBoost models.**
-  - *fraud* — how likely it is that this payment is being made under a fraudster's influence;
-  - *scam type* — which scheme it most likely is (safe account, investment, romance, invoice,
-    purchase, other), which picks the questions to ask;
-  - *mule* — how likely it is that an account is a mule; its score feeds the fraud model and drives
-    account-level actions (monitor, hold inbound, restrict outbound, freeze and report).
-- **A decision layer that is configured, not trained.** Thresholds come from friction budgets on
-  honest payments, per customer segment. Fixed rules sit on top: own-account transfers are allowed,
-  payments under a materiality limit get at most a warning (with exceptions such as crypto
-  providers, foreign payees or a likely mule payee), a payee on the watchlist means `HOLD`.
-  The customer's answers can only raise the action, never lower it.
-- **Scam-specific questions.** A suspected safe-account scam gets different questions from a
-  suspected investment or romance scam. An alarming answer sends the payment to an operator.
-- **Operator workplace.** Paused and held payments become cases in a queue. The operator takes a
-  case, sees the reasons and the customer's answers, and releases the payment or confirms fraud.
-- **Protection for the next customer.** Confirmed fraud rejects the payment, labels it, and puts the
-  payee's account on a watchlist. The next payment from any customer to that account is held, even
-  when nothing else about it looks unusual.
-- **Feedback, retraining and promotion.** Operator verdicts go back to the core as labels and
-  watchlist entries. A retraining policy starts training when enough new labelled data has been
-  uploaded or when drift is detected. The new models stay a candidate: they pass checks and control
-  cases, a person approves them, and the release (three models and their thresholds) is promoted or
-  rolled back as a whole.
-- **Settings API with dry run.** Budgets, segments, questions, pause length, watchlist and mode
-  (`LIVE` or `SHADOW`) are changed through the API. `PATCH /v1/settings/decision-config?dry_run=true`
-  shows the effect of a change without applying it.
-- **Tamper-evident audit log.** Decisions, setting changes, releases and watchlist changes are
-  written to a hash-chained log; `GET /v1/audit/verify` recomputes the chain and reports the first
-  damaged entry.
+### (a) The bundled sample: mechanics only
 
-## Demo walkthrough
-
-The demo bank has a built-in walkthrough: press **Play demo** in the presenter panel. It sends real
-requests through the system in five steps and takes about a minute.
-
-**1. Usual payment.** A usual payment to a payee the customer knows goes through without friction.
-
-![Step 1: usual payment](docs/img/step1-usual-payment.png)
-
-**2. "Safe account" call.** A large transfer to a brand-new payee during a phone call: the service
-pauses it, and no money leaves.
-
-![Step 2: payment paused](docs/img/step2-paused.png)
-
-**3. Questions.** The customer answers as the caller posing as the bank told them to, and the
-payment goes to the fraud team.
-
-![Step 3: questions to the customer](docs/img/step3-questions.png)
-
-**4. Operator decision.** The operator confirms fraud: the payment is rejected and the payee's
-account goes on the watchlist.
-
-![Step 4: operator decision](docs/img/step4-operator.png)
-
-**5. Another customer.** Another customer pays the same account, with nothing unusual about the
-payment, and is protected at once.
-
-![Step 5: the next customer is protected](docs/img/step5-next-customer.png)
-
-## Architecture
-
-```mermaid
-flowchart LR
-    subgraph bank["demo-bank (apps/demo-bank)"]
-        C[Customer screen]
-        O[Operator screen]
-    end
-    subgraph guard["guard (guard/)"]
-        G[Payment state, pauses,<br/>questions, cases]
-    end
-    subgraph core["core ti (src/ti)"]
-        D[Decision engine<br/>features + 3 models + rules]
-        W[(Watchlist, labels,<br/>decision log, audit)]
-        T[Training, thresholds,<br/>registry, monitoring]
-    end
-    DS[(Datasets:<br/>bank export, uploads)]
-
-    C -- payment --> G
-    G -- payment + session --> D
-    D -- action + reasons --> G
-    G -- allow / warn / ask / pause / hold --> C
-    G -- cases --> O
-    O -- verdict --> G
-    G -- outcome --> W
-    W --> D
-    DS --> T
-    T -- approved release --> D
-```
-
-| Service | Path | Role |
-| --- | --- | --- |
-| core `ti` | `src/ti` | Datasets, features, training, the decision API, settings, registry, monitoring, audit |
-| guard | `guard/` | Applies the decision: holds the payment, asks the questions, keeps operator cases, sends outcomes back to the core |
-| demo bank | `apps/demo-bank` | A small bank with its own customer base: customer and operator screens, presenter panel; the core loads its customer history at start |
-
-The core never calls the bank directly; the guard depends only on the core's contracts
-(`ti.contracts`). If the core is down, the guard can pass payments as unscreened (`GUARD_FAIL_MODE=open`)
-and reports them. Details: [docs/MODULES.md](docs/MODULES.md),
-[docs/spec/system-design.md](docs/spec/system-design.md) (in Russian).
-
-## Run it locally
-
-Prerequisites: [uv](https://docs.astral.sh/uv/), Python 3.12 (`requires-python = ">=3.12,<3.13"`),
-`python3` and `curl` for the end-to-end script. PostgreSQL is optional; by default the core stores
-everything in files under its data directory.
-
-**The whole system, end to end:**
-
-```sh
-e2e/run.sh
-```
-
-Starts the demo bank, trains the core on the small sample in `tests/fixtures/upload`, starts the core
-and the guard on free ports with generated keys, runs the scenarios (honest payment, scam call,
-operator verdict, watchlist, shadow mode, core outage), prints a pass/fail table and cleans up.
-
-**The demo bank screens only:**
-
-```sh
-cd apps/demo-bank && uv sync && DEMO_FAKE=1 uv run demo-bank
-```
-
-Opens the customer and operator screens at http://localhost:8000 with a built-in fake guard instead
-of the real services. Good for looking at the interface; the watchlist step needs the real services.
-
-**The core on its own:**
+`tests/fixtures/upload` has a few dozen rows: it shows the mechanics, not model quality.
 
 ```sh
 uv sync
-export TI_IBAN_HASH_KEY=ti-fixture-iban-key   # HMAC key for IBANs; this value matches the sample
-export TI_DATA_KEY=... TI_ADMIN_KEY=...       # API keys (or TI_ALLOW_NO_AUTH=1 for development)
-uv run ti bootstrap tests/fixtures/upload     # load data, train the three models, check, approve, promote
-uv run ti serve                               # http://127.0.0.1:8000
+export TI_DATA_DIR=$(mktemp -d) TI_IBAN_HASH_KEY=ti-fixture-iban-key   # key the sample was hashed with
+uv run ti bootstrap tests/fixtures/upload    # about 8 s; exits with code 2, see below
 ```
 
-On the sample (a few dozen rows) some control cases are expected to fail, so `bootstrap` stops
-before approval with exit code 2 and explains why; `--force` approves anyway and records that in the
-registry. The full API, CLI and settings are described in [docs/README.ru.md](docs/README.ru.md).
+Two control cases fail on this sample, so it stops before approval: `Остановлено: approve запрещён:
+блокирующие провалы — mule-0001: control_case:maria_safe_account, ...`. In a fresh directory
+`--force` approves anyway (recorded in the registry). Without keys (development only) the service
+also serves interactive API docs at http://127.0.0.1:8000/docs; they are off once any key is set:
+
+```sh
+export TI_DATA_DIR=$(mktemp -d)
+uv run ti bootstrap tests/fixtures/upload --force
+TI_ALLOW_NO_AUTH=1 uv run ti serve
+```
+
+### (b) Generated data via datalab
+
+`datalab/` generates a synthetic bank in the upload format (all entities plus control cases):
+
+```sh
+(cd datalab && uv sync && uv run python -m datalab.synth --out /tmp/ti-world --customers 1500 --seed 7)
+export TI_DATA_DIR=$(mktemp -d) TI_IBAN_HASH_KEY=change-me-local-key
+uv run ti bootstrap /tmp/ti-world      # passes approval without --force
+export TI_READ_KEY=read-key TI_DATA_KEY=data-key TI_ADMIN_KEY=admin-key
+uv run ti serve
+```
+
+Result: 1,500 customers, 74,958 payments, 270,774 transactions, 627 labels. On a laptop: generation
+3 s, bootstrap 47 s (training 33 s), all three control cases passed, service ready in about 5 s.
+
+An ordinary payment from a generated customer to a payee they have paid 22 times:
+
+```sh
+curl -s -X POST http://127.0.0.1:8000/v1/serving/decisions -H "X-API-Key: data-key" \
+  -H "Content-Type: application/json" -d '{"payment_id": "pay_demo_0001",
+  "customer_id": "cust_867390372681", "debtor_account_id": "acc_8ce3e6121534", "amount": 113.03,
+  "currency": "EUR", "creditor_iban": "CY37005000000000465819574896", "creditor_name": "Epic",
+  "payment_type": "SEPA_CT", "vop_result": "MATCH", "vop_overridden": false, "channel": "MOBILE",
+  "device_id": "dev_7d0d1f7fcda7", "requested_at": "2026-11-30T10:02:00Z", "session": {"session_id":
+  "ses_0001", "login_at": "2026-11-30T10:00:00Z", "payee_added_in_session": false,
+  "iban_pasted": false, "on_active_call": false}}'
+```
+
+```json
+{"decision": "ALLOW", "risk_score": 0.000108, "scam_type_guess": "PURCHASE",
+ "reasons": [{"code": "REPEAT_GROWING_PAYEE", "weight": 0.79}, {"code": "NEW_DEVICE_24H", "weight": 0.01}],
+ "mode": "SHADOW", "applied_action": "ALLOW", "latency_ms": 89}
+```
+
+Same customer, EUR 9,500 by SEPA Instant to a payee added in this session (IBAN pasted, name check
+`NO_MATCH` overridden) during a phone call:
+
+```json
+{"decision": "HOLD", "risk_score": 0.535, "scam_type_guess": "SAFE_ACCOUNT",
+ "reasons": [{"code": "NEW_PAYEE", "weight": 3.01, "text": "Новый получатель"},
+             {"code": "AMOUNT_X_P95", "weight": 1.36, "text": "Сумма в 27 раз больше обычной"},
+             {"code": "ON_ACTIVE_CALL", "weight": 0.36, "text": "Перевод во время телефонного звонка"}],
+ "action": {"type": "HOLD", "flow_id": "safe_account_scam", "cooling_off_hours": 24},
+ "mode": "SHADOW", "applied_action": "ALLOW", "latency_ms": 11}
+```
+
+A new service starts in `SHADOW` mode: `decision` is computed and logged, `applied_action` is
+`ALLOW`; `PUT /v1/settings/mode` (admin key) switches to `LIVE`. Reason texts are in Russian.
+Evaluation on held-out data: [datalab/README.md](datalab/README.md). The core together with the
+reference integration (`guard/`) through their APIs: `e2e/run.sh` (about 20 s, [e2e/README.md](e2e/README.md)).
+
+## API overview
+
+Keys go in `X-API-Key`: read (`TI_READ_KEY`), data (`TI_DATA_KEY`), admin (`TI_ADMIN_KEY`).
+
+| Group | Endpoints | Key |
+| --- | --- | --- |
+| Health | `GET /healthz`, `GET /readyz` | none |
+| Datasets | `POST`, `GET /v1/{training,serving}/datasets`; `PUT .../{upload_id}/files/{entity}`; `POST .../{upload_id}/commit`; `GET .../{upload_id}` | data (read for GET) |
+| Labels | `POST /v1/serving/labels` | data |
+| Bank export source | `POST /v1/serving/sources/bank/datasets`, `GET /v1/serving/sources/bank` | data / read |
+| Decisions | `POST /v1/serving/decisions`, `POST /v1/serving/decisions/{decision_id}/answers`, `POST /v1/serving/payments/{payment_id}/outcome`; `GET /v1/serving/decisions[/{decision_id}]` | data / read |
+| Watchlist | `POST`, `GET /v1/serving/watchlist`, `DELETE /v1/serving/watchlist/{entry_id}` | data / read / admin |
+| Accounts | `GET /v1/serving/mule-alerts`, `GET /v1/serving/accounts/{account_id}/graph` | read |
+| Training | `POST`, `GET /v1/training/runs`, `GET /v1/training/runs/{run_id}` | admin / read |
+| Models | `GET /v1/training/models`, `GET .../{version}/report`, `POST .../{version}/approve`, `.../promote`, `.../rollback` | read / admin |
+| Settings | `GET /v1/settings`, `/v1/settings/help`, `/v1/settings/{section_id}`; `GET`, `PUT /v1/settings/mode`; `GET`, `PUT`, `PATCH /v1/settings/decision-config`, `POST .../simulate`, `GET .../versions`, `POST .../versions/{version}/activate`; `GET`, `PUT /v1/settings/retraining-policy` | read / admin |
+| Monitoring | `GET /v1/monitoring`, `GET /v1/monitoring/timeseries`, `POST /v1/monitoring/check`, `GET /v1/status` | read / admin |
+| Audit and erasure | `GET /v1/audit`, `GET /v1/audit/verify`, `POST /v1/serving/subjects/{customer_id}/erase` | admin |
+
+The reference integration in `guard/` has its own API for the bank (`/v1/payments*`) and for
+operators (`/v1/cases*`, `/v1/operator-log`): see [guard/README.md](guard/README.md).
+
+## Using your own data
+
+An upload is one Parquet or CSV file per entity — `customers`, `accounts`, `devices`, `sessions`,
+`payees`, `transactions`, `payments`, `labels` (required), `decisions` (optional) — plus
+`control_cases.json`: payments with an expected action that every new release must pass. Schemas:
+`contracts/schemas/` (`entities_upload.json`, `control_cases.json`, `payment_request.json`); field
+meanings: [docs/spec/data-spec.md](docs/spec/data-spec.md). IBANs are hashed with `TI_IBAN_HASH_KEY`.
+
+Data goes into one of two contours: `training` (model training, thresholds, monitoring) and
+`serving` (the customer history the decision engine reads):
+
+1. **Commit**: `ti datasets commit <dir> --purpose training|serving`, or `POST /v1/{contour}/datasets`
+   → `PUT` files → `POST .../commit`. Failed checks return a report and store nothing.
+2. **Train**: `ti train --dataset <id>` or `POST /v1/training/runs` — mule → fraud → scam type,
+   thresholds, control cases.
+3. **Approve**: `ti models approve <version>` or `POST /v1/training/models/{version}/approve`;
+   refused while checks or control cases fail, unless forced (recorded in the registry).
+4. **Promote**: `ti models promote <version>` or `POST .../promote`; reloaded without a restart.
+
+`ti bootstrap <dir>` does all four for one directory, committing it to both contours.
+
+## How a decision is made
+
+```mermaid
+flowchart LR
+    R[Payment request<br/>+ session] --> F[Features<br/>customer, payee, session, history]
+    M[Mule model<br/>payee and sender accounts] --> F
+    F --> FR[Fraud model<br/>risk score]
+    F --> ST[Scam type model]
+    FR --> D[Decision layer<br/>thresholds per segment + rules]
+    ST --> D
+    W[(Watchlist)] --> D
+    D --> A[Action + reasons<br/>+ question flow]
+```
+
+Features come from the request and the history as of the payment time. The mule model scores the
+payee and sender accounts, the fraud model gives the risk score, the scam type model picks the
+question flow; the decision layer applies segment thresholds and fixed rules. Reasons are the top
+feature contributions.
+
+## Reference integration: guard
+
+The service is the core `ti` (`src/ti`): it decides. Acting on the decision belongs to whoever
+integrates it: the bank's own payment system holds the payment, shows the customer the questions,
+runs the operator queue and reports the outcome back.
+
+`guard/` is a working example of that bank-side part, to copy from or replace with your own:
+
+- keeps the state and deadlines of a stopped payment (pause, questions, waiting for an operator);
+- passes the customer's answers to the core and applies the result;
+- keeps operator cases and an operator log, and sends verdicts back to the core as labels,
+  payment outcomes and watchlist entries;
+- shows one way to behave when the core is unavailable: pass payments as unscreened and list them
+  (`GUARD_FAIL_MODE=open`, default) or refuse them.
+
+It talks to the core only over HTTP and imports nothing from it except the contract types.
+`e2e/run.sh` runs the core and the guard together and shows the whole integration.
+
+## Configuration
+
+| Variable | Meaning |
+| --- | --- |
+| `TI_READ_KEY`, `TI_DATA_KEY`, `TI_ADMIN_KEY` | API keys for read, data and admin routes. Without any of them the service refuses to start unless `TI_ALLOW_NO_AUTH=1` |
+| `TI_DATA_DIR` | Data root: datasets, features, model packages, registry, decision log (default `./data`) |
+| `TI_IBAN_HASH_KEY` | HMAC key for IBAN pseudonymisation; must stay the same for the life of the data. Empty only with `TI_ALLOW_EMPTY_IBAN_KEY=1` |
+| `TI_DATABASE_URL` | Optional PostgreSQL for the registry, decision configs, decision log, training runs, watchlist, service state and audit; datasets and models stay in `TI_DATA_DIR` |
+| `TI_MAX_UPLOAD_MB` | Maximum size of one uploaded file (default 200) |
+| `TI_BANK_URL`, `TI_BANK_KEY` | Optional: pull the customer history from a bank export endpoint (a manifest plus files in the upload format) when the serving contour is empty |
+
+Variables of the reference integration (`GUARD_CORE_URL`, `GUARD_CORE_KEY`, `GUARD_BANK_KEY`, `GUARD_OPERATOR_KEY`,
+`GUARD_FAIL_MODE`, ...) are in [guard/README.md](guard/README.md). Each service has a Dockerfile
+(`Dockerfile`, `guard/Dockerfile`; build context is the repository root).
 
 ## Results
 
@@ -190,31 +226,26 @@ How to read this:
 | Folder | Contents |
 | --- | --- |
 | `src/ti` | Core service: contracts, datasets, features, training, models, decision layer, mule model, watchlist, registry, monitoring, audit, HTTP API and CLI |
-| `guard` | Guard service: payment state, questions, cooling-off, operator cases |
-| `apps/demo-bank` | Demo bank: customer and operator screens, presenter panel and Play walkthrough, Bank of Cyprus sandbox adapter |
-| `contracts` | JSON schemas of the artifacts and API |
+| `guard` | Reference integration (the bank-side part): payment state, questions, cooling-off, operator cases |
+| `contracts` | JSON schemas of the upload format, artifacts and API |
 | `datalab` | Synthetic data generator, calibration sources, dataset adapters, evaluation bench |
-| `e2e` | End-to-end script across the three services |
+| `e2e` | End-to-end script: the core and the reference integration through their APIs |
 | `tests` | Core tests and the small sample dataset (`tests/fixtures`) |
-| `docs` | Detailed documentation (in Russian), specifications, architecture page |
+| `docs` | Detailed documentation and specifications (in Russian) |
 
 ## Tech stack
 
-- Python 3.12, uv; FastAPI, Uvicorn, Pydantic v2, Typer (CLI), httpx
-- CatBoost, scikit-learn, pandas, NumPy
-- DuckDB and Apache Arrow / Parquet for datasets and features
-- PostgreSQL (optional, via psycopg) for the registry, decision log and service state
-- Plain JavaScript for the demo bank screens; pytest; a Dockerfile per service
+- Python 3.12, uv; FastAPI, Uvicorn, Pydantic v2, Typer (CLI); CatBoost, scikit-learn, pandas, NumPy
+- DuckDB and Apache Arrow / Parquet for datasets and features; PostgreSQL optional (psycopg); pytest
 
 ## Status and limitations
 
-- A hackathon project, built solo in three days for a bank fintech hackathon. It is a working
-  prototype, not a production system.
-- The models are trained on synthetic data only.
-- Bank integration goes through the Bank of Cyprus PSD2 sandbox; payment execution is simulated.
-  The hosted demo is switched off; the demo runs locally.
-- Detailed documentation is in Russian: [docs/README.ru.md](docs/README.ru.md),
-  [docs/MODULES.md](docs/MODULES.md), [docs/spec/](docs/spec/).
+- It started as a three-day solo hackathon project; it is a working prototype, not a production
+  system. The hackathon version, with a demo bank and sandbox adapters, is kept under the git tag
+  `hackathon-final`.
+- The models have been trained on synthetic data only.
+- Error messages, reason texts and the detailed documentation in `docs/` are in Russian:
+  [docs/README.ru.md](docs/README.ru.md), [docs/MODULES.md](docs/MODULES.md), [docs/spec/](docs/spec/).
 
 ## License
 

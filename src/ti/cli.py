@@ -27,11 +27,7 @@ models_app = typer.Typer(help="Реестр моделей.", no_args_is_help=Tr
 thresholds_app = typer.Typer(help="Пороги слоя решений.", no_args_is_help=True)
 contracts_app = typer.Typer(help="Контракты и JSON Schema.", no_args_is_help=True)
 storage_app = typer.Typer(help="Хранилища сервиса (файлы или Postgres).", no_args_is_help=True)
-sources_app = typer.Typer(help="Внешние источники: Bank of Cyprus, Jinius, база банка.", no_args_is_help=True)
-boc_app = typer.Typer(help="Песочница Bank of Cyprus (BOC_*).", no_args_is_help=True)
-jinius_app = typer.Typer(help="Jinius, B2B-платежи поставщикам (JINIUS_*).", no_args_is_help=True)
-sources_app.add_typer(boc_app, name="boc")
-sources_app.add_typer(jinius_app, name="jinius")
+sources_app = typer.Typer(help="Внешние источники: выгрузка базы банка.", no_args_is_help=True)
 bank_app = typer.Typer(help="База банка: история клиентов контура работы (TI_BANK_URL, TI_BANK_KEY).",
                        no_args_is_help=True)
 sources_app.add_typer(bank_app, name="bank")
@@ -371,87 +367,14 @@ def _source_errors(fn: F) -> F:
     @functools.wraps(fn)
     def wrapper(*args, **kwargs):
         from ti.sources.bank import BankError
-        from ti.sources.boc import BocError
 
         try:
             return fn(*args, **kwargs)
-        except (BocError, BankError) as exc:
+        except BankError as exc:
             typer.echo(f"Ошибка: {type(exc).__name__}: {exc}", err=True)
             raise typer.Exit(code=1)
 
     return wrapper  # type: ignore[return-value]
-
-
-@boc_app.command("export")
-@_errors
-@_source_errors
-def sources_boc_export(
-    out_dir: Path = typer.Argument(..., file_okay=False, help="Каталог для accounts.parquet и transactions.parquet"),
-    start: str | None = typer.Option(None, "--start", help="Начало выписок, YYYY-MM-DD"),
-    end: str | None = typer.Option(None, "--end", help="Конец выписок, YYYY-MM-DD"),
-    max_count: int = typer.Option(1000, "--max-count", help="Предел операций в выписке счёта"),
-) -> None:
-    """Счета и выписки песочницы BoC → файлы загрузки истории (дальше `ti datasets commit <dir> --purpose serving`)."""
-    from datetime import date
-
-    from ti.api.routes.sources_boc import missing_env, subscription_id
-    from ti.sources import boc
-
-    missing = missing_env(os.environ, payments=False)
-    if missing:
-        raise RuntimeError(f"BoC не настроен: задайте переменные окружения {', '.join(missing)}")
-    client = boc.BocClient.from_env()
-    tables = boc.fetch_upload(client, subscription_id(), start=date.fromisoformat(start) if start else None,
-                              end=date.fromisoformat(end) if end else None, max_count=max_count)
-    written = boc.write_upload(tables, out_dir)
-    _print({"files": {k: str(v) for k, v in written.items()},
-            "rows": {k: t.num_rows for k, t in tables.all().items()}})
-
-
-@jinius_app.command("screen")
-@_errors
-def sources_jinius_screen(
-    file: Path = typer.Argument(..., exists=True, dir_okay=False, help="Файл ремиттанса Jinius (JSON)"),
-    customer: str = typer.Option(..., "--customer", help="customer_id клиента банка, чей это файл"),
-    debtor_account: str | None = typer.Option(None, "--debtor-account", help="account_id счёта списания"),
-    no_history: bool = typer.Option(False, "--no-history", help="Не проверять по истории Jinius (без JINIUS_*)"),
-) -> None:
-    """Проверить файл решением ядра (текущий выпуск) и историей поставщиков; ничего не отправляет.
-    Код выхода 2 — итог STOP_FILE."""
-    from ti.api.pipeline import DecisionEngine
-    from ti.api.routes.sources_jinius import ScreenOptions, make_client, parse_file, run_screen, screening_dump
-
-    rem = parse_file(file.read_bytes())
-    opts = ScreenOptions(customer_id=customer, debtor_account_id=debtor_account, use_history=not no_history)
-    client = make_client() if opts.use_history else None
-    engine = DecisionEngine.load(_settings())  # модели не загружены → NotReady, код 1
-    result = run_screen(rem, None, opts, engine.decide, client)
-    _print(screening_dump(result))
-    if result.verdict.value == "STOP_FILE":
-        raise typer.Exit(code=2)
-
-
-@jinius_app.command("export")
-@_errors
-def sources_jinius_export(
-    out_dir: Path = typer.Argument(..., file_okay=False, help="Каталог для payees.parquet и payments.parquet"),
-    customer: str = typer.Option(..., "--customer", help="customer_id клиента банка"),
-    debtor_account: str = typer.Option(..., "--debtor-account", help="account_id счёта списания"),
-    batch_no: str | None = typer.Option(None, "--batch-no", help="Только платежи одного файла"),
-) -> None:
-    """История отправленных платежей Jinius → файлы загрузки (дальше `ti datasets commit <dir> --purpose serving`)."""
-    from ti.api.routes.sources_jinius import JiniusDatasetBody, export_context, make_client
-    from ti.sources import jinius
-
-    body = JiniusDatasetBody(customer_id=customer, debtor_account_id=debtor_account, batch_no=batch_no)
-    client = make_client()
-    export = jinius.history_to_upload(client.sent_payments(**({"batchNo": batch_no} if batch_no else {})),
-                                      export_context(body))
-    written = export.write(out_dir)
-    _print({"files": {k: str(v) for k, v in written.items()},
-            "rows": {"payees": len(export.payees), "payments": len(export.payments)},
-            "skipped": {"pending": export.skipped_pending, "non_eur": export.skipped_non_eur,
-                        "no_time": export.skipped_no_time}})
 
 
 @bank_app.command("init")

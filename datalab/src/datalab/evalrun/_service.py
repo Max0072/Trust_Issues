@@ -58,8 +58,9 @@ class Ti:
         return p.returncode, out, p.stderr
 
     # --- шаги ---------------------------------------------------------------
-    def commit(self, upload_dir: Path) -> dict[str, Any]:
-        _, rep, _ = self.run("datasets", "commit", str(upload_dir))
+    def commit(self, upload_dir: Path, purpose: str = "serving") -> dict[str, Any]:
+        """Тестовый набор — история клиентов движка решений (контур работы, SERVING)."""
+        _, rep, _ = self.run("datasets", "commit", str(upload_dir), "--purpose", purpose)
         return rep
 
     def features(self, dataset_id: str, subject: str) -> dict[str, Any]:
@@ -155,12 +156,12 @@ def serve(ti: Ti, *, start_timeout: float = 1800.0) -> Iterator[tuple[Client, di
 
 
 def replay(client: Client, requests: Sequence[dict[str, Any]]) -> dict[str, Any]:
-    """POST /v1/decision по каждому запросу по порядку; ответы и ошибки."""
+    """POST /v1/serving/decisions по каждому запросу по порядку; ответы и ошибки."""
     t0 = time.perf_counter()
     ok: dict[str, dict[str, Any]] = {}
     errors: list[dict[str, Any]] = []
     for req in requests:
-        code, body = client.request("POST", "/v1/decisions", req)
+        code, body = client.request("POST", "/v1/serving/decisions", req)
         if code == 200 and isinstance(body, dict):
             ok[req["payment_id"]] = body
         else:
